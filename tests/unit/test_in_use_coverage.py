@@ -39,12 +39,18 @@ _STORED_ANSWER = (
     "erasure deletes the org's stored answers"
 )
 _SOURCE_CONTROLS = (
-    "a source's retention controls, changes or kept items: settings, ids and counts, no "
+    "a source's retention controls, changes or kept items: settings, ids, counts and who "
+    "confirmed or asked, no "
     "content; a row counts only for the source id it was written for, which a later "
     "owner's source does not carry, and the namespace erasure deletes them"
 )
 
+_GOVERNANCE_OUTBOX = (
+    "one record per removal: ids, offsets and hashes, no content; no read serves a "
+    "namespace's rows from it, so a later owner of the name inherits nothing"
+)
 EXEMPT: dict[str, str] = {
+    "loom.governance_outbox": _GOVERNANCE_OUTBOX,
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.namespaces": "the registry row, which every path reads before the check",
     "loom.namespace_invites": "made only on an active name, whose registry row keeps it",
@@ -55,6 +61,12 @@ EXEMPT: dict[str, str] = {
         "removal records: an address, its hash and a cause, no content; a record acts only "
         "on the doc_ids it removed, and a later owner's documents carry new ones"
     ),
+    "loom.knowledge_source_archive_imports": (
+        "a source's archive import jobs and the decisions on them: ids, counts, part hashes "
+        "and the deciding principals, no content; a job acts only for the source id it was "
+        "written for, which a later owner's source does not carry, and the namespace "
+        "erasure deletes them"
+    ),
     "loom.knowledge_source_controls": _SOURCE_CONTROLS,
     "loom.knowledge_source_changes": _SOURCE_CONTROLS,
     "loom.knowledge_source_kept_items": _SOURCE_CONTROLS,
@@ -63,6 +75,17 @@ EXEMPT: dict[str, str] = {
         "participant or a document's title; a rule applies only to the source id it was "
         "written for, which a later owner's source does not carry, and the namespace "
         "erasure deletes them"
+    ),
+    "loom.knowledge_source_cards": (
+        "an admin's description and tags of a source or a repository document set; a "
+        "source's card counts only for the source id it was written for, which a later "
+        "owner's source does not carry, and the namespace erasure deletes them"
+    ),
+    "loom.link_audit_labels": (
+        "audit samples of a source's reference extractor and their labels: addresses and "
+        "spans of the sampled items, no text; a sample is of the source name and extractor "
+        "version it was drawn for, its items are live rows of the name, which the check "
+        "reads, and the namespace erasure deletes them"
     ),
     "loom.legal_holds": (
         "a matter and its targets, no document text; a namespace with an active hold is "
@@ -74,8 +97,9 @@ EXEMPT: dict[str, str] = {
         "name, which the check reads"
     ),
     "loom.speaker_erasure_items": (
-        "a speaker erasure's write-ahead lists: addresses, revisions and decision keys, no "
-        "content; read only by the saga of the erasure id they were written for, which a "
+        "a speaker erasure's write-ahead lists and a person preview's record: addresses, "
+        "revisions, hashes and decision keys, no content; read only by the saga of the "
+        "erasure id, or the confirmation of the preview id, they were written for, which a "
         "later owner of the name does not carry, and aged out by their TTL"
     ),
     "loom.idempotency": _STORED_ANSWER,
@@ -116,6 +140,18 @@ EXEMPT: dict[str, str] = {
         "is that namespace's, naming only an address here"
     ),
     "loom.document_link_targets": "the reverse index of loom.document_links, filled by its view",
+    "loom.item_link_ends": (
+        "the two end rows of each loom.item_links row, filled by its view; the check reads "
+        "the links"
+    ),
+    "loom.address_aliases": (
+        "the rows of loom.address_alias_owners ordered by alias; its view fills that table, "
+        "which the check reads"
+    ),
+    "loom.decision_proposals": (
+        "a proposal belongs to a decision with the matching key, whose rows the lookup "
+        "reads; the cited namespace identifies the document it quotes"
+    ),
     "loom.decision_sources": (
         "an edge belongs to a decision with the matching memory id, whose rows the lookup "
         "reads; the cited namespace identifies the document on that edge"
@@ -162,6 +198,11 @@ EXEMPT: dict[str, str] = {
     "loom.extraction_policies": _CONFIG,
     "loom.namespace_policies": _CONFIG,
     "loom.namespace_ontology": _CONFIG,
+    "loom.ontology_code_refs": (
+        "the follow state of the code refs loom.namespace_ontology stores: every read keeps "
+        "a row only while an accepted entry of the name still stores its ref, so a row "
+        "goes with the configuration it follows"
+    ),
     "loom.namespace_types": _CONFIG,
     "loom.memory_schemas": _CONFIG,
     "loom.memory_schema_fields": _CONFIG,
@@ -180,6 +221,7 @@ EXEMPT: dict[str, str] = {
 }
 
 PG_EXEMPT: dict[str, str] = {
+    "loom.governance_outbox": _GOVERNANCE_OUTBOX,
     "loom.cursors": (
         "a document source's sync state (stamps, statuses, counters, upstream ids) and the "
         "boot copy's record under org ''; each row names the registry source id it was "
@@ -192,6 +234,7 @@ PG_EXEMPT: dict[str, str] = {
         "id matches, replaced by the next write of the current source, and deleted with it "
         "by the namespace erasure"
     ),
+    "loom.record_schemas": _CONFIG,
     "loom.knowledge_source_exclusions": (
         "a source's exclusion list; each row names the source id it was written for and a "
         "source reads only a list written for its own id, so a later owner of the name "
@@ -199,11 +242,13 @@ PG_EXEMPT: dict[str, str] = {
     ),
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.namespaces": "the registry's head, which every path reads before the check",
+    "loom.namespace_types": _CONFIG,
     "loom.memory_deliveries": "which targets a revision still owes; beside its journal row",
     "loom.memory_unconfirmed": "rows not yet seen on every replica; keys and versions",
     "loom.memory_journal_floor": (
-        "the highest seq and newest commit time of a namespace's dropped journal partitions, "
-        "and the latest time the journal may lack a commit or a late delivery of"
+        "the highest seq and newest commit time a namespace's journal lacks (its dropped "
+        "partitions', or its authority migration's), and the latest time the journal may "
+        "lack a commit or a late delivery of"
     ),
     "loom.memory_redactions": "a redaction's record; kept past its namespace's last memory",
     "loom.memory_usage_counters": "the usage fold's counts of a memory; beside its head",
@@ -228,6 +273,7 @@ PG_EXEMPT: dict[str, str] = {
     ),
     "loom.threads_backfill": "the thread copy's one row: the last thread its walk copied",
     "loom.saved_states_backfill": "the saved-state copy's one row: the last thread it copied",
+    "loom.offloads_backfill": "the offload copy's one row: the last key it copied",
     # A namespace whose messages are gone has nothing left these rows describe.
     "loom.conversation_states": "a message's saved state and saver; holds no content",
     "loom.erased_messages": "the message keys an erasure took; holds no content",
@@ -240,6 +286,7 @@ PG_EXEMPT: dict[str, str] = {
     ),
     "loom.authority_mover_scopes": "a pre-copy's progress per scope; holds no content",
     "loom.job_memories": "which memories a job names; its job's own namespace is read",
+    "loom.record_fields": "a record head's field rows; held through their head, which is read",
     "loom.run_claims": "a run id claimed until its run row is written; ids, no content",
     "loom.task_counts": "counts of loom.tasks rows, which the in-use check reads; no content",
     "loom.task_outbox": "task events not yet sent, each beside its task in loom.tasks",

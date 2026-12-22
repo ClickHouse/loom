@@ -1,24 +1,29 @@
 """The typed path behind a memory and in front of it (`memory.chain`): the rows reached
 over every relation from a seed, up to four edges away, each with its kind, status and
 label, the edges between them as sentences, and the pending suggestions about them, kept
-apart from the path. A key the caller cannot read is counted, never named.
+apart from the path. A key the caller cannot read, or with no live row, is counted, never
+named.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.memory.api.models_decision import DecisionRow
 from server.memory.api.models_kinds import KindAssessment, KindStateOptional
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyChars
 
 
-class MemoryChainInput(BaseModel):
+class MemoryChainInput(ReplyChars, PerItemInput):
     """The rows a memory rests on and the evidence about it, or the rows resting on it.
 
-    A key the caller cannot read is counted in `not_shown`, never named."""
+    A key the caller cannot read, or that holds no live row, is counted in `not_shown`,
+    never named."""
 
     org: str
     namespace: str
@@ -74,7 +79,7 @@ class ChainEdge(BaseModel):
     # When the edge was declared, else when it was written.
     at: datetime
     # The edge as one sentence, each end with its kind and status.
-    sentence: str
+    sentence: Annotated[str, CONTENT]
 
 
 class ChainSuggestion(BaseModel):
@@ -93,7 +98,7 @@ class ChainSuggestion(BaseModel):
     # assistant" when both did.
     said_by: str
     # The suggestion as one sentence, marked as not accepted.
-    sentence: str
+    sentence: Annotated[str, CONTENT]
 
 
 class MemoryChainOutput(BaseModel):

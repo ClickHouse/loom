@@ -17,6 +17,7 @@ from server.observability import genai
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 from tests.unit.model_client import through_the_model_client
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
 from tests.unit.test_conflict_resolver import row_env  # noqa: F401
 
 
@@ -322,6 +323,26 @@ def test_a_refusal_is_logged_once_a_minute_by_its_code(metered, monkeypatch, cap
     assert len(logged) == 2
 
 
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+def test_a_refusal_while_diagnostics_are_not_public_leaves_the_minutes_line_to_a_public_one(
+    metered, monkeypatch, caplog, kind: NotPublic
+) -> None:
+    from server.core.diagnostics import public_log
+
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
+    lines = unfiltered_lines(monkeypatch, customer.log)  # what caplog's filter would hide
+    monkeypatch.setattr(customer.time, "monotonic", lambda: 1000.0)
+    _request("*")  # names no single org, whatever the diagnostics
+    with not_public(kind), pytest.raises(customer.Unattributed):
+        asyncio.run(customer.require())
+    assert lines == []
+    with pytest.raises(customer.Unattributed):  # the same path, diagnostics public
+        asyncio.run(customer.require())
+    assert lines == ["MODEL_CALL_UNATTRIBUTED: a model call (memory.search) names no customer"]
+    logged = [r for r in caplog.records if "MODEL_CALL_UNATTRIBUTED" in r.getMessage()]
+    assert [r.getMessage() for r in logged] == lines
+
+
 def test_a_refusal_comes_before_the_gateway_and_provider_health(metered, monkeypatch) -> None:
     from server.embedding import openai as embed_mod
     from server.llm import gateway
@@ -421,7 +442,7 @@ def test_the_tracker_refit_embeds_for_the_namespaces_org(metered, monkeypatch) -
     monkeypatch.setattr(
         namespaces,
         "configured_namespaces",
-        lambda: {"t": TrackerNamespace(org="acme", namespace="t")},
+        lambda: [TrackerNamespace(org="acme", namespace="t")],
     )
     monkeypatch.setattr(links, "score_namespace", score)
     monkeypatch.setattr(links, "refit_dupcheck", score)
@@ -447,10 +468,11 @@ def test_an_operator_reranker_carries_the_customer_and_refuses_outside_its_fail_
                 prompt_template="",
                 query="q",
                 candidates=candidates,
+                org="o",
             )
         )
 
-    with customer.for_org("acme"):
+    with customer.for_org("acme", namespace="ns"):
         call()
     assert sent[0]["X-Customer"] == "acme"
     with pytest.raises(customer.Unattributed):  # a missed path is an error, not "kept the order"
@@ -548,7 +570,7 @@ def test_code_search_rerank_lets_a_refusal_through(metered, monkeypatch, held: s
     error = customer.SwitchUnread if held == "stale" else customer.Unattributed
     monkeypatch.setattr(rerank_mod, "rerank", refusing)
     with pytest.raises(error):  # not "fused order kept"
-        asyncio.run(code_rerank._rerank_units("ops", "q", []))
+        asyncio.run(code_rerank._rerank_units("ops", "q", [], org="o"))
 
 
 def test_inline_classify_lets_an_unread_switch_through(metered, monkeypatch) -> None:
@@ -1084,7 +1106,7 @@ def test_the_code_link_judge_names_the_links_org(metered, monkeypatch, caplog) -
         "server.llm.client.get_llm_client_for_model",
         lambda model: _MeteredLLM('{"verdict": "unsure"}'),
     )
-    link: Any = {"org": "acme"}
+    link: Any = {"org": "acme", "code_namespace": "code-acme"}
     out = asyncio.run(
         code_link_judge.judge("f adds", link, "old", "new", Definition("a.py", "a.f", "f"), "h")
     )
@@ -1194,6 +1216,7 @@ def test_the_retrieval_judge_names_the_judged_org(metered, monkeypatch, caplog) 
         "namespace": "ns",
         "query": "q",
         "excerpts": ["e"],
+        "carried": [],
     }
     asyncio.run(retrieval_judge._judge_one(item))
     # The prompt is the org's content, so the call is the org's, named as the judge.

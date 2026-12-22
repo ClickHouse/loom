@@ -16,6 +16,7 @@ import json
 import os
 import time
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -81,7 +82,7 @@ async def _doc_ids(org: str, ns: str, uri: str) -> set[str]:
 
 async def test_a_purge_leaves_no_head_and_fences_the_ids_it_finds(pg_conn: Any) -> None:
     from server.knowledge.app import document_removals
-    from server.knowledge.domain.removals import NoHolds
+    from server.knowledge.domain.removals import Decided, NoHolds
     from server.knowledge.store import documents as documents_repo
     from server.knowledge.store import pg_documents
     from server.knowledge.workers import document_purge as worker
@@ -94,14 +95,23 @@ async def test_a_purge_leaves_no_head_and_fences_the_ids_it_finds(pg_conn: Any) 
     assert first is not None and read is not None and first.doc_id != read.doc_id
 
     removed = await document_removals.privacy_remove(
-        org, ns, [uri], cause="optout", source=None, pass_id="p1", actor="worker:t", held=NoHolds()
+        org,
+        ns,
+        [uri],
+        cause="optout",
+        source=None,
+        pass_id="p1",
+        actor="worker:t",
+        held=NoHolds(),
+        decided=Decided("opt_out"),
     )
     assert removed.removed == [uri]
     records = await document_removals.removals_where(org, ns, state="removed", limit=10)
     # A merge may already have collapsed the first revision: the purge fences the ids
     # ClickHouse holds, every version read, and the one the removal recorded.
     held = await _doc_ids(org, ns, uri)
-    assert await worker._purge_batch(org, ns, records, "p2") == (1, 0, 0)
+    batch = await worker._purge_batch(org, ns, records, "p2")
+    assert await worker._record_run([batch], "p2") == Counter(purged=1)
 
     for table in ("knowledge_heads", "knowledge_deliveries"):
         left = await pg_conn.fetchval(

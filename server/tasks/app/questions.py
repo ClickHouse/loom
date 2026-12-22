@@ -37,7 +37,8 @@ from server.core.errors import (
     RunNotYoursError,
     ValidationError,
 )
-from server.core.naming import SENTINEL
+from server.core.naming import SENTINEL, WILDCARD_REFUSED
+from server.core.pg_lease import PublicationPending
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_decision import (
     DecisionPrecedentsInput,
@@ -89,6 +90,7 @@ from server.tasks.app.common import (
     _next_row,
     _readable,
     _record,
+    _refuse_wildcard_owner,
     _wake,
 )
 from server.tasks.app.run_resolve import ResolvedRun, resolve_run, run_person
@@ -190,7 +192,9 @@ def _cleaned(input: QuestionAskInput) -> _Texts:
 def _validate(input: QuestionAskInput, texts: _Texts) -> None:
     """The ask's cross-field rules, each a 422 naming its field. The question is judged as
     it is stored (`texts`), and must hold a letter or digit, which the decision an answer
-    records is keyed on."""
+    records is keyed on. A new question, and the default inbox, never start under `*`."""
+    if input.namespace == "*":
+        raise ValidationError(WILDCARD_REFUSED)
     if not texts.question:
         raise ValidationError("question: say what you are asking", field="question")
     if fields_without_key_text(CATEGORY, texts.question):
@@ -372,9 +376,11 @@ async def _passes_early(input: QuestionAskInput, owner: str, joined: str) -> tup
 
 
 async def _accepts_question(inbox: InboxRow, subject: str, agent: str) -> None:
-    """Refuse a poster the inbox does not take a question from."""
+    """Refuse a poster the inbox does not take a question from, and a question that would
+    land under `*`."""
     name = str(inbox["inbox"])
     await _require_poster(inbox, subject, agent)
+    _refuse_wildcard_owner(inbox)
     mode, _ = await _decide_mode(inbox, subject=subject, agent=agent, kind=QUESTION_KIND, brief={})
     # A question waits for a person of the owner namespace in every mode but `deny`: it is
     # never claimed by an agent, so review and auto both post it blocked on a human.
@@ -905,34 +911,40 @@ async def handle_question_answer(input: QuestionAnswerInput) -> QuestionAnswerOu
         via = answer_via()
         by = _actor(f"process:{input.agent}")
         # The decision lands before the question closes: an answer is durable before it
-        # is acknowledged.
-        decided = await handle_decision_record(
-            DecisionRecordInput(
-                org=input.org,
-                namespace=str(task["namespace"]),
-                agent=input.agent,
-                run_id=brief.run_id,
-                category=CATEGORY,
-                scenario=brief.question,
-                outcome=label,
-                alternatives=alternatives(brief, choice),
-                reasoning=_reasoning(note, brief, choice),
-                decision_maker=by,
-                files=list(brief.links.get("files") or []) or None,
-                stage="decided",
-            ),
-            provenance=DecisionProvenance(
-                answered_via=via,
-                addressed_to=brief.addressed_to,
-                question_id=task_id,
-                decision_maker=by,
-            ),
-        )
+        # is acknowledged. One whose row's publication is pending under Postgres is
+        # committed with its record: the question closes on it, then answers the pending.
+        pending: PublicationPending | None = None
+        try:
+            decided = await handle_decision_record(
+                DecisionRecordInput(
+                    org=input.org,
+                    namespace=str(task["namespace"]),
+                    agent=input.agent,
+                    run_id=brief.run_id,
+                    category=CATEGORY,
+                    scenario=brief.question,
+                    outcome=label,
+                    alternatives=alternatives(brief, choice),
+                    reasoning=_reasoning(note, brief, choice),
+                    decision_maker=by,
+                    files=list(brief.links.get("files") or []) or None,
+                    stage="decided",
+                ),
+                provenance=DecisionProvenance(
+                    answered_via=via,
+                    addressed_to=brief.addressed_to,
+                    question_id=task_id,
+                    decision_maker=by,
+                ),
+            )
+            key, record_id = decided.memory_key, decided.record_id
+        except PublicationPending as e:  # it names the decision's key and record
+            pending, key, record_id = e, e.extra["memory_key"], e.extra["record_id"]
         stored = {
             "choice": choice,
-            "decision_key": decided.memory_key,
+            "decision_key": key,
             "decision_namespace": str(task["namespace"]),
-            "decision_record_id": decided.record_id,
+            "decision_record_id": record_id,
             "answered_via": via,
             "answered_at": utc_now().isoformat(),
             "noted": bool(note),
@@ -959,6 +971,8 @@ async def handle_question_answer(input: QuestionAnswerInput) -> QuestionAnswerOu
                 "the question changed while the answer was recorded; read it again"
             ) from None
     record_question_event("answered", via)
+    if pending is not None:
+        raise pending
     return QuestionAnswerOutput(
         question_id=task_id,
         status="answered",
@@ -970,9 +984,9 @@ async def handle_question_answer(input: QuestionAnswerInput) -> QuestionAnswerOu
             answered_by=by,
             answered_via=via,
             answered_at=parse_iso_dt(stored["answered_at"]),
-            decision_key=decided.memory_key,
+            decision_key=key,
             decision_namespace=str(task["namespace"]),
-            decision_record_id=decided.record_id,
+            decision_record_id=record_id,
         ),
         next="The asking agent's next poll returns this answer.",
         ignored_args=["text"] if text_unused else [],

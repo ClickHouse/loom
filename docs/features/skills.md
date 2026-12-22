@@ -203,7 +203,15 @@ loom skill list --json
   ],
   "total": 3,
   "next_cursor": "",
-  "namespaces_skipped": []
+  "coverage": {
+    "complete": true,
+    "legs": [{ "leg": "skills", "state": "searched", "hits": 3 }],
+    "sources": [],
+    "withheld": {},
+    "trimmed": {},
+    "summary": "Searched skills."
+  },
+  "namespaces_not_listed": []
 }
 ```
 
@@ -220,11 +228,11 @@ A built-in skill has an empty `namespace`, is always `published` and has no revi
 | `cursor`          | The `next_cursor` of the page before; a cursor the op did not issue is refused with HTTP 422                 |
 | `count_only`      | Answers `total` and no row                                                                                   |
 
-`total` counts the skills that match `kind`, `state`, `open_draft_only` and `query` over every page. A query that matches nothing answers an empty list and `total: 0`. A namespace's skills come first and the built-in ones last. `namespaces_skipped` names the caller's namespaces a listing over `all_mine` left unread; list each with `namespace_scope: "this"`.
+`total` counts the skills that match `kind`, `state`, `open_draft_only` and `query` over every page. A query that matches nothing answers an empty list and `total: 0`. A namespace's skills come first and the built-in ones last. `coverage` has one `skills` leg: `searched`, or `partial` with reason `fanout_limit` when a listing over `all_mine` left some of the caller's namespaces unread, which its `namespaces` names (past 1,000 characters of the block, one name and a count in `namespaces_more`; [read envelope](../reference/read-envelope.md#summary-view)); list each with `namespace_scope: "this"`. The leg's `hits` counts the rows the page serves; with `count_only`, which serves none, it counts the matches, as `total` does.
 
-`loom skill list` takes `--kind`, `--query`, `--state`, `--open-drafts` and `--scope`, and `--namespace` for the namespace to call under. `--scope this` lists the namespace addressed alone; without it, or with `--scope all`, the list also reads the caller's other namespaces. Without `--json` it prints one line a skill. The namespaces a list left unread are printed on a `Not read:` line, up to 20 by name (`--json` names them all), with the command that lists one: `loom skill list --namespace <namespace> --scope this`.
+`loom skill list` takes `--kind`, `--query`, `--state`, `--open-drafts` and `--scope`, and `--namespace` for the namespace to call under. `--scope this` lists the namespace addressed alone; without it, or with `--scope all`, the list also reads the caller's other namespaces. Without `--json` it prints one line a skill. The namespaces a list left unread are printed on a `Not read:` line, up to 20 by name with a count of the rest (`--json` holds every name the answer's coverage names), with the command that lists one: `loom skill list --namespace <namespace> --scope this`.
 
-The command reads every page: it asks pages of 200 and passes each `next_cursor` back as `cursor` until the list ends, then prints how many skills it listed (`450 skills`). `--limit N` stops after `N` skills, a whole number from 1, and the last line says how many remain: `100 of 450 skills; 350 more (raise --limit)`. The command asks for no row it does not print. `--json` prints one object in the shape `skill.list` answers: `skills` holds the rows of every page read, in order; `total`, `namespaces_skipped` and `namespaces_not_listed` are the last page's; `next_cursor` is the cursor after the last row read, empty when the list ended. When a page after the first fails, the command prints the rows it read, then `400 of 1,000 skills read before the failure` (with `--json`, the object of the pages read, whose `next_cursor` is the cursor that failed), then the error, and exits 1.
+The command reads every page: it asks pages of 200 and passes each `next_cursor` back as `cursor` until the list ends, then prints how many skills it listed (`450 skills`). `--limit N` stops after `N` skills, a whole number from 1, and the last line says how many remain: `100 of 450 skills; 350 more (raise --limit)`. The command asks for no row it does not print. `--json` prints one object in the shape `skill.list` answers: `skills` holds the rows of every page read, in order; `total`, `coverage` and `namespaces_not_listed` are the last page's; `next_cursor` is the cursor after the last row read, empty when the list ended. When a page after the first fails, the command prints the rows it read, then `400 of 1,000 skills read before the failure` (with `--json`, the object of the pages read, whose `next_cursor` is the cursor that failed), then the error, and exits 1.
 
 Over the API, a caller reads the next page by passing `next_cursor` back as `cursor` with the same `kind`, `namespace_scope`, `state`, `open_draft_only` and `query`. The cursor names the last skill of the page, so a skill saved or deleted between two pages is answered at most once and no later skill is skipped.
 
@@ -309,7 +317,7 @@ The kind is read first: a built-in answers a source too, its folder's path at th
 How each text changes:
 
 - A built-in skill changes with the server's version. It is read-only.
-- A repository-backed skill is saved from a folder: `loom skill save` with `--source-repo`, `--source-path` and `--source-commit`, or `source` on `skill.save`. Loom records `path` and `commit` as declared and `repo` as it [reads a repository reference](code-index/repositories.md#how-loom-reads-a-repository-reference), whoever sends it: a URL with a scheme without its user info (`user@` or `user:password@`), a `user@host:path` value as given. It fetches nothing, so the text changes only when someone saves it. `loom skill diff <namespace>/<name> <dir>` shows how a folder differs from a revision the server holds, and [`loom skill status <dir>`](#compare-pulled-folders-with-the-server) shows the pulled folders that are behind the published revision.
+- A repository-backed skill is saved from a folder: `loom skill save` with `--source-repo`, `--source-path` and `--source-commit`, or `source` on `skill.save`. Loom records `path` and `commit` as declared and `repo` as it [reads a repository reference](code-index/repositories.md#how-loom-reads-a-repository-reference), whoever sends it: a URL with a scheme without its user info (`user@` or `user:password@`), a `user@host:path` value as given. `loom skill save` sends, and prints in the command of its plan, the host and path a `--source-repo` names (`host/owner/name` and any part of the path after it), any other value as given when it holds none of `://`, `@`, `?`, `#` and `\` and is no path on the machine, and for one that names no `host/owner/name` and holds one of them or is such a path (`/srv/git/acme/api.git`, `C:\Users\ci\acme\api`) it sends nothing and exits 2 with a line that holds none of the value. It fetches nothing, so the text changes only when someone saves it. `loom skill diff <namespace>/<name> <dir>` shows how a folder differs from a revision the server holds, and [`loom skill status <dir>`](#compare-pulled-folders-with-the-server) shows the pulled folders that are behind the published revision.
 - A Loom-managed skill changes only by a save in Loom: the dashboard's editor, an imported folder, or `loom skill save` without the source flags.
 
 Two edits made from one revision do not overwrite each other. The second [save](#save-a-draft) names an `expected_revision` the skill has moved past, so it is answered `conflict=true` with the current revision and stores nothing.

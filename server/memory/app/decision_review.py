@@ -2,7 +2,8 @@
 "Decision reviews"). The records in `loom.decision_reviews` are the truth of a decision's
 confirmation and of a person's mark; the decision's status, its lineage edges and
 `loom.memory.verified_by` follow them. `verified_by` is written only here
-(`sync_projection`) or by memory.verify from `on_verify`'s plan.
+(`sync_projection`), by memory.verify from `on_verify`'s plan, or by a user erasure's
+verifier rewrite, which leaves it `human:<erased>` or `process:<erased>`.
 
 `decision.review` confirms; corrects (the reviewer's version first, then a `correct`
 record that confirms it); marks wrong (a `reject` record, then the decision rejected at
@@ -45,7 +46,7 @@ from fastapi import HTTPException
 from server.auth import aliases, machines
 from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
-from server.core import ch, leases, org_registry, request_work
+from server.core import ch, governance_journal, leases, org_registry, request_work
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, parse_iso_dt, to_naive_utc, utc_now
 from server.core.errors import (
@@ -56,6 +57,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
+from server.core.pg_lease import PublicationPending
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import ERASED, may_cover
 from server.identity.app.policy_gate import gate_row
@@ -67,7 +69,7 @@ from server.memory.api.models_decision import (
     DecisionReviewOutput,
 )
 from server.memory.app import decisions as svc
-from server.memory.app.decision import rewrite_decision
+from server.memory.app.decision import DecisionChangedError, NoActiveDecisionError, rewrite_decision
 from server.memory.app.decision_trust import (
     caller_aliases,
     cited_facts,
@@ -78,7 +80,7 @@ from server.memory.app.decision_trust import (
     row_facts,
     skipped,
 )
-from server.memory.app.id_namespace import live_head_by_id, namespace_for_id
+from server.memory.app.id_namespace import live_head_by_id, namespace_for_id, refuse_wildcard_row
 from server.memory.app.log_once import LogOnce
 from server.memory.app.provenance import deciding_actor
 from server.memory.domain import trust
@@ -388,10 +390,11 @@ async def persist_adopted(
 ) -> ReviewRecord | None:
     """Store the upgrade record `adopted` built for an attestation no record explains,
     unless an erasure forbids it, and answer the record as stored: by `<erased>` when a
-    user erasure of its actor is in the ledger (it never scrubbed `verified_by`); nothing
-    while a namespace erasure runs or the ledger cannot be read (`refuse`: 503, `skip`:
-    None). The ledger is read again after the insert, so an erasure that began meanwhile
-    deletes or scrubs what was stored."""
+    user erasure of its actor is in the ledger (one completed by a build without
+    `verified_by.scrub` left the name in `verified_by` until the re-verify repair rewrites
+    it); nothing while a namespace erasure runs or the ledger cannot be read (`refuse`:
+    503, `skip`: None). The ledger is read again after the insert, so an erasure that
+    began meanwhile deletes or scrubs what was stored."""
     started = int(time.time())
     hit = await _erasure_reaching(
         org, namespace, record.actor, users_since=0, namespaces_since=started
@@ -406,7 +409,8 @@ async def persist_adopted(
     )
     if again is None or (again == "user" and stored.actor == ERASED):
         return stored
-    await store.delete_by_review_ids(org, namespace, record.memory_id, [record.review_id])
+    with governance_journal.not_journalled("erasure.fence"):
+        await store.delete_by_review_ids(org, namespace, record.memory_id, [record.review_id])
     if again != "user":
         _refused(on_unread)
         return None
@@ -676,6 +680,7 @@ async def _reviewed_row(org: str, memory_id: str) -> MemoryRow:
     row = await live_head_by_id(org, ns, memory_id) if ns is not None else None
     if row is None:
         raise _not_found(memory_id)
+    refuse_wildcard_row(row.namespace)
     return row
 
 
@@ -720,7 +725,8 @@ def _note_unread_grant(action: str, why: str, reads: _ReviewReads) -> None:
 
 async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> DecisionReviewOutput:
     """The review under the lease: decide on the head and records read now, record the
-    action (none for a repeat), converge the status, edges and attestation, and answer."""
+    action (none for a repeat), converge the status, edges and attestation, and answer: a
+    correction whose version's publication is pending answers that instead."""
     reads = await _review_reads(row)
     head = reads.head
     if head is None:
@@ -752,6 +758,7 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
     record = _repeated(action, records, actor, facts, offer.actions)
     changed = record is None
     after: MemoryRow | None = head
+    pending: PublicationPending | None = None
     if record is not None:
         if action == "reject":
             after = await _reject_again(head, record, sha, may_write=reads.may_write, origin=origin)
@@ -766,10 +773,14 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
             why = MARKED_WRONG if head.status == "rejected" else NOTHING_TO_WITHDRAW
             _note_unread_grant(action, why, reads)
             raise ValidationError(ERROR_COPY[why], reason=why)
-        record, after = await _dispatch(input, head, records, actor, sha, offer.participant)
+        record, after, pending = await _dispatch(
+            input, head, records, actor, sha, offer.participant
+        )
         stored = [*stored, record]
     if after is not None:
         await _converge(after, stored, reads.edges, caller=actor, cause=action)
+    if pending is not None:
+        raise pending  # committed and converged; ClickHouse does not hold the version yet
     before = derive_confirmation(records, current_sha256=sha, head_actor=facts.head_actor)
     out = await _answer(after or head, stored, record, changed=changed, sha=sha, action=action)
     flags = len(reads.edge.check_flags) if reads.edge is not None and origin == "meeting" else 0
@@ -864,10 +875,10 @@ async def _dispatch(
     actor: str,
     sha: str,
     participant: bool,
-) -> tuple[ReviewRecord, MemoryRow | None]:
+) -> tuple[ReviewRecord, MemoryRow | None, PublicationPending | None]:
     """Record the caller's action and make its own write: a correction's version, a mark's
-    status, a reopen's status. The record written and the head to converge, None for one
-    gone since."""
+    status, a reopen's status. The record written, the head to converge (None for one gone
+    since) and a correction's pending publication, raised once the head converged."""
     if input.action == "correct":
         return await _correct(input, head, records, actor, sha, participant)
     if input.action == "reject":
@@ -883,14 +894,15 @@ async def _dispatch(
             note=input.note,
         )
         await store.insert_records([_stored_row(head, record)])
-        return record, await _write_reject(head, [*records, record], record, sha, undo=True)
+        after = await _write_reject(head, [*records, record], record, sha, undo=True)
+        return record, after, None
     record = _review_record(input, head, records, actor, sha, participant=participant)
     await store.insert_records([_stored_row(head, record)])
     if record.action == "withdraw" and head.status == "rejected":
         # Written here, not left to `converge`: a mark's own status write may share the
         # withdraw's second, which `expected_status` cannot order by time alone.
-        return record, await _reopen(head)
-    return record, head
+        return record, await _reopen(head), None
+    return record, head, None
 
 
 def _review_record(
@@ -962,19 +974,22 @@ async def _correct(
     actor: str,
     sha: str,
     participant: bool,
-) -> tuple[ReviewRecord, MemoryRow]:
+) -> tuple[ReviewRecord, MemoryRow, PublicationPending | None]:
     """A reviewer's correction: the decision's record and row written again with the
     fields changed, under the same key, by the reviewer (which freezes the row against the
     extractor), only over the content they read; then their `correct` record, which
     confirms the new content. The version comes first: its hash is what the record
-    confirms."""
+    confirms. Under Postgres a 'high' row's version may be committed and its publication
+    pending (`WrittenDecision.pending`): the record is written all the same, and the pending
+    returned for the caller to raise once the head converged."""
+    mid = str(head.memory_id)
     writer = await live_writer_record(head.org, head.namespace, head.memory_key)
     if writer is None or (writer.agent, writer.user_id, writer.session_id) != (
         head.agent,
         head.user_id,
         head.session_id,
     ):
-        raise NotFoundError(_NO_RECORD, memory_id=str(head.memory_id))
+        raise await _correction_refused(head, no_record=True)
     current = svc.parse_record_json(writer.record_json)
     changed = corrected_fields(input.fields, current)
     payload = current | changed
@@ -983,15 +998,22 @@ async def _correct(
     # The row's tags without the server's labels, which the write works out again.
     tags = [t for t in head.tags if not t.startswith(_SERVER_LABELS)]
     try:
-        await rewrite_decision(head, writer, payload, tags=tags, if_match_sha256=sha)
+        written = await rewrite_decision(head, writer, payload, tags=tags, if_match_sha256=sha)
+    except NoActiveDecisionError:
+        # The writer's record was retired since the read above.
+        raise await _correction_refused(head, no_record=True) from None
+    except DecisionChangedError:
+        # Another record of the key since the read above.
+        raise await _correction_refused(head, no_record=False) from None
     except HTTPException as e:
-        # memory.set's hash mismatch, or its fence finding the key deleted since the read.
+        # memory.set's hash mismatch, its fence finding the key deleted since the read, or
+        # a row found deleted once its record was written.
         if not isinstance(e.detail, dict) or e.detail.get("code") != "PRECONDITION_FAILED":
             raise
-        raise _changed(await _head(head.org, head.namespace, str(head.memory_id))) from None
-    new = await _head(head.org, head.namespace, str(head.memory_id))
+        raise await _correction_refused(head, no_record=False) from None
+    new = await _head(head.org, head.namespace, mid)
     if new is None:
-        raise _not_found(str(head.memory_id))
+        raise _not_found(mid)
     record = _new_record(
         new,
         records,
@@ -1005,7 +1027,23 @@ async def _correct(
         note=input.note,
     )
     await store.insert_records([_stored_row(new, record)])
-    return record, new
+    return record, new, written.pending
+
+
+async def _correction_refused(
+    head: MemoryRow, *, no_record: bool
+) -> NotFoundError | PreconditionFailedError:
+    """The refusal of a correction its record read or its write turned down, decided on
+    its head read again: a decision deleted since `head` was read answers as one that is
+    not there, whenever the delete landed; a live one whose writer has no live record
+    (`no_record`) answers `_NO_RECORD`, and any other the 409 with its current hash."""
+    mid = str(head.memory_id)
+    now = await _head(head.org, head.namespace, mid)
+    if now is None:
+        return _not_found(mid)
+    if no_record:
+        return NotFoundError(_NO_RECORD, memory_id=mid)
+    return _changed(now)
 
 
 async def _write_reject(

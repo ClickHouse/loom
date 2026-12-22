@@ -1,8 +1,8 @@
 """knowledge.grep (FR-69): every line of the readable namespaces' documents that matches a
 pattern, in path and line order, a bounded page at a time. Reads the namespaces' own live
-documents, leaving out withheld copies and, under the Postgres authority, rows their heads
-do not serve. A private source's copies live in mirror namespaces, which no token reads, so
-grep never runs the checked mirror leg.
+documents, leaving out withheld copies and native sources' withheld documents and, under
+the Postgres authority, rows their heads do not serve. A private source's copies live in
+mirror namespaces, which no token reads, so grep never runs the checked mirror leg.
 
 A page reads documents in batches: the keys first (Q-G1), then the batch's sizes and
 whether each text satisfies the matcher's condition (Q-G2), then the text of the hits, a
@@ -23,17 +23,16 @@ import re
 import time
 import weakref
 from bisect import bisect_right
-from collections.abc import AsyncIterator, Iterator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Iterator, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from functools import partial
 
 from server.core import ch_params, pg
-from server.core.ch import acquire_slot, own_write_reads
+from server.core.ch import own_write_reads
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, TOO_MANY_BYTES_CODE, error_code
 from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
-from server.core.errors import RateLimitedError
-from server.core.slots import LoopSemaphores, loop_semaphore
+from server.core.slots import LoopSemaphores, loop_semaphore, org_shared_slot
 from server.knowledge.api.models_grep import GrepLine, KnowledgeGrepInput, KnowledgeGrepOutput
 from server.knowledge.app import copy_freshness, document_rules, hidden_reads
 from server.knowledge.app.copy_freshness import Withheld
@@ -110,27 +109,19 @@ async def handle_knowledge_grep(input: KnowledgeGrepInput) -> KnowledgeGrepOutpu
         return await run_grep(req)
 
 
-@asynccontextmanager
-async def _grep_slot(org: str) -> AsyncIterator[None]:
+def _grep_slot(org: str) -> AbstractAsyncContextManager[None]:
     """One of the org's GREP_ORG_SLOTS (429 RATE_LIMITED past them), then one of the
-    running loop's GREP_SLOTS (503 OVERLOADED after `ch_pool_wait_ms`). The org's count is
-    checked and taken with no await between, and its key is deleted when it returns to 0."""
-    held = _ORG_SLOTS.get(org, 0)
-    if held >= GREP_ORG_SLOTS:
-        raise RateLimitedError(ORG_BUSY, retry_after_s=2, reason="grep_org_busy")
-    _ORG_SLOTS[org] = held + 1
-    try:
-        slots = loop_semaphore(_SLOTS, GREP_SLOTS)
-        await acquire_slot(slots, "knowledge.grep slot", reason="grep_busy")
-        try:
-            yield
-        finally:
-            slots.release()
-    finally:
-        if _ORG_SLOTS[org] > 1:
-            _ORG_SLOTS[org] -= 1
-        else:
-            del _ORG_SLOTS[org]
+    running loop's GREP_SLOTS (503 OVERLOADED after `ch_pool_wait_ms`)."""
+    return org_shared_slot(
+        _ORG_SLOTS,
+        org,
+        GREP_ORG_SLOTS,
+        loop_semaphore(_SLOTS, GREP_SLOTS),
+        "knowledge.grep slot",
+        org_message=ORG_BUSY,
+        org_reason="grep_org_busy",
+        busy_reason="grep_busy",
+    )
 
 
 async def resolve_grep(input: KnowledgeGrepInput) -> GrepRequest:

@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any, cast, get_origin, get_type_hints
 
 from server.code.domain.anchor_rows import FollowRow
-from server.core import pg, pg_registry
+from server.core import governance_journal, pg, pg_registry
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import naive_utc_now
 from server.core.final_reads import keyed_by_index
@@ -110,9 +110,10 @@ async def drop_rows_of_erased(ch: _CHClient, table: str, rows: Sequence[Mapping[
     for r in rows:
         by_org[r["org"]].add(r["memory_id"])
     erasing = await erasing_orgs(ch, sorted(by_org))
-    await _drop_unlinkable(
-        ch, {org: ids for org, ids in by_org.items() if org in erasing}, table=table
-    )
+    with governance_journal.not_journalled("erasure.fence"):
+        await _drop_unlinkable(
+            ch, {org: ids for org, ids in by_org.items() if org in erasing}, table=table
+        )
 
 
 async def erasing_orgs(ch: _CHClient, orgs: list[str]) -> set[str]:
@@ -171,9 +172,10 @@ async def sweep_page(
     by_org: dict[str, set[str]] = defaultdict(set)
     for r in rows:
         by_org[str(r["org"])].add(str(r["memory_id"]))
-    dropped = await _drop_unlinkable(ch, by_org, table=table)
-    keys = [tuple(r[c] for c in key) for r in rows]
-    await purge_tombstones(ch, table, tuple(zip(key, _key_types(key), strict=True)), keys)
+    with governance_journal.not_journalled("store.derived"):
+        dropped = await _drop_unlinkable(ch, by_org, table=table)
+        keys = [tuple(r[c] for c in key) for r in rows]
+        await purge_tombstones(ch, table, tuple(zip(key, _key_types(key), strict=True)), keys)
     full = len(rows) == rows_per_page
     last = tuple(str(rows[-1][c]) for c in key) if full else None
     return last, dropped
@@ -897,14 +899,19 @@ async def memory_heads(
 ) -> list[dict[str, Any]]:
     """The head rows of these memories, in the shape `queued_memories` returns: every
     head that holds one, a deleted one included. Under Postgres, its heads, read durably:
-    the link worker writes ClickHouse links from them."""
+    the link worker writes ClickHouse links from them. Under ClickHouse the ids go through
+    the `memory_id` skip index without FINAL and FINAL reads only the keys they sit at: with
+    a plain `memory_id IN` it reads most of the table (`final_reads.keyed_by_index`)."""
     if not memory_ids:
         return []
     if pg.enabled():
         return [_pg_head(h) for h in await pg_memory.heads_holding_ids(org, memory_ids)]
+    held = keyed_by_index(
+        "loom.memory", ", ".join(IDENTITY), "org = {org:String} AND memory_id IN {ids:Array(UUID)}"
+    )
     return await query_all_sliced(
         ch or _default_client(),
-        _HEADS + "WHERE org = {org:String} AND memory_id IN {ids:Array(UUID)}",
+        _HEADS + "WHERE 1" + held,
         {"org": org, "ids": sorted(set(memory_ids))},
         "ids",
     )
@@ -1109,14 +1116,20 @@ async def live_links(
     org: str, idents: Sequence[tuple[str, str, str, str, str]], *, ch: _CHClient | None = None
 ) -> list[LinkRow]:
     """Live links of the memories at these (namespace, agent, user_id, session_id,
-    memory_key), read through the memory_key index."""
+    memory_key), read through the memory_key index, a slice of the list at a time."""
     if not idents:
         return []
-    rows = await (ch or _default_client()).query_all(
+    ch = ch or _default_client()
+    sql = (
         f"SELECT * {_LIVE}"
         + _by_index("org = {org:String} AND memory_key IN {mks:Array(String)}")
         + " AND (namespace, agent, user_id, session_id, memory_key) "
-        "IN {ids:Array(Tuple(String, String, String, String, String))}",
-        params={"org": org, "ids": sorted(set(idents)), "mks": sorted({i[4] for i in idents})},
+        "IN {ids:Array(Tuple(String, String, String, String, String))}"
     )
+    rows: list[dict[str, Any]] = []
+    # Not `query_all_sliced`, which slices one parameter: this statement binds two from
+    # one list. A slice's keys are inside its identities, so `mks` fits where `ids` does.
+    for part in chunks(sorted(set(idents))):
+        mks = sorted({i[4] for i in part})
+        rows += await ch.query_all(sql, params={"org": org, "ids": part, "mks": mks})
     return _links(rows)

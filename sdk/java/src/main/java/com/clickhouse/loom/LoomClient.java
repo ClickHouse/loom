@@ -661,8 +661,10 @@ public final class LoomClient {
   }
 
   /**
-   * Throws when the request asked the op for another time and the answer has no coverage block:
-   * a server that did not read the time field served today's state.
+   * Throws when the request asked the op for another time and the answer has no past-time
+   * coverage block, one whose {@code clock} is set: a server that did not read the time field
+   * served today's state. Some ops answer a present-time block on every request, so the block
+   * alone proves nothing.
    */
   private static void requireCoverage(String op, ObjectNode body, JsonNode answer, String requestId) {
     List<String> sent = new ArrayList<>();
@@ -671,17 +673,16 @@ public final class LoomClient {
         sent.add(field);
       }
     }
-    boolean covered =
-        "knowledge.get".equals(op)
-            ? answer.hasNonNull("history_coverage")
-            : answer.hasNonNull("coverage");
-    if (sent.isEmpty() || covered) {
+    JsonNode block =
+        "knowledge.get".equals(op) ? answer.path("history_coverage") : answer.path("coverage");
+    if (sent.isEmpty() || block.hasNonNull("clock")) {
       return;
     }
     String message =
-        op + " was sent " + String.join(", ", sent) + " and its answer carries no coverage: the"
-            + " server that answered did not read the time field and served today's state. Send"
-            + " the request again; during a rolling upgrade an older build answers this way.";
+        op + " was sent " + String.join(", ", sent) + " and its answer carries no coverage for"
+            + " that time: the server that answered did not read the time field and served"
+            + " today's state. Send the request again; during a rolling upgrade an older build"
+            + " answers this way.";
     throw new LoomException(
         op, 200, PAST_TIME_NOT_ANSWERED, message, "dependency", true, null, requestId, null, null);
   }

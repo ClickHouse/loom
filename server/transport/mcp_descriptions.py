@@ -6,6 +6,8 @@ builds the tools/list descriptors.
 
 from __future__ import annotations
 
+from server.core.read_envelope import ABSENCE_SENTENCE
+
 # The first step's one exception, in agent-instructions.md's words; each text naming the
 # step uses it.
 FIRST_STEP_HOOK = "a Loom hook already put Loom's context in this session"
@@ -89,8 +91,13 @@ HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
     "memory.get": ("version",),
     "memory.history": ("since", "until", "cursor"),
     "memory.list": ("known_as_of", "cursor"),
+    "search.query": ("min_similarity",),
 }
 
+
+# What a search tool's description says of an empty answer, in one wording: its coverage
+# summary says what the search read and left out.
+EMPTY_RESULT_RULE = f"{ABSENCE_SENTENCE} Read coverage.summary before saying nothing exists."
 
 # On every text that serves decisions: a meeting or chat decision no person confirmed is a
 # lead, and the person confirms it from the decision itself (a queue page of the default
@@ -510,14 +517,22 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "on facts you know you wrote."
     ),
     "namespace.list_mine": (
-        "List namespaces the caller is a member of (own + granted). The "
-        "default answer to 'what are my workspaces' / 'where can I save "
-        "this'. Each row has an `is_new` flag — true when someone "
+        "List namespaces the caller is a member of (own + granted). "
+        "A scoped token may have less access than these memberships suggest. "
+        "Use namespace.list_accessible to check the token's access. "
+        "Each row has an `is_new` flag — true when someone "
         "granted access and the caller hasn't visited yet; surface "
         "those as newly shared. `in_sessions` says whether the caller "
         "took the namespace up: a memory namespace's guide and pinned "
         "memories then reach the caller's sessions, and a collection's "
         "documents the coding plugins' file hook."
+    ),
+    "namespace.list_accessible": (
+        "List namespaces the current token can read and its highest role in each. "
+        "To save a memory, look for writer or admin access. "
+        "`wildcard_role` gives the default role on standard namespaces covered by "
+        "a wildcard, including those absent from `rows`. Restricted namespaces "
+        "and collections have separate access rules."
     ),
     "namespace.mark_seen": (
         "Record a visit to a namespace, clearing its new mark. The "
@@ -903,7 +918,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "co-mentioned (the biggest) nodes, `specificity` the rarest. Every "
         "node carries `path` — the stored chain to it, from the seed or "
         "another spelling of it the graph holds — so you can "
-        "cite the route, not just the endpoint."
+        "cite the route, not just the endpoint. "
+        "`closure` follows one transitive relation from the seed in one "
+        "direction, out (what it reaches) or in (what reaches it), with the "
+        "chain of stored facts behind each node; it walks facts recorded in "
+        "memories, not code imports: for code dependencies use code.impact or "
+        "code.callers."
     ),
     "entity.history": (
         "Which names are the same entity: aliases, merges, splits, wrong joins, not an entity; "
@@ -1399,6 +1419,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`cursor` to go on: an empty page can still be truncated. Copies of private sources "
         "are searched by loom_search only."
     ),
+    "knowledge.catalog": (
+        "Each active document source of the namespace, and of up to 20 more `namespaces` "
+        "you read, as one card: what it holds and how far to rely on it, its items, how it "
+        "is read and how current it is, then the repository and pushed document sets. Read "
+        "it to choose which source to search; a namespace you cannot read is left out. "
+        "`fields` fills only the card parts it names, and `include_items: false` lists no "
+        "items. When the answer has `next`, call it to read on."
+    ),
     "knowledge.covering": (
         "Which document sections describe a file or a symbol of a repository, nearest first "
         "(symbol anchors, file anchors, then globs), each with its stale mark. Not "
@@ -1425,8 +1453,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "knowledge.get": (
         "WHAT: Fetch one whole document by `source_uri` (the latest version; "
-        "`include_superseded=true` reads a soft-deleted one); `lines: {start, end}` "
-        "returns only those lines and `line_count`.\n"
+        "`include_superseded=true` reads a soft-deleted one); `lines: {start, end}` or "
+        "`chars: {start, end}` returns only that span. A text past the reply budget comes "
+        "a page at a time: call `cut.next` to read on.\n"
         "WHEN: loom_search returned a document hit, or the user named a "
         "document, and the task needs its full text.\n"
         "WHEN NOT: Finding documents by topic is loom_search. For a long "
@@ -2212,7 +2241,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "component / version / error-code boosts, fused with a "
         "position-decayed frame match, the items the text names and the "
         "nearest items by loom's own embeddings of the record; every hit "
-        "says `why` and `relation` (duplicate_of | related_to | fixed_by "
+        "says `why` and `relation` (duplicate_of | references | fixed_by "
         "| none — what the tracker graph records; the verdict is yours). "
         "`epistemic` is lower_bound — an empty list is 'nothing found', "
         "never 'no duplicate exists'; `tracker_unavailable` means nobody looked."
@@ -2392,9 +2421,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.tune": (
         "Drafts of changes to the settings that create a namespace's memories and cut "
         "its documents, read-only: extraction rules for the shapes the audit found, "
-        "categories for much-used tags, a guide naming the key layout, the chunk size and "
-        "stride (a sample of the documents cut again at the current and proposed values, "
-        "in `chunking` and each draft's `preview`), an extractor route per format that "
+        "categories for much-used tags, a guide naming the key layout, the window of the "
+        "documents' main content class (`knowledge_window_tokens_<class>`; a sample of the "
+        "documents cut again at the current and proposed values, in `chunking` and each "
+        "draft's `preview`), an extractor route per format that "
         "failed or lost structure, relation verbs for the ontology and, with "
         "`draft_entity_types` (one model call, admin only), entity types. Each proposal "
         "has its real target, current and proposed value, supporting rows (key, version, "
@@ -2589,7 +2619,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "window, grouped by model or another dimension."
     ),
     "namespace.register_ontology": (
-        "Register an entity type or relation verb for a namespace's graph (admin)."
+        "Register an entity type or relation verb for a namespace's graph, with usage notes "
+        "agents are told, code refs (<repo>:<path>#<Symbol>), aliases and transitive (admin)."
+    ),
+    "namespace.try_ontology": (
+        "Show which team vocabulary terms a prompt, or a read of a file, would give an agent, "
+        "with the exact text; reads no memory."
+    ),
+    "namespace.confirm_ontology": (
+        "Confirm that a possibly stale team vocabulary term still matches its code, at the "
+        "commits you read (admin)."
     ),
     "ops.capabilities": (
         "The server's surface: build, schema version, the operations this "
@@ -2669,6 +2708,14 @@ TOOL_DESCRIPTIONS["assistant.ask"] = (
     "daily model cost cap, so ask what one search or read would not answer."
 )
 
+# ---- search.query: listed as `loom_search`, whose descriptor is its own ----
+# The `loom_op` help row's purpose, the first sentence of a description: it names the
+# floor count, since `min_similarity` is hidden from the listing (`HELP_ONLY_ARGS`).
+TOOL_DESCRIPTIONS["search.query"] = (
+    "Search every plane of the caller's Loom content in one call; `min_similarity: 0` "
+    "serves the hits `coverage.trimmed.below_floor` counts."
+)
+
 # ---- tracker.*: addressed at a tracker namespace ----
 TOOL_DESCRIPTIONS["tracker.test_signal"] = (
     "Before blaming a change for a failing CI test, read the test's own "
@@ -2729,7 +2776,7 @@ TOOL_DESCRIPTIONS["tracker.duplicate_check"] = (
     "items (file it); `undecided` flags a gray-band top candidate in the "
     "same component. Every item carries `relation`, "
     "`relation_recorded` (the tracker graph's edge to `issue_number` — a recorded "
-    "related_to is never promoted to duplicate), `evidence` lines, `why` "
+    "reference is never promoted to duplicate), `evidence` lines, `why` "
     "(e.g. `fix_path`: a fix PR touched the draft's paths), `features` and "
     "`confidence`: a probability from the namespace's stored fit over the fused legs "
     "of `tracker.similar`; "
@@ -2740,7 +2787,7 @@ TOOL_DESCRIPTIONS["tracker.duplicate_check"] = (
     "`tracker_unavailable`: nobody read the record. With the judge on, a small model "
     "rereads a `related` verdict; one it labels the same defect is "
     "served as a duplicate (`judge` block); it never demotes and never overrides a "
-    "recorded related_to. "
+    "recorded reference. "
     "Give `paths`: PRs touching them (open too) and the issues they fix "
     "become candidates (`fix #N (open) touches …`) — how a symptom-level "
     "draft reaches its root-cause report. `answer`: reported? fixed by "
@@ -2908,6 +2955,17 @@ def coding_search_description(core_text: str) -> str:
     )
 
 
+def every_tag_to_document_search(text: str) -> str:
+    """The `loom_search` text of a listing whose schema leaves out `tags_every`: documents
+    carrying every tag come from knowledge.search, as those by date, folder, format or
+    block type do."""
+    return text.replace(
+        "format or block type: knowledge.search",
+        "format, block type or every tag: knowledge.search",
+        1,
+    )
+
+
 # Descriptions for the assistant toolset, where the tools these replace point at
 # `loom_search`, `loom_op` or code tools the connection does not carry. Each names only
 # tools the assistant listing has, and says what a citation takes from the result.
@@ -2938,7 +2996,7 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "that did not run. The `detail` names the op that would repair a hit; report it as "
         "a step for the person to review, never as something done."
     ),
-    # The connection lists five rows of one kind a call (`ASSISTANT_FORCED_ARGS`,
+    # The connection lists at most five rows of one kind a call (`ASSISTANT_FORCED_ARGS`,
     # `ASSISTANT_LIST_CAPS`), so the text offers no limit and sends the reader to each
     # kind's count.
     "namespace.worklist": (
@@ -3049,7 +3107,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Fetch one document by `source_uri` (latest version; `include_superseded=true` "
         "reads a soft-deleted one). Cite the source_uri with the revision it returns, "
         "and quote the passage you rely on. "
-        "`lines: {start, end}` returns only those lines and `line_count`."
+        "`lines: {start, end}` or `chars: {start, end}` returns only that span; a long "
+        "text comes a page at a time, and `cut.next` reads on."
     ),
     "code.search": (
         "Search the shared code index of a repository by concept ('quota enforcement'). "
@@ -3064,12 +3123,19 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
 }
 
-# The assistant listing has no facts.related and no ingest ops, so these drop the
-# pointers the shared texts give (derived, so the rest cannot drift).
-ASSISTANT_TOOL_DESCRIPTIONS["facts.traverse"] = TOOL_DESCRIPTIONS["facts.traverse"].replace(
-    "Heavier than facts.related, which is single-hop only;",
-    "Heavier than a one-hop lookup;",
-    1,
+# The assistant listing has no facts.related, no code.impact or code.callers and no ingest
+# ops, so these drop the pointers the shared texts give (derived, so the rest cannot
+# drift).
+ASSISTANT_TOOL_DESCRIPTIONS["facts.traverse"] = (
+    TOOL_DESCRIPTIONS["facts.traverse"]
+    .replace(
+        "Heavier than facts.related, which is single-hop only;",
+        "Heavier than a one-hop lookup;",
+        1,
+    )
+    .replace(
+        "use code.impact or code.callers.", "use code.symbol, which leads with the callers.", 1
+    )
 )
 ASSISTANT_TOOL_DESCRIPTIONS["facts.path"] = TOOL_DESCRIPTIONS["facts.path"].replace(
     " and facts.related (one hop)", "", 1
@@ -3083,6 +3149,22 @@ TOOL_DESCRIPTIONS["insights.catalog"] = (
     "meaning, how to read the table correctly (one live row per key, or one row "
     "per event), and the caps a statement runs under. Call it before writing "
     "SQL for `insights.query`."
+)
+TOOL_DESCRIPTIONS["live.query"] = (
+    "Run approved live operations and get current rows from a namespace's live "
+    "sources. Each call names one operation as `<namespace>/<live source>/<operation>`, "
+    "exactly as a catalogue hit shows it, with `params` matching its typed parameters "
+    "(relative times such as `now-1h` are accepted), or `source` "
+    "`<namespace>/<live source>` with one `sql` statement where ad hoc SQL is on. "
+    "Calls in one request run in parallel and answer in request order, each with its "
+    "own `status`. A refused call says why in `reason` and how to fix it in `rewrite`: "
+    "`unknown_operation` lists close matches you can read, `param_invalid` names the "
+    "parameter, its schema and the value sent, and a refused `sql` names the rule, "
+    "operations to use instead and the tables' columns. Rows are live upstream data, "
+    "read at `as_of`: cite the operation and `as_of` with any figure you report. A large "
+    "result returns a preview of whole rows, a `handle` and a `next` that pages it. Call "
+    "`next` as given. `format: table` returns one header with constant columns in "
+    "`constants`. `receipt.digest` identifies the full result for a chart."
 )
 TOOL_DESCRIPTIONS["insights.sql_access"] = (
     "List the SQL users whose `loom sql-access` grant covers this namespace: "
@@ -3098,5 +3180,9 @@ TOOL_DESCRIPTIONS["insights.query"] = (
     "reads only this namespace's rows, deleted and replaced versions excluded "
     "(FINAL is applied for you), and returns at most `limit` rows: aggregate "
     "rather than page. A statement over a cap fails with the cap it hit; add "
-    "a time or key filter. Cite the answer's `sql_digest` with the statement."
+    "a time or key filter. Cite the answer's `sql_digest` with the statement. "
+    "Name document sets in `doc_sets` and read each as `docs_<name>` (source_uri, "
+    "title, tags, source_link, dated_at, created_at); join with `source_uri IN "
+    "(SELECT source_uri FROM docs_<name>)`, and count mirrored documents from the "
+    "set's own columns, since `documents` holds only this namespace's."
 )

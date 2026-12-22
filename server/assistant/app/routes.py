@@ -43,6 +43,7 @@ from server.core.errors import (
     LoomServerError,
     ValidationError,
 )
+from server.core.naming import sent_name_refusal
 from server.core.ratelimit import admit_route
 from server.core.request_ids import bind_request, request_id_from
 from server.identity.app.caller_home import default_namespace
@@ -147,7 +148,11 @@ class _Row:
     """The answer's one ledger row, written once, when it ends however it ends."""
 
     def __init__(self, auth: AuthInfo, org: str, namespace: str, request_id: str) -> None:
-        self.auth, self.org, self.namespace = auth, org, namespace
+        self.auth, self.org = auth, org
+        # `sent` is the header as it arrived. The row is filed under it only within the
+        # bound a call may send, so the row of no refusal holds a name past it.
+        self.sent = namespace
+        self.namespace = "" if sent_name_refusal("namespace", namespace) else namespace
         self.request_id = request_id
         self.started = request_work.request_began()
         self.written = False
@@ -218,12 +223,18 @@ class _Row:
             log.debug("assistant answer: ledger row not written: %s", e)
 
 
+def _classed(auth: AuthInfo) -> AuthInfo | None:
+    """The principal a request is classed as: none for the auth-off single user, which
+    stands in for a request without a token and is classed as such a request is."""
+    return None if runtime.single_user(auth) else auth
+
+
 async def _classify(auth: AuthInfo, org: str, namespace: str, payload: Any) -> None:
     """The answer's traffic class, resolved as the op transport resolves it (the token's
     claim, the namespace's registry class, the request's hint), before its buckets are
     drawn and its row written."""
     try:
-        cls, source = await classify(auth, org, namespace, payload)
+        cls, source = await classify(_classed(auth), org, namespace, payload)
     except Exception as e:  # noqa: BLE001 — FAILS OPEN: classification never refuses a call
         fail_open.note("traffic_class", runtime.ASSISTANT_OP, e)
         cls, source = "interactive", "default"
@@ -323,10 +334,20 @@ def _charge(
     answer opens (a refusal). Not `ratelimit.charged`: `slots` may close in another
     context than this one, and the answer's tool calls must not read this charge as
     theirs (`ratelimit.org_charged`)."""
-    early_class, _source = classify_cached(auth, auth.org, namespace or None, payload)
+    early_class, _source = classify_cached(_classed(auth), auth.org, namespace or None, payload)
     charge = ratelimit.charge_route(runtime.ASSISTANT_OP, auth, traffic_class=early_class)
     slots.callback(charge.settle)
     return charge
+
+
+def _sent_namespace(row: _Row) -> str:
+    """The namespace the header names, refused past the bound a call may send
+    (`naming.sent_name_refusal`) once the call is charged and before the name is
+    authorized or bound: `no_read`, as no caller reads a namespace of that length. The
+    row is filed under no such name (`_Row.sent`)."""
+    if told := sent_name_refusal("namespace", row.sent):
+        raise AuthInsufficientError(told, reason="no_read")
+    return row.sent
 
 
 @router.post("/v1/assistant/chat/completions")
@@ -352,8 +373,8 @@ async def chat_completions(request: Request) -> Any:
         admission.identify(auth.org)  # the org holds the body's bytes as they arrive
         payload = await _body(request)
         org = auth.org
-        charge = _charge(auth, row.namespace, payload, slots)
-        namespace = row.namespace or await default_namespace(auth, org)
+        charge = _charge(auth, row.sent, payload, slots)
+        namespace = _sent_namespace(row) or await default_namespace(auth, org)
         if not namespace:
             raise ValidationError("name a namespace (X-Loom-Namespace)")
         row.bind_identity(auth, org, namespace)
@@ -465,6 +486,8 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
             "citations": [c.model_dump() for c in answer.citations],
             "support": answer.support,
             "unknown_names": answer.unknown_names,
+            "searched": answer.searched,
+            "coverage": answer.coverage.model_dump(mode="json") if answer.coverage else None,
             "usage": {
                 "prompt_tokens": answer.prompt_tokens,
                 "completion_tokens": answer.completion_tokens,

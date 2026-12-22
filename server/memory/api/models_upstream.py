@@ -4,14 +4,17 @@ after the row was written or last confirmed (`server.memory.domain.upstream`).""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
+from server.core.content_tag import CONTENT
 from server.memory.domain.record_kinds import SetAsideReason
 
 Relation = Literal["depends_on", "derived_from"]
-ChangeKind = Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]
+ChangeKind = Literal[
+    "revised", "superseded", "retired", "expired", "refuted", "set_aside", "reinstated"
+]
 
 
 class SuccessorRef(BaseModel):
@@ -60,7 +63,7 @@ class UpstreamCause(BaseModel):
     # Why it was set aside, for kind set_aside: priority, constraint, scope, premise or other.
     reason: SetAsideReason | None = None
     # The note it was set aside with; '' for none.
-    note: str = ""
+    note: Annotated[str, CONTENT] = ""
 
 
 class UpstreamChange(BaseModel):
@@ -76,7 +79,9 @@ class UpstreamChange(BaseModel):
     relation: Relation
     # revised: the row now holds another claim; superseded or retired: it left, naming its
     # successor when one is live and readable; expired: its expiry or stated end passed;
-    # refuted: the hypothesis was refuted; set_aside: the row was set aside.
+    # refuted: the hypothesis was refuted; set_aside: the row was set aside; reinstated: it
+    # is no longer refuted or set aside, and the served row is set aside with reason
+    # premise and this row's key as its note.
     change: ChangeKind
     changed_at: datetime
     # Who made the change; null for retired and expired, which name no writer.

@@ -11,18 +11,22 @@ doctor runs before boot) and skips that check rather than guessing.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from server.core import pg
 from server.core.ch_errors import error_code
 from server.core.provider_keys import saved_key_presence
 from server.core.vectors import code_tables
+
+if TYPE_CHECKING:
+    from server.observability.egress import EgressRefusal
 
 Severity = Literal["info", "warn", "error"]
 
@@ -103,9 +107,15 @@ class HealthState:
     analysis_error: str = ""
     # The finding's own fix, when it has one.
     analysis_fix: str = ""
+    # How insights.query's document sets reach a statement: `external`, `parameter`,
+    # `none` (the analyst user reads neither), or '' before a probe answered.
+    analysis_doc_set_form: str = ""
     # Native assistant configuration readiness; None when disabled.
     assistant_ok: bool | None = None
     assistant_error: str = ""
+    # Why this process found the SQL surface admitting no row under the Postgres authority
+    # (`sql_surface_pg.closed()`): '' when it reads Postgres, None when not looked at.
+    sql_surface_closed: str | None = None
     # Whether a sign-in lately found loom.oauth_signin_state at its key limit; under the
     # Postgres authority, whether a device start was refused at its bound.
     oauth_signin_state_full: bool = False
@@ -155,6 +165,31 @@ class HealthState:
     # Rows of this process's fail-open audit writes that raised, by event type
     # (`audit.stats()["by_event_type"]`); None = not a server process.
     audit_dropped: Mapping[str, int] | None = None
+    # Each model endpoint host this process called over plain HTTP or with no key in the
+    # last hour, with the worse of the two: `plain_http` or `keyless`
+    # (`endpoint_posture.observed()`). Empty before boot.
+    model_endpoints_seen: Mapping[str, str] = field(default_factory=dict)
+    # Whether the `model_endpoint_insecure` problems name each endpoint's host and the
+    # reason it is allowed: `hosts` (a platform admin's `/v1/health`, the doctor) or
+    # `none` (anyone else: the setting alone).
+    endpoint_names: Literal["none", "hosts"] = "none"
+    # The last hour's calls to hosts the outbound host allowlist does not list, from every
+    # replica (`server.observability.egress.refusals_for_health`); () = none, or not read.
+    egress_refusals: tuple[EgressRefusal, ...] = ()
+    # Whether the `egress_refused` message names the hosts and components, and the
+    # `egress_mode_ignored` one the rule: `hosts` for a platform admin's `/v1/health` and
+    # the doctor, `none` for anyone else.
+    egress_names: Literal["none", "hosts"] = "none"
+    # outbound_hosts_mode is enforce while a live process runs a release without the
+    # outbound host check or, with outbound_hosts_implicit false, one that still lists the
+    # endpoint settings' hosts (`server.observability.egress.egress_state`).
+    egress_pending: bool = False
+    # Why this process's erasures and purges cannot rewrite a table of keys under the
+    # Postgres authority, as its boot found (`key_rewrite.check_pg_repack`); '' when they can.
+    pg_repack_unusable: str = ""
+    # Why the stored outbound_hosts_mode override is not in force in this process
+    # (`settings_overrides.ignored`); None = it is in force, or none is stored.
+    egress_mode_ignored: str | None = None
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
     # Saved keys take precedence over the environment, including explicit empty keys.
     saved_keys: Mapping[str, bool] = field(default_factory=saved_key_presence)
@@ -515,7 +550,8 @@ def _exposure_problems(settings: Any) -> list[Problem]:
     safeguards, and forwarded-header or CORS settings that trust everyone.
     The bind ones also stop the server at boot unless LOOM_ALLOW_INSECURE=1."""
     from server.auth import keyring
-    from server.auth.public_url import cors_origin_list, is_loopback_host
+    from server.auth.public_url import cors_origin_list
+    from server.core.hosts import is_loopback_host
 
     out: list[Problem] = []
     reachable = not is_loopback_host(str(settings.bind_host))
@@ -791,8 +827,8 @@ def _drift_problems(settings: Any, state: HealthState) -> list[Problem]:
     deployment's: it is not ready, so the load balancer sends it nothing."""
     if not state.config_drift:
         return []
-    # A dashboard save sets both models. If the gateway refuses it, the CLI cannot publish.
-    if state.refused_configuration or settings.llm_provider_source() == "dashboard":
+    # An embedding-only save also takes precedence over what the CLI publishes.
+    if state.refused_configuration or settings._dashboard_embedding:
         single = (
             "On one server, restore the published environment and recreate the container. "
             "Change the saved model in Settings → Models & keys. If the gateway refused "
@@ -1113,8 +1149,23 @@ def _analysis_problems(settings: Any, state: HealthState) -> list[Problem]:
     """insights.query runs as the analyst user. A finding (the user missing or
     wider than the allowlist) answers ANALYSIS_UNAVAILABLE; a probe that has had
     no answer from ClickHouse for a while answers OVERLOADED, and its fix is
-    ClickHouse's reachability and load, not access."""
+    ClickHouse's reachability and load, not access. A user that serves statements but
+    reads no document set is a warning of its own."""
     del settings
+    if state.analysis_ok is True and state.analysis_doc_set_form == "none":
+        # Statements without sets keep serving: a warning of its own, not a failing user.
+        return [
+            Problem(
+                "analysis_doc_sets_unavailable",
+                "warn",
+                "insights.query doc_sets are unavailable: the analyst user can read neither "
+                "an external table nor a parameter list",
+                "Let the ClickHouse that runs the analyst user's statements accept external "
+                "data or query parameters (docs/reference/sql-surface.md#document-sets); the "
+                "next probe clears this.",
+                source="runtime",
+            )
+        ]
     if state.analysis_ok is True or not state.analysis_error:
         return []
     if state.analysis_ok is None:
@@ -1373,6 +1424,53 @@ def _hidden_text_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+def _model_endpoint_problems(settings: Any, st: HealthState) -> list[Problem]:
+    """One `model_endpoint_insecure` problem per host that is not loopback and that a
+    model endpoint setting names over plain HTTP, or that this process called over plain
+    HTTP or with no key in the last hour: `warn` while restricted content is held from it,
+    `info` once model_endpoint_insecure_allowed lists it. An endpoint is named by its
+    setting, never its URL, which can carry a credential; its host and the reason it is
+    allowed only as `endpoint_names` allows (`endpoint_posture.insecure_hosts`, the rule a
+    job's batch splits by)."""
+    from server.llm.endpoint_posture import insecure_hosts
+    from server.settings.catalog import parse_insecure_allowed, url_host
+
+    endpoints = settings.model_endpoints()
+    labels: dict[str, list[str]] = {}
+    for label, url in endpoints:
+        labels.setdefault(url_host(url), []).append(label)
+    # host -> (how it is sent, the surface that saw it)
+    found = insecure_hosts(endpoints, st.model_endpoints_seen)
+    allowed = parse_insecure_allowed(settings.model_endpoint_insecure_allowed)
+    hosts = st.endpoint_names == "hosts"
+    out: list[Problem] = []
+    for host, (seen, source) in sorted(found.items()):
+        named = " and ".join(f"`{n}`" for n in labels.get(host, ())) or "A model endpoint"
+        named += f" ({host})" if hosts else ""
+        how = "is plain HTTP" if seen == "plain_http" else "was called with no key"
+        reason = allowed.get(host)
+        if reason is not None:
+            severity: Severity = "info"
+            why = f": {reason}" if hosts else " with a reason"
+            message = f"{named} {how}; restricted content may go to it, allowed{why}."
+            fix = (
+                "Serve it over https with a key, then remove its host from "
+                "model_endpoint_insecure_allowed."
+            )
+        else:
+            severity = "warn"
+            message = f"{named} {how}; restricted content is held from it."
+            entry = json.dumps({host if hosts else "<host>": "<reason>"})
+            fix = (
+                "Serve it over https with a key, or allow its host with a reason beside the "
+                f"hosts already allowed: `loom settings set model_endpoint_insecure_allowed "
+                f"'{entry}'`."
+            )
+        out.append(Problem("model_endpoint_insecure", severity, message, fix, source=source))
+    # Unnamed hosts read alike to a caller who may not see them: list each wording once.
+    return list(dict.fromkeys(out))
+
+
 # How many repositories and forge hosts the doctor's `out_of_date_checks_*` problem names,
 # and how many event types the `audit_writes_dropped` problem names.
 _OUT_OF_DATE_NAMED = 5
@@ -1446,10 +1544,143 @@ def _audit_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+# Hosts the `egress_refused` message names at most; the rest are counted.
+_EGRESS_NAMED = 5
+# What a ledger row's mode says happened to the call.
+_EGRESS_DONE = {"enforce": "refused", "report": "reported"}
+
+
+def _egress_problems(settings: Any, st: HealthState) -> list[Problem]:
+    """`egress_refused` while the last hour holds a call to an unlisted host: `warn` when a
+    call was refused, `info` when every one was only reported. `/v1/health` answers anyone,
+    so only a platform admin's answer and the doctor name the hosts and components. Either
+    counts distinct hosts, as "at least" once the read is full (`REFUSALS_READ`).
+    `egress_pending` while enforce waits for a live process that runs no check or, with
+    `outbound_hosts_implicit` false, one that runs none or still lists the endpoint
+    settings' hosts (one fleet read answers for both, so the message names both): a
+    value set in a process's startup settings, which the save-time fleet gate cannot see,
+    or an older process started after the save, such as one rolled back.
+    `egress_mode_ignored` while this process leaves a stored outbound_hosts_mode out and
+    runs the mode it started with; only the answers that name hosts carry the rule, which
+    may quote another setting."""
+    from server.observability.egress import REFUSALS_READ
+
+    problems = []
+    rows = st.egress_refusals
+    if rows:
+        refused = any(r.mode == "enforce" for r in rows)
+        hosts = len({r.host for r in rows})
+        at_least = "at least " if len(rows) >= REFUSALS_READ else ""
+        counted = f"Calls to {at_least}{hosts} unlisted {'host' if hosts == 1 else 'hosts'}"
+        if st.egress_names == "hosts":
+            named = "; ".join(
+                f"{r.host} from {r.component} ({_EGRESS_DONE.get(r.mode, r.mode)})"
+                for r in rows[:_EGRESS_NAMED]
+            )
+            message = f"{counted} in the last hour, newest first: {named}."
+        else:
+            what = "some were refused" if refused else "each was reported and sent"
+            message = f"{counted} in the last hour; {what}."
+        problems.append(
+            Problem(
+                "egress_refused",
+                "warn" if refused else "info",
+                message,
+                "Add each expected host to outbound_hosts_allowlist (`loom settings set "
+                "outbound_hosts_allowlist ...`); `loom settings history "
+                "outbound_hosts_allowlist` shows who last changed it.",
+                source="runtime",
+            )
+        )
+    if st.egress_pending:
+        if settings.outbound_hosts_implicit:
+            message = (
+                "outbound_hosts_mode is enforce, but a live process runs a release without "
+                "the outbound host check, so that process still sends to unlisted hosts."
+            )
+            until = "runs the check"
+        else:
+            message = (
+                "outbound_hosts_mode is enforce and outbound_hosts_implicit is false, but a "
+                "live process runs a release that runs no outbound host check or still lists "
+                "endpoint hosts, so that process still sends to hosts the allowlist does not "
+                "name."
+            )
+            until = "reads outbound_hosts_implicit"
+        problems.append(
+            Problem(
+                "egress_pending",
+                "warn",
+                message,
+                "Finish the rollout: `ops.capabilities` reports egress: enforced once every "
+                f"live process {until}.",
+                source="runtime",
+            )
+        )
+    if st.egress_mode_ignored is not None:
+        rule = f" The rule: {st.egress_mode_ignored}." if st.egress_names == "hosts" else ""
+        problems.append(
+            Problem(
+                "egress_mode_ignored",
+                "warn",
+                "This process ignores the stored outbound_hosts_mode and checks outbound "
+                f"hosts as outbound_hosts_mode={settings.outbound_hosts_mode}, the value it "
+                f"started with.{rule}",
+                "Make the stored value hold on every process (enforce needs "
+                "outbound_hosts_allowlist, or outbound_hosts_implicit false in every "
+                "process's settings), or remove it: `loom settings reset "
+                "outbound_hosts_mode`. The process's log line `setting override "
+                "outbound_hosts_mode ignored` carries the rule.",
+                source="runtime",
+            )
+        )
+    return problems
+
+
+def _pg_repack_problems(st: HealthState) -> list[Problem]:
+    """An `error` while this process cannot rewrite a table of keys under the Postgres
+    authority: an org's content key partition, which its erasures and its decision and
+    document purges rewrite, and `loom.answer_keys`, which a user, namespace or org erasure
+    rewrites. Each of them fails at that step while the table holds deleted keys, which stay
+    readable in its dead rows."""
+    if not st.pg_repack_unusable:
+        return []
+    return [
+        Problem(
+            "pg_repack_unusable",
+            "error",
+            "Erasures and decision and document purges fail at the rewrite of a table of "
+            "content keys or answer keys that holds deleted keys until pg_repack can run: "
+            f"{st.pg_repack_unusable}.",
+            "Put the pg_repack client of the version of the database's extension on this "
+            "process's PATH (Loom's image carries 1.5.3), let the role LOOM_PG_DSN names use "
+            "the extension (docs/operations/postgres.md), and restart the process.",
+            source="runtime",
+        )
+    ]
+
+
 # Problems about the data a deployment holds, not the deployment: they are listed, and
 # never make `status` degraded (a repository's failing code-index tier would otherwise
 # fail `loom up`, `helm test` and every health gate over a missing token).
 NOT_DEPLOYMENT_FAULTS = frozenset({"code_tier_failing"})
+
+
+def _sql_surface_problems(state: HealthState) -> list[Problem]:
+    """Under the Postgres authority the SQL surface reads its grants from Postgres; when it
+    cannot, its views admit no row (docs/reference/sql-surface.md)."""
+    if not state.sql_surface_closed:
+        return []
+    return [
+        Problem(
+            "sql_surface_unprovisioned",
+            "warn",
+            f"The SQL surface's views admit no row: {state.sql_surface_closed}",
+            "Act on the cause above, then run `loom migrate`, which opens the views or names "
+            "why it cannot; `loom doctor` checks each replica.",
+            source="runtime",
+        )
+    ]
 
 
 def collect_problems(settings: Any, state: HealthState | None = None) -> list[Problem]:
@@ -1473,6 +1704,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _reader_user_problems(settings, st)
         + _analysis_problems(settings, st)
         + _assistant_problems(settings, st)
+        + _sql_surface_problems(st)
         + _oauth_claim_problems(settings, st)
         + _auth_attempt_problems(st)
         + _participant_problems(st)
@@ -1482,6 +1714,9 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _hidden_text_problems(st)
         + _out_of_date_problems(st)
         + _audit_problems(st)
+        + _model_endpoint_problems(settings, st)
+        + _egress_problems(settings, st)
+        + _pg_repack_problems(st)
     )
     # A failed ping leads, since what needs ClickHouse fails behind it; within a severity,
     # the deployment's own problems first.

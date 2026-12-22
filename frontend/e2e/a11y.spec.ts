@@ -2,9 +2,11 @@ import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
 import {
   boxOf,
+  catalogPages,
   codeReposFixture,
   HEALTH_WARNING,
   installApi,
+  knowledgeSourcesFixture,
   MIN_TARGET_PX,
   NAMESPACE,
   queuePage,
@@ -978,5 +980,132 @@ for (const [width, touch] of [
         await expect(rows.nth(0)).toContainText("shared-handbook");
       }
     });
+  });
+}
+
+// The Library's Sources panel on each tab, a source's details, a namespace's settings on
+// each tab and a collection's settings, at desktop and phone width.
+for (const width of [1400, 375]) {
+  test.describe(`the Sources panel and the settings' tabs at ${width} px`, () => {
+    test.use({ viewport: { width, height: 900 } });
+    const sources = knowledgeSourcesFixture();
+
+    for (const query of ["sources=open", "sources=open&sources_tab=catalogue", "sources=open&sources_tab=live"]) {
+      test(`/library?${query} has no WCAG A/AA violations`, async ({ page }) => {
+        // The Catalogue shows a namespace admin's cards: spend, rate and lint.
+        const catalog = [catalogPages().admin];
+        await installApi(page, { memoryRows: 8, knowledgeRows: 4, knowledgeSources: sources, catalog });
+        await page.goto(`/library?${query}`);
+        await expect(page.getByRole("tablist", { name: "Document sources" })).toBeVisible();
+        await page.waitForLoadState("networkidle");
+        expect(await violations(page)).toEqual([]);
+      });
+    }
+
+    test("a source's details", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources });
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...sources[0], documents: [] } }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "design-docs" });
+      await expect(dialog.getByRole("heading", { name: "Jobs", exact: true })).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a source's Edit card dialog", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...sources[0], documents: [], card: { description: "Design notes.", tags: [] } } }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      await page.getByRole("dialog", { name: "design-docs" }).getByRole("button", { name: "Edit card…" }).click();
+      const card = page.getByRole("dialog", { name: "Edit card: design-docs" });
+      await expect(card.getByLabel("Description")).toHaveValue("Design notes.");
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a source's Access section with an Explain access answer", async ({ page }) => {
+      await installApi(page, {
+        knowledgeRows: 4,
+        knowledgeSources: sources,
+        accessExplain: { reads: true, codes: ["namespace_grant", "listed_email"] },
+      });
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...sources[0], documents: [] } }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      const explain = page.getByRole("dialog", { name: "design-docs" }).getByRole("form", { name: "Explain access" });
+      await explain.getByLabel("Item").fill("docs/runbook.md");
+      await explain.getByLabel("Person").fill("ana@example.com");
+      await explain.getByRole("button", { name: "Explain", exact: true }).click();
+      await expect(page.getByRole("list", { name: "Reasons" }).getByRole("listitem")).toHaveCount(2);
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a namespace's settings on each tab", async ({ page }) => {
+      await installApi(page);
+      const info = {
+        found: true,
+        namespace: NAMESPACE,
+        owner_email: "e2e@example.com",
+        description: "",
+        tags: [],
+        active: true,
+        visibility: "private",
+        requires_approval: false,
+        join_policy: "inherit",
+        captured_conflict_policy: "manual_review",
+        capture_generation_io: null,
+        classification: "standard",
+        kind: "memory",
+        consolidation_enabled: false,
+        conflict_threshold: null,
+        daily_cost_cap_usd: 5,
+        created_at: "",
+        updated_at: "",
+      };
+      await page.route("**/v1/namespace.get", (route) => route.fulfill({ json: info }));
+      await page.goto("/spaces");
+      await page.getByRole("button", { name: `Actions for ${NAMESPACE}` }).click();
+      await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: `Settings · ${NAMESPACE}` });
+      await expect(dialog.getByLabel("Description")).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+      for (const name of ["Answers", "Governance", "Vector search"]) {
+        await dialog.getByRole("tab", { name }).click();
+        await expect(dialog.getByRole("tab", { name })).toHaveAttribute("aria-selected", "true");
+        await page.waitForLoadState("networkidle");
+        expect(await violations(page)).toEqual([]);
+      }
+    });
+
+    test("a collection's Settings…", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4 });
+      await page.goto("/documents?collection=col-handbook");
+      await page.getByRole("button", { name: "Actions for col-handbook" }).click();
+      await page.getByRole("menuitem", { name: "Settings…" }).click();
+      const dialog = page.getByRole("dialog", { name: "Settings · col-handbook" });
+      await expect(dialog.getByRole("tab", { name: "General" })).toHaveAttribute("aria-selected", "true");
+      expect(await violations(page)).toEqual([]);
+    });
+  });
+}
+
+// Add document with an audio file picked: its transcription options, at desktop and phone width.
+for (const width of [1400, 375]) {
+  test(`Add document's transcription options for an audio file at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "/documents");
+    await page.getByRole("main").getByRole("button", { name: "Add document", exact: true }).first().click();
+    const dialog = page.getByRole("dialog", { name: "Add document", exact: true });
+    await dialog
+      .getByLabel("Choose a file to upload")
+      .setInputFiles({ name: "standup.m4a", mimeType: "audio/mp4", buffer: Buffer.from("audio") });
+    await expect(dialog.getByRole("group", { name: "Transcription" })).toBeVisible();
+    expect(await violations(page)).toEqual([]);
   });
 }

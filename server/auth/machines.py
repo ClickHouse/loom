@@ -36,12 +36,13 @@ from typing import Any, TypedDict
 import httpx
 import jwt
 
-from server.auth import pg_machines
+from server.auth import bot_flags, pg_machines
 from server.auth.keyring import MIN_RSA_BITS
-from server.core import mode_steps, pg, pg_registry, star_patterns
+from server.core import governance_journal, mode_steps, pg, pg_registry, star_patterns
 from server.core.ch import get_client, own_write_reads
-from server.core.errors import GrantBusyError
+from server.core.errors import GrantBusyError, OverloadedError
 from server.core.repo_base import _CHClient
+from server.core.ttl_cache import MISS, TtlCache
 from server.core.versions import next_version
 
 log = logging.getLogger(__name__)
@@ -65,7 +66,25 @@ _ASSERTION_MAX_S = 300  # an assertion is made for one request, not kept
 _LEEWAY_S = 30
 
 
-class Machine(TypedDict):
+class FlagColumns(TypedDict):
+    """A bot's flags and attributes as its row holds them (server/auth/bot_flags.py), each
+    "no flag" by default: the narrowing flags its tokens carry, and the attributes only
+    its row holds."""
+
+    read_only: bool
+    grants_only: bool
+    grants_only_max_role: str  # '' reads as viewer
+    acting_for: str  # '' reads as attribution
+    require_audience: bool
+    delegation: str
+    public_client: bool
+    client_id_url: str
+    redirect_uris: list[str]
+    reads_as: list[str]
+    audience_groups: list[str]
+
+
+class Machine(FlagColumns):
     name: str
     org: str
     ns_roles: list[tuple[str, str]]
@@ -99,20 +118,55 @@ async def access_token_maximum_ready(ch: Any) -> bool:
     return await fleet_at(ch, ACCESS_TOKEN_MIGRATION)
 
 
-# What a write refused until `fleet_at` holds answers, with retry_after_s 30.
+# The text of every refusal with reason `rollout_incomplete`: a write that waits for
+# `fleet_at`, retried after 30 seconds.
 ROLLOUT_INCOMPLETE = "not every Loom server runs this version yet; try again in a minute"
 
 
 async def fleet_at(ch: Any, migration: int) -> bool:
-    """Every live replica, in every deployment, runs `migration` or later."""
+    """Every live replica, in every deployment, runs `migration` or later. An unread
+    fleet answers False, so what it gates refuses."""
+    return await fleet_state(ch, migration) is True
+
+
+async def fleet_state(ch: Any, migration: int) -> bool | None:
+    """Whether every live replica, in every deployment, runs `migration` or later; None
+    when the heartbeats cannot be read or name no live replica. For a caller that must
+    tell a fleet that cannot be read from one that is behind: one that decides what to
+    retire."""
     from server.core import instances
 
     try:
         live = await instances.read_live(ch, all_deployments=True)
-        return bool(live) and all(int(row["schema_version"] or 0) >= migration for row in live)
-    except Exception as e:  # noqa: BLE001 — an unread fleet refuses what it gates
+        return all(int(row["schema_version"] or 0) >= migration for row in live) if live else None
+    except Exception as e:  # noqa: BLE001 — an unread fleet is an answer, never a failure
         log.warning("fleet check for migration %d failed: %s", migration, type(e).__name__)
-        return False
+        return None
+
+
+# How long a process keeps the fleet's answer for one migration: a gate asked on every
+# request reads the heartbeats once per period.
+FLEET_CACHE_S = 30.0  # not a setting: how long a process may lag the end of a rollout
+_fleet: TtlCache[int, bool] = TtlCache(FLEET_CACHE_S, name="auth.fleet_at", maxsize=64)
+
+
+async def fleet_at_cached(migration: int) -> bool:
+    """`fleet_at`, kept `FLEET_CACHE_S` per migration in this process. A fleet that cannot
+    be read answers False and is kept for no later call."""
+    ready = _fleet.get(migration, MISS)
+    if ready is MISS:
+        ready = await fleet_state(get_client(), migration)
+        if ready is None:
+            return False
+        _fleet.put(migration, ready)
+    return bool(ready)
+
+
+async def require_fleet(ch: Any, migration: int) -> None:
+    """Refuse a write, 503 `rollout_incomplete` with `ROLLOUT_INCOMPLETE`, until every
+    live replica runs `migration` (`fleet_at`); an unread fleet refuses."""
+    if not await fleet_at(ch, migration):
+        raise OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
 
 
 class Refused(Exception):
@@ -170,6 +224,18 @@ def _machine(row: dict[str, Any]) -> Machine:
         "max_agents": int(row["max_agents"]),
         "max_access_token_s": int(row["max_access_token_s"]),
         "platform_admin": bool(row.get("platform_admin", 0)),  # a row of a build before it
+        # Read from a ClickHouse row (UInt8, arrays) or a Postgres one (boolean, text[]).
+        "read_only": bool(row.get("read_only", 0)),
+        "grants_only": bool(row.get("grants_only", 0)),
+        "grants_only_max_role": str(row.get("grants_only_max_role") or ""),
+        "acting_for": str(row.get("acting_for") or ""),
+        "require_audience": bool(row.get("require_audience", 0)),
+        "delegation": str(row.get("delegation") or ""),
+        "public_client": bool(row.get("public_client", 0)),
+        "client_id_url": str(row.get("client_id_url") or ""),
+        "redirect_uris": [str(u) for u in row.get("redirect_uris") or ()],
+        "reads_as": [str(label) for label in row.get("reads_as") or ()],
+        "audience_groups": [str(g) for g in row.get("audience_groups") or ()],
     }
 
 
@@ -276,14 +342,12 @@ async def listed() -> list[dict[str, Any]]:
         return await get_client().query_all(
             f"SELECT name, org, ns_roles, public_keys != '' AS has_key, issuer, audience, claims, "
             f"agent_claim, jwks_uri, max_token_s, max_agents, max_access_token_s, "
-            f"platform_admin, active, updated_by, updated_at FROM {TABLE} FINAL "
-            "ORDER BY name"
+            f"platform_admin, {', '.join(bot_flags.COLUMNS)}, active, updated_by, "
+            f"updated_at FROM {TABLE} FINAL ORDER BY name"
         )
 
 
 async def save(m: Machine, *, by: str, active: bool, ch: Any = None) -> None:
-    from server.auth.authz import forget_ended
-
     row = {
         **m,
         "platform_admin": int(m.get("platform_admin", False)),
@@ -292,22 +356,38 @@ async def save(m: Machine, *, by: str, active: bool, ch: Any = None) -> None:
         "updated_at": datetime.now(UTC),
     }
     if pg.enabled():
+        # Before governed_write records a narrowing that never commits.
+        pg_machines.refuse(row)
+    await governance_journal.governed_write(
+        TABLE,
+        [row],
+        lambda: _save(row, ch=ch),
+        # Postgres keys a name's row by its org too.
+        stored=lambda: governance_journal.one_row(_stored(m["name"], active_only=False, ch=ch)),
+    )
+
+
+async def _save(row: dict[str, Any], *, ch: Any) -> None:
+    from server.auth.authz import forget_ended
+
+    name = row["name"]
+    if pg.enabled():
         # In place, the name's row in another org deleted with it.
-        forget_ended("bot", m["name"])
+        forget_ended("bot", name)
         try:
             await pg_machines.save(row)
         finally:  # a write that raised may have landed
-            forget_ended("bot", m["name"])
+            forget_ended("bot", name)
         return
     # Past the name's newest row, whichever replica's clock wrote it: under
     # FINAL a later change with a lower version would be lost.
     ch = ch or get_client()
-    version = await next_version(ch, TABLE, {"name": m["name"]})
-    forget_ended("bot", m["name"])
+    version = await next_version(ch, TABLE, {"name": name})
+    forget_ended("bot", name)
     try:
         await ch.insert(TABLE, [{**row, "version": version}])
     finally:  # a write that raised may have landed
-        forget_ended("bot", m["name"])
+        forget_ended("bot", name)
 
 
 async def verify_assertion(

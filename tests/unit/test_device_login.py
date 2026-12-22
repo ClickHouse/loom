@@ -64,7 +64,7 @@ def _world(monkeypatch):
 
     monkeypatch.setattr(revocation, "revoke", revoke)
 
-    async def subjects_revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def subjects_revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return any(revocation.is_revoked(s, issued_at=issued_at) for s in subjects)
 
     monkeypatch.setattr(revocation, "subjects_revoked", subjects_revoked)
@@ -1049,7 +1049,7 @@ def test_a_link_page_open_across_a_deactivation_writes_nothing(
     c = _client()
     page = _sso_round_trip(c, _start(c)["user_code"])
 
-    async def deactivated(email: str) -> bool:
+    async def deactivated(email: str, *, org: str = "") -> bool:
         return email == "bob@example.com"  # SCIM deactivated bob while the page was open
 
     monkeypatch.setattr(scim, "deactivated", deactivated)
@@ -1191,6 +1191,70 @@ def test_a_revoked_person_gets_no_dashboard_token(sso, _world, monkeypatch) -> N
     back = c.get("/oauth/callback", params={"code": "c", "state": state}, follow_redirects=False)
     assert back.status_code == 403 and "revoked" in back.text and "#token=" not in back.text
     assert [n for n, _ in _world["events"]] == ["auth.signin_denied"]
+
+
+# An account an older build let take the login handle `public`, which no token carries now.
+_RESERVED = ("public", "acme", ["public"], ["writer"])
+
+
+def _signs_in_as_public(monkeypatch) -> None:
+    async def credentials(identifier: str, password: str, **kw: Any) -> Any:
+        return _RESERVED
+
+    monkeypatch.setattr(login, "resolve_user_credentials", credentials)
+
+
+def test_a_password_sign_in_of_a_handle_no_token_carries_is_refused(monkeypatch) -> None:
+    """Fails when the account is answered 500 (the mint's error) rather than told why it
+    signs in to nothing."""
+    from fastapi import FastAPI
+
+    _signs_in_as_public(monkeypatch)
+    app = FastAPI()
+    app.include_router(login.router)
+    r = TestClient(app).post(
+        "/v1/auth/login", json={"identifier": "x@example.com", "password": "p"}
+    )
+    assert r.status_code == 403, r.text
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("AUTH_INSUFFICIENT", "public_reserved")
+    assert detail["message"] == login.RESERVED_HANDLE
+
+
+def test_an_sso_or_device_sign_in_of_a_handle_no_token_carries_is_denied(
+    _world, monkeypatch
+) -> None:
+    """Fails when the dashboard's SSO sign-in or a device sign-in of the account fails on
+    the mint, or ends in anything but a denied page that says why and ends the grant."""
+    signed_in = asyncio.run(oauth._dashboard_signed_in(_RESERVED, {"kind": "dashboard"}))
+    assert signed_in.status_code == 403 and "#token=" not in signed_in.headers.get("location", "")
+    assert "signs in to nothing" in bytes(signed_in.body).decode()
+    _signs_in_as_public(monkeypatch)
+    c = _client()
+    grant = _start(c)
+    page = _sign_in(c, grant["user_code"])
+    assert page.status_code == 403 and "signs in to nothing" in page.text
+    assert _error(_poll(c, grant["device_code"])) == "access_denied"
+    assert [n for n, _ in _world["events"]] == ["auth.signin_denied"] * 2
+
+
+def test_no_token_is_issued_on_a_grant_saved_for_a_handle_no_token_carries(_world) -> None:
+    """Fails when a code or a refresh token an older build saved for the account fails on
+    the mint, which the token endpoint answers as its own failure, rather than ending."""
+    grant: Any = {
+        "subject": "public",
+        "org": "acme",
+        "namespaces": ["public"],
+        "roles": ["writer"],
+        "upstream_refresh": "",
+        "family": "fam-public",
+    }
+    with pytest.raises(oauth.OAuthError) as refused:
+        asyncio.run(oauth.issue_tokens(grant, "some-mcp-client", since=0))
+    assert (refused.value.error, refused.value.description) == (
+        "invalid_grant",
+        login.RESERVED_HANDLE,
+    )
 
 
 def test_password_login_is_closed_under_sso(monkeypatch) -> None:
@@ -2602,7 +2666,7 @@ def test_a_first_issue_past_its_deadline_puts_its_credential_back(
         _approve(c, grant["user_code"], _sign_in(c, grant["user_code"]).text)
     monkeypatch.setattr(oauth, "_REFRESH_DEADLINE_S", 0.05)
 
-    async def slow(subjects: list[str], *, issued_at: int) -> bool:
+    async def slow(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         await asyncio.sleep(1)
         return False
 

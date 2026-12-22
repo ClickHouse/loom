@@ -298,7 +298,7 @@ async def test_a_code_search_named_llm_reranker_keeps_the_fused_order(
     ]
     with _serving(_op("code.search"), monkeypatch):
         out = await rerank(
-            endpoint="builtin:openai", prompt_template="", query="q", candidates=candidates
+            endpoint="builtin:openai", prompt_template="", query="q", candidates=candidates, org="o"
         )
     assert out is candidates and llm_attempts == []
 
@@ -402,7 +402,7 @@ async def test_the_tracker_and_bisect_model_steps_keep_their_deterministic_answe
         assert await dupcheck._rerank_call(SimpleNamespace(title="t", body="b"), [{"k": 1}]) is None
         out = await dupcheck_answer.judge_uncertain(src, draft, run, related, object())
         assert out is related and judged == []
-        ranked, info = await bisect_fusion.rerank_stage(pool, text="crash", force=True)
+        ranked, info = await bisect_fusion.rerank_stage(pool, text="crash", force=True, carried=())
         assert ranked is pool and info == {}
 
 
@@ -507,7 +507,7 @@ async def test_off_the_setting_the_model_steps_that_need_results_reach_the_model
         from server.tracker.domain.bisect import Candidate
 
         pool = [Candidate(pr_number=1, title="t", author="a", merged_at="", minor_version="")]
-        await bisect_fusion.rerank_stage(pool, text="crash", force=True)
+        await bisect_fusion.rerank_stage(pool, text="crash", force=True, carried=())
     assert asked == ["client", "client"]
 
     from server.tracker.app import dup_judge

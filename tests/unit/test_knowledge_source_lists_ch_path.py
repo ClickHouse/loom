@@ -22,6 +22,10 @@ import pytest
 from server.knowledge.store import source_retirements
 from server.knowledge.store.source_exclusions import read as read_lists
 from server.knowledge.store.source_exclusions import write as write_list
+
+# Imported before the unit suite's stand-in replaces the module's function for every read
+# of copy stamps (`_no_assigned_sources`).
+from server.knowledge.store.source_retirements import switched_in
 from tests.unit import test_knowledge_sources_ch_path as ch_path
 from tests.unit.ch_fake import RecordingCH
 
@@ -44,6 +48,7 @@ CALLS: dict[str, Callable[[RecordingCH], Awaitable[Any]]] = {
     "retirement_page": lambda ch: source_retirements.page((ENTRY.key, "0" * 64), ch=ch),
     "retirement_page_start": lambda ch: source_retirements.page(("", ""), ch=ch),
     "retirement_pending": lambda ch: source_retirements.pending(ENTRY, ch=ch),
+    "retirements_switched_in": lambda ch: switched_in(ORG, [NS, "wiki"], limit=5, ch=ch),
     # Imported before the unit suite's in-memory lists replace the module's functions.
     "exclusions_read": lambda ch: read_lists(ORG, NS, ["docs", "wiki"], ch=ch),
     "exclusions_read_none": lambda ch: read_lists(ORG, NS, [], ch=ch),

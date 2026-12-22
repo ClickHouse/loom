@@ -71,6 +71,8 @@ def projection(ch_client: Any) -> Iterator[str]:
 @pytest.fixture
 async def stores(monkeypatch: pytest.MonkeyPatch, projection: str) -> AsyncIterator[str]:
     async with own_database() as dsn:
+        # A pool an earlier test left open still points at its database.
+        await pg.close_pool()
         monkeypatch.setattr(settings, "pg_dsn", dsn)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(loop, "_partitions", {})

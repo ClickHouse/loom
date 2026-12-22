@@ -65,10 +65,10 @@ A key that holds nothing is not an error: `get` returns a result whose `found()`
 `get(key, knownAsOf, asOf)` reads what the key held at another time: `knownAsOf` is the
 record time, `asOf` the date in the world, and either may be null. The answer's `raw()`
 carries the `verdict` and the `coverage` block
-([past-time reads](../../docs/features/memory/past-time-reads.md)). An answer without the
-block throws `LoomException` with code `PAST_TIME_NOT_ANSWERED`: the server that answered
-did not read the time field and served today's state, as an older build does during a
-rolling upgrade.
+([past-time reads](../../docs/features/memory/past-time-reads.md)). An answer whose block
+has no `clock` throws `LoomException` with code `PAST_TIME_NOT_ANSWERED`: the server
+that answered did not read the time field and served today's state, as an older build
+does during a rolling upgrade.
 
 `call(op, input)` reaches any op by name, for the ops this client has no typed method
 for: `input` is a `Map` of the op's input fields and the answer is its JSON object. An op

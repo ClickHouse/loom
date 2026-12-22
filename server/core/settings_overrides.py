@@ -12,7 +12,8 @@ settings at startup, and refused when it breaks one. A build that no longer has 
 field, no longer reads it live, or whose field refuses the stored value, logs the row
 once and ignores it, as it does an override that does not hold beside the others
 stored (settings that refuse with no override at all judge none: each is taken as its
-field takes it). Another LIVE field a validator settles from an override (a Vertex
+field takes it); `ignored` says why for as long as it lasts, which Health reads for the
+outbound host mode. Another LIVE field a validator settles from an override (a Vertex
 provider routes the assistant's model) is applied with it, stores nothing, and goes back
 with it. A listing, the audit and a refusal show a URL's text after its `//` as `***` at
 least up to its last `@` (`_SPANS`). A check judges the values in force in the process
@@ -33,6 +34,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from server.core import runtime_overrides as ro
 from server.core.errors import LoomServerError, ValidationError
+from server.core.governance_fields import UNREAD
 from server.core.repo_base import _CHClient
 from server.settings import Settings, settings
 from server.settings._env import is_secret_field
@@ -52,6 +54,8 @@ _applied: dict[str, Any] = {}
 _derived: set[str] = set()
 # Stored rows already reported as unusable, said once each.
 _warned: set[tuple[str, str]] = set()
+# field -> why the last `adopt` left its stored override out (`ignored`).
+_left_out: dict[str, str] = {}
 # Set by the first `adopt` in this process.
 _adopted = False
 # source -> the fields code outside this module set on `settings` (`register_source`).
@@ -143,7 +147,10 @@ def _whole(values: Mapping[str, Any]) -> dict[str, Any]:
     source again (`Settings.validated`): the values the validators settle on for the
     names in `values` and for every other LIVE field they move off its value in force.
     Raises pydantic's ValidationError."""
-    whole = Settings.validated({**settings.model_dump(), **values})
+    whole = Settings.validated(
+        {**settings.model_dump(), **values},
+        dashboard_local_llm_root=settings._dashboard_local_llm_root,
+    )
     return {n: getattr(whole, n) for n in values} | {
         n: getattr(whole, n)
         for n in _LIVE - values.keys()
@@ -233,14 +240,16 @@ async def change(
             )
     _judged(name, value, clear, snapshot)
     rows = dict(snapshot.get(KIND, {}))
+    # What the governance journal compares an override with: the started-with value.
+    default = to_json(Settings, name, started_with(name)) if known else UNREAD
     if clear:
-        await ro.clear(KIND, (name,), ch=ch)
+        await ro.clear(KIND, (name,), default=default, ch=ch)
         del rows[(name,)]
     else:
         # Stored as written: what a validator derives from it (a Vertex model's route) holds
         # only beside the others, so each process derives it at its own adopt.
         rows[(name,)] = to_json(Settings, name, check_field(name, value))
-        await ro.put(KIND, (name,), rows[(name,)], ch=ch)
+        await ro.put(KIND, (name,), rows[(name,)], default=default, ch=ch)
     # Applied here as every process adopts it, with the fields a validator settles from it.
     adopt({KIND: rows})
     return before, row(name) if known else None
@@ -285,6 +294,7 @@ def adopt(snapshot: ro.Snapshot) -> None:
     stored = {
         (key[0] if len(key) == 1 else repr(key)): raw for key, raw in snapshot.get(KIND, {}).items()
     }
+    _left_out.clear()
     fields: dict[str, Any] = {}
     for name, raw in stored.items():
         try:
@@ -310,6 +320,7 @@ def reset() -> None:
         _restore(name)
     _started_with.clear()
     _warned.clear()
+    _left_out.clear()
     _derived = set()
     _adopted = False
 
@@ -364,9 +375,22 @@ def _together(
 
 
 def _ignored(name: str, raw: Any, e: ValidationError) -> None:
+    _left_out[name] = e.message
     if (name, repr(raw)) not in _warned:
         _warned.add((name, repr(raw)))
         log.warning("setting override %s ignored: %s", name, e.message)
+
+
+def ignored(name: str) -> str | None:
+    """Why the stored override of `name` is not in force in this process, as the log line
+    says it, from the last `adopt`; None when it is in force or none is stored. The
+    process then runs the value it started with."""
+    return _left_out.get(name)
+
+
+def started_with(name: str) -> Any:
+    """`name`'s value with no override in force: what this process started with."""
+    return _started_with[name] if name in _applied else getattr(settings, name)
 
 
 def _apply(name: str, value: Any) -> None:

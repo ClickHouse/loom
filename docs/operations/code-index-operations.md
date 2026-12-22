@@ -179,8 +179,13 @@ place when set.
 
 The setting settles trust, not reach. In the sandbox the egress proxy refuses a remote
 whose name resolves to a loopback, private or link-local address, whatever bundle is
-set, and no setting admits one. A forge on a private address therefore indexes only as an
-operator repository on a host that does not run the sandbox (see _Without the sandbox_).
+set, unless the name is in `LOOM_CODE_EGRESS_PRIVATE_HOSTS`. That setting lists the
+hostnames or IP literals of a forge or package registry on a private address (comma
+separated, no port or wildcard, matched exactly in any case; empty by default). A listed
+host may resolve to a loopback or private address, never a link-local or
+instance-metadata one, and the proxy connects to the address it resolved, as for any
+host. Listing a host accepts that a job's clone, fetch and dependency downloads reach
+that machine from the sandbox, on the proxy's ports only.
 
 `embed_exclude` (`LOOM_CODE_EMBED_EXCLUDE` for the scalar entry, and for a
 `LOOM_CODE_REPOS_JSON` entry without its own list) applies to configured entries only: a
@@ -199,7 +204,26 @@ card for such a file. The globs apply to chunks written after they change:
 
 An entry whose `git_remote` is a local path or `file://` mirror is known by its `repo`,
 which a page add of the same repository must match: name a mirror of a repository on a
-host other than GitHub as `host/owner/name` in `repo`.
+host other than GitHub as `host/owner/name` in `repo`. Its repository id is the id of
+that name where the remote is a path on the machine: one that starts, after any
+remote-helper prefix, with `/`, `~/`, `./`, `../`, `file://`, or one letter followed by
+`:` and a `/` or a `\`
+([how Loom reads a repository reference](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)).
+A relative path written with no leading `./`, such as `srv/git/acme/api.git`, is none
+of these: its text is read as `host/owner/name`, so the entry has the id of
+`srv/git/acme` whatever its `repo` is. Write the remote of a mirror with `./` or as an
+absolute path. The id of the name is the id a checkout of `host/owner/name` names, and
+for `owner/name` (letters, digits, `_` and `-`, and `.` in the name) the id of that
+repository on github.com. A `repo` that is neither has no id: one part, a host and one
+part such as `git.example/api`, or a `repo` that is itself written as a path on the
+machine. A first part that holds a `.` is read as a host, so `acme.team/api` is a host
+and one part and has no id. An
+entry with no id keeps no Markdown files as documents, the documents of a synced source
+on its trunk code namespace carry no `repo:<id>` tag of the entry, no memory and no run
+is joined to it, and `code.why`, `code.catch_up` and `code.draft_doc` answer it as a
+repository Loom does not index: name it `owner/name` or `host/owner/name`
+([rolling upgrades](../architecture/rolling-upgrades.md) says what an upgrade does with
+such an entry).
 
 `public` is read when `loom code init` first registers the namespace; editing it later
 does not change the join policy, which a maintainer changes with `code.repo.set_access`.
@@ -283,9 +307,11 @@ LOOM_CODE_REPOS_JSON='[
 ]'
 ```
 
-This deployment's workers do not clone, fetch or index such an entry, and no replica
-keeps a mirror of it. No operation of this build takes an index from another instance,
-so the entry has no index: `code.index_status` reports `indexer: external` and, in
+This deployment's workers do not clone, fetch or index such an entry, and no replica keeps a
+mirror of it. Its index is the one another instance ships for it
+([shipped index uploads](#shipped-index-uploads)), which the `code_paths_apply` worker
+applies ([the apply](#the-apply-of-a-shipped-index)). Until the first shipment is applied
+the entry has no index: `code.index_status` reports `indexer: external` and, in
 `quality_warnings`, "No index of this entry has been received from its indexer yet."
 
 - A read that needs git history answers
@@ -317,6 +343,102 @@ repository meant for another instance. Add the key once every replica runs a bui
 reads it; an older build ignores it and clones the entry's remote
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 152).
 
+#### Shipped index uploads
+
+The indexer instance uploads the entry's index with `code.paths_ingest`, as a writer on the
+entry's namespace, in parts under one batch id: part 0 carries the header, each part a slice
+of the body (base64 of gzip, one JSON record a line). The operation is off until
+`LOOM_CODE_PATHS_APPLY_ENABLED=true`; off, every part answers 422 `SHIPMENTS_OFF`. A part
+for an entry this deployment indexes answers 422 `INDEXED_HERE`.
+
+- **The header must fit the entry.** Part 0 is refused whole, 422 `INDEXER_MISMATCH`, when
+  its format version is not the one this build reads or its shape differs from the entry's:
+  the repository (host and path of its remote), namespace, branch, path prefixes, excludes,
+  contrib paths, generated-file rule and ignore file. The refusal names the first
+  difference, and is recorded on the entry's ingest tier (`kind: shipment`). The indexer's
+  build, extractor stamps and row-shaping settings travel in the header, and the upload
+  does not compare them: the apply holds a delta to the stamps and settings the entry
+  records ([the apply](#the-apply-of-a-shipped-index)). `code.paths_status` without a
+  `batch_id` shows the format version and the shape this deployment holds the entry to,
+  the stamps and settings recorded on it and its newest batch.
+- **A stored header or part never changes.** An upload of the same content again is taken
+  and writes nothing; other content under the same batch id or part number answers 422
+  `BATCH_CONFLICT`. A part before its batch's part 0 answers 422 `BATCH_NOT_STARTED`. A
+  batch takes parts for six days after its part 0.
+- **What an org stages is gated where a batch starts.** A namespace holds at most two
+  batches that wait to be applied; a third part 0 answers 503 with `retry_after_s: 60`. A
+  batch waits while every part of it is stored, or while its uploader still sends parts: one
+  that lacks a part and has taken none for an hour was left, until its uploader sends the
+  next. A part 0 answers the same 503 when it would take the stored parts of the org's
+  waiting batches past `LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES` (4 GiB, read at each call).
+  The setting gates starts and bounds no batch: a started batch is refused no part for room,
+  so it can be finished while its uploader keeps sending it, and holds up to 64 GiB (16,384
+  parts of 4 MiB). Starts in several namespaces at the same moment each pass on what is
+  stored.
+- **A new batch ends its namespace's left batches.** When part 0 starts a batch, each batch
+  of the namespace that was left is marked `failed`, with an `error` that names the new
+  batch, and its parts are deleted. An uploader that lost its parts frees their room by
+  starting over, and left parts never count against a start. A left batch that no later
+  batch ends keeps its parts until they expire, each 7 days after it was stored. Under the
+  Postgres authority its job and the hash row of each part it recorded stay until the
+  retention sweep deletes the job.
+- **Staging is transient.** A batch row lasts 30 days in `code_paths_batches` and a part 7
+  days in `code_paths_parts`, by their TTLs. Under the Postgres authority a batch is a
+  `code_paths` job instead, which `code_pg_retention_sweep` deletes 30 days after its part
+  0, and with `document_object_store=s3` its parts are objects under
+  `<document_s3_prefix>-scip/`, which the bucket's lifecycle rule expires after 7 days and
+  which go with the job at the latest
+  ([storage layout](../architecture/storage-layout.md#jobs)). A namespace's erasure purges
+  both, and refuses a part while it runs (`ERASURE_RUNNING`).
+
+With `LOOM_MCP_CODE_UPLOAD_TOOLS=true` both operations are served over MCP too
+([MCP](../reference/mcp.md)).
+
+#### The apply of a shipped index
+
+The `code_paths_apply` worker runs while `LOOM_CODE_PATHS_APPLY_ENABLED=true`, every 60
+seconds. It takes each namespace's ready batches (every part stored, or the apply begun)
+in the order they were started and merges them into the entry's index with the key-diffs
+the built-in ingest uses: a chunk that only moved keeps its row and its vector, a chunk
+the entry lacks is embedded here, and a replayed batch writes nothing. A batch larger than
+one pass, such as a first index, continues at its cursor in the next pass;
+`code.paths_status` shows `paths_applied`.
+
+- **Who runs it.** ClickHouse-only, the leader runs it, one namespace at a time under the
+  namespace's lease. Under the Postgres authority every workers pod runs it and claims the
+  `code_paths` jobs of its [shard group's](#shard-groups) namespaces, one job of a
+  namespace at a time; a pass hands back a job it did not finish at its cursor, a round
+  still running 30 seconds before the pass's deadline included, and a job whose runs
+  stopped three times without a hand-back (a lost lease, a process that stopped) is failed.
+- **What a delta needs.** A delta applies only on the commit it follows, while no other
+  shipment is half applied, and at the extractor stamps and row-shaping settings the entry
+  records, which the last complete snapshot set from its header. Otherwise it fails with
+  "ship a complete snapshot". A complete snapshot applies at any head and any stamps, and
+  records its header's; this deployment's own build and extractor decide nothing, so a
+  release that moves a stamp leaves an external entry taking deltas. `code.paths_status`
+  without a `batch_id` returns the recorded stamps and `settings`, and no stage or
+  language stamps while no delta applies (before a complete snapshot, or after a pass of
+  this deployment recorded its own stamps), so a sender picks a complete snapshot before a
+  delta would fail.
+- **When the extractors differ.** While the entry's recorded stamps are not this
+  deployment's, `code.index_status` names the stages and language families that differ in
+  `quality_warnings`. The index serves as the indexer built it; constructor coverage, which
+  needs this deployment's parser, answers partial until the indexer ships at its stamps.
+- **What a failure leaves.** A batch that fails part way leaves the rounds it applied
+  under the head before it, and the entry answers `stale_reason: shipment_unfinished`
+  ([freshness](../features/code-index/freshness.md#an-index-another-loom-instance-ships))
+  until a complete snapshot is applied. The failure is recorded on the entry's `ingest`
+  tier with kind `shipment`. An org that takes no work on the cell, an erasure under way
+  and an org whose model calls are switched off leave the batch waiting, not failed.
+
+`loom.code.paths_apply_pending` and `loom.code.paths_apply_lag_seconds` read the backlog
+every pass, and [`LoomCodePathsApplyBehind`](alerts.md#loomcodepathsapplybehind) fires
+when the oldest ready batch has waited more than 15 minutes for 15 minutes. The batches of
+an org that takes no work on the cell, or whose model calls are switched off, wait for
+the org and are left out of both. One pod applies a namespace's batches one after another
+and embeds their new chunks inline, so its rate is bounded by the embedder: under the
+Postgres authority add workers pods to apply more namespaces at once.
+
 ## First index
 
 ```bash
@@ -338,7 +460,8 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   mirrors under `mirrors`. Disk: every host holds a copy of every mirror (N replicas, N
   copies), but a workers pod in Postgres mode only its shard's
   ([entry shards](#entry-shards)), and an operator `git_dir` must be writable by the `loom`
-  user. Network: a host with an empty disk makes one full clone per indexed repository; keep
+  user. Network: a host with an empty disk makes one full clone per indexed repository,
+  and per org for a repository added with `code.repo.add`; keep
   `LOOM_CODE_REPOS_ROOT` on a persistent volume so a rollout does not re-clone every mirror
   on every pod.
 - `backfill` parses, chunks, and extracts symbols and edges. With `--embed`, it also
@@ -636,6 +759,22 @@ tier stays above 3.5 hours for 8 hours. Start at `max(2, ceil(entries / 250))` w
 
 ClickHouse-only, and with the workers on a web pod, the leader runs every entry.
 
+### Shard groups
+
+By default the member pods form one pool, and every entry may land on any pod. To run
+entries on pods of their own, list them per group:
+
+- `LOOM_CODE_SHARD_GROUP_NAMESPACES` is a JSON object of group name to the code namespaces
+  it runs, for example `{"heavy": ["code-loom"]}`. It is the same on every process and
+  restart-only. A namespace no group lists is in the default group. A namespace in two groups
+  or a bad group name is refused at startup.
+- A pod serves one group, `LOOM_CODE_SHARD_GROUP` (empty is the default group). It runs the
+  entries its group lists that it wins by the rendezvous hash among the pods of that group,
+  so a group of one pod is a pin. Its presence rows are `code_shard_group/<group>/<host>`;
+  the default group keeps `code_shard/<host>`.
+
+Changing the list and restarting moves an entry to the pods of its new group.
+
 ## Compiler tier
 
 The parser tier answers from tree-sitter. Where a compiler-grade (SCIP) index exists, its
@@ -701,9 +840,9 @@ the compiler worker requires. A folder that already holds files inside another c
 `.git` file or symlink and a linked worktree all stop it. Empty that folder or clone the
 repository into it.
 
-Every writer of `git_head` (the commit walk, a bootstrap's last slice, a watermark reset,
-`loom code backfill` and `code.reindex`) publishes the tiers the new head's tree calls for
-in the `tree_producers` row of `code_index_state` before it moves the head. The row keeps
+Every writer of `git_head` for an entry this deployment indexes (the commit walk, a
+bootstrap's last slice, a watermark reset, `loom code backfill` and `code.reindex`)
+publishes the tiers the new head's tree calls for in the `tree_producers` row of `code_index_state` before it moves the head. The row keeps
 the entry of the head it replaces, so a reader between the two writes finds the tree of
 the head it reads. The tiers come from the commit's own tree in the mirror, under the
 entry's prefixes and less what its denylist refuses, so a build file the index has not
@@ -1387,8 +1526,9 @@ removes untracked and ignored files, so that checkout must hold nothing else: no
 working clone, and not the tree an operator passes to the upload harness. The worker
 takes a checkout that is missing or empty, one its marker (`.git/loom-tier-checkout`)
 names as the jvm tier's, or one at a path Loom derives for the entry:
-`LOOM_CODE_SCIP_CHECKOUT_DIR` itself, `checkout-<namespace>` beside it or under
-`LOOM_CODE_REPOS_ROOT`, or `<base checkout>.jvm`. It refuses any other tree with kind
+`LOOM_CODE_SCIP_CHECKOUT_DIR` itself, `checkout-<namespace>` beside it,
+`checkout-<namespace>_<digest>` under `LOOM_CODE_REPOS_ROOT` (the digest is of the entry's
+org and namespace), or `<base checkout>.jvm`. It refuses any other tree with kind
 `permission` before git or Loom touches it, so a clone kept beside those paths stays as it
 was, its `.git` and packs included; the fix names the setting to change. It marks every
 checkout it takes, and repacks only those. The build's output, roughly the size of the
@@ -1777,7 +1917,8 @@ instead (_On macOS_ below). On Linux:
   `/etc/hosts` or nsswitch, and no search domains, so a remote needs its full DNS name),
   refuses it unless **every** address
   is public (loopback, private ranges, link-local and the cloud metadata address are
-  refused, including when reached through a redirect or a `.gitmodules` URL) and
+  refused, including when reached through a redirect or a `.gitmodules` URL; a host in
+  `LOOM_CODE_EGRESS_PRIVATE_HOSTS` may also be loopback or private) and
   connects to the address it vetted. Plain HTTP has no route. One job holds at most 32
   tunnels at a time. A client inside the sandbox reaches the proxy through a local relay
   (its HTTPS proxy), which bridges at most 32 connections; one more waits until a bridge
@@ -2057,7 +2198,8 @@ Otherwise:
   ports a job connects to. The ingest pass note and `workers.status` name the skip; the
   entry resumes once the sandbox is available;
 - self-registered repositories on a local path keep the parser tier and the static
-  compiler tiers but get no build-based tier (C/C++);
+  compiler tiers but get no build-based tier
+  ([which tiers](../features/code-index/repositories.md#self-service-repositories));
 - adding a repository or a branch from the page is refused with `SANDBOX_UNAVAILABLE`.
 
 **Self-registered repositories without the sandbox.**
@@ -2160,9 +2302,10 @@ An operator entry names it in `LOOM_CODE_REPOS_JSON`; an entry with a malformed 
 skipped. `code.repo.add` and `code.repo.remote_branches` take it from a platform admin
 only: the caller `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` asks for, with or without
 that setting. A branch added with `code.repo.add_branch` inherits it, and adding one to
-such an index takes a platform admin too. Branches of one repository share a mirror: the
-ingest pass fetches them in one negotiation only where remote, token and identity are
-the same, and each host's own fetch round fetches the mirror as its first entry.
+such an index takes a platform admin too. Branches of one repository share a mirror,
+within one org for a repository added with `code.repo.add`: the ingest pass fetches them
+in one negotiation only where remote, token and identity are the same, and each host's
+own fetch round fetches the mirror as its first entry.
 
 **Repositories added with `code.repo.add`.** The proxy is used where repository jobs
 run as plain processes, and there `code.repo.remote_branches`, `code.repo.add` and
@@ -2227,6 +2370,13 @@ clone and the `ls-remote` before an add, which show a fixed reason in place of g
 words, name the proxy and the status it answered (`the operator's git proxy
 (LOOM_CODE_GIT_PROXY_URL) refused the connection (407)`). A `407` means the proxy did
 not take the identity or the token, any other answer is the proxy's own rule for them.
+
+**The outbound host check.** Under `outbound_hosts_mode` `report` or `enforce` a git job
+asks the [outbound host check](../architecture/security.md#outbound-hosts) for the
+proxy's host as well as its remote's. The proxy's host is listed as every endpoint
+setting's host is; with `outbound_hosts_implicit` false it needs an entry of its own in
+`outbound_hosts_allowlist`, and under `enforce` a job without one is refused before git
+starts, as kind `egress` on the tier.
 
 **What does not use it.** A compiler tier's dependency download (the TypeScript package
 install, the Go tier's `go mod download`) runs repository code, so it gets neither the
@@ -2349,7 +2499,12 @@ namespace, as for the first index.
 
 A branch added from the Repositories page (`code.repo.add_branch`) needs none of this: its
 registry row records the namespace it was added from (`base_namespace`), which is its
-`embed_reuse_from`. A branch whose row records no base namespace embeds every chunk.
+`embed_reuse_from`. The first index of the branch takes its vectors from the indexed
+sibling of the same repository whose files differ least from the branch's head (one on this
+worker, no stricter than the branch), and from the namespace it was added from when that
+cannot be told or two are as near. A vector is reused only for the same text under the same
+model, so the source changes the cost of the first index and never its rows. A branch whose
+row records no base namespace and has no such sibling embeds every chunk.
 
 ## Repairs
 

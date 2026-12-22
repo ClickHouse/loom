@@ -128,12 +128,16 @@ async def test_a_span_window_past_the_limit_is_cut_and_still_narrows(
     of the search loses its span."""
     e = TokenEmbedder(limit=64)
     long_sentence = "Alpha " + _words(100) + "."
-    hit = SimpleNamespace(content=f"{long_sentence} Beta one. Gamma two.", span="")
+    content = f"{long_sentence} Beta one. Gamma two."
+    # A hit's text is judged by where it is stored (`hit_documents.stored_at`).
+    hit = SimpleNamespace(
+        content=content, span="", namespace="team", source_uri="d", _stored_at=None
+    )
     await knowledge_search._narrow_spans(e, [1.0] * e.dim, [hit])  # type: ignore[arg-type, list-item]
     assert hit.span
     ((first, *_),) = e.calls
     assert first.endswith(TRUNCATION_MARK) and e.count_tokens(first) <= 64
-    assert counted["cut"] == [{"path": "knowledge"}]
+    assert counted["cut"] == [{"path": "span"}]
 
 
 # Modules that call `embed_many` with inputs no cut reaches, each with the reason.
@@ -147,7 +151,9 @@ _DIRECT_EMBED_MANY = {
     "server/code/app/index/ingest.py": "its inputs passed clip_for_embedding",
     "server/code/app/index/round_models.py": "its inputs passed clip_for_embedding",
     "server/code/workers/embed_recovery.py": "its inputs passed clip_for_embedding",
-    "server/knowledge/app/ingest_run.py": "document windows, cut in _vectors",
+    "server/knowledge/app/vector_reuse.py": (
+        "document windows, which fit the embedder's limit by its own count; one past it is refused"
+    ),
     "server/memory/workers/embedding.py": (
         "its inputs pass fit_inputs once in _embed_group, before a failed batch is halved"
     ),

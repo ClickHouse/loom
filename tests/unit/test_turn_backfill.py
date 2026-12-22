@@ -49,6 +49,8 @@ from tests.unit.test_knowledge_source_recordings import (
     _zoom_recording,
 )
 
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
 ORG, NS = "acme", "calls-ns"
 MIRROR = "acl-" + "1" * 24
 STARTED = "2026-11-03T14:00:00Z"
@@ -399,8 +401,8 @@ def _two_files() -> dict[str, Any]:
 
 
 def _run(deadline_s: float = 600.0, *, resume: str = "") -> tuple[bf.BackfillResult, Any]:
-    """One pass inside a fresh pass context, which `asyncio.run` copies into its task."""
-    pass_context.clear()
+    """One pass in a fresh pass context, which `asyncio.run` copies into its task: no
+    caller holds a pass, so `ensure_pass` opens one."""
     with pass_context.ensure_pass(bf.WORKER) as ctx:
         ctx.resume_cursor = resume
         result = asyncio.run(bf.run_backfill(deadline_s=deadline_s))
@@ -843,7 +845,6 @@ def test_served_and_mirrored_sources_count_the_served_ones_alone(world: _World) 
     for n in range(3):
         world.drive_doc(n)
         world.drive_doc(n, src=mirrored.name, namespace=MIRROR)
-    pass_context.clear()
     with pass_context.ensure_pass(bf.WORKER) as ctx:
         result = asyncio.run(worker.run_pass())
     assert len(world.maps) == 6
@@ -864,7 +865,6 @@ def test_a_failed_mirrored_source_is_one_code_and_no_log(
     assert result.failed == 1 and result.errors == [f"{_key(src)}: SYNC_FAILED"]
     assert [r for r in caplog.records if r.name.startswith("loom")] == []
     with caplog.at_level(logging.DEBUG):
-        pass_context.clear()
         with pass_context.ensure_pass(bf.WORKER) as ctx:
             asyncio.run(worker.run_pass())
     assert [r.getMessage() for r in caplog.records if r.name.startswith("loom")] == [
@@ -955,7 +955,6 @@ def test_an_unanswered_lease_fails_the_source_and_the_next_is_mapped(world: _Wor
 def test_a_stopped_pass_writes_nothing_more_and_declares_its_counts(world: _World) -> None:
     world.sources = [_drive_src()]
     world.drive_doc(0)
-    pass_context.clear()
     with pass_context.ensure_pass(bf.WORKER) as ctx:
         ctx.stopped.set()
         with pytest.raises(pass_context.PassStopped):
@@ -1020,7 +1019,6 @@ def test_a_served_pass_records_its_figures_as_its_outcome(world: _World) -> None
     world.sources = [_drive_src(), _drive_src("held")]
     world.drive_doc(0)
     world.lease_error["held"] = leases.LeaseBusy("held")
-    pass_context.clear()
     with pass_context.ensure_pass(bf.WORKER) as ctx:
         asyncio.run(worker.run_pass())
     assert ctx.outcome == {
@@ -1045,8 +1043,8 @@ def _pending(d: Any, *, revision: int = 2) -> PendingDoc:
 
 
 class _Suppression:
-    """One entry keeping Ana out of `sw.NS`, the stored documents a check reads, the holds,
-    and the reads made."""
+    """One entry keeping Ana out of `sw.NS`, the stored documents a check reads, the holds
+    by source name and by address, and the reads made."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from server.erasure.app import speaker_entries
@@ -1056,21 +1054,24 @@ class _Suppression:
 
         self.entry = sw.entry_of(sw.stored(sw.request()))
         self.docs: dict[str, Any] = {}
+        self.sources: dict[str, tuple[int, ...]] = {}
         self.holds: dict[str, tuple[int, ...]] = {}
-        self.hold_reads = 0
+        self.hold_reads: list[str] = []  # the namespaces whose held set was read
         self.doc_reads: list[list[str]] = []
 
         async def active_entries(org: str, ns: str) -> tuple[Any, ...]:
             return (self.entry,)
 
         async def held_set(org: str, ns: str) -> HeldSet:
-            self.hold_reads += 1
-            return HeldSet({}, self.holds)
+            self.hold_reads.append(ns)
+            return HeldSet(self.sources, self.holds)
 
         async def held_documents(
-            org: str, ns: str, uris: list[str], *, held: Any = None
+            org: str, ns: str, uris: list[str], *, held: HeldSet | None = None
         ) -> dict[str, tuple[int, ...]]:
-            return {u: self.holds[u] for u in uris if u in self.holds}
+            held = held or HeldSet(self.sources, self.holds)
+            names = {u: d.source_names for u, d in self.docs.items()}
+            return {u: nos for u in uris if (nos := held.covers(names.get(u), u))}
 
         async def get_many_by_uris(org: str, ns: str, uris: list[str]) -> list[Any]:
             self.doc_reads.append(list(uris))
@@ -1145,14 +1146,34 @@ async def test_a_document_written_again_since_its_map_was_built_stays_pending(
     assert s.doc_reads == [["zoom://m/1"]]
 
 
-async def test_a_mirrored_source_reads_no_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_mirrored_sources_held_copy_keeps_its_map_and_its_turns_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A mirrored source's copies are judged by the holds of its mirror, which reads its
+    namespace's source targets alone: a copy held through its source keeps its map as
+    built."""
+    from tests.unit import speaker_world as sw
+
+    s = _Suppression(monkeypatch)
+    src = _speaker_src(access=MIRRORED_ACCESS, mirror=MIRROR)
+    spoke = s.add(sw.meeting("zoom://m/1", [("Ana Ruiz", sw.SHIP)], ns=MIRROR, source=src.name))
+    s.sources = {src.name: (6,)}
+    out = await bf._suppressed_maps(src, MIRROR, [spoke])
+    assert s.hold_reads == [MIRROR] and out.maps == [spoke]
+    [(uri, _result, hold_ids)] = out.held
+    assert (uri, hold_ids) == ("zoom://m/1", (6,))
+
+
+async def test_a_mirrored_sources_unheld_copy_reads_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from tests.unit import speaker_world as sw
 
     s = _Suppression(monkeypatch)
     spoke = s.add(sw.meeting("zoom://m/1", [("Ana Ruiz", sw.SHIP)], ns=MIRROR))
     src = _speaker_src(access=MIRRORED_ACCESS, mirror=MIRROR)
     out = await bf._suppressed_maps(src, MIRROR, [spoke])
-    assert s.hold_reads == 0 and out.maps[0][1].time_precision == "section"
+    assert s.hold_reads == [MIRROR] and out.maps[0][1].time_precision == "section"
 
 
 def test_an_erasure_registered_after_the_maps_were_built_writes_nothing_this_pass(

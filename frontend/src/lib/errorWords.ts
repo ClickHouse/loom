@@ -80,6 +80,7 @@ export const ERROR_CODE_PREFIXES: Record<string, string> = {
   // A refresh of a worker source that was paused after the list was read.
   SOURCE_PAUSED: "Paused: resume it first.",
   REPO_EXISTS: "This repository is already indexed:",
+  DOCUMENTS_PLACED: "This repository's documents are in a collection:",
   REPO_QUOTA: "The repository limit is reached:",
   QUOTA_EXCEEDED: "This org holds as much as its limit allows:",
 };
@@ -239,8 +240,9 @@ export const CONDITIONAL_SENTENCES = {
 };
 
 /** Refusals about the token itself, not the caller's role (the assistant's, in
- *  `server/assistant/app/runtime.py`; docs/reference/errors.md). */
-const TOKEN_REASONS = new Set(["org_wide", "narrowed", "token_expires_soon"]);
+ *  `server/assistant/app/runtime.py`, and a coding-agent token asked for from a session that
+ *  is no password or SSO sign-in; docs/reference/errors.md). */
+const TOKEN_REASONS = new Set(["org_wide", "narrowed", "token_expires_soon", "sign_in_required"]);
 
 /** The code's own sentence, when it says more than its category or status. */
 function codeSentence(err: ApiError): string | undefined {
@@ -362,7 +364,6 @@ export function refusalLine(err: unknown): string {
  *  code (`server/core/errors.py`): the order, the date range or the query. */
 export type RefusedSearchControl = "order" | "range" | "query";
 const SEARCH_REFUSALS: Record<string, RefusedSearchControl> = {
-  ORDER_RECENT_NEEDS_LEXICAL: "order",
   ORDER_RECENT_NEEDS_A_WORD: "order",
   DATE_RANGE_EMPTY: "range",
   TOO_MANY_TOKENS: "query",
@@ -377,6 +378,14 @@ export function refusedSearchControl(err: unknown): RefusedSearchControl | null 
  *  again from its first page. */
 export function cursorFiltersChanged(err: unknown): boolean {
   return err instanceof ApiError && err.code === "CURSOR_FILTERS_CHANGED";
+}
+
+/** The most hits a search takes, from its refusal of a `top_k` past the server's
+ *  `search_top_k_max` setting (`reason: limit_exceeded`); null for any other failure. */
+export function topKLimit(err: unknown): number | null {
+  if (!(err instanceof ApiError) || err.detail.reason !== "limit_exceeded" || err.detail.field !== "top_k") return null;
+  const limit = err.detail.limit;
+  return typeof limit === "number" && Number.isInteger(limit) && limit > 0 ? limit : null;
 }
 
 // Here, not in Toast.tsx: the boot chunk is at its budget, and the pages that write load this.

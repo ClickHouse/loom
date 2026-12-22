@@ -1237,6 +1237,7 @@ def test_registry_entry_gets_its_own_checkout(monkeypatch, tmp_path) -> None:
     pass would check that repository out over it (the operator's C++ and Python
     tiers then fail on every pass)."""
     from server.code.app.index.compiler_tier import resolve_checkout
+    from server.code.app.index.repo_registry import checkout_dir_for
     from server.code.app.index.repo_registry import settings as reg_settings
     from server.code.domain.index.repos import checkout_for
 
@@ -1244,8 +1245,9 @@ def test_registry_entry_gets_its_own_checkout(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(reg_settings, "code_scip_checkout_dir", str(tmp_path / "checkout"))
     row = {"org": "o", "namespace": "code-x", "repo": "acme/x", "scip_producer": "python"}
     cfg = row_to_config(row)
-    assert checkout_for(cfg, "python") == str(tmp_path / "checkout-code-x")
-    (tmp_path / "acme__x.git").mkdir()
+    assert checkout_for(cfg, "python") == cfg.scip_checkout_dir == checkout_dir_for("o", "code-x")
+    assert Path(cfg.scip_checkout_dir).parent == tmp_path
+    Path(cfg.git_dir).mkdir()
     checkout, _bare, missing = resolve_checkout(cfg, "python")
     assert missing is None and (checkout / ".git").is_dir()  # created on first use
     assert not (tmp_path / "checkout").exists()

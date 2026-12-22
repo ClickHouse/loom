@@ -376,6 +376,22 @@ def test_with_no_committed_row_the_environment_serves(capsys: Any) -> None:
     assert rc == 0
 
 
+def test_saved_local_server_uses_the_stored_host_permission(monkeypatch, capsys):
+    ch = FakeCH(dim=1536)
+    config = _setup().model_dump()
+    config["llm"] = {"provider": "local", "model": "custom", "base_url": "http://models.example/v1"}
+    saved = seal_configuration(ProviderSetupInput.model_validate(config), {})
+    ch.configs = [{**committed(), "envelope": saved}]
+    counting(ch)
+    monkeypatch.setattr(
+        runtime_overrides,
+        "load",
+        _snapshot({"model_endpoint_insecure_allowed": '{"models.example":"model server"}'}),
+    )
+    rc, out = run(ch, capsys=capsys)
+    assert rc == 0, out
+
+
 def test_served_settings_equal_what_the_server_loads(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import AsyncMock
 
@@ -1003,6 +1019,7 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
         "tie_group": "reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}",
         "keys_tie_group": "{KEYS_MATCHED_N} = {{matched_n:UInt32}}",
         "group_nearest": "reinterpretAsUInt64({score_sql(tokens)}) = {{bits:UInt64}}",
+        "level_nearest": "{LEX_SCORE} = {{level:Float64}}",
     }
     for site in (*vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS):
         assert shapes[site.function] in _function_source(site.file, site.function), site.name
@@ -1216,9 +1233,8 @@ def test_the_conflict_read_limits_are_the_ones_the_sites_bind() -> None:
     from server.memory.store import conflict_resolver
 
     ch = _Capture()
-    asyncio.run(
-        conflicts.nearest_peer_rows(ch, {"max_dist": 0.5}, write_scope=fact_scope.EVERYWHERE_KEY)
-    )
+    params = {"org": "o", "ns": "n", "max_dist": 0.5}
+    asyncio.run(conflicts.nearest_peer_rows(ch, params, write_scope=fact_scope.EVERYWHERE_KEY))
     assert ch.sent[0]["k"] == _limit("memory_set_peer_scan")
 
     ch = _Capture()

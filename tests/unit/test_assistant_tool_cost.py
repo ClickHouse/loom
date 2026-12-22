@@ -467,6 +467,7 @@ def test_builtin_llm_reranking_still_uses_priced_bounded_dispatch(
                     prompt_template="",
                     query="query",
                     candidates=[first, second],
+                    org="o",
                 )
         assert ordered == [second, first]
         assert len(sent) == 1 and sent[0].url.path.endswith("/responses")

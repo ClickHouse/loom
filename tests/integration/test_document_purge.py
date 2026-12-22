@@ -7,6 +7,7 @@ document by its address hash alone.
 
 A defect these fail on: a table of `PURGED_TABLES` a statement does not reach or refuses,
 a read that still serves a removed document, an original or a vector copy left, a
+remaining document a search through the rebuilt index does not find, a
 document written again at the address losing its live version (before the purge or while
 it runs), a re-upload queued since the removal losing its job, a live head still carrying
 the removed `doc_id` read as written again, a record marked `purged` while a row is left,
@@ -18,8 +19,10 @@ records are left alone. Skips without LOOM_CH_HOST.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
+import json
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -27,7 +30,7 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import background, pg
 from server.knowledge.api.models_knowledge import (
     KnowledgeGetInput,
     KnowledgeRestoreInput,
@@ -38,7 +41,7 @@ from server.knowledge.app import document_removals, ingest_jobs, writes
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.restore import handle_knowledge_restore
 from server.knowledge.domain.document_links import target_key
-from server.knowledge.domain.removals import NoHolds, Removal
+from server.knowledge.domain.removals import Decided, NoHolds, Removal
 from server.knowledge.store import (
     blobs,
     document_links,
@@ -49,6 +52,7 @@ from server.knowledge.store import (
 )
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.workers import document_purge as worker
+from server.settings import settings
 from tests.integration._eventually import eventually
 from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
@@ -59,9 +63,11 @@ TITLE = "Quarterly roadmap secrets"
 
 @pytest.fixture(autouse=True)
 async def _stores() -> AsyncIterator[None]:
-    """Each case's in-process store calls, on the loop the tests share."""
+    """Each case's in-process store calls, on the loop the tests share. The scan-slot
+    wait runs on every exit path, so a failing search case still leaves the pool closed."""
     async with stores():
         yield
+        await _scan_slots_released()
 
 
 async def _add(org: str, ns: str, uri: str, content: str, *, original: bytes = b"") -> Any:
@@ -81,7 +87,15 @@ async def _add(org: str, ns: str, uri: str, content: str, *, original: bytes = b
 
 async def _remove(org: str, ns: str, uri: str) -> document_removals.RemoveResult:
     return await document_removals.privacy_remove(
-        org, ns, [uri], cause="retention", source=None, pass_id="p_t1", actor=ACTOR, held=NoHolds()
+        org,
+        ns,
+        [uri],
+        cause="retention",
+        source=None,
+        pass_id="p_t1",
+        actor=ACTOR,
+        held=NoHolds(),
+        decided=Decided("retention"),
     )
 
 
@@ -90,8 +104,19 @@ async def _records(org: str, ns: str, state: str) -> list[Removal]:
 
 
 async def _purge(org: str, ns: str) -> tuple[int, int, int]:
-    """The worker's batch over the namespace's removed records: (purged, left, deferred)."""
-    return await worker._purge_batch(org, ns, await _records(org, ns, "removed"), "p_t2")
+    """The worker's batch over the namespace's removed records, purged and recorded:
+    (purged, left, deferred)."""
+    batch = await worker._purge_batch(org, ns, await _records(org, ns, "removed"), "p_t2")
+    counts = await worker._record_run([batch], "p_t2")
+    return counts["purged"], counts["left"], counts["deferred"]
+
+
+async def _scan_slots_released() -> None:
+    """Under the Postgres authority a search's scan slot is released by a task sent
+    `memory_search_slot_linger_ms` after it answers: wait out that delay and the task, so
+    the release lands before `stores` closes the pool, not during or after that close."""
+    await asyncio.sleep(settings.memory_search_slot_linger_ms / 1000)
+    assert await background.drain_task_sets(timeout_s=10)
 
 
 def _left(ch_client: Any, org: str, ns: str, uri: str) -> dict[str, int]:
@@ -193,6 +218,8 @@ async def test_a_removed_document_leaves_every_table(ch_client: Any) -> None:
     assert await blobs.locate(org, ns, sha) is None
     (record,) = await _records(org, ns, "purged")
     assert record.source_uri == uri and record.pass_id == "p_t2"
+    # The purge's rewrite carries how the removal was decided.
+    assert (record.mechanism, record.listing_count, record.profile_digest) == ("retention", 0, "")
     after = await _restore(org, ns, uri)
     assert (after.reason, after.purge_cause, after.doc_id) == ("purged", "retention", record.doc_id)
 
@@ -201,6 +228,58 @@ async def test_a_removed_document_leaves_every_table(ch_client: Any) -> None:
     for _, subject in events:
         assert address_sha256(uri) in subject
         assert uri not in subject and TITLE not in subject
+        assert json.loads(subject)["mechanism"] == "retention"
+
+
+async def test_a_revoked_source_s_document_answers_purged_with_its_cause(ch_client: Any) -> None:
+    """The removal a revoked token's purge makes: `knowledge.restore` names the cause, in
+    the document's namespace alone, and the source's records of the cause are counted by
+    state from the clock's start."""
+    org, ns, uri = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}", "threads/design-1"
+    since = datetime.now(UTC) - timedelta(minutes=1)
+    out = await writes.handle_knowledge_upsert(
+        KnowledgeUpsertInput(
+            org=org,
+            namespace=ns,
+            source_uri=uri,
+            content="The thread that settled the launch date.",
+            title=TITLE,
+            tags=["source:eng-chat"],
+        )
+    )
+    assert out.written, out
+    removed = await document_removals.privacy_remove(
+        org,
+        ns,
+        [uri],
+        cause="credential_revoked",
+        source=None,
+        pass_id="p_t1",
+        actor=ACTOR,
+        held=NoHolds(),
+        decided=Decided("revocation"),
+    )
+    assert removed.removed == [uri] and await documents.get_one(org, ns, uri) is None
+
+    async def counted(cause: str, after: datetime) -> dict[str, int]:
+        return await removals_store.state_counts(
+            org, ns, cause=cause, source_name="eng-chat", since=after
+        )
+
+    assert await counted("credential_revoked", since) == {"removed": 1}
+    assert await _purge(org, ns) == (1, 0, 0)
+    await _gone(ch_client, org, ns, uri)
+    after = await _restore(org, ns, uri)
+    assert (after.restored, after.reason, after.purge_cause) == (
+        False,
+        "purged",
+        "credential_revoked",
+    )
+    assert await counted("credential_revoked", since) == {"purged": 1}
+    assert await counted("retention", since) == {}
+    assert await counted("credential_revoked", datetime.now(UTC) + timedelta(hours=1)) == {}
+    elsewhere = await _restore(org, f"{ns}-other", uri)
+    assert (elsewhere.reason, elsewhere.purge_cause) == ("not_found", "")
 
 
 # A decision mark's rows and a rests_on edge of the address, as the build that links
@@ -318,7 +397,15 @@ async def test_a_transcripts_turn_map_is_purged(ch_client: Any) -> None:
 async def test_a_removal_takes_only_a_privacy_cause(cause: str) -> None:
     with pytest.raises(ValueError):
         await document_removals.privacy_remove(
-            "o", "n", ["u"], cause=cause, source=None, pass_id="p", actor=ACTOR, held=NoHolds()
+            "o",
+            "n",
+            ["u"],
+            cause=cause,
+            source=None,
+            pass_id="p",
+            actor=ACTOR,
+            held=NoHolds(),
+            decided=Decided("retention"),
         )
 
 
@@ -335,7 +422,7 @@ async def test_the_record_keeps_the_removal_time(ch_client: Any) -> None:
 async def test_a_removed_document_leaves_every_read_at_once() -> None:
     """The removal's tombstone takes the document out of `knowledge.get`, search,
     `knowledge.grep`, `context.pack` and `knowledge.citations.check` before any purge."""
-    from server.core import background, request_work
+    from server.core import request_work
     from server.knowledge.api.models_citations import KnowledgeCitationsCheckInput
     from server.knowledge.api.models_grep import KnowledgeGrepInput
     from server.knowledge.app.citations import handle_knowledge_citations_check
@@ -379,9 +466,6 @@ async def test_a_removed_document_leaves_every_read_at_once() -> None:
     before = await reads(int(out.revision))
     await _remove(org, ns, uri)
     after = await reads(int(out.revision))
-    # Under the Postgres authority a read's scan slot is released by a task sent after it
-    # answers: it lands before `stores` closes the pool, not during that close.
-    assert await background.drain_task_sets(timeout_s=10)
     assert all(before.values()), before
     assert not any(after.values()), after
 
@@ -502,12 +586,34 @@ async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
     """In a namespace with a document vector index, the purge joins the purge window,
     closed by the removal's time plus `PURGE_DUE_BY` (the record's `changed_at` reads as
     naive UTC), and the audit after the window closed rebuilds the index without the
-    purged document's copies; another document's copies stay."""
+    purged document's copies; another document's copies stay, and a semantic search
+    through the rebuilt index finds that document and not the purged one."""
+    from server.core import request_work
     from server.core.vectors.index import domain as vi
+    from server.knowledge.app.knowledge_search import handle_knowledge_search
     from tests.integration import _vector_index
 
     org, ns = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}"
     uri, kept = "notes/indexed.md", "notes/kept.md"
+    purged_text, kept_text = (
+        "The indexed text names a customer.",
+        "Another document of the namespace stays.",
+    )
+
+    async def through_the_index(query: str) -> list[str]:
+        """The addresses a semantic search returns, nearest first; it reads the index."""
+        with request_work.bind(request_work.RequestWork()):
+            out = await handle_knowledge_search(
+                KnowledgeSearchInput(
+                    org=org,
+                    namespace=ns,
+                    query=query,
+                    namespace_scope="this",
+                    search_mode="semantic",
+                )
+            )
+        assert (out.vector_methods, out.vector_index_skipped) == (["hnsw"], []), out
+        return [hit.source_uri for hit in out.results]
 
     def copies(address: str) -> int:
         return int(
@@ -519,9 +625,9 @@ async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
         )
 
     await _vector_index.set_method(org, ns)
-    out = await _add(org, ns, uri, "The indexed text names a customer.")
+    out = await _add(org, ns, uri, purged_text)
     model = str(out.embedding_model)
-    await _add(org, ns, kept, "Another document of the namespace stays.")
+    await _add(org, ns, kept, kept_text)
     await _vector_index.build_until_ready(org, ns, model=model)
     await _remove(org, ns, uri)
     # the removal 23 hours old: its window closes at once
@@ -546,3 +652,7 @@ async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
     rebuilt = await _vector_index.build_until_ready(org, ns, model=model)
     assert rebuilt.build == vi.READY
     assert copies(uri) == 0 and copies(kept) > 0
+    kept_hits = await through_the_index(kept_text)
+    purged_hits = await through_the_index(purged_text)
+    assert kept_hits[:1] == [kept]
+    assert uri not in purged_hits

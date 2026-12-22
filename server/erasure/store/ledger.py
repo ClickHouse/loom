@@ -6,7 +6,7 @@ from __future__ import annotations
 import time
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 from server.core import org_registry
 from server.core.ch import sequential_reads
@@ -74,7 +74,7 @@ async def list_stuck_in_progress(
         """
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
                reference, detail,
-               attempts, steps_completed, requested_at, failure_reason, residue
+               attempts, steps_completed, requested_at, failure_reason, residue, completed_at
         FROM loom.erasure_requests FINAL
         WHERE status IN ('in_progress', 'failed') AND """
         + LIVE_LEDGER
@@ -98,6 +98,31 @@ async def list_stuck_in_progress(
     return cast("list[ResumeRow]", rows)
 
 
+class SagaState(NamedTuple):
+    """How many live sagas of a scope type are in a state, and the oldest one's request."""
+
+    scope_type: str
+    state: str  # failed | in_progress
+    sagas: int
+    oldest: datetime  # UTC
+
+
+async def saga_states(*, ch: _CHClient | None = None) -> list[SagaState]:
+    """The live sagas failed or in progress, by scope type and state: one statement,
+    whose answer has a row per pair. A saga whose held documents wait for a hold's
+    release has completed, so none of these waits on a hold."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT scope_type, toString(status) AS state, count() AS n, "
+        "min(requested_at) AS oldest FROM loom.erasure_requests FINAL "
+        f"WHERE status IN ('failed', 'in_progress') AND {LIVE_LEDGER} "
+        "GROUP BY scope_type, state"
+    )
+    return [
+        SagaState(str(r["scope_type"]), str(r["state"]), int(r["n"]), as_aware_utc(r["oldest"]))
+        for r in rows
+    ]
+
+
 async def list_unabandoned_exhausted(
     *,
     stale_threshold_seconds: int,
@@ -115,7 +140,7 @@ async def list_unabandoned_exhausted(
         """
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
                reference, detail,
-               attempts, steps_completed, requested_at, failure_reason,
+               attempts, steps_completed, requested_at, failure_reason, completed_at,
                residue_count, residue, verified_at, census
         FROM loom.erasure_requests FINAL
         WHERE status IN ('in_progress', 'failed') AND """
@@ -158,7 +183,7 @@ async def list_failed_requests(
         f"""
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
                reference, detail,
-               attempts, steps_completed, requested_at, failure_reason,
+               attempts, steps_completed, requested_at, failure_reason, completed_at,
                residue_count, residue, verified_at, census
         FROM loom.erasure_requests FINAL
         WHERE {where}
@@ -189,7 +214,7 @@ async def list_completed_requests(
         f"""
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
                reference, detail,
-               attempts, steps_completed, requested_at, failure_reason,
+               attempts, steps_completed, requested_at, failure_reason, completed_at,
                residue_count, residue, verified_at, census
         FROM loom.erasure_requests FINAL
         WHERE {where}
@@ -324,7 +349,7 @@ async def list_requests(
                e.mirror_marked AS mirror_marked, e.reference AS reference,
                JSONExtract(e.detail, 'counts', 'Map(String, UInt64)') AS speaker_counts,
                e.speaker_namespaces AS speaker_namespaces, e.n_emails AS n_emails,
-               e.n_slack AS n_slack, e.n_names AS n_names
+               e.n_slack AS n_slack, e.n_names AS n_names, e.n_upstream AS n_upstream
         FROM (
             -- A speaker scope is read as its fence form and identifier counts: a page
             -- never carries a selection map.
@@ -334,7 +359,8 @@ async def list_requests(
                    JSONExtract(scope_value, 'namespaces', 'Array(String)') AS speaker_namespaces,
                    JSONLength(scope_value, 'identifiers', 'emails') AS n_emails,
                    JSONLength(scope_value, 'identifiers', 'slack_user_ids') AS n_slack,
-                   JSONLength(scope_value, 'identifiers', 'speaker_names') AS n_names
+                   JSONLength(scope_value, 'identifiers', 'speaker_names') AS n_names,
+                   JSONLength(scope_value, 'identifiers', 'upstream_ids') AS n_upstream
             FROM loom.erasure_requests FINAL
             WHERE {where}
             ORDER BY requested_at DESC, id DESC
@@ -390,13 +416,13 @@ async def unfinished_reaching(
     """The erasures unfinished since `since_s` that may reach a row of `namespace`: its own,
     the user scopes of `user_id` (of every user when None), and every other scope, which
     the caller parses (namespace lists). `skip_abandoned` leaves out a saga the recovery
-    worker gave up on; resumed, it is `in_progress` again. Each row has `scope_type` and
-    `scope_value`."""
+    worker gave up on; resumed, it is `in_progress` again. Each row has `erasure_id`,
+    `scope_type` and `scope_value`."""
     ch = ch or _default_client()
     with sequential_reads():
         return await ch.query_all(
             f"""
-            SELECT scope_type, {FENCE_SCOPE_VALUE} AS scope_value
+            SELECT toString(id) AS erasure_id, scope_type, {FENCE_SCOPE_VALUE} AS scope_value
             FROM loom.erasure_requests FINAL
             WHERE {UNFINISHED_REACHING}
             """,

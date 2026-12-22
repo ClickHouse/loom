@@ -77,7 +77,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from pydantic import ValidationError
 
@@ -102,6 +102,9 @@ from server.observability import degradations
 from server.observability.budgets import effective_budget_ms
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
+
+if TYPE_CHECKING:
+    from server.code.app.common import AsOfAcross
 
 logger = logging.getLogger(__name__)
 
@@ -493,12 +496,13 @@ async def _policy(op: str, query: Any) -> bool:
     enforcing rule denies. The leg is judged under the agent, user and session the ledger
     row of the call that asked for it is filed under (`policy_gate.kept_labels`), as that
     call is. A `breadth_within` leaf is bound to the leg query's agent and user, `-` for
-    an empty one, and to `-` for the session (`exposed_as`): the three a call of `op`
-    sent directly binds it to. Where the request holds no kept call (a pipeline, or the
-    mode `off`) those three are the labels too. The deny is returned, not raised: the
-    gate is shielded and may end after the wall cancelled its leg, when nothing awaits it
-    (`asyncio.shield` drops its callback once the outer wait is done), and an exception
-    there would be left unretrieved."""
+    an empty one, and to `-` for the session (`exposed_as`), the user without the white
+    space around it: the three a call of `op` sent directly binds it to. Where the
+    request holds no kept call (a pipeline, or the mode `off`) the three of `exposed_as`
+    are the labels too. The deny is returned, not raised: the gate is shielded and may
+    end after the wall cancelled its leg, when nothing awaits it (`asyncio.shield` drops
+    its callback once the outer wait is done), and an exception there would be left
+    unretrieved."""
     from server.identity.app.policy_gate import PolicyForbiddenError, gate, kept_labels
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -673,13 +677,16 @@ async def definition_leads(
     shape: str = LEAD_SHAPE,
     reserve: float = RESERVE_S,
     pin: at_commit.AtCommit | None = None,
+    across: AsOfAcross | None = None,
 ) -> Block:
     """The block for `rows`: one entry, for their `lead_definition`, with each leg's
     answer; no entry when no leg starts, as on a wall under `MIN_LEG_WALL_S`. The legs
     carry the op's `agent` and `user_id`; `shape` is the budget shape the call is priced
     by; `reserve` is what the answer after the legs needs, and `cap_s` a caller's own
-    deadline less it; `pin` the commit the block answers as of. Never raises but on
-    cancellation, which cancels every leg."""
+    deadline less it; `pin` the commit the block answers as of, and `across` the answer's
+    own block, whose state read after the legs `at_commit.confirm` takes. Never raises
+    but on cancellation, which cancels every leg, and for a `pin` when a shipment was
+    applied during the legs' reads (`at_commit.confirm`)."""
     picked = lead_definition(rows)
     wall = min(wall_s(op_name, started, shape, reserve), cap_s)
     if picked is None or wall < MIN_LEG_WALL_S:
@@ -705,6 +712,7 @@ async def definition_leads(
         for task in tasks.values():
             task.cancel()
     await asyncio.gather(*tasks.values(), return_exceptions=True)
+    await at_commit.confirm(pin, op=op_name, across=across)  # after the legs' last read
     entry = {k: picked[k] for k in ("symbol", "path", "line")}
     if pin is not None:
         entry["at_commit"] = {"sha": pin.sha, "head": pin.head}

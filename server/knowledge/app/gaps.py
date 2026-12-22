@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import request_work
+from server.core import governance_journal, request_work
 from server.core.diagnostics import public_diagnostics
 from server.knowledge.api.models_gaps import (
     KnowledgeGapsListInput,
@@ -153,7 +153,8 @@ async def _insert(row: dict[str, Any], started_s: int) -> None:
         # Read again once the row is visible: an erasure that began meanwhile may have run
         # its step before the row landed.
         if await erasure_since(org, namespace, started_s, reaching):
-            await gaps_store.delete_miss(org, namespace, miss_id)
+            with governance_journal.not_journalled("erasure.fence"):
+                await gaps_store.delete_miss(org, namespace, miss_id)
     except Exception as e:  # noqa: BLE001 — a miss is telemetry; it never fails a search
         log.warning("knowledge gap miss not recorded: %s", e)
     finally:
@@ -169,7 +170,7 @@ async def erasure_since(
     `askers` is None: one directory read per asker, lower-cased, however many erasures
     are open. An unreadable ledger or directory counts as one. Under the Postgres
     authority a caller inside a transaction passes its connection (`conn`) for the
-    ledger read."""
+    ledger and directory reads."""
     from server.auth.aliases import spellings
     from server.erasure.app import ledger_reads
     from server.erasure.domain.scopes import may_cover
@@ -199,7 +200,8 @@ async def erasure_since(
                 # Read once, on the first user erasure; the directory matches any case.
                 asker_spellings = set()
                 for asker in {a.lower() for a in askers}:
-                    asker_spellings |= {sp.lower() for sp in await spellings(org, asker)}
+                    found = await spellings(org, asker, conn=conn)
+                    asker_spellings |= {sp.lower() for sp in found}
             if value.lower() in asker_spellings:
                 return True
     except Exception as e:  # noqa: BLE001 — unknown ledger: counted as an erasure, fail closed

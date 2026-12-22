@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
@@ -15,19 +16,23 @@ import {
   ASSIGN_WORDS,
   credentialLabel,
   INCLUDE_OPTIONS,
+  isRolling,
   keptWithoutRetention,
   KIND_OPTIONS,
+  MAX_BACKFILL_DAYS,
   MAX_GDRIVE_ITEMS,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
-  MAX_SLACK_CHANNELS,
   PRIVACY_WORDS,
   RECORDING_LINKS_HELP,
   RECORDING_LINKS_LABEL,
   retentionNotReady,
+  ROLLING_NOT_MINED,
   sharedOnlyKind,
+  slackChannelCap,
   STORE_WORDS,
   toggleInclude,
+  WAITING_HEADING,
   type PlaceNoun,
   type SourceForm,
 } from "../lib/knowledgeSources";
@@ -35,7 +40,10 @@ import { needsRole } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { NO_REPO, repoValue } from "../lib/readableRepos";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
+import { FollowPatterns } from "./FollowPatterns";
 import { RetentionFields } from "./RetentionFields";
+import { SourceAuthorTags } from "./SourceAuthorTags";
+import { SourceComments } from "./SourceComments";
 import { SourceAccountField, type useSourceAccount } from "./SourceAccountField";
 
 export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
@@ -136,15 +144,40 @@ function SourceFields({ form, set }: { form: SourceForm; set: SetField }) {
   }
 }
 
-/** A slack source's channels, its window of earlier threads, and a contact the notice
- *  carries, which stays in the form. */
+/** The Follow channels switch's label and what the form says under it. */
+export const FOLLOW_CHANNELS_LABEL =
+  "Follow channels: read every public channel the app is in, each after its notice is confirmed";
+export const FOLLOW_NOTHING_READ = `Nothing is read until you confirm each channel's notice under ${WAITING_HEADING}.`;
+
+/** A slack source's channels, its follow patterns, its window of earlier threads, and a
+ *  contact the notice carries, which stays in the form. */
 function SlackFields({ form, set }: { form: SourceForm; set: SetField }) {
   return (
     <>
       <div>
+        <Switch
+          label={FOLLOW_CHANNELS_LABEL}
+          checked={form.follow}
+          onCheckedChange={(on) => set("follow", on === true)}
+          aria-describedby="ksrc-follow-note"
+        />
+        <p id="ksrc-follow-note" className="mt-1 text-xs text-text-muted">
+          {FOLLOW_NOTHING_READ}
+        </p>
+      </div>
+      {form.follow && (
+        <FollowPatterns
+          idPrefix="ksrc"
+          include={form.followInclude}
+          exclude={form.followExclude}
+          onInclude={(v) => set("followInclude", v)}
+          onExclude={(v) => set("followExclude", v)}
+        />
+      )}
+      <div>
         <TextAreaField
           id="ksrc-channels"
-          label="Channels"
+          label={form.follow ? "Channels (optional)" : "Channels"}
           rows={3}
           className="font-mono"
           value={form.channels}
@@ -152,7 +185,8 @@ function SlackFields({ form, set }: { form: SourceForm; set: SetField }) {
           aria-describedby="ksrc-channels-help"
         />
         <p id="ksrc-channels-help" className="mt-1 text-xs text-text-muted">
-          Links or ids, one per line; up to {MAX_SLACK_CHANNELS}. Link a channel, not a message.
+          Links or ids, one per line; up to {slackChannelCap(form.follow)}
+          {form.follow && " beside the follow item"}. Link a channel, not a message.
         </p>
       </div>
       <div>
@@ -163,16 +197,16 @@ function SlackFields({ form, set }: { form: SourceForm; set: SetField }) {
               value={form.backfillDays}
               onChange={(v: string) => set("backfillDays", v)}
               min={0}
-              max={365}
-              aria-label="Days of earlier threads to read, 0 to 365"
+              max={MAX_BACKFILL_DAYS}
+              aria-label="Days of earlier threads to read, 0 to 3,650"
               aria-describedby="ksrc-backfill-help"
             />
           </div>
           <span>days</span>
         </div>
         <p id="ksrc-backfill-help" className="mt-1 text-xs text-text-muted">
-          Fixed once the source is added; it also applies to channels added later and to Read again. A thread started
-          earlier is never read, even if people reply to it later.
+          Also used for channels added later and for Read again; you can change it. A thread started earlier is never
+          read, even if people reply to it later.
         </p>
       </div>
       <div>
@@ -280,6 +314,7 @@ export function SourceRegistrationFields({
   allowShared,
   destination,
   repos,
+  slackPrivate,
 }: {
   form: SourceForm;
   set: SetField;
@@ -293,10 +328,14 @@ export function SourceRegistrationFields({
   destination?: SourceDestination;
   /** The repositories the person reads, which a shared source's documents may describe. */
   repos: readonly CodeRepoSummary[];
+  /** A shared slack source's Private channels section, under its channels. */
+  slackPrivate?: ReactNode;
 }) {
   const whoami = useStore((s) => s.whoami);
   const connected = form.credentialMode === "connected";
   const worker = form.credentialMode === "worker";
+  // A new shared source is no worker's: rolling whenever its kind is.
+  const rolling = isRolling({ kind: form.kind });
   // Where the place is picked, a shared credential, a recording and a slack source, which its admins alone
   // add, stay listed, unavailable, with the role they need on the pick. With no pick there
   // is no place to name, so no reason is given.
@@ -428,17 +467,20 @@ export function SourceRegistrationFields({
             ) : (
               <SourceFields form={form} set={set} />
             )}
-            {/* A connected account's copies are mirrored, which are never mined: no switch. */}
+            {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
+            {/* A connected account's copies are mirrored, which are never mined: no switch.
+                A rolling source is never mined either: the switch stays off. */}
             {form.credentialMode === "shared" && (
               <div>
                 <Switch
                   label={MINE_DECISIONS_LABEL}
-                  checked={form.mineDecisions}
+                  checked={!rolling && form.mineDecisions}
+                  disabled={rolling}
                   onCheckedChange={(on) => set("mineDecisions", on === true)}
                   aria-describedby="ksrc-mining-help"
                 />
                 <p id="ksrc-mining-help" className="mt-1 text-xs text-text-muted">
-                  {MINE_DECISIONS_HELP}
+                  {rolling ? ROLLING_NOT_MINED : MINE_DECISIONS_HELP}
                 </p>
               </div>
             )}
@@ -448,6 +490,13 @@ export function SourceRegistrationFields({
         )}
         {form.credentialMode === "shared" && repos.length > 0 && (
           <SourceRepository form={form} set={set} repos={repos} />
+        )}
+        {/* A connected account's source takes no kind options. */}
+        {form.credentialMode === "shared" && (
+          <SourceAuthorTags value={form.authorTags} onChange={(v) => set("authorTags", v)} id="ksrc-author-tags" />
+        )}
+        {form.credentialMode === "shared" && form.kind === "gdrive" && (
+          <SourceComments checked={form.comments} onChange={(v) => set("comments", v)} id="ksrc-comments" />
         )}
       </fieldset>
     </>

@@ -16,11 +16,13 @@ its jobs held (`jobs.enqueue_held`) sends them itself the same way (`publish_hel
 
 A projection row is never given up: a resend leaves the highest version, so a failed send
 retries its round's jobs with no attempts cap. When ClickHouse refused nothing (it is down,
-or answered with a state that clears by itself) the publishers stop for the rest of the
-pass and the round's jobs are due again after `pg_delivery_interval_seconds`; any other
-failure retries them after a backoff doubling from that interval up to 300 s, and the loop
-goes on with the next publisher. A job whose token moved (an erasure's fence cancelled it)
-is left as it is by both the completion and the retry.
+or answered with a state that clears by itself) the publishers stop for the rest of the pass
+and the round's jobs are due again after `pg_delivery_interval_seconds`; any other failure
+retries them after a backoff doubling from that interval up to 300 s, and the loop goes on
+with the next publisher. A batch refused for a value of its rows (`ch_errors.refused_a_row`)
+is first sent again in halves, each halved again while so refused, so the rows of one job
+ClickHouse cannot store hold back only that job. A job whose token moved (an erasure's fence
+cancelled it) is left as it is by both the completion and the retry.
 
 Each kind's backlog gauge (`backlog`) and retention sweep of its finished jobs (`sweep`)
 come from its `Publisher` too.
@@ -138,7 +140,7 @@ async def run(publishers: Sequence[Publisher], *, until: float) -> PublishRun:
                 continue
             claimed += len(batch)
             result.claimed += len(batch)
-            if not await _publish(publisher, batch, result):
+            if await _publish(publisher, batch, result) is not None:
                 return result
         if not claimed:
             break
@@ -166,23 +168,40 @@ async def _claim(publisher: Publisher, refused: Sequence[str]) -> list[jobs.Job]
     return batch
 
 
-async def _publish(publisher: Publisher, batch: list[jobs.Job], result: PublishRun) -> bool:
-    """Send the batch's rows and end its jobs; False when ClickHouse refused nothing."""
+async def _publish(publisher: Publisher, batch: list[jobs.Job], result: PublishRun) -> str | None:
+    """Send the batch's rows and end its jobs. Returns the error of a send ClickHouse
+    refused nothing, which stops the pass, and None otherwise."""
     try:
         with pg_lease.leased(min(job.deadline for job in batch)):
             picked = await _send(publisher, batch)
     except Exception as e:  # noqa: BLE001 — a failed send retries its jobs, never drops them
         error = error_summary(e)
         stops = await _refused_nothing(e)
+        if not stops and len(batch) > 1 and ch_errors.refused_a_row(e):
+            return await _halves(publisher, batch, result)
         if stops:
             delays = [float(settings.pg_delivery_interval_seconds)] * len(batch)
         else:
             delays = [_backoff(job.attempts) for job in batch]
         log.warning("pg_delivery: %d %s jobs not sent: %s", len(batch), publisher.kind, error)
         result.retried += await jobs.fail_many(batch, error, delays)
-        return not stops
+        return error if stops else None
     result.completed += len(await _complete(publisher, batch, picked))
-    return True
+    return None
+
+
+async def _halves(publisher: Publisher, batch: list[jobs.Job], result: PublishRun) -> str | None:
+    """A batch refused for a value of its rows sent again as two halves; once ClickHouse
+    refuses nothing, the half not sent is due again after the interval, as the first is,
+    with the error that stopped the pass."""
+    half = len(batch) // 2
+    stopped = await _publish(publisher, batch[:half], result)
+    if stopped is None:
+        return await _publish(publisher, batch[half:], result)
+    rest = batch[half:]
+    delays = [float(settings.pg_delivery_interval_seconds)] * len(rest)
+    result.retried += await jobs.fail_many(rest, stopped, delays)
+    return stopped
 
 
 async def publish_held(publisher: Publisher, held: Sequence[jobs.Job]) -> None:

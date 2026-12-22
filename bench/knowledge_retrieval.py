@@ -162,7 +162,11 @@ def mean_by_kind(rows: list[dict]) -> dict[str, dict[str, float]]:
 # that keeps only the passages holding every word or a literal, whole or not, is measured
 # by the literal leg of `bench/documents_scale.py`. `include_hidden` stays unset too: it
 # adds the passages an original hid, which no agent's search reads. `include_turns` lists
-# a meeting hit's turns, which changes no ranking.
+# a meeting hit's turns, which changes no ranking, and `coverage` how much the answer's
+# coverage block lists. `page` reads a later page and `reply_chars` cuts the reply, so a
+# run scores the first page whole. `sources` and `kinds` keep the documents of some
+# sources, and `date` picks the date `since` and `until` compare: more filters. `exclude`
+# leaves out hits a caller has seen, which no query of a run has.
 FIXED_FIELDS = (
     "top_k",
     "org",
@@ -175,10 +179,14 @@ FIXED_FIELDS = (
     "contains_whole",
     "tags",
     "tags_every",
+    "exclude_tags",
     "uri_prefix",
     "since_seconds",
     "since",
     "until",
+    "date",
+    "sources",
+    "kinds",
     "session_ids",
     "source_classes",
     "formats",
@@ -188,15 +196,32 @@ FIXED_FIELDS = (
     # The fixture promotes no definition, so `glossary` would add nothing to measure.
     "glossary",
     "glossary_namespaces",
+    # The run's namespace archives nothing, so `lifecycle` would change no hit; its
+    # `exclude_archived` is one more filter.
+    "lifecycle",
     "order",
     "cursor",
     "include_hidden",
     "include_turns",
+    "coverage",
+    "page",
+    "reply_chars",
+    "exclude",
 )
 # The ranking knobs an arm may set. An allow-list: a field added to knowledge.search later
 # is refused until it is named here, and the unit test fails until it is in one list.
 SEARCH_FIELDS = frozenset(
-    ("search_mode", "lexical_weight", "narrow_spans", "collapse_sections", "rerank", "brute_force")
+    (
+        "search_mode",
+        "lexical_weight",
+        "narrow_spans",
+        "collapse_sections",
+        "collapse_documents",
+        "dedupe",
+        "rerank",
+        "brute_force",
+        "literal",
+    )
 )
 
 

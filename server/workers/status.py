@@ -163,6 +163,7 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
         }
     ),
     "knowledge_document_purge": frozenset({"purged", "deferred", "left", "records_cleared"}),
+    "link_suggestions": frozenset({"done", "skipped", "failed", "suggested", "capped_namespaces"}),
     "discussion_turn_backfill": frozenset({"turn", "marker", "section", "pending"}),
     "knowledge_store_check": frozenset({"checked", "missing", "failed"}),
     "knowledge_source_governance": frozenset(
@@ -177,6 +178,12 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
             "candidates_cancelled",
             "sources",
             "blocked",
+            "tags_rewritten",
+            "tags_pending",
+            "cards_refreshed",
+            "cards_probed",
+            "optout_namespaces",
+            "optout_rewritten",
         }
     ),
     "audit_verifier": frozenset({"lag_seconds", "pending_windows", "windows_closed"}),

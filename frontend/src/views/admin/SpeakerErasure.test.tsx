@@ -5,6 +5,7 @@ import type { WhoAmI } from "../../api";
 import type { SpeakerPreview, SpeakerPreviewDocument, SpeakerPreviewNamespace } from "../../api/speakerErasure";
 import { useStore } from "../../lib/state";
 import { ApiError } from "../../lib/errors";
+import { ROLLOUT_LINE } from "../../lib/errorWords";
 import { axeViolations } from "../../test/axe";
 import {
   GROUP_PAGE,
@@ -14,6 +15,7 @@ import {
   foundLine,
   groupsOf,
   listed,
+  mirrorLine,
   narrowedSelection,
   selectionOf,
 } from "./SpeakerErasure";
@@ -46,6 +48,7 @@ function doc(uri: string, over: Partial<SpeakerPreviewDocument> = {}): SpeakerPr
     hold_ids: [],
     deleted: false,
     deleted_at: null,
+    role: "spoke",
     ...over,
   };
 }
@@ -65,6 +68,10 @@ function block(over: Partial<SpeakerPreviewNamespace> = {}): SpeakerPreviewNames
     decisions_outside_scope: 0,
     mentions: 0,
     changes: [],
+    matched_ids: [],
+    code_rows: [],
+    code_rows_more: 0,
+    mirrors: [],
     ...over,
   };
 }
@@ -72,11 +79,13 @@ function block(over: Partial<SpeakerPreviewNamespace> = {}): SpeakerPreviewNames
 function answer(...blocks: SpeakerPreviewNamespace[]): SpeakerPreview {
   return {
     namespaces: blocks,
+    preview_id: "0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e20",
     preview_sha256: "f".repeat(64),
     leads_with_unchecked: false,
     as_of: "2026-12-01T00:00:00",
     truncated: false,
     unchecked_namespaces: [],
+    search_forms: [],
   };
 }
 
@@ -130,8 +139,14 @@ describe("the helpers", () => {
     const a = answer(
       block({
         documents: [
-          doc("zoom://whole", { matched_names: ["Ana Ruiz", "Ana"], selected_names: ["Ana Ruiz", "Ana"] }),
-          doc("zoom://narrow", { matched_names: ["Ana Ruiz", "Ana"], selected_names: ["Ana Ruiz", "Ana"] }),
+          doc("zoom://whole", {
+            matched_names: ["Ana Ruiz", "Ana"],
+            selected_names: ["Ana Ruiz", "Ana"],
+          }),
+          doc("zoom://narrow", {
+            matched_names: ["Ana Ruiz", "Ana"],
+            selected_names: ["Ana Ruiz", "Ana"],
+          }),
           doc("zoom://out"),
         ],
       }),
@@ -146,7 +161,10 @@ describe("the helpers", () => {
   it("says what was found, by kind and namespace", () => {
     const a = answer(
       block({ documents: [doc("zoom://a"), doc("zoom://b")] }),
-      block({ namespace: "ops", documents: [doc("slack://t", { item_type: "slack_thread", turns: 2 })] }),
+      block({
+        namespace: "ops",
+        documents: [doc("slack://t", { item_type: "slack_thread", turns: 2 })],
+      }),
     );
     expect(foundLine(a)).toBe("Found in 2 transcripts and 1 Slack thread in 2 namespaces: 8 turns.");
   });
@@ -256,21 +274,146 @@ describe("SpeakerErasure", () => {
     await preview();
     expect(await screen.findByText("Weekly (Zoom): 412 transcripts have no attendee emails.")).toBeInTheDocument();
     expect(screen.getByText("2 namespaces were not checked.")).toBeInTheDocument();
+    // Every cause is named, and the way past each that previewing again at once does not change.
+    expect(
+      screen.getByText(
+        /ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs found/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Documents waiting for delivery land in a moment: preview again then\./),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/without the email, which leaves out what matches only by the email/)).toBeInTheDocument();
     expect(screen.getByText("No match by these identifiers in the documents Loom could check.")).toBeInTheDocument();
     vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block({ namespace: "sales" })));
     await userEvent.click(screen.getByRole("button", { name: "Preview those namespaces" }));
     await waitFor(() => expect(vi.mocked(speakerPreview).mock.calls[1][1].namespaces).toEqual(["sales", "support"]));
   });
 
-  it("groups documents by source with name-only groups open, and a choice marks the preview changed", async () => {
+  // Fails when Preview those namespaces previews the first 500 and drops the rest.
+  it("keeps the namespaces past the next 500 unchecked until a later preview reaches them", async () => {
+    const left = Array.from({ length: 1200 }, (_, i) => `ns-${String(i + 1).padStart(4, "0")}`);
+    vi.mocked(speakerPreview).mockResolvedValueOnce({
+      ...answer(block()),
+      unchecked_namespaces: left,
+    });
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    expect(await screen.findByText("1,200 namespaces were not checked.")).toBeInTheDocument();
+    vi.mocked(speakerPreview).mockResolvedValueOnce({
+      ...answer(block({ namespace: "ns-0001" })),
+      unchecked_namespaces: ["ns-0500"],
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Preview those namespaces" }));
+    expect(await screen.findByText("701 namespaces were not checked.")).toBeInTheDocument();
+    expect(vi.mocked(speakerPreview).mock.calls[1][1].namespaces).toEqual(left.slice(0, 500));
+    vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block({ namespace: "ns-0500" })));
+    await userEvent.click(screen.getByRole("button", { name: "Preview those namespaces" }));
+    await waitFor(() =>
+      expect(vi.mocked(speakerPreview).mock.calls[2][1].namespaces).toEqual(["ns-0500", ...left.slice(500, 999)]),
+    );
+  });
+
+  // Fails when Preview again of the namespaces just previewed drops those an earlier
+  // answer left unchecked past them.
+  it("keeps the rest unchecked when the admin previews the next 500 again", async () => {
+    const left = Array.from({ length: 620 }, (_, i) => `ns-${String(i + 1).padStart(4, "0")}`);
+    const nameOnly = (selected: string[]) =>
+      doc("zoom://a", {
+        match_basis: "name_only",
+        matched_names: ["Ana R."],
+        selected_names: selected,
+      });
+    vi.mocked(speakerPreview).mockResolvedValueOnce({
+      ...answer(block()),
+      unchecked_namespaces: left,
+    });
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    expect(await screen.findByText("620 namespaces were not checked.")).toBeInTheDocument();
+    vi.mocked(speakerPreview).mockResolvedValueOnce(
+      answer(block({ namespace: "ns-0001", documents: [nameOnly(["Ana R."])] })),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Preview those namespaces" }));
+    expect(await screen.findByText("120 namespaces were not checked.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Weekly planning · 2026-10-02" }));
+    vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block({ namespace: "ns-0001", documents: [nameOnly([])] })));
+    await userEvent.click(screen.getByRole("button", { name: "Preview again" }));
+    await waitFor(() => expect(screen.queryByText(/Your choices changed/)).toBeNull());
+    expect(vi.mocked(speakerPreview).mock.calls[2][1].namespaces).toEqual(left.slice(0, 500));
+    expect(screen.getByText("120 namespaces were not checked.")).toBeInTheDocument();
+    vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block({ namespace: "ns-0501" })));
+    await userEvent.click(screen.getByRole("button", { name: "Preview those namespaces" }));
+    await waitFor(() => expect(vi.mocked(speakerPreview).mock.calls[3][1].namespaces).toEqual(left.slice(500)));
+  });
+
+  // Fails when the tab shows the server's text, which names an op the tab never calls, or
+  // leaves the scope on All namespaces, or drops what was typed.
+  it("answers an org-wide preview past the setting with its own line and the Chosen namespaces picker", async () => {
+    signIn(["org_admin"]);
+    vi.mocked(speakerPreview).mockRejectedValueOnce(
+      new ApiError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        message: "This organization has more namespaces than erasure_preview_org_max_namespaces allows.",
+        detail: { code: "VALIDATION_FAILED", reason: "preview_org_too_large" },
+      }),
+    );
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await userEvent.click(screen.getByRole("radio", { name: "All namespaces" }));
+    await preview();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Too many namespaces for one org-wide preview; choose namespaces to preview (500 at a time).",
+    );
+    expect(screen.queryByText(/erasure_preview_org_max_namespaces/)).toBeNull();
+    expect(screen.getByRole("radio", { name: "Chosen namespaces" })).toBeChecked();
+    expect(screen.getByRole("group", { name: "Namespaces" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Email addresses")).toHaveValue("ana@acme.com");
+    expect(vi.mocked(speakerPreview).mock.calls[0][1].namespaces).toEqual(["*"]);
+  });
+
+  it("badges a written item's commenter, and no role for a thread the person only received", async () => {
     const docs = [
-      doc("zoom://n", { match_basis: "name_only", matched_names: ["Ana R."], selected_names: ["Ana R."] }),
-      doc("zoom://e", { title: "Board prep", source_name: "Board", on_hold: true, hold_ids: ["H-7"], deleted: true }),
+      doc("issue://1", { item_type: "issue_thread", source_name: "Tracker", role: "commented" }),
+      doc("mail://1", {
+        item_type: "email_thread",
+        source_name: "Mail",
+        role: "participant",
+        participant_only: true,
+        turns: 0,
+        turn_sha256s: [],
+      }),
     ];
     vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block({ documents: docs })));
     render(<SpeakerErasure onBack={() => undefined} />);
     await preview();
-    const nameOnly = await screen.findByRole("button", { name: "eng · Weekly · 1 document · 3 turns" });
+    await userEvent.click(await screen.findByRole("button", { name: /^eng · Tracker · 1 document/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^eng · Mail · 1 document/ }));
+    expect(screen.getAllByText("Commenter")).toHaveLength(1);
+    expect(screen.getByText("Participant only")).toBeInTheDocument();
+  });
+
+  it("groups documents by source with name-only groups open, and a choice marks the preview changed", async () => {
+    const docs = [
+      doc("zoom://n", {
+        match_basis: "name_only",
+        matched_names: ["Ana R."],
+        selected_names: ["Ana R."],
+      }),
+      doc("zoom://e", {
+        title: "Board prep",
+        source_name: "Board",
+        on_hold: true,
+        hold_ids: ["H-7"],
+        deleted: true,
+      }),
+    ];
+    vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block({ documents: docs })));
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    const nameOnly = await screen.findByRole("button", {
+      name: "eng · Weekly · 1 document · 3 turns",
+    });
     expect(nameOnly).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("Name only: these can be other people with the same name.")).toBeInTheDocument();
     const board = screen.getByRole("button", { name: "eng · Board · 1 document · 3 turns" });
@@ -315,7 +458,10 @@ describe("SpeakerErasure", () => {
         block({
           documents: [
             doc("zoom://a"),
-            doc("zoom://b", { matched_names: ["Ana Ruiz", "Ana"], selected_names: ["Ana Ruiz", "Ana"] }),
+            doc("zoom://b", {
+              matched_names: ["Ana Ruiz", "Ana"],
+              selected_names: ["Ana Ruiz", "Ana"],
+            }),
           ],
           name_suggestions: [{ label: "Ana R.", sources: [{ name: "Weekly", items: 37 }], sample_turn: "hi there" }],
         }),
@@ -343,7 +489,11 @@ describe("SpeakerErasure", () => {
       reason: "no_participant_emails" as const,
       hint: "Weekly (Zoom): 3.",
     };
-    const suggestion = { label: "Ana R.", sources: [{ name: "Weekly", items: 2 }], sample_turn: "" };
+    const suggestion = {
+      label: "Ana R.",
+      sources: [{ name: "Weekly", items: 2 }],
+      sample_turn: "",
+    };
     vi.mocked(speakerPreview).mockResolvedValueOnce(
       answer(
         block({ unchecked: [hint], name_suggestions: [suggestion] }),
@@ -359,26 +509,247 @@ describe("SpeakerErasure", () => {
     expect(screen.getByRole("checkbox", { name: "Ana R. (ops: 2 documents of Weekly)" })).toBeInTheDocument();
   });
 
-  it("lists every change and Slack match under its namespace, repeated lines included", async () => {
+  it("lists every change under its namespace, repeated lines included, and each Slack lookup once", async () => {
     signIn(["org_admin"]);
     const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const resolved = [
       { email: "ana@acme.com", workspace: "T1", member_ids: ["U1"] },
       { email: "ana@acme.com", workspace: "T2", member_ids: ["U2"] },
+      // Stored beside the email: the matched accounts show it, with how it was found.
+      { email: "ana@acme.com", workspace: "", member_ids: ["U3"] },
     ];
     const line = "Weekly planning changed since the preview";
     vi.mocked(speakerPreview).mockResolvedValueOnce(
-      answer(block({ resolved, changes: [line, line] }), block({ namespace: "ops", changes: [line] })),
+      answer(block({ resolved, changes: [line, line] }), block({ namespace: "ops", resolved, changes: [line] })),
     );
     render(<SpeakerErasure onBack={() => undefined} />);
     await userEvent.click(screen.getByRole("radio", { name: "All namespaces" }));
     await preview();
     expect(await screen.findAllByText(`eng: ${line}`)).toHaveLength(2);
     expect(screen.getByText(`ops: ${line}`)).toBeInTheDocument();
-    expect(screen.getByText("eng: ana@acme.com is U1 in the Slack workspace T1.")).toBeInTheDocument();
-    expect(screen.getByText("eng: ana@acme.com is U2 in the Slack workspace T2.")).toBeInTheDocument();
+    expect(screen.getByText("ana@acme.com is U1 in the Slack workspace T1.")).toBeInTheDocument();
+    expect(screen.getByText("ana@acme.com is U2 in the Slack workspace T2.")).toBeInTheDocument();
+    expect(screen.queryByText(/is U3 in the Slack workspace/)).not.toBeInTheDocument();
     expect(errors.mock.calls.flat().join(" ")).not.toMatch(/same key/);
     errors.mockRestore();
+  });
+
+  // Fails when every block that answers a chat member ID repeats its line: an org-wide
+  // preview would list each account once a namespace.
+  it("shows each matched account once, with the namespaces that answered it", async () => {
+    signIn(["org_admin"]);
+    const u07 = (display: string[]) => ({
+      kind: "slack",
+      id: "U07",
+      id_sha256: "c".repeat(64),
+      step: "email" as const,
+      display_names: display,
+      current_name: "",
+      no_display_name: display.length === 0,
+    });
+    const namespaces = ["eng", "ops", "sales", "support", "web", "wiki"];
+    vi.mocked(speakerPreview).mockResolvedValueOnce(
+      answer(...namespaces.map((ns, i) => block({ namespace: ns, matched_ids: [u07(i === 1 ? ["Ana Ruiz"] : [])] }))),
+    );
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await userEvent.click(screen.getByRole("radio", { name: "All namespaces" }));
+    await preview();
+    expect(
+      await screen.findByText(
+        "slack U07: stored beside the email; shown as Ana Ruiz. In 6 namespaces: eng, ops, sales, support, web and 1 more.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("checkbox", { name: "U07 is not this person's: leave it out" })).toHaveLength(1);
+    expect(
+      screen.getByText(
+        "An ID left out matches no document in the next preview, though a document that stores the email beside it still matches by the email.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  // Fails when a preview that matched no account, given no other identifier, offers
+  // Continue: the request would name no one, and the server refuses it.
+  it("offers no erasure for a preview that matched no identifier", async () => {
+    vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block()));
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await userEvent.type(screen.getByLabelText("Accounts in other sources"), "github:octo-ana");
+    await userEvent.click(screen.getByRole("button", { name: "Preview" }));
+    const next = await screen.findByRole("button", { name: "Continue" });
+    expect(next).toBeDisabled();
+    expect(next).toHaveAccessibleDescription(
+      "This preview matched no account and was given no email, Slack member ID or name, so an erasure would name no one. Preview again with one of them.",
+    );
+  });
+
+  it("sends the accounts given and shows each matched account, the change history and the mirror", async () => {
+    const added = block({
+      documents: [doc("issue://1", { item_type: "issue_thread", role: "commented" })],
+      matched_ids: [
+        {
+          kind: "github",
+          id: "octo-ana",
+          id_sha256: "b".repeat(64),
+          step: "supplied",
+          display_names: [],
+          current_name: "",
+          no_display_name: false,
+        },
+        {
+          kind: "slack",
+          id: "U07",
+          id_sha256: "c".repeat(64),
+          step: "email",
+          display_names: [],
+          current_name: "",
+          no_display_name: true,
+        },
+      ],
+      code_rows: [
+        {
+          repository: "acme/app",
+          number: 7,
+          row_kind: "review_comment",
+          time: "2026-11-03T10:00:00",
+        },
+      ],
+      code_rows_more: 2,
+      mirrors: [{ code: "acl-0123456789abcdef0123abcd", sources: ["Team Drive"], count: null }],
+    });
+    vi.mocked(speakerPreview).mockResolvedValueOnce({
+      ...answer(added),
+      search_forms: ["octo-ana", "@octo-ana"],
+    });
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await userEvent.type(screen.getByLabelText("Accounts in other sources"), "github:octo-ana");
+    await preview();
+    expect(speakerPreview).toHaveBeenCalledWith(
+      "dev",
+      {
+        namespaces: ["eng"],
+        identifiers: {
+          emails: ["ana@acme.com"],
+          slack_user_ids: [],
+          speaker_names: [],
+          upstream_ids: ["github:octo-ana"],
+        },
+      },
+      expect.any(AbortSignal),
+    );
+    expect(await screen.findByText("github octo-ana: given.")).toBeInTheDocument();
+    expect(screen.getByText(/^slack U07: stored beside the email\. No display name in the turns/)).toBeInTheDocument();
+    expect(screen.getByText("Found in 1 issue: 3 turns.")).toBeInTheDocument();
+    expect(screen.getByText("Forms a text may name this person by: octo-ana, @octo-ana")).toBeInTheDocument();
+    expect(screen.getByText("eng · acme/app · 3 change-history rows by this person's login (1 listed)")).toBeVisible();
+    expect(screen.getByText("Review comment on #7 · 2026-11-03")).toBeVisible();
+    expect(
+      screen.getByText(
+        "Team Drive keeps per-item copies in a mirror: this erasure erases this person's words there too, whether or not you can read the mirror.",
+      ),
+    ).toBeInTheDocument();
+    const lines = confirmSummary(answer(added), {
+      keepTitles: [],
+      includeNamingDecisions: false,
+      retitleLater: true,
+      leaveMirrors: [],
+    });
+    expect(lines).toContain(
+      "3 change-history rows by this person's login in eng lose their text: each keeps its number, files and merge commit.",
+    );
+  });
+
+  // Fails when a source no longer mirrored, whose copies the switch is retiring, is told to
+  // be removed, a mirrored one beside it loses what an erasure leaves, or the count of the
+  // person's documents in the mirror is put on one source's copies.
+  it("says a switched source's copies in a mirror need no action", () => {
+    const line = { sources: ["Notes", "Team Drive"], retiring: ["Notes"] };
+    expect(mirrorLine(line, 2)).toBe(
+      "Team Drive keeps per-item copies in a mirror holding 2 documents of this person's: this erasure erases this person's words there too, whether or not you can read the mirror. Notes is no longer mirrored: its copies there are being retired by the switch and need no action.",
+    );
+    expect(mirrorLine(line)).toBe(
+      "Team Drive keeps per-item copies in a mirror: this erasure erases this person's words there too, whether or not you can read the mirror. Notes is no longer mirrored: its copies there are being retired by the switch and need no action.",
+    );
+    expect(mirrorLine({ sources: ["Notes", "Wiki"], retiring: ["Notes", "Wiki"] }, 1)).toBe(
+      "Notes, Wiki are no longer mirrored: their copies in a mirror holding 1 document of this person's are being retired by the switch and need no action.",
+    );
+    expect(mirrorLine({ sources: ["Team Drive"] })).toBe(
+      "Team Drive keeps per-item copies in a mirror: this erasure erases this person's words there too, whether or not you can read the mirror.",
+    );
+    expect(mirrorLine({ sources: ["Team Drive"] }, null, true)).toBe(
+      "Team Drive keeps per-item copies in a mirror: this erasure leaves them. Removing the source or erasing the namespace removes them.",
+    );
+  });
+
+  // Fails when a member ID found from the email that is another person's (a reused email)
+  // cannot be left out, or still reaches the next preview or the erasure request.
+  it("leaves a Slack member ID found from the email out of the next preview and the request", async () => {
+    const matched = (id: string, step: "email" | "supplied") => ({
+      kind: "slack",
+      id,
+      id_sha256: "c".repeat(64),
+      step,
+      display_names: ["Ana Ruiz"],
+      current_name: "",
+      no_display_name: false,
+    });
+    vi.mocked(speakerPreview).mockResolvedValueOnce(
+      answer(
+        block({
+          documents: [doc("slack://1")],
+          matched_ids: [matched("U07", "email"), matched("U42", "supplied")],
+        }),
+      ),
+    );
+    vi.mocked(requestSpeakerErasure).mockResolvedValueOnce({
+      erasure_id: "e1",
+      status: "in_progress",
+    });
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await userEvent.type(screen.getByLabelText("Slack member IDs"), "U42");
+    await preview();
+    // A given ID is edited in its field, never left out here.
+    expect(screen.queryByRole("checkbox", { name: /^U42 is not/ })).not.toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("checkbox", { name: "U07 is not this person's: leave it out" }));
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    vi.mocked(speakerPreview).mockResolvedValueOnce(
+      answer(block({ documents: [doc("zoom://a")], matched_ids: [matched("U42", "supplied")] })),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Preview again" }));
+    const body = vi.mocked(speakerPreview).mock.calls[1][1];
+    expect(body.identifiers.left_out_slack_user_ids).toEqual(["U07"]);
+    // Listed as left out, so clearing it matches it again in the next preview.
+    expect(await screen.findByRole("checkbox", { name: "U07" })).toBeChecked();
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Type erase to confirm." }), "erase");
+    await userEvent.click(screen.getByRole("button", { name: "Erase" }));
+    await waitFor(() => expect(requestSpeakerErasure).toHaveBeenCalledTimes(1));
+    const [, request] = vi.mocked(requestSpeakerErasure).mock.calls[0];
+    expect(JSON.parse(request.scope_value).identifiers.slack_user_ids).toEqual(["U42"]);
+  });
+
+  it("renders an older server's answer, which carries none of the fields added since", async () => {
+    // During an upgrade an older replica answers without matched accounts, change-history
+    // rows, mirrors, search forms or a document's role.
+    const listed = doc("zoom://a");
+    delete listed.role;
+    const older = block({ documents: [listed] });
+    for (const key of ["matched_ids", "code_rows", "code_rows_more", "mirrors"] as const) delete older[key];
+    const sent = answer(older);
+    delete sent.search_forms;
+    vi.mocked(speakerPreview).mockResolvedValueOnce(sent);
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    expect(await screen.findByText("Found in 1 transcript: 3 turns.")).toBeInTheDocument();
+    expect(screen.queryByText(/Forms a text may name this person by/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Accounts matched/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/change-history row/)).not.toBeInTheDocument();
+    const lines = confirmSummary(sent, {
+      keepTitles: [],
+      includeNamingDecisions: false,
+      retitleLater: true,
+      leaveMirrors: [],
+    });
+    expect(lines.filter((l) => /change-history|mirror/.test(l))).toEqual([]);
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
   });
 
   it("counts the documents past the list", async () => {
@@ -453,7 +824,14 @@ describe("SpeakerErasure", () => {
       answer(
         block({
           documents: [doc("zoom://a"), doc("zoom://n", { match_basis: "name_only", matched_names: ["Ana R."] })],
-          unchecked: [{ source_name: "Weekly", documents: 3, reason: "no_participant_emails", hint: "Weekly: 3." }],
+          unchecked: [
+            {
+              source_name: "Weekly",
+              documents: 3,
+              reason: "no_participant_emails",
+              hint: "Weekly: 3.",
+            },
+          ],
           name_suggestions: [{ label: "Ana R.", sources: [{ name: "Weekly", items: 2 }], sample_turn: "hi" }],
           documents_more: 4,
         }),
@@ -507,7 +885,11 @@ describe("SpeakerErasure", () => {
             doc("zoom://a"),
             doc("zoom://held", { on_hold: true, hold_ids: ["H-7"], turns: 14 }),
             doc("zoom://gone", { deleted: true, deleted_at: "2026-12-01T00:00:00" }),
-            doc("zoom://n", { match_basis: "name_only", matched_names: ["Ana R."], selected_names: ["Ana R."] }),
+            doc("zoom://n", {
+              match_basis: "name_only",
+              matched_names: ["Ana R."],
+              selected_names: ["Ana R."],
+            }),
           ],
           titles_naming: [
             {
@@ -534,7 +916,12 @@ describe("SpeakerErasure", () => {
       );
 
     it("summarizes the answer on screen and its variants", () => {
-      const lines = confirmSummary(titled(), { keepTitles: [], includeNamingDecisions: false, retitleLater: true });
+      const lines = confirmSummary(titled(), {
+        keepTitles: [],
+        includeNamingDecisions: false,
+        retitleLater: true,
+        leaveMirrors: [],
+      });
       expect(lines[0]).toBe(
         "Erase this person's words? Their turns are removed from 4 documents, 1 title is rewritten, older versions are purged, and 1 decision is deleted. Later syncs will not bring them back. This cannot be undone.",
       );
@@ -552,6 +939,7 @@ describe("SpeakerErasure", () => {
         keepTitles: ["eng/zoom://a"],
         includeNamingDecisions: false,
         retitleLater: true,
+        leaveMirrors: [],
       });
       expect(kept[0]).toContain("0 titles are rewritten");
       expect(kept).toContain("1 title that names them is kept, and the erasure record lists it.");
@@ -571,7 +959,10 @@ describe("SpeakerErasure", () => {
     it("erases what the answer on screen shows once the word is typed, and returns to the table", async () => {
       const onBack = vi.fn();
       vi.mocked(speakerPreview).mockResolvedValueOnce(titled());
-      vi.mocked(requestSpeakerErasure).mockResolvedValueOnce({ erasure_id: "e1", status: "in_progress" });
+      vi.mocked(requestSpeakerErasure).mockResolvedValueOnce({
+        erasure_id: "e1",
+        status: "in_progress",
+      });
       const { container } = render(<SpeakerErasure onBack={onBack} />);
       await userEvent.type(screen.getByRole("textbox", { name: "Reference" }), "PRIV-4411");
       await preview();
@@ -595,8 +986,16 @@ describe("SpeakerErasure", () => {
     // names the admin as its requester in place of the person who asked.
     it("names the removal request it answers and its requester", async () => {
       vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block({ documents: [doc("zoom://a")] })));
-      vi.mocked(requestSpeakerErasure).mockResolvedValueOnce({ erasure_id: "e1", status: "in_progress" });
-      const start = { namespaces: ["eng"], email: "ana@acme.com", requester: "ana@acme.com", reportId: "rep-1" };
+      vi.mocked(requestSpeakerErasure).mockResolvedValueOnce({
+        erasure_id: "e1",
+        status: "in_progress",
+      });
+      const start = {
+        namespaces: ["eng"],
+        email: "ana@acme.com",
+        requester: "ana@acme.com",
+        reportId: "rep-1",
+      };
       render(<SpeakerErasure onBack={() => undefined} start={start} />);
       // Who is prefilled: Preview needs nothing typed.
       expect(screen.getByLabelText("Email addresses")).toHaveValue("ana@acme.com");
@@ -614,7 +1013,10 @@ describe("SpeakerErasure", () => {
       signIn(["org_admin"]);
       const onAlsoUser = vi.fn();
       vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block({ documents: [doc("zoom://a")] })));
-      vi.mocked(requestSpeakerErasure).mockResolvedValueOnce({ erasure_id: "e1", status: "in_progress" });
+      vi.mocked(requestSpeakerErasure).mockResolvedValueOnce({
+        erasure_id: "e1",
+        status: "in_progress",
+      });
       render(<SpeakerErasure onBack={() => undefined} onAlsoUser={onAlsoUser} />);
       await userEvent.click(screen.getByRole("radio", { name: "This namespace (eng)" }));
       await preview("Ana@Acme.com\nana.r@acme.com");
@@ -653,7 +1055,9 @@ describe("SpeakerErasure", () => {
       await userEvent.type(word, "erase");
       expect(screen.getByRole("button", { name: "Erase" })).toBeEnabled();
       await userEvent.click(
-        screen.getByRole("checkbox", { name: "Rewrite the titles of later meetings that name this person" }),
+        screen.getByRole("checkbox", {
+          name: "Rewrite the titles of later meetings that name this person",
+        }),
       );
       expect(screen.getByRole("textbox", { name: "Type erase to confirm." })).toHaveValue("");
       expect(screen.getByRole("button", { name: "Erase" })).toBeDisabled();
@@ -676,10 +1080,94 @@ describe("SpeakerErasure", () => {
       await userEvent.click(screen.getByRole("button", { name: "Erase" }));
       expect(
         await screen.findByText(
-          "This person's words in a selected document changed since the preview. Preview again; your choices are kept.",
+          "This person's words in a selected document changed since the preview, or Loom no longer holds the preview. Preview again; your choices are kept.",
         ),
       ).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
+    });
+
+    // Fails when a mirror the admin leaves is still sent as included, so its copies are
+    // erased, or when an included one is sent as left.
+    it("sends each mirror line as included unless the admin leaves it", async () => {
+      const code = "acl-0123456789abcdef0123abcd";
+      vi.mocked(speakerPreview).mockResolvedValueOnce(
+        answer(block({ documents: [doc("zoom://a")], mirrors: [{ code, sources: ["Team Drive"], count: null }] })),
+      );
+      vi.mocked(requestSpeakerErasure).mockResolvedValueOnce({ erasure_id: "e1", status: "in_progress" });
+      render(<SpeakerErasure onBack={() => undefined} />);
+      await preview();
+      await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+      expect(
+        screen.getByText(
+          "Team Drive keeps per-item copies in a mirror: this erasure erases this person's words there too, whether or not you can read the mirror.",
+        ),
+      ).toBeInTheDocument();
+      await userEvent.click(
+        screen.getByRole("checkbox", { name: `Leave the copies Team Drive keeps in mirror ${code}` }),
+      );
+      expect(
+        screen.getByText(
+          "Team Drive keeps per-item copies in a mirror: this erasure leaves them. Removing the source or erasing the namespace removes them.",
+        ),
+      ).toBeInTheDocument();
+      await userEvent.type(screen.getByRole("textbox", { name: "Type erase to confirm." }), "erase");
+      await userEvent.click(screen.getByRole("button", { name: "Erase" }));
+      await waitFor(() => expect(requestSpeakerErasure).toHaveBeenCalledTimes(1));
+      const [, body] = vi.mocked(requestSpeakerErasure).mock.calls[0];
+      expect(JSON.parse(body.scope_value).mirrors).toEqual({ [code]: "leave" });
+    });
+
+    // Fails when the refusal that waits for every server to run the release reads as a
+    // busy server, drops the confirmation and its choices, or is sent again by itself.
+    it("keeps the confirmation and says Loom is finishing an upgrade while a server runs the release before", async () => {
+      vi.mocked(speakerPreview).mockResolvedValueOnce(titled());
+      vi.mocked(requestSpeakerErasure).mockRejectedValueOnce(
+        new ApiError({
+          status: 503,
+          code: "OVERLOADED",
+          message: "not every Loom server runs this version yet; try again in a minute",
+          detail: { code: "OVERLOADED", reason: "rollout_incomplete", retry_after_s: 30 },
+        }),
+      );
+      render(<SpeakerErasure onBack={() => undefined} />);
+      await preview();
+      await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+      await userEvent.click(screen.getByRole("checkbox", { name: "Keep “Interview: Ana Ruiz”" }));
+      await userEvent.type(screen.getByRole("textbox", { name: "Type erase to confirm." }), "erase");
+      await userEvent.click(screen.getByRole("button", { name: "Erase" }));
+      expect(await screen.findByText(ROLLOUT_LINE)).toBeInTheDocument();
+      expect(screen.getByRole("checkbox", { name: "Keep “Interview: Ana Ruiz”" })).toBeChecked();
+      expect(requestSpeakerErasure).toHaveBeenCalledTimes(1);
+    });
+
+    it("names the namespace and the setting when the namespace keeps out as many people as it allows", async () => {
+      vi.mocked(speakerPreview).mockResolvedValueOnce(titled());
+      vi.mocked(requestSpeakerErasure).mockRejectedValueOnce(
+        new ApiError({
+          status: 409,
+          code: "PRECONDITION_FAILED",
+          message: "eng already keeps the words of 2,000 erased people out of later syncs",
+          detail: {
+            code: "PRECONDITION_FAILED",
+            reason: "suppressions_full",
+            namespace: "eng",
+            setting: "erasure_keep_out_max_entries",
+          },
+        }),
+      );
+      render(<SpeakerErasure onBack={() => undefined} />);
+      await preview();
+      await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+      await userEvent.type(screen.getByRole("textbox", { name: "Type erase to confirm." }), "erase");
+      await userEvent.click(screen.getByRole("button", { name: "Erase" }));
+      expect(
+        await screen.findByText(
+          "eng already keeps out of later syncs as many erased people as erasure_keep_out_max_entries allows. " +
+            "Remove entries no longer needed under Words kept out, or have a platform admin raise " +
+            "erasure_keep_out_max_entries, then erase again.",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/10,000/)).not.toBeInTheDocument();
     });
   });
 });

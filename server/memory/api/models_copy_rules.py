@@ -9,6 +9,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from server.memory.domain.copy_rules import RULE_ID_PATTERN, CopyRuleConditions
+from server.operations.reply_shape import ReplyChars
 
 
 class CopyRuleSchedule(BaseModel):
@@ -131,7 +132,7 @@ class MemoryCopyRuleSetOutput(BaseModel):
     revised: bool
 
 
-class MemoryCopyRuleListInput(BaseModel):
+class MemoryCopyRuleListInput(ReplyChars):
     """List the namespace's copy rules by id, or the one named."""
 
     org: str
@@ -196,7 +197,8 @@ class CopyRuleRow(BaseModel):
 
 
 class MemoryCopyRuleRunInput(BaseModel):
-    """Preview a copy rule memory by memory, or with `dry_run: false` propose each new match."""
+    """Preview a copy rule memory by memory, or with `dry_run: false` propose each new match
+    for review."""
 
     org: str
     # The destination: the namespace that keeps the rule.

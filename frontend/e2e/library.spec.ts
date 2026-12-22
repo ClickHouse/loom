@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
-import { boxOf, installApi, MIN_TARGET_PX } from "./fixtures";
+import { boxOf, installApi, knowledgeSourcesFixture, MIN_TARGET_PX } from "./fixtures";
 
 // The Library's cards and rows: a phone-width card keeps its parts inside it, and the row's
 // More menu shows before a hover and on a touch screen.
@@ -330,4 +330,105 @@ test.describe("a collection's path at 1400 px", () => {
     await expect(page).toHaveURL(/collection=col-interviews/);
     await expect(page.getByRole("tooltip")).toHaveCount(0);
   });
+});
+
+// The keyboard alone reaches the Library's Sources panel from the rail and moves between
+// its tabs with the arrow keys, each tab in the address.
+test("the rail's Document sources opens the Sources panel, whose tabs the arrow keys move", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await installApi(page, { knowledgeRows: 4, knowledgeSources: knowledgeSourcesFixture() });
+  await page.goto("/memories");
+  await expect(page.locator("main h1").first()).toBeVisible();
+  const entry = page.getByRole("link", { name: "Document sources" });
+  await entry.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/[?&]sources=open/);
+  await expect(entry).toHaveAttribute("aria-current", "page");
+  const sources = page.getByRole("tab", { name: "Sources", exact: true });
+  await expect(sources).toHaveAttribute("aria-selected", "true");
+  // Tab from the page's heading until the panel's selected tab has the focus.
+  for (let i = 0; i < 80 && !(await sources.evaluate((el) => el === document.activeElement)); i++) {
+    await page.keyboard.press("Tab");
+  }
+  await expect(sources).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  const catalogue = page.getByRole("tab", { name: "Catalogue" });
+  await expect(catalogue).toBeFocused();
+  await expect(catalogue).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL(/sources_tab=catalogue/);
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("tab", { name: "Live" })).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL(/sources_tab=live/);
+  // Radix moves the focus on a timer: a second press before it lands moves from the old tab.
+  await page.keyboard.press("ArrowLeft");
+  await expect(catalogue).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(sources).toHaveAttribute("aria-selected", "true");
+  await expect(page).not.toHaveURL(/sources_tab=/);
+});
+
+// A namespace admin sets a source's archive date in its Edit card dialog; a passage of the
+// source found afterwards carries the Archived badge, and its name says the date.
+test("a source archived in its Edit card dialog labels its passages Archived", async ({ page }) => {
+  await installApi(page, { knowledgeRows: 4, knowledgeSources: knowledgeSourcesFixture() });
+  const [source] = knowledgeSourcesFixture();
+  const name = String(source.name);
+  const sent: Record<string, unknown>[] = [];
+  let archivedOn: string | null = null;
+  const lifecycle = () =>
+    archivedOn ? { status: "archived", archived_on: archivedOn, preferred: [] } : { status: "current" };
+  await page.route(/\/v1\/knowledge\.source\.(inspect|update)$/, async (route) => {
+    if (route.request().url().endsWith(".inspect")) {
+      return route.fulfill({ json: { ...source, documents: [], card: { lifecycle: null } } });
+    }
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    sent.push(body);
+    archivedOn = typeof body.archived_on === "string" && body.archived_on ? body.archived_on : null;
+    const card = { lifecycle: archivedOn ? lifecycle() : null };
+    return route.fulfill({ json: { name, card } });
+  });
+  await page.route("**/v1/knowledge.search", (route) =>
+    route.fulfill({
+      json: {
+        results: [
+          {
+            source_uri: "docs/design/overview.md",
+            chunk_idx: 0,
+            content: "The design overview the team kept in the old drive.",
+            score: 0.8,
+            tags: [`source:${name}`],
+            use_guidance: {
+              next_step: archivedOn ? "recheck_source" : "use",
+              reasons: archivedOn ? ["source_archived"] : [],
+              lifecycle: lifecycle(),
+            },
+          },
+        ],
+      },
+    }),
+  );
+  await page.goto("/documents?sources=open");
+  await page.getByRole("list", { name: "Document sources" }).getByRole("button", { name, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name, exact: true });
+  await dialog.getByRole("button", { name: "Edit card…" }).click();
+  const card = page.getByRole("dialog", { name: `Edit card: ${name}` });
+  await card.getByLabel("Archived on").fill("2026-01-31");
+  expect(await violations(page)).toEqual([]);
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(card).toHaveCount(0);
+  expect(sent).toEqual([expect.objectContaining({ name, archived_on: "2026-01-31" })]);
+  expect(sent[0]).not.toHaveProperty("preferred_sources");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Find a passage" }).click();
+  const panel = page.getByRole("region", { name: "Find a passage" });
+  const field = panel.getByRole("textbox", { name: "Passage to find" });
+  await field.fill("design overview");
+  await field.press("Enter");
+  const hits = panel.getByRole("list", { name: "Passages found" }).getByRole("listitem");
+  await expect(hits).toHaveCount(1);
+  const hit = hits.first();
+  await expect(hit.getByText("Archived", { exact: true })).toBeVisible();
+  await expect(hit.getByRole("button", { name: /, Archived on 2026-01-31\.$/ })).toBeVisible();
 });

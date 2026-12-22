@@ -1,19 +1,25 @@
 """A list parameter cut to what one ClickHouse form field carries.
 
-A bound parameter travels as one HTTP form field (clickhouse-connect moves any longer
-than 4 KiB into the request body), and ClickHouse refuses a field longer than its
-`http_max_field_value_size`, 128 KiB by default: "Field value too long". A statement
-that binds a list whole (keys to read, groups to order last) takes it in chunks that
-each fit, measured as the driver renders them. A list one statement must carry whole
-(the names a listing leaves out before its `LIMIT`) is bound in as many parameters as
-it needs, one term each (`none_of`, `one_of`, `has_one_of`).
+Each bound parameter is one HTTP field, and ClickHouse refuses a field longer than its
+`http_max_field_value_size`, 128 KiB by default: "Field value too long". A read's
+parameters move into the request's body once they pass 4 KiB in all (clickhouse-connect
+does it); an `execute` keeps them in the URL, which holds 1 MiB at most
+(`http_max_uri_size`), unless it passes `form_params` with a statement under 128 KiB. A
+statement that binds a list whole (keys to read, groups to order last) takes it in chunks
+that each fit, measured as the driver renders them. A list one statement must carry whole
+(the names a listing leaves out before its `LIMIT`) is bound in as many parameters as it
+needs, one term each (`none_of`, `one_of`, `has_one_of`), and so is a string longer than one
+field (`text`).
 
-A parameter is sent only when UTF-8 can encode every string it holds (`encodes`).
+A parameter is sent only when UTF-8 can encode every string it holds (`encodes`), and
+measuring one never raises on a string it cannot (`_utf8_len`), so the client is the one
+that refuses it, with 422.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
+from typing import Any
 
 from clickhouse_connect.driver.binding import format_bind_value
 
@@ -24,11 +30,19 @@ from server.core.hashing import valid_unicode
 FIELD_BYTES = 64 * 1024  # not a setting: follows ClickHouse's default field limit
 
 
+def _utf8_len(text: str) -> int:
+    """The bytes of `text` in UTF-8, a lone surrogate counted as the three bytes a code
+    point of its range takes. A parameter holding one is never sent: `ch.driver_params`
+    refuses it with a ValidationError (422), which a UnicodeEncodeError raised while
+    measuring would turn into an internal error."""
+    return len(text.encode("utf-8", "surrogatepass"))
+
+
 def rendered_width(value: object) -> int:
     """The bytes `value` adds to a bound list parameter: its rendering, and the `, `
     that separates it from its neighbour. Bytes, as the field is measured: a CJK
     character is three of them."""
-    return len(format_bind_value(value, top_level=False).encode()) + 2
+    return _utf8_len(format_bind_value(value, top_level=False)) + 2
 
 
 def chunks_multi[T](
@@ -68,6 +82,26 @@ def chunks[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> Iterator[list
     return chunks_multi(values, widths=lambda value: (rendered_width(value),), limit=limit)
 
 
+def bound_rows(
+    params: dict[str, Any],
+    param: str,
+    columns: Sequence[str],
+    types: Sequence[str],
+    rows: Sequence[tuple[Any, ...]],
+) -> str:
+    """`rows` as a table a statement reads: a SELECT of `columns`, of the ClickHouse
+    `types`, per chunk that fits one form field (`chunks`), joined by UNION ALL, chunk `n`
+    bound in `params` as `{param}{n}`. No rows bind one empty chunk."""
+    tuple_type = ", ".join(types)
+    picks = ", ".join(f"tupleElement(p, {i}) AS {c}" for i, c in enumerate(columns, 1))
+    parts = []
+    for n, some in enumerate(list(chunks(rows)) or [[]]):
+        params[f"{param}{n}"] = some
+        bound = f"{{{param}{n}:Array(Tuple({tuple_type}))}}"
+        parts.append(f"SELECT {picks} FROM (SELECT arrayJoin({bound}) AS p)")
+    return " UNION ALL ".join(parts)
+
+
 def fitting[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> list[T]:
     """The leading values of `values` that one parameter of at most `limit` bytes
     carries (all of them when they fit)."""
@@ -76,7 +110,7 @@ def fitting[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> list[T]:
 
 def fits[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> bool:
     """Whether one parameter of at most `limit` bytes carries all of `values`."""
-    return len(format_bind_value(list(values)).encode()) <= limit
+    return _utf8_len(format_bind_value(list(values))) <= limit
 
 
 def _terms[T](
@@ -130,6 +164,25 @@ def has_one_of[T](
     `one_of` with `hasAny(array, {name:Array(of)})` terms, over the same parameters."""
     terms, params = _terms(values, name, of, f"hasAny({array}, ", ")")
     return _joined(terms, "OR"), params
+
+
+def text(value: str, name: str, *, limit: int = FIELD_BYTES) -> tuple[str, dict[str, str]]:
+    """SQL for the string `value`, and its parameters: `{name:String}` when it fits one
+    form field, else `concat({name_0:String}, {name_1:String}, ...)` over parts that each
+    render within `limit` bytes. A part ends between two characters, and concat joins the
+    parts back byte for byte."""
+    if _utf8_len(format_bind_value(value)) <= limit:
+        return f"{{{name}:String}}", {name: value}
+    parts: list[str] = []
+    start = 0
+    while start < len(value):
+        end = min(len(value), start + limit)
+        while end > start + 1 and _utf8_len(format_bind_value(value[start:end])) > limit:
+            end = start + (end - start) // 2
+        parts.append(value[start:end])
+        start = end
+    params = {f"{name}_{i}": part for i, part in enumerate(parts)}
+    return f"concat({', '.join(f'{{{n}:String}}' for n in params)})", params
 
 
 def encodes(value: object) -> bool:

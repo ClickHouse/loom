@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import { useEffect, useState } from "react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodeRepoSummary } from "../api";
 import type { LegalHoldList } from "../api/legalHolds";
 import { ConfirmViewport } from "../components/ConfirmDialog";
@@ -10,12 +11,16 @@ import { listTimeTitle } from "../lib/format";
 import {
   copyCountsLine,
   NO_CONTROLS_REASON,
+  REMOVAL_WORDS,
   silentLine,
   type KnowledgeSource,
   type KnowledgeSourceList,
 } from "../lib/knowledgeSources";
+import { arriveAt } from "../lib/place";
 import { useStore } from "../lib/state";
+import { MAIN, openRailItem } from "../layout/Sidebar";
 import { entry } from "../test/libraryCollections";
+import { must } from "../test/must";
 import { SourcesList } from "./SourcesList";
 
 // A failed read of the document sources shows the error, its request id and a Retry that
@@ -37,6 +42,7 @@ const sources = vi.hoisted(() => ({
   removeKnowledgeSource: vi.fn(),
   setSourceRetention: vi.fn(),
   setSourceRules: vi.fn(),
+  knowledgeSourceHeld: vi.fn(),
   // Unanswered, as on a deployment with no source worker: the Worker accounts entry is hidden.
   listWorkerAccounts: vi.fn(),
   workerCapabilities: vi.fn(),
@@ -209,7 +215,7 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Privacy and retention…", "Retire"]);
+    ).toEqual(["Held values…", "Privacy and retention…", "Retire"]);
   });
 
   it("shows a reader no section when the read fails", async () => {
@@ -424,9 +430,10 @@ describe("SourcesList", () => {
   });
 
   it.each([
-    ["a shared source its namespace does not read", { access: "mirrored" }],
-    ["a source of a mode this build does not know", { credential_mode: "delegated" }],
-  ])("offers only Retire to use on %s", async (_name, change) => {
+    // A mirrored source's held values open from its menu: its list answers no count.
+    ["a shared source its namespace does not read", { access: "mirrored" }, ["Held values…"]],
+    ["a source of a mode this build does not know", { credential_mode: "delegated" }, []],
+  ])("offers only Retire to use on %s", async (_name, change, held) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
@@ -439,7 +446,7 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Privacy and retention…", "Retire"]);
+    ).toEqual([...held, "Privacy and retention…", "Retire"]);
     // Its copies live elsewhere: the item stays focusable and says why it takes no retention.
     expect(within(menu).getByRole("menuitem", { name: "Privacy and retention…" })).toHaveAttribute(
       "aria-disabled",
@@ -570,7 +577,7 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Pause", "Sync now", "What this server supports", "Privacy and retention…", "Retire"]);
+    ).toEqual(["Pause", "Sync now", "What this server supports", "Held values…", "Privacy and retention…", "Retire"]);
     await userEvent.click(within(menu).getByRole("menuitem", { name: "What this server supports" }));
     const panel = await screen.findByRole("dialog", { name: "What this server supports" });
     expect(await within(panel).findByText("Not available for this account")).toBeInTheDocument();
@@ -787,7 +794,7 @@ describe("SourcesList", () => {
       within(registered)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Resume", "Sync now", "Privacy and retention…", "Retire"]);
+    ).toEqual(["Resume", "Sync now", "Held values…", "Privacy and retention…", "Retire"]);
     expect(within(registered).getByRole("menuitem", { name: "Sync now" })).toHaveAttribute("aria-disabled", "true");
     expect(within(registered).getByText("Paused")).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
@@ -945,6 +952,26 @@ describe("SourcesList", () => {
     // A reader is offered no item and no state of a registration.
     expect(screen.queryByRole("button", { name: /^Actions for/ })).toBeNull();
     expect(within(row("wiki")).getByText("Sync state is not shown for worker sources")).toBeInTheDocument();
+  });
+
+  // Fails when a source whose field profile changed reads as one whose copies all passed
+  // the field profile it reads through now, or another source shows the badge.
+  it("every reader sees that an assigned source's field profile changed", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...ASSIGNED_NOTES, sync: { ...ASSIGNED_NOTES.sync, profile_changed: true } },
+        { ...ASSIGNED_HANDBOOK, sync: { ...ASSIGNED_HANDBOOK.sync, profile_changed: false } },
+        LISTED.sources[0]!,
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const row = (name: string) => screen.getByRole("button", { name }).closest("li")!;
+    await screen.findByRole("button", { name: "notes" });
+    expect(within(row("notes")).getByText("Field profile changed: rewriting at next full pass")).toBeInTheDocument();
+    expect(row("handbook")).not.toHaveTextContent("profile changed");
+    expect(row("design-docs")).not.toHaveTextContent("profile changed");
   });
 
   it("a worker source shows its mode and interval", async () => {
@@ -1121,6 +1148,39 @@ describe("SourcesList", () => {
     expect(
       within(menu).getByText("Access was withdrawn at the provider. Assign the source again to sync it."),
     ).toBeInTheDocument();
+  });
+
+  it("shows a namespace admin an assigned source's access counts, and nothing when none is answered", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        {
+          ...ASSIGNED_NOTES,
+          access: "mirrored",
+          access_rule: { reader_policy: "source_permission_checked", stores_copy: true, later_matches: false },
+          access_stale: 4,
+          access_missing: 2,
+          withheld_n1: 0,
+        },
+        { ...ASSIGNED_HANDBOOK, access_stale: 0, access_missing: 0, withheld_n1: 0 },
+        { ...ASSIGNED_NOTES, name: "viewer-notes" },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const notes = (await screen.findByRole("button", { name: "notes" })).closest("li")!;
+    expect(within(notes).getByTestId("access-counts")).toHaveTextContent(
+      "4 copies withheld because their access list is older than its bound; 2 documents not stored because they have no list",
+    );
+    expect(within(notes).getByRole("link", { name: /What to do/ })).toHaveAttribute(
+      "href",
+      "https://loom.clickhouse.com/docs/operations/alerts#loomaccessliststale",
+    );
+    expect(within(notes).getByText("Who reads")).toBeInTheDocument();
+    const handbook = screen.getByRole("button", { name: "handbook" }).closest("li")!;
+    expect(within(handbook).queryByTestId("access-counts")).toBeNull();
+    const other = screen.getByRole("button", { name: "viewer-notes" }).closest("li")!;
+    expect(within(other).queryByTestId("access-counts")).toBeNull();
   });
 
   it("says an assigned source's copies were removed because nobody checked its connection", async () => {
@@ -1341,7 +1401,7 @@ describe("SourcesList", () => {
   });
 
   // Fails when a link or a reload with `sources=open` shows the section closed, when
-  // another value opens it, or when the key shows a section its caller is not shown.
+  // another value opens it, or when an open section hides the list's failed state.
   it("the address parameter opens the section", async () => {
     sources.listKnowledgeSources.mockResolvedValue(LISTED);
     history.replaceState(null, "", "/documents?namespace=docs&sources=open");
@@ -1358,13 +1418,22 @@ describe("SourcesList", () => {
     panel.remove();
     cleanup();
 
-    // A failed read hides the section from a reader, whatever the address says.
+    // A failed read hides a reader's toggle; a panel the address opened shows the failure.
     history.replaceState(null, "", "/documents?sources=open");
     sources.listKnowledgeSources.mockRejectedValue(failure());
     panel = section();
-    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(3));
+    expect(await within(panel).findByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(panel).toHaveTextContent("req-7f3a");
+    expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
+    panel.remove();
+    cleanup();
+
+    // Closed, the failed read shows nothing at all.
+    history.replaceState(null, "", "/documents");
+    panel = section();
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(4));
     await act(async () => {
-      await sources.listKnowledgeSources.mock.results[2]?.value.catch(() => {});
+      await sources.listKnowledgeSources.mock.results[3]?.value.catch(() => {});
     });
     expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
     expect(panel).toBeEmptyDOMElement();
@@ -1385,6 +1454,135 @@ describe("SourcesList", () => {
     expect(window.location.search).toBe("?collection=c1");
     expect(panel).toBeEmptyDOMElement();
     panel.remove();
+  });
+
+  describe("the Library's Sources panel", () => {
+    const OTHER: KnowledgeSourceList = { enabled: true, sources: [{ ...LISTED.sources[0]!, name: "other-docs" }] };
+    beforeEach(() => {
+      sources.listKnowledgeSources.mockImplementation(async (scope: { namespace: string }) =>
+        scope.namespace === "docs" ? LISTED : OTHER,
+      );
+      useStore.setState({
+        view: "knowledge",
+        identity: { org: "acme", namespace: "docs", agent: "loom-ui" },
+        pendingDocSourceUri: null,
+      });
+    });
+    afterEach(() => {
+      useStore.setState({ identity: null, pendingDocSourceUri: null });
+      history.replaceState(null, "", "/");
+    });
+
+    /** The Library as the app draws it: the page's h1, the section's list for the picked
+     *  namespace, the panel it opens into, and the arrival a navigation makes. */
+    function Library() {
+      const namespace = useStore((s) => s.identity?.namespace ?? "");
+      const navSeq = useStore((s) => s.navSeq);
+      const [panel, setPanel] = useState<HTMLDivElement | null>(null);
+      useEffect(() => {
+        if (navSeq === 0) return;
+        const s = useStore.getState();
+        arriveAt(s.navNote, s.arriveFocus);
+      }, [navSeq]);
+      return (
+        <>
+          <div id="loom-nav-status" role="status" />
+          <main id="main">
+            <h1>Library</h1>
+            <SourcesList
+              org="acme"
+              namespace={namespace}
+              place={place}
+              manageable={false}
+              section="Sources"
+              panel={panel}
+            />
+            <div ref={setPanel} />
+          </main>
+        </>
+      );
+    }
+    const tab = (name: string) => screen.getByRole("tab", { name });
+
+    // Fails when the rail's entry needs a remount to open the panel, or opens it on another
+    // tab than Sources.
+    it("opens from the rail on the Sources tab", async () => {
+      history.replaceState(null, "", "/library?namespace=docs");
+      render(<Library />);
+      await screen.findByRole("button", { name: "Sources (1)" });
+      const railEntry = must(
+        MAIN.find((m) => m.label === "Document sources"),
+        "the Document sources entry",
+      );
+      act(() => openRailItem(railEntry));
+      expect(await screen.findByRole("button", { name: "design-docs" })).toBeInTheDocument();
+      expect(tab("Sources")).toHaveAttribute("aria-selected", "true");
+      expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(1);
+    });
+
+    // Fails when a namespace switch closes the panel, or leaves the namespace left's
+    // sources in it.
+    it("stays open across a namespace switch and lists the new namespace's sources", async () => {
+      history.replaceState(null, "", "/library?namespace=docs&sources=open");
+      render(<Library />);
+      expect(await screen.findByRole("button", { name: "design-docs" })).toBeInTheDocument();
+      act(() => useStore.getState().setIdentity({ org: "acme", namespace: "other", agent: "loom-ui" }));
+      expect(await screen.findByRole("button", { name: "other-docs" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "design-docs" })).toBeNull();
+      expect(new URLSearchParams(window.location.search).get("sources")).toBe("open");
+    });
+
+    // Fails when the toggle drops a key that is not its own, leaves the panel's tab behind
+    // when it closes, moves the focus off itself, or says nothing of what it did.
+    it("navigates on each press, keeps the focus and says what opened or closed", async () => {
+      history.replaceState(null, "", "/library?namespace=docs&collection=c1");
+      const user = userEvent.setup();
+      render(<Library />);
+      const toggle = await screen.findByRole("button", { name: "Sources (1)" });
+      const before = useStore.getState().navSeq;
+      await user.click(toggle);
+      expect(useStore.getState().navSeq).toBe(before + 1);
+      expect(window.location.search).toBe("?namespace=docs&collection=c1&sources=open");
+      await waitFor(() => expect(document.getElementById("loom-nav-status")).toHaveTextContent("Document sources"));
+      expect(toggle).toHaveFocus();
+      await user.click(tab("Live"));
+      expect(window.location.search).toBe("?namespace=docs&collection=c1&sources=open&sources_tab=live");
+      await user.click(toggle);
+      expect(window.location.search).toBe("?namespace=docs&collection=c1");
+      await waitFor(() =>
+        expect(document.getElementById("loom-nav-status")).toHaveTextContent("Document sources closed"),
+      );
+      expect(toggle).toHaveFocus();
+    });
+
+    // Fails when a press reopens the document already open: the Library reads a pending
+    // document again and resets its preview.
+    it("keeps an open document in the address and pending none", async () => {
+      history.replaceState(null, "", "/library?namespace=docs&doc=drive%2Fa.md");
+      const user = userEvent.setup();
+      render(<Library />);
+      await user.click(await screen.findByRole("button", { name: "Sources (1)" }));
+      expect(new URLSearchParams(window.location.search).get("doc")).toBe("drive/a.md");
+      expect(useStore.getState().pendingDocSourceUri).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Sources (1)" }));
+      expect(new URLSearchParams(window.location.search).get("doc")).toBe("drive/a.md");
+      expect(useStore.getState().pendingDocSourceUri).toBeNull();
+    });
+
+    // Fails when a row stops naming what the list's columns say, or a server that sends no
+    // mode or progress shows anything but a dash for them.
+    it("each row shows the list's columns, with a dash for what the server does not send", async () => {
+      history.replaceState(null, "", "/library?namespace=docs&sources=open");
+      render(<Library />);
+      const row = (await screen.findByRole("button", { name: "design-docs" })).closest("li")!;
+      const terms = [...row.querySelectorAll("dt")].map((dt) => dt.textContent);
+      expect(terms).toEqual(["Kind", "Mode", "Progress", "Who reads", "Last success"]);
+      const value = (term: string) =>
+        [...row.querySelectorAll("dt")].find((dt) => dt.textContent === term)?.nextElementSibling?.textContent;
+      expect(value("Mode")).toBe("—");
+      expect(value("Progress")).toBe("—");
+      expect(value("Kind")).toBe("Google Drive");
+    });
   });
 
   describe("a person's own worker accounts", () => {
@@ -1507,13 +1705,14 @@ describe("SourcesList", () => {
       panel.remove();
     });
 
-    // Fails when an empty place a reader cannot add to shows a section that holds nothing,
-    // or asks for the accounts while its section is closed.
+    // Fails when an empty place a reader cannot add to offers a toggle that opens nothing,
+    // asks for the accounts while its section is closed, or hides a panel its address
+    // opened.
     it.each([
       ["/documents?namespace=docs&sources=open", 1],
       ["/documents?namespace=docs", 0],
     ])(
-      "an empty place stays hidden when the accounts are refused or its section is closed: %s",
+      "an empty place offers no toggle when the accounts are refused or its section is closed: %s",
       async (address, asked) => {
         useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
         sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [] });
@@ -1529,7 +1728,10 @@ describe("SourcesList", () => {
           await sources.listWorkerAccounts.mock.results[0]?.value;
         });
         expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
-        expect(panel).toBeEmptyDOMElement();
+        // An open panel shows the list's own empty line.
+        if (asked)
+          expect(panel).toHaveTextContent("No document sources. The repository's writers and admins add them.");
+        else expect(panel).toBeEmptyDOMElement();
         panel.remove();
       },
     );
@@ -1581,21 +1783,22 @@ describe("SourcesList", () => {
     );
 
     // Fails when the key leaves the address before its sentence is on the page: a reader
-    // whose list read failed is shown no section, and the reload would say nothing.
+    // whose list read failed is shown no toggle, and the reload would say nothing.
     it("the returned answer stays in the address until its sentence is on the page", async () => {
       sources.listKnowledgeSources.mockRejectedValue(failure());
-      history.replaceState(null, "", "/documents?namespace=docs&sources=open&worker_account=connected");
+      history.replaceState(null, "", "/documents?namespace=docs&worker_account=connected");
       let panel = section();
       await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(1));
       await act(async () => {
         await sources.listKnowledgeSources.mock.results[0]?.value.catch(() => {});
       });
       expect(panel).toBeEmptyDOMElement();
-      expect(window.location.search).toBe("?namespace=docs&sources=open&worker_account=connected");
+      expect(window.location.search).toBe("?namespace=docs&worker_account=connected");
       panel.remove();
       cleanup();
 
       sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      history.replaceState(null, "", "/documents?namespace=docs&sources=open&worker_account=connected");
       panel = section();
       expect(await within(panel).findByText("Your account is connected.")).toBeInTheDocument();
       expect(window.location.search).toBe("?namespace=docs&sources=open");
@@ -2227,7 +2430,67 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Check", "Sync now", "Privacy and retention…", "Retire"]);
+    ).toEqual(["Check", "Sync now", "Held values…", "Privacy and retention…", "Retire"]);
+  });
+
+  // Fails when the declared rate of a connected source, which paces its owner's account
+  // connection in every namespace, is offered to an admin who does not own it.
+  it("offers Rate… on a connected source only to its owner", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [connectedSource("own-files", "alice"), connectedSource("another-owner", "bob")],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    const labels = async (name: string) => {
+      await userEvent.click(await screen.findByRole("button", { name: `Actions for ${name}` }));
+      const menu = await screen.findByRole("menu", { name: `Actions for ${name}` });
+      const found = within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent);
+      await userEvent.keyboard("{Escape}");
+      return found;
+    };
+    expect(await labels("own-files")).toContain("Rate…");
+    expect(await labels("another-owner")).not.toContain("Rate…");
+  });
+
+  // Fails when a reader who administers nothing sees a Rate column, or when an admin's
+  // paused row names another instant than the one the server sent.
+  it("shows an admin the Rate column, a pause's end at the instant the server named", async () => {
+    // An hour ahead, to the second, as the server writes it: a pause whose end has passed
+    // is not shown.
+    const until = new Date(Date.now() + 3_600_000).toISOString().replace(/\.\d+Z$/, "+00:00");
+    const rate = {
+      state: "paused",
+      declared_rps: 2,
+      learned_rps: null,
+      rate_rps: 2,
+      paused_until: until,
+      rate_limited_24h: 1,
+    };
+    const paused = {
+      ...LISTED.sources[0]!,
+      rate,
+      sync: { ...LISTED.sources[0]!.sync, status: "rate_limited", paused_until: until },
+    };
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [paused] });
+    const { unmount } = render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const label = await screen.findByText("Rate", { selector: "dt" });
+    const value = must(label.nextElementSibling as HTMLElement | null, "the Rate value");
+    expect(value).toHaveTextContent(`Paused until`);
+    expect(value).toHaveTextContent(listTimeTitle(until));
+    expect(must(value.querySelector("time"), "the pause's time")).toHaveAttribute(
+      "datetime",
+      new Date(until).toISOString(),
+    );
+    expect(screen.getByText(new RegExp(`continues at ${listTimeTitle(until)}`))).toBeInTheDocument();
+    unmount();
+    writer();
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    expect(await screen.findByRole("button", { name: "design-docs" })).toBeInTheDocument();
+    expect(screen.queryByText("Rate", { selector: "dt" })).toBeNull();
   });
 
   it("gives a writer no mutation controls for another owner's connection or an admin's shared source", async () => {
@@ -2305,7 +2568,8 @@ describe("SourcesList", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Actions for own-pages" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Retire" }));
     expect(await screen.findByText(/Mirrored copies are always queued for retirement/)).toBeInTheDocument();
-    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    // Retired restorably unless they are removed for good.
+    expect(screen.getByRole("checkbox", { name: REMOVAL_WORDS.forGood })).not.toBeChecked();
   });
 
   it("preserves an admin's shared-source credential rotation without offering another person's account", async () => {
@@ -2376,6 +2640,62 @@ describe("SourcesList", () => {
     const other = screen.getByRole("button", { name: "handbook" }).closest("li")!;
     expect(within(other).getByText("4 documents listed · 4 written")).toBeInTheDocument();
     expect(other).not.toHaveTextContent("held by a suite");
+  });
+
+  it.each([
+    [0, null],
+    [3, "Held (3)"],
+    [201, "Held (200+)"],
+  ])("shows an admin the held link of a source holding %i values", async (n, text) => {
+    const base = LISTED.sources[0]!;
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...base, sync: { ...base.sync, held_now: n } }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const row = (await screen.findByRole("button", { name: "design-docs" })).closest("li")!;
+    if (text) expect(within(row).getByRole("button", { name: text })).toBeInTheDocument();
+    else expect(within(row).queryByRole("button", { name: /^Held/ })).toBeNull();
+    // The count comes with the list: no held list is read for the link.
+    expect(sources.knowledgeSourceHeld).not.toHaveBeenCalled();
+  });
+
+  it("shows a reader no held link, and a mirrored source's admin no link but a menu entry", async () => {
+    const base = LISTED.sources[0]!;
+    const list = {
+      enabled: true,
+      sources: [
+        { ...base, sync: { ...base.sync, held_now: 3 } },
+        { ...base, name: "handbook", access: "mirrored", sync: { ...base.sync, held_now: null } },
+      ],
+    };
+    sources.listKnowledgeSources.mockResolvedValue(list);
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    await screen.findByRole("button", { name: "design-docs" });
+    expect(screen.queryByRole("button", { name: "Held (3)" })).toBeNull();
+    cleanup();
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.knowledgeSourceHeld.mockResolvedValue({
+      items: [],
+      next_cursor: "",
+      item_id: "",
+      state: "",
+      rewritten: false,
+      revision: 0,
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const row = (await screen.findByRole("button", { name: "handbook" })).closest("li")!;
+    expect(within(row).queryByRole("button", { name: /^Held/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for handbook" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for handbook" });
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Held values…" }));
+    expect(await screen.findByText("No held values.")).toBeInTheDocument();
+    expect(sources.knowledgeSourceHeld).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      "handbook",
+      {},
+      expect.anything(),
+    );
   });
 
   it("keeps Edit items off after an unconfirmed save whose re-read answers 401", async () => {
@@ -2851,9 +3171,12 @@ describe("a source's excluded documents", () => {
     sources.excludeFromSource.mockResolvedValueOnce({ name: "design-docs", excluded: 1, retired: ["drive/a.md"] });
     await exclude("Runbook");
     await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
-    expect(sources.excludeFromSource).toHaveBeenLastCalledWith({ org: "acme", namespace: "docs" }, "design-docs", {
-      add: ["drive/a.md"],
-    });
+    expect(sources.excludeFromSource).toHaveBeenLastCalledWith(
+      { org: "acme", namespace: "docs" },
+      "design-docs",
+      { add: ["drive/a.md"] },
+      null,
+    );
     expect(onExclusionsChanged).toHaveBeenCalledTimes(1);
     // The details stay open on the list they hold.
     expect(screen.getByRole("dialog", { name: "design-docs" })).toBeInTheDocument();
@@ -2892,6 +3215,36 @@ describe("a slack source's row", () => {
     expect(li.textContent).not.toMatch(/became private|Slack limited|Behind:/);
   });
 
+  // Fails when channels waiting for their notice go unsaid on the row, or a source with
+  // none waiting shows the note.
+  it("notes how many followed channels wait for their notice", async () => {
+    const following: KnowledgeSource = {
+      ...SLACK,
+      items: [...(SLACK.items ?? []), { type: "follow", include: ["eng-*"], exclude: [] }],
+      follow: {
+        include: ["eng-*"],
+        exclude: [],
+        resolved_at: "2026-12-01T09:00:00+00:00",
+        read: "ok",
+        pending: 3,
+        oldest_pending_since: "2026-12-01T09:00:00+00:00",
+        skipped_count: 0,
+        skipped: [],
+        overlap: [],
+      },
+    };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [following] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect(within(await row()).getByText("3 waiting")).toBeInTheDocument();
+    cleanup();
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...following, follow: { ...following.follow!, pending: 0, oldest_pending_since: "" } }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect(within(await row()).queryByText(/waiting$/)).toBeNull();
+  });
+
   it("names the first stopped channel, and no raw not_in_channel error beside it", async () => {
     const stopped: KnowledgeSource = {
       ...SLACK,
@@ -2921,7 +3274,7 @@ describe("a slack source's row", () => {
         ...SLACK.sync,
         status: "rate_limited",
         error: "rate_limited",
-        next_due_at: due,
+        paused_until: due,
         slack_changes_reflected_at: behind,
         slack_reply_edits_reflected_at: new Date().toISOString(),
       },
@@ -2929,9 +3282,7 @@ describe("a slack source's row", () => {
     sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [limited] });
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
     const li = await row();
-    expect(
-      within(li).getByText(new RegExp(`^Slack limited the requests; continues at ${listTimeTitle(due)}`)),
-    ).toBeInTheDocument();
+    expect(within(li).getByText(new RegExp(`^Rate limited; continues at ${listTimeTitle(due)}`))).toBeInTheDocument();
     expect(
       within(li).getByText(
         `Behind: messages deleted or edited in Slack since ${listTimeTitle(behind)} may still show in Loom.`,
@@ -3060,6 +3411,11 @@ describe("a source's retention", () => {
       [
         "suppression_unreadable",
         "Sync stopped: Loom couldn't read the words kept out after erasures, so it writes nothing that could bring them back.",
+        "Check again",
+      ],
+      [
+        "optout_unreadable",
+        "Sync stopped: Loom couldn't read the namespace's attribution opt-out list, so it writes no meeting that could name someone on it.",
         "Check again",
       ],
       [

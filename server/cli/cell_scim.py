@@ -20,6 +20,7 @@ from server.auth import (
     revocation,
     scim,
     scim_people,
+    sso_links,
     subject_revocation,
 )
 from server.auth.scim_routes import scim_settings_problem
@@ -350,6 +351,7 @@ async def check(
     try:
         await revocation.require_copied()
         await scim.require_copied()  # it would find no SCIM user, and refuse everyone
+        await sso_links.require_copied()  # nor any link that verifies an account's email
     except mode_steps.StepOpen as error:
         raise _refuse(str(error)) from error
     status = report if report is not None else {}
@@ -358,7 +360,13 @@ async def check(
     started = datetime.now(UTC)
     try:
         async with asyncio.timeout(seconds):
-            with ch.own_write_reads(), ch.query_tag("cli.cell.scim_precondition"):
+            # The census decides whether the cell may require provisioning: every
+            # ClickHouse statement in it is a decision statement.
+            with (
+                ch.own_write_reads(),
+                ch.decision_reads(),
+                ch.query_tag("cli.cell.scim_precondition"),
+            ):
                 binding = await _identity(conn, row, own)
                 floor = revocation.past_every_token_before(
                     max(as_aware_utc(binding["since"]), as_aware_utc(binding["updated_at"]))

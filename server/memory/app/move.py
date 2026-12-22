@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.core import org_quota
+from server.core import governance_journal, org_quota
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, LoomServerError, ValidationError
@@ -137,7 +137,8 @@ async def _load_source(input: MemoryMoveInput) -> MemoryRow:
 
 
 def _carries_state(source: MemoryRow) -> bool:
-    """A kind row holding kind status or set-aside tags, which its destination keeps."""
+    """A kind row holding reserved tags (kind status, set-aside and decision people), which
+    its destination keeps."""
     return source.memory_type in KIND_TYPES and holds_reserved(source.tags or ())
 
 
@@ -154,10 +155,10 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
     (a rename stays with the row's writer). `source_class` is carried only
     when the source's class is one a caller may declare (external / imported
     / derived); the server stamps every other class from the token and the
-    op, so an `asserted` source lands `asserted` again. The status and set-aside tags are
-    the source's own when it is a kind row (`_carries_state`), else none; never the
-    caller's. Raises the 422 of a write where the value to carry is a string the source
-    does not hold (`serves_unread_text`)."""
+    op, so an `asserted` source lands `asserted` again. The reserved tags (kind status,
+    set-aside and decision people) are the source's own when it is a kind row
+    (`_carries_state`), else none; never the caller's. Raises the 422 of a write where
+    the value to carry is a string the source does not hold (`serves_unread_text`)."""
     from server.core.errors import AuthInsufficientError
     from server.memory.domain.proposal_review import pending_review
 
@@ -371,9 +372,11 @@ async def _tombstone_source(source: MemoryRow, dest_id: str) -> None:
     `duplicate_of`, as the redirect does, so the upstream rule follows the row
     to its new key."""
     version = version_over(source)
-    await _mem._write_tombstone_row(source, version=version, exact=True, moved_to=dest_id)
+    with governance_journal.not_journalled("memory.move"):
+        await _mem._write_tombstone_row(source, version=version, exact=True, moved_to=dest_id)
     try:
-        await _mem._retire_derived(source, version=version, op="memory.move")
+        with governance_journal.not_journalled("memory.move"):
+            await _mem._retire_derived(source, version=version, op="memory.move")
     finally:
         if await webhooks.announce([("memory.tombstoned", memory_change(source, version))]):
             _mem.note_webhook_shape()

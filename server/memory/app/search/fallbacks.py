@@ -6,11 +6,12 @@ time: the handler imports this module."""
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any
 
+from server.core import cut_deadline
 from server.core.errors import VectorInputTooLargeError
+from server.llm import endpoint_posture
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import keep_one_hint
 from server.memory.app.search.scoring import drop_rerank_trail
@@ -94,11 +95,14 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
 
     ctx.actual_work["llm_iterative_judge_calls"] = 1
     ctx.search_budget.note_llm_call(1)
-    excerpts = [h.content_excerpt for h in final_hits[:6]]
-    answered, suggested = await judge_results_iteratively(
-        input.query,
-        excerpts,
-    )
+    shown = final_hits[:6]
+    # Judged by every namespace the excerpts come from, in the searched org, not the
+    # request's alone: a hit names its namespace only on a search across namespaces.
+    with endpoint_posture.carrying((input.org, h.namespace or input.namespace) for h in shown):
+        answered, suggested = await judge_results_iteratively(
+            input.query,
+            [h.content_excerpt for h in shown],
+        )
     if (
         not answered
         and suggested
@@ -121,11 +125,10 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
                     "_merged_into_parent": True,
                 },
             )
-            # Recursion bounded by the budget's remaining wall time
-            # so an in-flight retry can't blow past the cascade cap.
-            retry_out = await asyncio.wait_for(
-                handle_memory_search(retry_input),
-                timeout=ctx.search_budget.remaining_wall_s(),
+            # Recursion bounded by the budget's remaining wall time so an in-flight retry
+            # can't blow past the cascade cap, the cut declared to its reranker's wait.
+            retry_out = await cut_deadline.wait_for(
+                handle_memory_search(retry_input), ctx.search_budget.remaining_wall_s()
             )
             final_hits = merge_retry_rows(final_hits, retry_out.results, input.namespace)
             if getattr(input, "quality_filter", False):

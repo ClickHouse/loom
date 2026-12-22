@@ -9,9 +9,10 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { useStore, useIdentity } from "../../lib/state";
 import { ListPager, usePageSize } from "../../components/ui/ListPager";
-import { hasOrgAdminClaim } from "../../lib/role";
+import { administersOrg, hasOrgAdminClaim } from "../../lib/role";
 import { canChangeOrgAdmins } from "../../lib/namespaceUpdate";
 import { adminListUsers, changeOrgAdmin, claimRelease, type AdminUserRow, type AdminUsersResult } from "../../api";
+import { addAlias, removeAlias, type PersonAlias } from "../../api/aliases";
 import { EmptyState } from "../../components/EmptyState";
 import { parseChTime } from "../../lib/chTime";
 import { DegradedNotes } from "../../components/ui/DegradedNotes";
@@ -26,7 +27,7 @@ import { confirmAction } from "../../components/ConfirmDialog";
 import { PageContainer } from "../../layout/PageContainer";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { TableSkeleton } from "../../components/Skeleton";
-import { Alert, PageHeader, PathSteps, TipTarget } from "../../components/ui";
+import { Alert, PageHeader, PathSteps, TipTarget, Unavailable } from "../../components/ui";
 import { isCollectionName } from "../../lib/namespace";
 import {
   collectionPlace,
@@ -69,8 +70,8 @@ export function Users() {
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
 
-  // admin.users requires ORG_ADMIN: without it the page says so and reads nothing.
-  const operator = hasOrgAdminClaim(whoami);
+  // admin.users requires ORG_ADMIN of the org: without it the page says so and reads nothing.
+  const operator = administersOrg(whoami);
   // Refresh and Retry read again through the effect, so a newer read drops an older one.
   const [reads, setReads] = useState(0);
   const load = (signal: AbortSignal, live: () => boolean) => {
@@ -141,7 +142,11 @@ export function Users() {
         <EmptyState
           icon="secure"
           title="Operators only"
-          description="The Users view lists the accounts with a grant or a namespace of their own in the org, outside the restricted namespaces an admin cannot read. It's gated to platform / org admins — the operators running this Loom. Your token doesn't carry that role."
+          description={
+            hasOrgAdminClaim(whoami)
+              ? "A token of org * administers no org: sign in, or use a token, of the org you administer."
+              : "The Users view lists the accounts with a grant or a namespace of their own in the org, outside the restricted namespaces an admin cannot read. It's gated to platform / org admins — the operators running this Loom. Your token doesn't carry that role."
+          }
         />
       </PageContainer>
     );
@@ -281,7 +286,9 @@ export function Users() {
             rows={pageRows}
             filter={filter}
             adminsOf={canChangeOrgAdmins(whoami, identity.org) ? identity.org : null}
-            onAdminsChanged={() => setReads((n) => n + 1)}
+            orgAdminCount={data?.org_admin_count ?? null}
+            onUsersChanged={() => setReads((n) => n + 1)}
+            aliasesOf={hasOrgAdminClaim(whoami) ? identity.org : null}
           />
           <ListPager
             label="Users pages"
@@ -467,26 +474,40 @@ async function changeAdmin(org: string, u: AdminUserRow): Promise<boolean> {
 }
 
 /** The row's Make org admin or Remove org admin; none from a server that does not say, or
- *  that keeps no org admins. */
-function OrgAdminAction({ org, user, onChanged }: { org: string; user: AdminUserRow; onChanged: () => void }) {
+ *  that keeps no org admins. Remove is unavailable on the org's one org admin, whom the
+ *  server never removes. */
+function OrgAdminAction({
+  org,
+  user,
+  orgAdminCount,
+  onChanged,
+}: {
+  org: string;
+  user: AdminUserRow;
+  orgAdminCount: number | null;
+  onChanged: () => void;
+}) {
   const [busy, setBusy] = useState(false);
   if (user.is_org_admin == null) return null;
   const label = user.is_org_admin ? "Remove org admin" : "Make org admin";
+  const last = user.is_org_admin && orgAdminCount === 1;
   return (
-    <BusyButton
-      type="secondary"
-      htmlType="button"
-      aria-label={`${label}: ${user.subject}`}
-      busy={busy}
-      onClick={() => {
-        setBusy(true);
-        void changeAdmin(org, user)
-          .then((changed) => changed && onChanged())
-          .finally(() => setBusy(false));
-      }}
-    >
-      {label}
-    </BusyButton>
+    <Unavailable reason={last ? `The last org admin of ${org} can't be removed: make another one first.` : null}>
+      <BusyButton
+        type="secondary"
+        htmlType="button"
+        aria-label={`${label}: ${user.subject}`}
+        busy={busy}
+        onClick={() => {
+          setBusy(true);
+          void changeAdmin(org, user)
+            .then((changed) => changed && onChanged())
+            .finally(() => setBusy(false));
+        }}
+      >
+        {label}
+      </BusyButton>
+    </Unavailable>
   );
 }
 
@@ -495,19 +516,28 @@ function UserListTable({
   rows,
   filter,
   adminsOf,
-  onAdminsChanged,
+  orgAdminCount,
+  onUsersChanged,
+  aliasesOf,
 }: {
   rows: AdminUserRow[];
   filter: Filter;
   /** The org whose org admins the reader may change, or null. */
   adminsOf: string | null;
-  onAdminsChanged: () => void;
+  /** How many org admins the org has, or null where the server does not say. */
+  orgAdminCount: number | null;
+  onUsersChanged: () => void;
+  /** The org whose people's email aliases the reader may enter and remove, or null. */
+  aliasesOf: string | null;
 }) {
   // A grant on a collection is tagged as one, by title where the viewer can read it.
   const org = useStore((s) => s.identity?.org);
   const collectionsRead = useSharedCollectionsRead(
     rows.some((u) => u.grants.some((g) => isCollectionName(g.namespace))) ? org : null,
   );
+  // A person's aliases are on the row of their login handle, the one naming their email; a
+  // row granted under that email points there.
+  const handleOf = new Map(rows.filter((u) => u.contact_email).map((u) => [u.contact_email.toLowerCase(), u.subject]));
   return (
     <Table
       id="users-list"
@@ -545,6 +575,14 @@ function UserListTable({
                   )}
                 </div>
                 {u.contact_email && <div className="text-xs text-text-muted mt-0.5">{u.contact_email}</div>}
+                {aliasesOf && u.is_service_account !== true && (
+                  <AliasesOf
+                    org={aliasesOf}
+                    user={u}
+                    handle={handleOf.get(u.subject.toLowerCase())}
+                    onChanged={onUsersChanged}
+                  />
+                )}
               </div>
             ),
             overflowMode: "wrap",
@@ -553,7 +591,19 @@ function UserListTable({
             label: <GrantBadges grants={u.grants} read={collectionsRead} />,
             overflowMode: "wrap",
           },
-          { label: <span className="text-xs text-text-muted">{u.has_password_auth ? "password" : "token / SA"}</span> },
+          {
+            label: (
+              <span className="text-xs text-text-muted">
+                {u.has_password_auth
+                  ? "password"
+                  : u.is_service_account === true
+                    ? "service account"
+                    : u.is_service_account === false
+                      ? "token or SSO"
+                      : "token / SA"}
+              </span>
+            ),
+          },
           {
             label: (
               <span className="text-xs text-text-muted">
@@ -561,10 +611,147 @@ function UserListTable({
               </span>
             ),
           },
-          ...(adminsOf ? [{ label: <OrgAdminAction org={adminsOf} user={u} onChanged={onAdminsChanged} /> }] : []),
+          ...(adminsOf
+            ? [
+                {
+                  label: (
+                    <OrgAdminAction org={adminsOf} user={u} orgAdminCount={orgAdminCount} onChanged={onUsersChanged} />
+                  ),
+                },
+              ]
+            : []),
         ],
       }))}
     />
+  );
+}
+
+/** The aliases control on an account's login-handle row (one naming an email, or holding
+ *  aliases already), where the server lists and writes them. A row granted under the
+ *  person's email names that row instead; any other row has no account to hold one. */
+function AliasesOf({
+  org,
+  user,
+  handle,
+  onChanged,
+}: {
+  org: string;
+  user: AdminUserRow;
+  handle: string | undefined;
+  onChanged: () => void;
+}) {
+  if (user.contact_email || (user.aliases?.length ?? 0) > 0) {
+    return <UserAliases org={org} user={user} onChanged={onChanged} />;
+  }
+  return handle ? <div className="text-xs text-text-muted mt-0.5">Aliases: on the row of {handle}</div> : null;
+}
+
+/** A person's email aliases, for an org admin to enter and remove. A pending alias admits
+ *  nothing until the person confirms it themselves, so the row says where they do. */
+function UserAliases({ org, user, onChanged }: { org: string; user: AdminUserRow; onChanged: () => void }) {
+  const aliases = user.aliases ?? [];
+  const [open, setOpen] = useState(false);
+  const [address, setAddress] = useState("");
+  const [busy, setBusy] = useState(false);
+  const panel = `aliases-${user.subject}`;
+
+  const add = async () => {
+    const entered = address.trim();
+    if (!entered || busy) return;
+    setBusy(true);
+    try {
+      await addAlias(org, user.subject, entered);
+      setAddress("");
+      onChanged();
+    } catch (e) {
+      toastError("Couldn't add the alias", e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (alias: PersonAlias) => {
+    if (busy) return;
+    const confirmed = await confirmAction({
+      title: `Remove ${alias.address}?`,
+      message:
+        "Documents whose access lists name this address stop reaching this person. Grants made to it while it was confirmed are the person's and stay.",
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!confirmed) return;
+    setBusy(true);
+    try {
+      await removeAlias(org, user.subject, alias.address);
+      onChanged();
+    } catch (e) {
+      toastError("Couldn't remove the alias", e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mt-1">
+      <Button
+        type="secondary"
+        htmlType="button"
+        aria-expanded={open}
+        aria-controls={panel}
+        onClick={() => setOpen((o) => !o)}
+      >
+        Aliases ({aliases.length})
+      </Button>
+      {open && (
+        <fieldset
+          id={panel}
+          aria-label={`Aliases of ${user.subject}`}
+          className="mx-0 mt-2 min-w-0 space-y-2 border-0 p-0"
+        >
+          {aliases.length === 0 && <p className="m-0 text-xs text-text-muted">No aliases.</p>}
+          {aliases.length > 0 && (
+            <ul className="m-0 space-y-1 p-0">
+              {aliases.map((alias) => (
+                <li key={alias.alias_id} className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-mono">{alias.address}</span>
+                  <span className="text-text-muted">
+                    {alias.state === "verified"
+                      ? "Confirmed"
+                      : "Waiting for the person to confirm it in Settings → Connected accounts"}
+                  </span>
+                  <Button
+                    type="danger"
+                    htmlType="button"
+                    disabled={busy}
+                    aria-label={`Remove alias ${alias.address}`}
+                    onClick={() => void remove(alias)}
+                  >
+                    Remove
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <form
+            className="flex flex-wrap items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void add();
+            }}
+          >
+            <TextField
+              aria-label={`New alias of ${user.subject}`}
+              value={address}
+              onChange={(value) => setAddress(value)}
+              placeholder="name@example.com"
+            />
+            <BusyButton type="secondary" htmlType="submit" busy={busy} disabled={!address.trim()}>
+              Add alias
+            </BusyButton>
+          </form>
+        </fieldset>
+      )}
+    </div>
   );
 }
 

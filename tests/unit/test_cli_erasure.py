@@ -17,6 +17,7 @@ import pytest
 from loom import cli, cli_erasure
 
 from server.cli.login import SDK_COMMANDS
+from server.erasure.domain.failure_reason import NONCURRENT_UNEXPIRED_REASON
 from tests.unit.test_cli_curator import _wired
 
 HASH = "5cf46cd89515601e0d2a3cc601e9b853074d1908a938141a9ba650a02614079a"
@@ -214,7 +215,19 @@ def test_the_lines_put_what_could_not_be_checked_first_and_documents_after_the_s
     lines = out.splitlines()
     assert code == 0
     assert lines[0].startswith(
-        "Not checked: 2 namespaces (sales, support). Preview them with --namespace"
+        "Not checked: 2 namespaces (sales, support). Preview them with --unchecked-from"
+    )
+    # Every cause is named, and the way past each that previewing again at once does not change.
+    assert (
+        "ran out of time, past the first 500 namespaces, past the first 200 mirrors whose "
+        "copies it counts, when its chats store more than 100 Slack member ids beside the "
+        "emails, when more than 1,000 of its documents wait for delivery to ClickHouse, or "
+        "when the Slack member ids found" in lines[0]
+    )
+    assert "Documents waiting for delivery land in a moment: preview again then." in lines[0]
+    assert lines[0].endswith(
+        "preview it by --slack-user-id or --speaker-name without --email, which leaves out "
+        "what matches only by the email."
     )
     assert lines[1] == "Not checked: Weekly (Zoom): 412 transcripts have no attendee emails"
     assert lines[2] == "Resolved: ana@acme.com -> U0123\\x1b[2J (acme)"
@@ -369,6 +382,71 @@ def test_from_preview_merges_the_saved_request_and_skip_document_deselects(
     assert body["earlier_revisions"]["eng"]["zoom://1/rest"] == 1
 
 
+def test_unchecked_from_previews_the_next_500_and_saves_the_rest(
+    wired: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    first, second = tmp_path / "ana.json", tmp_path / "ana-2.json"
+    left = [f"ns-{i:04}" for i in range(1, 1201)]
+    wire = wired(
+        (200, _answer(FULL, unchecked_namespaces=left)),
+        (200, _answer(_block(namespace="ns-0001"), unchecked_namespaces=["ns-0500"])),
+    )
+    _run(capsys, "--all-namespaces", "--email", "ana@acme.com", "--save", str(first))
+    code, out, err = _run(
+        capsys, "--unchecked-from", str(first), "--speaker-name", "Ana R.", "--save", str(second)
+    )
+    assert (code, err) == (0, "")
+    body = wire.calls[1][1]
+    # The next 500 the saved preview did not check, for the person it named.
+    assert body["namespaces"] == left[:500]
+    assert body["identifiers"]["emails"] == ["ana@acme.com"]
+    assert body["identifiers"]["speaker_names"] == ["Ana R."]
+    # The new file lists what this preview ran out of time for, then the rest, once each.
+    data = json.loads(second.read_text())
+    assert data["answer"]["unchecked_namespaces"] == ["ns-0500", *left[500:]]
+    assert data["request"]["namespaces"] == ["ns-0001"]
+    assert out.startswith("Not checked: 701 namespaces (ns-0500, ns-0501,")
+
+
+def test_from_preview_of_a_follow_up_keeps_the_namespaces_it_left_unchecked(
+    wired: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    first, second, third, fourth = (tmp_path / f"ana-{i}.json" for i in range(4))
+    left = [f"ns-{i:04}" for i in range(1, 621)]
+    wire = wired(
+        (200, _answer(FULL, unchecked_namespaces=left)),
+        (200, _answer(_block(namespace="ns-0001"))),
+        (200, _answer(_block(namespace="ns-0001"))),
+        (200, _answer(_block(namespace="ns-0001"))),
+    )
+    _run(capsys, "--all-namespaces", "--email", "ana@acme.com", "--save", str(first))
+    _run(capsys, "--unchecked-from", str(first), "--save", str(second))
+    code, _, err = _run(
+        capsys, "--from-preview", str(second), "--speaker-name", "Ana R.", "--save", str(third)
+    )
+    assert (code, err) == (0, "")
+    assert wire.calls[2][1]["namespaces"] == ["ns-0001"]
+    # Narrowing the namespaces just checked keeps the 120 past them for --unchecked-from.
+    assert json.loads(third.read_text())["answer"]["unchecked_namespaces"] == left[500:]
+    # An org-wide preview answers its own unchecked namespaces.
+    _run(capsys, "--from-preview", str(second), "--all-namespaces", "--save", str(fourth))
+    assert wire.calls[3][1]["namespaces"] == ["*"]
+    assert json.loads(fourth.read_text())["answer"]["unchecked_namespaces"] == []
+
+
+def test_unchecked_from_a_preview_that_checked_everything_is_a_usage_error(
+    wired: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    saved = tmp_path / "ana.json"
+    wired((200, _answer(FULL)))
+    _run(capsys, "--namespace", "eng", "--email", "ana@acme.com", "--save", str(saved))
+    code, _, err = _run(capsys, "--unchecked-from", str(saved))
+    assert code == 2
+    assert "checked every namespace it was asked for" in err
+    code, _, err = _run(capsys, "--unchecked-from", str(saved), "--from-preview", str(saved))
+    assert (code, "not both" in err) == (2, True)
+
+
 def test_a_refusal_exits_1_with_the_servers_words(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -394,6 +472,194 @@ def test_json_prints_the_answer_and_no_lines(
     code, out, _ = _run(capsys, "--namespace", "eng", "--email", "ana@acme.com", "--json")
     assert code == 0
     assert json.loads(out)["preview_sha256"] == HASH
+
+
+ADDED = _block(
+    namespace="code-app",
+    matched_ids=[
+        {
+            "kind": "github",
+            "id": "octo-ana",
+            "id_sha256": "b" * 64,
+            "step": "supplied",
+            "display_names": [],
+            "current_name": "",
+            "no_display_name": False,
+        },
+        {
+            "kind": "slack",
+            "id": "U07",
+            "id_sha256": "c" * 64,
+            "step": "email",
+            "display_names": [],
+            "current_name": "",
+            "no_display_name": True,
+        },
+    ],
+    code_rows=[
+        {
+            "repository": "acme/app",
+            "number": 7,
+            "row_kind": "change",
+            "time": "2026-11-03T10:00:00",
+        },
+        {
+            "repository": "acme/app",
+            "number": 7,
+            "row_kind": "review_comment",
+            "time": "2026-11-02T10:00:00",
+        },
+    ],
+    code_rows_more=3,
+    mirrors=[{"code": "acl-0123456789abcdef0123abcd", "sources": ["Team Drive"], "count": None}],
+)
+
+
+def test_upstream_ids_are_sent_and_each_matched_id_is_printed_with_its_step(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired((200, _answer(ADDED, search_forms=["ana@acme.com", "octo-ana", "@octo-ana"])))
+    code, out, _ = _run(
+        capsys,
+        "--namespace",
+        "code-app",
+        "--email",
+        "ana@acme.com",
+        "--upstream-id",
+        "github:octo-ana",
+    )
+    assert code == 0
+    [(_, body)] = wire.calls
+    assert body["identifiers"]["upstream_ids"] == ["github:octo-ana"]
+    lines = out.splitlines()
+    assert "Matched: github octo-ana  given  in code-app" in lines
+    [chat] = [line for line in lines if "slack U07" in line]
+    assert chat.startswith("Matched: slack U07  stored beside the email  no display name")
+    assert chat.endswith("  in code-app")
+    assert "Forms a text may name them by: ana@acme.com, octo-ana, @octo-ana" in lines
+    at = lines.index(
+        "code-app: 5 change-history rows by the person's login in acme/app (3 past the 1,000 listed):"
+    )
+    assert lines[at + 1 : at + 3] == [
+        "  change #7 · 2026-11-03",
+        "  review comment on #7 · 2026-11-02",
+    ]
+    [mirror] = [line for line in lines if "mirror acl-" in line]
+    assert "keeps per-item copies of Team Drive: a person erasure erases the person's" in mirror
+    assert not any(line.startswith("No match") for line in lines)
+
+
+def test_an_account_and_a_lookup_answered_in_many_namespaces_print_once(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when every block that answers a chat member id repeats its line: an org-wide
+    preview would print one line a namespace and id before the documents."""
+    u07 = {
+        "kind": "slack",
+        "id": "U07",
+        "id_sha256": "c" * 64,
+        "step": "email",
+        "display_names": [],
+        "current_name": "",
+        "no_display_name": True,
+    }
+    resolved = [
+        {"email": "ana@acme.com", "workspace": "acme", "member_ids": ["U01"]},
+        # Stored beside the email: the account line says how it was found.
+        {"email": "ana@acme.com", "workspace": "", "member_ids": ["U07"]},
+    ]
+    names = [f"ns-{i}" for i in range(7)]
+    blocks = [
+        _block(namespace=ns, resolved=resolved, matched_ids=[{**u07, "display_names": shown}])
+        for ns, shown in zip(names, [[], ["Ana Ruiz"], [], [], [], [], []], strict=True)
+    ]
+    wired((200, _answer(*blocks)))
+    code, out, _ = _run(capsys, "--all-namespaces", "--email", "ana@acme.com")
+    assert code == 0
+    lines = out.splitlines()
+    assert [line for line in lines if line.startswith("Resolved:")] == [
+        "Resolved: ana@acme.com -> U01 (acme)"
+    ]
+    assert [line for line in lines if line.startswith("Matched:")] == [
+        'Matched: slack U07  stored beside the email  as "Ana Ruiz"  '
+        "in 7 namespaces (ns-0, ns-1, ns-2, ns-3, ns-4, ...)"
+    ]
+
+
+def test_a_member_id_left_out_is_sent_kept_by_from_preview_and_names_no_one(
+    wired: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Fails when a member id found from the email that is not the person's cannot be left
+    out, is dropped by --from-preview, or alone passes for a way to name the person."""
+    saved = tmp_path / "ana.json"
+    wire = wired((200, _answer(ADDED)), (200, _answer(ADDED)))
+    code, out, _ = _run(
+        capsys, "--namespace", "code-app", "--email", "ana@acme.com", "--save", str(saved)
+    )
+    assert code == 0
+    # U07 was found from the email, so the lines say how to leave it out.
+    assert any("--leave-out-slack-user-id ID" in line for line in out.splitlines())
+    code, _, err = _run(capsys, "--from-preview", str(saved), "--leave-out-slack-user-id", "U07")
+    assert (code, err) == (0, "")
+    ids = wire.calls[1][1]["identifiers"]
+    assert (ids["emails"], ids["left_out_slack_user_ids"]) == (["ana@acme.com"], ["U07"])
+    code, _, err = _run(capsys, "--namespace", "eng", "--leave-out-slack-user-id", "U07")
+    assert code == 2 and "name the person" in err
+
+
+def test_erase_warns_of_the_mirrors_and_change_history_rows_it_erases(
+    erase_spy: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    path = _saved(tmp_path, _answer(ADDED))
+    spy = erase_spy({"erasure_id": "x"})
+    argv = ["--preview-file", str(path), "--requester", "r", "--confirm", "erase"]
+    code, out, _ = _erase(capsys, *argv, "--keep-preview")
+    lines = out.splitlines()
+    assert code == 0
+    code_ = "acl-0123456789abcdef0123abcd"
+    assert lines[0] == (
+        f"Team Drive (code-app) keeps per-item copies in mirror {code_}: this erasure erases "
+        f"the person's words there too; --leave-mirror {code_} leaves them."
+    )
+    assert lines[1] == (
+        "5 change-history rows by the person's login (code-app) lose their text: each keeps "
+        "its number, files and merge commit."
+    )
+    code, out, _ = _erase(capsys, *argv, "--keep-preview", "--leave-mirror", code_)
+    assert code == 0
+    assert out.splitlines()[0] == (
+        f"Team Drive (code-app) keeps per-item copies in mirror {code_}: left by "
+        "--leave-mirror. Removing the source or erasing the namespace removes them."
+    )
+    assert [c["leave_mirrors"] for c in spy.calls] == [[], [code_]]
+
+
+def test_a_mirror_line_says_a_switched_sources_copies_need_no_action() -> None:
+    """Fails when a source no longer mirrored, whose copies the switch is retiring, is told
+    to be removed, or a mirrored one beside it loses what an erasure leaves."""
+    from loom import cli_erasure_saga
+
+    code = "acl-0123456789abcdef0123abcd"
+    both = {"code": code, "sources": ["Notes", "Team Drive"], "retiring": ["Notes"], "count": 2}
+    alone = {"code": code, "sources": ["Notes", "Wiki"], "retiring": ["Notes", "Wiki"]}
+    block = _block(mirrors=[both, alone])
+    assert [cli_erasure._mirror_line(block, m) for m in (both, alone)] == [
+        f"eng: mirror {code} (2 documents of theirs) keeps per-item copies of Team Drive: a "
+        "person erasure erases the person's words there too, unless erase leaves the mirror "
+        "(--leave-mirror). It also holds copies of Notes, which is no longer mirrored: they "
+        "are being retired by the switch and need no action.",
+        f"eng: mirror {code} holds copies of Notes, Wiki, which are no longer mirrored: they "
+        "are being retired by the switch and need no action.",
+    ]
+    saved = {"answer": _answer(block)}
+    assert cli_erasure_saga.warning_lines(saved, "ana.json", session=[])[:3] == [
+        f"Team Drive (eng) keeps per-item copies in mirror {code}: this erasure erases the "
+        f"person's words there too; --leave-mirror {code} leaves them.",
+        "Notes (eng) is no longer mirrored: its copies in a mirror are being retired by the "
+        "switch and need no action.",
+        "Notes, Wiki (eng) are no longer mirrored: their copies in a mirror are being retired "
+        "by the switch and need no action.",
+    ]
 
 
 def test_a_preview_names_the_person_and_where_to_look(capsys: pytest.CaptureFixture[str]) -> None:
@@ -627,6 +893,37 @@ def test_erase_refuses_a_keep_title_the_preview_does_not_list(
     assert spy.calls == []
 
 
+def test_erase_keys_a_preview_by_upstream_ids_alone_by_them(
+    erase_spy: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Fails when a preview by a code-host login alone is refused as naming no one: the
+    login keys the erasure of the person's code rows."""
+    path = tmp_path / "octo.json"
+    request = {"namespaces": ["code-app"], "identifiers": {"upstream_ids": ["github:octo-ana"]}}
+    path.write_text(
+        json.dumps(
+            {"v": 1, "server": "", "org": "acme", "request": request, "answer": _answer(ADDED)}
+        )
+    )
+    spy = erase_spy({"erasure_id": "x"})
+    argv = ["--preview-file", str(path), "--requester", "dana@acme.com", "--confirm", "erase"]
+    code, _, err = _erase(capsys, *argv)
+    # ADDED matched a Slack member id: that one names the person, so the request is built.
+    assert (code, len(spy.calls)) == (0, 1)
+    login_only = _block(namespace="code-app", matched_ids=ADDED["matched_ids"][:1])
+    path.write_text(
+        json.dumps(
+            {"v": 1, "server": "", "org": "acme", "request": request, "answer": _answer(login_only)}
+        )
+    )
+    code, _, err = _erase(capsys, *argv)
+    assert (code, err) == (0, "")
+    from loom.erasure import speaker_request_from_preview
+
+    body = speaker_request_from_preview(spy.calls[1]["preview"], requester="dana@acme.com")
+    assert json.loads(body["scope_value"])["identifiers"]["upstream_ids"] == ["github:octo-ana"]
+
+
 def test_erase_warns_of_unchecked_namespaces_and_name_only_documents_first(
     erase_spy: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
@@ -659,7 +956,7 @@ def test_erase_warns_of_unchecked_namespaces_and_name_only_documents_first(
     assert code == 0
     assert (
         lines[0]
-        == "2 namespaces were not checked and are not erased: preview them with --namespace"
+        == "2 namespaces were not checked and are not erased: preview them with --unchecked-from"
     )
     assert lines[1].startswith("These match by name only and can be other people")
     assert sum(1 for line in lines if "eng/zoom://n/" in line) == 50
@@ -708,7 +1005,8 @@ def test_a_stale_preview_keeps_the_file_and_says_to_preview_again(
     again = ["loom", "erasure", "speaker", "preview", "--from-preview", str(path)]
     assert code == 1
     assert err.strip() == (
-        "This person's words in a selected document changed since the preview. Preview again: "
+        "This person's words in a selected document changed since the preview, or Loom no "
+        "longer holds the preview (it is more than 89 days old). Preview again: "
         + shlex.join([*again, "--save", str(path), "--org", "acme"])
     )
     assert path.exists()
@@ -774,6 +1072,51 @@ def test_status_prints_the_speaker_counts_and_names_the_requester_through_actor_
         "deletes them)",
         "Left behind: nothing outside legal holds · 1 document waits on H-7 (14 turns)",
     ]
+
+
+def test_status_prints_the_person_receipt_and_its_fixed_words(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the receipt's outcomes, accounts, mirror lines and fixed words of a
+    person erasure are not printed, or an account is printed by more than its kind."""
+    code_ = "acl-0123456789abcdef0123abcd"
+    wired(
+        (
+            200,
+            {
+                **STATUS,
+                "waiting_on_holds": [],
+                "copies_purged": 2,
+                "already_removed": 1,
+                "left_out": 3,
+                "code_rows_stripped": 4,
+                "matched_ids": [{"kind": "github", "id_sha256": "a" * 64, "step": "supplied"}],
+                "mirror_lines": [{"code": code_, "choice": "include", "count": 5}],
+                "upstream_holders": ["github", "recording"],
+                "held_outside": ["owner_raw_copy", "caller_kept_results"],
+                "unattributed": "Words in another author's comment are not erased.",
+                "scope_sentence": "This erasure covers the namespaces its preview searched.",
+            },
+        )
+    )
+    assert cli.main(["erasure", "status", "3f1c2b7e"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[5:] == [
+        "Listed documents: versions purged where the current text no longer held them 2 · "
+        "already removed everywhere 1 · left out 3",
+        "Change-history rows without their text: 4",
+        "Accounts matched: 1 (github)",
+        f"Mirror {code_}: included (5 documents)",
+        "Decisions in namespaces this erasure could not reach: 2 (an org admin's erasure "
+        "deletes them)",
+        "The upstream system keeps its original: github, recording",
+        "Not reached, as Loom holds no record of them: a table source owner's raw copy, "
+        "results callers kept",
+        "Words in another author's comment are not erased.",
+        "This erasure covers the namespaces its preview searched.",
+        "Left behind: nothing",
+    ]
+    assert "a" * 64 not in "\n".join(lines)
 
 
 def test_status_of_a_hashed_requester_reads_the_person(
@@ -881,6 +1224,77 @@ def test_status_says_nothing_is_left_only_once_it_knows(
     assert [line for line in lines if line.startswith("Left behind")] == ([last] if last else [])
 
 
+REACHED_STATUS = {
+    "found": True,
+    "erasure_id": "7c2d",
+    "scope_type": "namespace",
+    "scope_value": "docs",
+    "requester": "human:annadmin",
+    "status": "failed",
+    "requested_at": "2026-12-03T10:12:00",
+    "completed_at": "2026-12-03T10:12:05",
+    "failure_reason": NONCURRENT_UNEXPIRED_REASON,
+    "residue": {"objects.noncurrent_versions": 1},
+    "copies_reached": [
+        {"store": "loom.chunks", "label": "Chunks", "residue": 0, "step": "documents.tombstone"},
+        {
+            "store": "objects.noncurrent_versions",
+            "label": "Earlier versions of document files",
+            "residue": 1,
+            "note": "no_noncurrent_expiry",
+        },
+        {
+            "store": "process_caches",
+            "label": "Server caches",
+            "residue": 0,
+            "gone_by": "2026-12-03T10:17:05.000Z",
+            "note": "ttl",
+        },
+    ],
+}
+
+
+def test_status_names_each_store_reached_by_its_label(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the residue or the stores reached show census keys rather than labels,
+    or when the noncurrent-version reason is cut; `--json` keeps the keys."""
+    wired((200, REACHED_STATUS), (200, REACHED_STATUS))
+    assert cli.main(["erasure", "status", "7c2d"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert f"Failure: {NONCURRENT_UNEXPIRED_REASON}" in lines
+    assert lines[-5:] == [
+        "Residue found: Earlier versions of document files 1",
+        "Stores reached:",
+        "  Earlier versions of document files 1 · no noncurrent expiry",
+        "  Server caches 0 · gone by 2026-12-03 10:17 UTC · expire by time",
+        "  1 more store with nothing left",
+    ]
+    assert not [line for line in lines if "objects." in line or "loom." in line]
+    assert cli.main(["erasure", "status", "7c2d", "--json"]) == 0
+    out = capsys.readouterr().out
+    assert '"objects.noncurrent_versions"' in out and '"loom.chunks"' in out
+
+
+def test_status_counts_the_stores_with_nothing_left_on_one_line(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A namespace erasure reaches a store per census table: the few that left something,
+    expire by themselves or say why they are counted as they are stay readable."""
+    quiet = [{"store": f"loom.t{i}", "label": f"T{i}", "residue": 0} for i in range(150)]
+    noted = {"store": "mirrors", "label": "Access mirrors", "residue": 0, "note": "codes_only"}
+    unread = {"store": "objects.noncurrent_versions", "label": "Earlier versions", "residue": None}
+    status = {**REACHED_STATUS, "copies_reached": [*quiet, noted, unread]}
+    wired((200, status))
+    assert cli.main(["erasure", "status", "7c2d"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[lines.index("Stores reached:") + 1 :] == [
+        "  Access mirrors 0 · mirrors: codes only",
+        "  Earlier versions not counted",
+        "  150 more stores with nothing left",
+    ]
+
+
 def test_list_by_email_refuses_an_answer_that_did_not_filter_by_it(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -959,7 +1373,9 @@ def test_suppressions_list_prints_two_lines_an_entry_and_sends_the_email(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     quiet = {**ENTRY, "entry_id": "sx_0b7d141a2c9e", "requester": "", "reference": ""}
-    quiet |= {"turns_dropped": 1, "documents_dropped": 1, "last_dropped_at": None}
+    quiet |= {"turns_dropped": 1, "documents_dropped": 2, "last_dropped_at": None}
+    # Change-history rows kept out, and the person named by an upstream account too.
+    quiet |= {"comments_dropped": 3, "identifiers": {**ENTRY["identifiers"], "upstream_ids": 1}}
     wire = wired((200, {"entries": [ENTRY, quiet], "next_cursor": None}))
     code, out, _ = _suppressions(
         capsys, "list", "--namespace", "eng", "--email", "ana@acme.com", "--limit", "20"
@@ -972,8 +1388,8 @@ def test_suppressions_list_prints_two_lines_an_entry_and_sends_the_email(
         "sx_41a2c9e0b7d1  2026-12-03  14 turns kept out of 3 documents, last 2026-12-09",
         "    a person (2 emails, 1 name) · PRIV-4411 · erasure "
         "3f1c2b7e-0d4e-4c55-9a7b-2f1e8c0d9a11 · requested by dana@acme.com",
-        "sx_0b7d141a2c9e  2026-12-03  1 turn kept out of 1 document",
-        "    a person (2 emails, 1 name) · erasure 3f1c2b7e-0d4e-4c55-9a7b-2f1e8c0d9a11",
+        "sx_0b7d141a2c9e  2026-12-03  1 turn kept out of 2 documents and 3 comments out of change history",
+        "    a person (2 emails, 1 account, 1 name) · erasure 3f1c2b7e-0d4e-4c55-9a7b-2f1e8c0d9a11",
     ]
 
 

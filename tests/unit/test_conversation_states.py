@@ -287,7 +287,7 @@ def _landed(calls: _Calls) -> loop.Landed[int]:
 async def test_the_landed_hook_runs_in_the_completion_with_the_jobs_it_ended(calls: _Calls) -> None:
     batch = [_job(), _job()]
     result = loop.PublishRun()
-    assert await loop._publish(_rows_publisher(_landed(calls)), batch, result)
+    assert await loop._publish(_rows_publisher(_landed(calls)), batch, result) is None
     assert calls.order == [
         "insert 2",
         "sent 2",
@@ -304,7 +304,7 @@ async def test_a_publisher_with_no_landed_hook_ends_its_jobs_in_one_statement(
     calls: _Calls,
 ) -> None:
     result = loop.PublishRun()
-    assert await loop._publish(_rows_publisher(None), [_job(), _job()], result)
+    assert await loop._publish(_rows_publisher(None), [_job(), _job()], result) is None
     assert calls.order == ["insert 2", "complete conn=False"]
 
 
@@ -413,7 +413,7 @@ class _Stores:
 
 
 @pytest.fixture
-def stores(monkeypatch: pytest.MonkeyPatch) -> _Stores:
+def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Stores]:
     s = _Stores()
 
     async def next_namespace(after: tuple[str, str]) -> tuple[str, str] | None:
@@ -442,7 +442,8 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> _Stores:
     monkeypatch.setattr(state_retention, "_now", lambda: AT.timestamp())
     monkeypatch.setattr(state_retention, "_round", None)
     pass_context.begin(RETENTION_WORKER)
-    return s
+    yield s
+    pass_context.clear()
 
 
 RETENTION_WORKER = "knowledge_pg_retention_sweep"

@@ -214,7 +214,7 @@ async def test_incomplete_retrieval_is_deferred_not_empty_success(monkeypatch, i
     elif change == "tier":
         monkeypatch.setattr(pc, "failing_tiers", lambda *args, **kwargs: [{"tier": "ingest"}])
     elif change == "stale":
-        monkeypatch.setattr(pc, "mirror_fetch_overdue", lambda fetched: True)
+        monkeypatch.setattr(pc, "mirror_fetch_overdue", lambda fetched, **_: True)
     elif change == "unknown":
         index.clone = ""
     elif change == "branch":
@@ -480,6 +480,7 @@ async def test_source_quotations_never_persist_in_code_namespace_telemetry(monke
 
     monkeypatch.setattr(search, "handle_code_search", finish)
     monkeypatch.setattr(search, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(search, "embedding_coverage_note", no_note)
     monkeypatch.setattr(search, "schedule_code_trace", lambda **row: traces.append(row["query"]))
     monkeypatch.setattr(

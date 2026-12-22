@@ -12,12 +12,13 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth.reader_identity import ReaderIdentity
-from server.core import pg, request_work
+from server.core import per_item_scope, pg, request_work
 from server.knowledge.app import (
     hit_documents,
     pg_serving,
     search,
     source_access,
+    source_search,
     source_search_passes,
     synced_from,
 )
@@ -185,6 +186,72 @@ async def test_marked_stack_uses_exact_separate_widths_and_one_seed_embedding(wo
     values = [entry.value for entry in output.entries if entry.section == "knowledge"]
     assert values == (["private", "first-a"] if admit else ["first-a", "first-b"])
     assert world.state.prefix_calls == 1
+
+
+async def test_a_stack_whose_scope_leaves_its_sources_out_counts_their_copies(world, monkeypatch):
+    """A pack that serves no item gives the stack a plan that leaves its sources out: the
+    stack serves its ordinary passages and counts the copies its first width ranks, a
+    plan that leaves nothing out still answers the entry, and a plan prepared without the
+    count (`memory.stack`'s own) counts nothing, so another read's count names no number."""
+    counted = []
+
+    async def count_left_out(plan, query, *, legs, ordinary):
+        counted.append((plan, query.namespaces, query.top_k, legs, ordinary))
+        per_item_scope.note_left_out([(NS, URI)])
+
+    monkeypatch.setattr(source_search, "count_left_out", count_left_out)
+    left_out = source_access.ReadPlan(
+        "acme", left_out_sources={(NS, SID): "docs"}, counts_left_out=True
+    )
+    scope = per_item_scope.PerItemScope(
+        per_item_scope.Items.NONE, per_item_scope.Rows.NONE, counts=True
+    )
+    with per_item_scope.bound(scope):
+        checked = await stack.run_checked_stack(request(), left_out)
+        entry = per_item_scope.applied_entry()
+    assert [e.value for e in checked.output.entries] == ["prefix", "first-a", "first-b"]
+    # The documents of the first width's ordinary passages shadow their copies.
+    ordinary = {("docs", "first-a"), ("docs", "first-b")}
+    assert counted == [(left_out, ("docs",), 2, ("semantic",), ordinary)]
+    assert entry is not None and entry.left_out == 1
+    with per_item_scope.bound(scope):
+        await stack.run_checked_stack(
+            request(), source_access.ReadPlan("acme", counts_left_out=True)
+        )
+        entry = per_item_scope.applied_entry()
+    assert len(counted) == 1 and entry is not None and entry.left_out == 0
+    with per_item_scope.bound(scope):
+        await stack.run_checked_stack(request(), source_access.ReadPlan("acme"))
+        assert per_item_scope.applied_entry() is None
+        per_item_scope.note_left_out()  # another read of the request counts
+        entry = per_item_scope.applied_entry()
+    assert len(counted) == 1 and entry is not None and entry.left_out is None
+
+
+async def test_a_stacks_count_is_shadowed_by_the_ordinary_heads_a_served_pass_reads(
+    world, monkeypatch
+):
+    """An ordinary passage the serving rule leaves out of the pools shadows no copy in the
+    stack's count, as it shadows none in a pass that served the copies."""
+    counted = []
+
+    async def count_left_out(plan, query, *, legs, ordinary):
+        counted.append(ordinary)
+
+    async def keep_served_apart(_org, page, pools, *, by_date=False):
+        return page, [h for h in pools if h.source_uri != "first-b"]
+
+    monkeypatch.setattr(source_search, "count_left_out", count_left_out)
+    monkeypatch.setattr(pg_serving, "keep_served_apart", keep_served_apart)
+    left_out = source_access.ReadPlan(
+        "acme", left_out_sources={(NS, SID): "docs"}, counts_left_out=True
+    )
+    scope = per_item_scope.PerItemScope(
+        per_item_scope.Items.NONE, per_item_scope.Rows.NONE, counts=True
+    )
+    with per_item_scope.bound(scope):
+        await stack.run_checked_stack(request(), left_out)
+    assert counted == [{("docs", "first-a")}]
 
 
 @pytest.mark.parametrize("loss", ["revoked", "chunk_gone", "failed", "unread"])
@@ -458,7 +525,7 @@ def _noting():
     from server.memory.app import read_receipts as rr
 
     notes = {}
-    token = rr._notes.set(notes)
+    token = rr._notes.set(rr._Bag(notes))
     try:
         yield notes
     finally:
@@ -501,11 +568,12 @@ def test_a_hit_that_did_not_fit_carries_no_item():
 @pytest.mark.parametrize("stored", [11, 0])
 async def test_a_discarded_mirrored_stack_leaves_no_note_beside_the_ordinary_passage(world, stored):
     """A mirrored copy and the ordinary copy at its address share a revision and differ in
-    stored version. The mirrored stack is rendered under private work, where no note is
-    kept, and so is the stack that replaces it once its document is lost: the notes hold
-    nothing of either. The render outside private work is the control that notes were
-    open: it notes the ordinary passage at its own stored version. No served request
-    makes it: a marked plan renders under private work and its request has no receipt."""
+    stored version. The mirrored stack is rendered under private work, whose notes are
+    kept apart, and so is the stack that replaces it once its document is lost: the
+    notes made outside private work hold nothing of either. The render outside private
+    work notes the ordinary passage at its own stored version, and the answer's passage
+    takes that note over the mirrored copy's: a note made under private work names only
+    a revision no other note names."""
     from server.memory.app import read_receipts as rr
     from server.memory.domain.read_receipts import DOCUMENT, Item, Noted, receipts
 
@@ -522,14 +590,21 @@ async def test_a_discarded_mirrored_stack_leaves_no_note_beside_the_ordinary_pas
         return [(e.value, e._document) for e in output.entries if e.section == "knowledge"]
 
     asked = request()
-    with _noting() as notes:
+    bag = rr._Bag()
+    token = rr._notes.set(bag)
+    try:
         checked = await stack.run_checked_stack(asked, world.plan)
         assert shown(await checked.current())[0] == ("private", passage)
-        assert notes == {}
+        assert bag.notes == {}
         world.state.revoked = True
         assert shown(await checked.current()) == [("public copy", passage)]
-        assert checked.lost and notes == {}
+        assert checked.lost and bag.notes == {}
         output = await checked.ordinary()
+    finally:
+        rr._notes.reset(token)
     assert shown(output) == [("public copy", passage)]
-    assert notes == {(DOCUMENT, "docs", "gdrive:file"): {4: Noted(4, "", stored)}}
-    assert receipts(rr.stack_items(asked, output), notes) == [(passage, Noted(4, "", stored))]
+    assert bag.notes == {(DOCUMENT, "docs", "gdrive:file"): {4: Noted(4, "", stored)}}
+    assert bag.private  # the mirrored render noted its copy under private work
+    assert receipts(rr.stack_items(asked, output), bag.paired()) == [
+        (passage, Noted(4, "", stored))
+    ]

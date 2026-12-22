@@ -14,6 +14,7 @@ tombstone's publication is pending, and an undo of an import that pages to its e
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import time
@@ -75,6 +76,20 @@ async def stores(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
         finally:
             await client.disconnect()
             await pg.close_pool()
+
+
+@contextlib.asynccontextmanager
+async def _on_the_deployments_database() -> AsyncIterator[None]:
+    """This process's Postgres calls in the block go to the deployment's database, where
+    the SQL surface reads its grants (`sql_surface_pg`), not to the test's own."""
+    own = settings.pg_dsn
+    await pg.close_pool()
+    settings.pg_dsn = os.environ["LOOM_PG_DSN"]
+    try:
+        yield
+    finally:
+        await pg.close_pool()
+        settings.pg_dsn = own
 
 
 def _now() -> datetime:
@@ -238,15 +253,20 @@ async def test_tombstones_skip_saved_and_tombstoned_messages_and_keep_the_newer_
     assert moved.version > first
 
 
-async def test_a_release_supersedes_the_saved_version(stores: str, ch_client: Any) -> None:
+@pytest.mark.parametrize("user", ["u", "-"])
+async def test_a_release_supersedes_the_saved_version(
+    stores: str, ch_client: Any, user: str
+) -> None:
+    """For the saver '-' too: its removing unsave names '-' as its releaser, and its job
+    names no user for a user erasure to find."""
     org = unique_org("states")
     key = ("t", "a", "m1")
-    assert await _save(org, key, "u")
+    assert await _save(org, key, user)
     async with pg.transaction() as conn:
-        head = await states.release_saved(conn, org, NS, key, user_id="u")
+        head = await states.release_saved(conn, org, NS, key, user_id=user)
         assert head is not None
         held = await states.publish(conn, org, NS, [head], held=True)
-    assert [j.payload["users"] for j in held] == [{"u": {}}]
+    assert [j.payload["users"] for j in held] == [{} if user == "-" else {user: {}}]
     await state_publish.send(held)
     stored = await _head(org, key)
     assert stored is not None
@@ -254,7 +274,7 @@ async def test_a_release_supersedes_the_saved_version(stores: str, ch_client: An
         "-",
         False,
         True,
-        "u",
+        user,
     )
     assert stored.released_ts == stored.ts
     assert _served(ch_client, org) == {"m1": ("-", False, False)}
@@ -1002,17 +1022,19 @@ async def test_compacted_turns_leave_the_thread_the_search_and_the_sql_view(
     assert mode_views.stale(ch_client) == []  # the run that migrated it put the variant in
     user = "it_states_sql_" + uuid.uuid4().hex[:12]
     client = ch.get_client()
-    granted = await sql_access.grant(user, Scope(org, (NS,)), login_check=_login_check, ch=client)
-    try:
-        reader = ch_client_from_env(username=user, password=granted.password)
+    async with _on_the_deployments_database():
+        scope = Scope(org, (NS,))
+        granted = await sql_access.grant(user, scope, login_check=_login_check, ch=client)
         try:
-            seen = reader.query(
-                "SELECT agent, msg_id FROM loom.sql_v1_conversations ORDER BY msg_id, agent"
-            ).result_rows
+            reader = ch_client_from_env(username=user, password=granted.password)
+            try:
+                seen = reader.query(
+                    "SELECT agent, msg_id FROM loom.sql_v1_conversations ORDER BY msg_id, agent"
+                ).result_rows
+            finally:
+                reader.close()
         finally:
-            reader.close()
-    finally:
-        await sql_access.revoke(user, ch=client)
+            await sql_access.revoke(user, ch=client)
     assert seen == [("b", "m0"), ("a", "m2"), ("a", "m3")]
 
 

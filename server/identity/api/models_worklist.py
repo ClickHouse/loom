@@ -15,10 +15,12 @@ from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.domain.record_kinds import Kind
 from server.memory.domain.worklist import STALE_SECTION
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 
-class NamespaceWorklistInput(BaseModel):
+class NamespaceWorklistInput(ReplyChars, PerItemInput):
     """List what waits for a person's decision in one namespace, by kind.
 
     An item names one memory row and carries no memory value; an entry names one waiting
@@ -52,7 +54,8 @@ class WorklistKind(BaseModel):
     kind: str
     # Everything of the kind that waits, listed or not.
     total: int
-    # True when the kind holds more than `limit` lists.
+    # True when the kind holds more than `limit`, or, on an assistant connection, when rows
+    # of it were dropped to fit the tool result bound.
     truncated: bool
     # Why a row of this kind waits.
     reason: str
@@ -70,6 +73,12 @@ class WorklistKind(BaseModel):
     # name each other are one, and a conflicted row that none names back is one on its own.
     # None under every other kind.
     open_conflicts: int | None = None
+    # Under `link_suggestion`, why no new suggestions are being made: `off` (switched off,
+    # or no model call can be made) or `cost_cap` (the suggestions' cost limit is reached:
+    # their share of the namespace's daily cost cap, the cap's last share spent by other
+    # work, or, with no cap, the fallback cap); None when they are, and under every other
+    # kind.
+    paused_reason: str | None = None
 
 
 class WorklistItem(DecisionTrustOptional, KindStateOptional):
@@ -144,7 +153,8 @@ class WorklistEntry(BaseModel):
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
-    # `correction` or `task`.
+    # `correction`, `task`, `channel` (its key is the Slack source) or `ontology` (a
+    # vocabulary term; its key is `<kind>/<name>`).
     target_kind: str
     target_key: str
     # The target's agent; '-' when it has none.

@@ -3,17 +3,18 @@ wall went, and which legs it could not run.
 
 `agent_events` says how long a request took and what its LLM calls cost. This bag adds what
 the request read from ClickHouse, the statements it ran on pooled Postgres connections and
-its wait for them, its waits on model providers, the stages measured by code spans and
-`memory.ask`, and which legs were skipped because the service lacks a table this build
-reads. Those facts otherwise sit in `system.query_log` on whichever replica ran the
-statement and in log lines, one of them not readable by the loom login.
+its wait for them, its waits on model providers and live upstreams, the stages measured by
+code spans and `memory.ask`, and which legs were skipped because the service lacks a table
+this build reads. Those facts otherwise sit in `system.query_log` on whichever replica ran
+the statement and in log lines, one of them not readable by the loom login.
 
 This module is the request-scoped place those facts accumulate. The transport binds a fresh
 bag at op start (next to the cost accumulator and the degradation notes); the ClickHouse
-client, the Postgres pool, code spans, the ask service, the provider clients and the schema
-guard write into it. `event_args` flattens it onto the ledger row. It also carries one
-authorization outcome the row's `status_class` reads: `answered_unverified`, set by
-`server.auth.fail_closed` when the request hid a row because a read the check needed failed.
+client, the Postgres pool, code spans, the ask service, the provider clients, the live
+broker and the schema guard write into it. `event_args` flattens it onto the ledger row.
+It also carries one authorization outcome the row's `status_class` reads:
+`answered_unverified`, set by `server.auth.fail_closed` when the request hid a row because
+a read the check needed failed.
 While a history policy mode judges calls, the bag holds the call the transport's gate
 judged, its arguments included, only until the call ends (`drop_policy_call`), and its
 repr leaves that call out.
@@ -31,9 +32,12 @@ import time
 from collections.abc import Iterable, Iterator, Mapping, MutableMapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core.diagnostics import codes_only
+
+if TYPE_CHECKING:
+    from server.core.read_envelope import Applied
 
 _MAX_SKIPPED = 16
 _MAX_MARKED = 10  # not a setting: marked sections one ledger row names
@@ -123,17 +127,34 @@ class RequestWork:
     # or names the connection's (`note_connection_agent`): the agent its ledger row is
     # filed under, whatever the op. None over HTTP and for a call that names another.
     connection_agent: str | None = None
+    # The arguments the transport clamped before validation, each as the `applied` entry
+    # the reply names it with (`note_argument_clamp`).
+    argument_clamps: list[Applied] = field(default_factory=list)
+    # The agent the transports' gate counts this call under for a `breadth_within` leaf
+    # keyed by agent (`note_exposed_agent`): the agent the call's exposure rows are filed
+    # under, whatever agent its handler hands the read it makes. None where no gate
+    # judged a call (a worker, a pipeline).
+    exposed_agent: str | None = None
     # The call was answered from a stored idempotent result: no handler ran, so the usage
     # meter does not bill it again (`server.observability.usage_meter`).
     replayed: bool = False
+    # How the call's idempotency key answered it (`idempotency.note`): `replayed` (the
+    # stored answer), `committed` (rebuilt from what an earlier send committed) or
+    # `refused` (the store did not answer); "" for none.
+    idempotent_replay: str = ""
+    # The reply budget the call ran under, in characters, None for none; and its cut as
+    # `<reason>:<dropped>:<clipped>`, "" when the reply was not cut (`note_reply`).
+    reply_chars: int | None = None
+    reply_cut: str = ""
     # Milliseconds the gates waited on what the op's budget does not price (the comment
     # above `OP_BUDGETS_P99_MS` lists them). The budget the request is judged by gains them
     # (`budgets.judged_budget_ms`).
     gate_wait_ms: float = 0.0
-    # Waits on model providers (embedders, LLMs, rerankers), which the request's Loom time
-    # leaves out (`budgets.loom_ms`): `provider_calls` are the calls in flight now,
-    # `provider_since` is when the first of them started, and `provider_wait_ms` is the time
-    # at least one was in flight, so calls that overlap count once.
+    # Waits on model providers (embedders, LLMs, rerankers) and on live upstreams (a
+    # leg's call and its wait for a slot, the renewals of its hits), which the request's
+    # Loom time leaves out (`budgets.loom_ms`): `provider_calls` are the calls in flight
+    # now, `provider_since` is when the first of them started, and `provider_wait_ms` is
+    # the time at least one was in flight, so calls that overlap count once.
     provider_calls: int = 0
     provider_since: float = 0.0
     provider_wait_ms: float = 0.0
@@ -141,6 +162,15 @@ class RequestWork:
     # nothing. Diagnostic suppression must not hide this authorization state.
     mirror_marked: bool = False
     mirror_event_registered: bool = False
+    # The counts made once a request (`count_once`): a search's scoped and wider passes
+    # reach the same count, which the first of them makes.
+    counted: set[str] = field(default_factory=set)
+    # The live legs the request ran, in the order the broker answered them
+    # (`note_live_legs`). A leg holds parameters and items: kept out of the repr.
+    live_legs: list[Any] = field(default_factory=list, repr=False)
+    # An assistant answer's ledger facts (`server.assistant.app.ledger_facts`): counts,
+    # states and codes, never text, each flattened onto the row as `out_<key>`.
+    answer_facts: dict[str, str] = field(default_factory=dict)
 
     def mark(self, name: str) -> float:
         now = time.perf_counter()
@@ -285,8 +315,10 @@ def watch_provider_waits() -> Iterator[None]:
 @contextmanager
 def provider_wait() -> Iterator[None]:
     """Count the time inside as a wait on a model provider (an embedder, an LLM, a
-    reranker), also when the call raises, in the request's bag and in the bag watching it
-    (`watch_provider_waits`). Waits that overlap count once in each."""
+    reranker) or on a live upstream (a leg's call, its wait for a slot or for the call an
+    identical leg makes, the renewal of its hits), also when the call raises, in the
+    request's bag and in the bag watching it (`watch_provider_waits`). Waits that overlap
+    count once in each."""
     bags = [bag for bag in (_current.get(), _provider_watch.get()) if bag is not None]
     if len(bags) == 2 and bags[0] is bags[1]:
         bags.pop()
@@ -306,9 +338,13 @@ def provider_wait() -> Iterator[None]:
 
 
 def provider_wait_ms() -> int:
-    """The time this request has waited on model providers; 0 outside a request."""
+    """The time this request has waited on model providers, a wait still in flight up to
+    now included; 0 outside a request."""
     bag = _current.get()
-    return int(bag.provider_wait_ms) if bag is not None else 0
+    if bag is None:
+        return 0
+    in_flight = time.perf_counter() - bag.provider_since if bag.provider_calls > 0 else 0.0
+    return int(bag.provider_wait_ms + in_flight * 1000.0)
 
 
 def admitted_scope() -> tuple[str, str] | None:
@@ -421,6 +457,35 @@ def connection_agent() -> str | None:
     return bag.connection_agent if bag is not None else None
 
 
+def note_argument_clamp(entry: Applied) -> None:
+    """Note an argument the transport served otherwise than sent, as the `applied` entry
+    the reply names it with; nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.argument_clamps.append(entry)
+
+
+def argument_clamps() -> list[Applied]:
+    """What `note_argument_clamp` kept for this request, in order; empty outside one."""
+    bag = _current.get()
+    return list(bag.argument_clamps) if bag is not None else []
+
+
+def note_exposed_agent(agent: str) -> None:
+    """Note the agent the transports' gate counts this call under for a `breadth_within`
+    leaf keyed by agent: the call's exposure rows are filed under it."""
+    bag = _current.get()
+    if bag is not None:
+        bag.exposed_agent = agent
+
+
+def exposed_agent() -> str | None:
+    """What `note_exposed_agent` kept for this request, also when diagnostics hide the
+    bag; None where no gate judged a call, or outside a request."""
+    bag = _current.get()
+    return bag.exposed_agent if bag is not None else None
+
+
 def mark_replayed() -> None:
     """Note that the call is answered from a stored idempotent result."""
     bag = _current.get()
@@ -431,6 +496,46 @@ def mark_replayed() -> None:
 def replayed() -> bool:
     bag = _current.get()
     return bag is not None and bag.replayed
+
+
+def note_idempotent_replay(outcome: str) -> None:
+    """Note how the call's idempotency key answered it, for its ledger row."""
+    bag = _current.get()
+    if bag is not None:
+        bag.idempotent_replay = outcome
+
+
+def note_reply(chars: int | None, cut: str = "") -> None:
+    """Note the call's reply budget and how its reply was cut, for its ledger row."""
+    bag = _current.get()
+    if bag is not None:
+        bag.reply_chars, bag.reply_cut = chars, cut
+
+
+def count_once(name: str) -> bool:
+    """Whether this is the request's first `count_once(name)`: a count that several
+    passes of one request reach is made once. True each time outside a request."""
+    bag = _current.get()
+    if bag is None:
+        return True
+    if name in bag.counted:
+        return False
+    bag.counted.add(name)
+    return True
+
+
+def note_live_legs(legs: Iterable[Any]) -> None:
+    """Add the results of the live legs a broker run answered to the request's record.
+    Kept under private work too: it is what the request read, not a diagnostic."""
+    bag = _current.get()
+    if bag is not None:
+        bag.live_legs.extend(legs)
+
+
+def live_legs() -> tuple[Any, ...]:
+    """The live legs this request ran so far, in order; () outside a request."""
+    bag = _current.get()
+    return tuple(bag.live_legs) if bag is not None else ()
 
 
 def bound() -> bool:
@@ -652,18 +757,23 @@ def _int(v: Any) -> int | None:
 __all__ = [
     "RequestWork",
     "admitted_scope",
+    "argument_clamps",
     "begin",
     "connection_agent",
+    "count_once",
     "current",
     "drop_policy_call",
     "drop_row_namespace",
+    "exposed_agent",
     "keep_policy_call",
     "mark_stage",
     "next_query_seq",
+    "note_argument_clamp",
     "note_ch_refused",
     "note_ch_summary",
     "note_connection_agent",
     "note_document_section",
+    "note_exposed_agent",
     "note_injected",
     "note_lowered_hit",
     "note_pg_statement",

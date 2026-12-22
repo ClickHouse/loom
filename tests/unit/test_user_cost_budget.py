@@ -41,6 +41,10 @@ class BudgetCH:
         users = {"alice": self.spent + self.marked_spent}
         return spend_rows(("o", "n"), params, policy=policy, ops={"": 10.0}, users=users)
 
+    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+        assert "unpriced_calls > 0" in sql, "status reads only its unpriced ops one row at a time"
+        return {"unpriced_ops": 0}
+
 
 @pytest.fixture
 def ch(monkeypatch: pytest.MonkeyPatch) -> BudgetCH:
@@ -352,7 +356,7 @@ async def test_code_synthesis_checks_its_ledger_user_before_building_a_client(
     monkeypatch.setattr(
         code_ask, "resolve_code_thresholds", AsyncMock(return_value=(0.5, 0.1, 0.62))
     )
-    monkeypatch.setattr(code_ask, "index_as_of", AsyncMock(return_value={}))
+    monkeypatch.setattr("server.code.app.common.index_as_of", AsyncMock(return_value={}))
     monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: object())
     monkeypatch.setattr("server.llm.client.get_llm_client", client)
     monkeypatch.setattr(settings, "code_ask_llm_model", "")

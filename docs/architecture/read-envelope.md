@@ -54,8 +54,27 @@ Coverage is computed after the per-row access check, from what the caller may re
 - An item whose access list excludes the caller is counted nowhere: not in `withheld`,
   not in `trimmed`, not in a leg's `hits`. A count of content the caller cannot see would
   tell them it exists.
+- A source note (`connect_to_read`, `source_withheld`) names a source in a collection the
+  caller reads, never an item of it or a count: `SourceNote` holds a name, a namespace
+  and a link, and refuses any other field. Who gets a note is the rule of the read that
+  adds it.
+- `recheck_unavailable` names only hits the answer serves; a hit a recheck drops leaves
+  no trace. No view cuts the list, so an agent can tell each served hit that was not
+  rechecked.
 - The summary sentence is built from those counts and from readable names, so it can
   reveal no more than the structured block.
+
+A read hands its notes to the builder in one `CoverageNotes` slot per answer:
+`SectionResult.notes` for a `search.query` section, `KnowledgeSearchOutput._coverage_notes`
+for a knowledge search. Several reads can note one answer, so each extends the slot with
+`CoverageNotes.add` and none assigns it. A copy of an output shares its slot, so an
+answer built from several searches takes a new slot that joins theirs
+(`CoverageNotes.joined`). A code scope's merged answer joins the repository search's
+notes whenever that search answered, even when none of its hits is served, so a
+repository source the caller must connect to read is still named; the glossary's pass
+joins its notes only once one of its passages is served, and otherwise discards them
+with its proofs. The notes' words (`NOTE_WORDS`, `recheck_words`)
+are in `read_envelope.py` with no port: every view renders them inside `summary`.
 
 ## Why the module is pure
 
@@ -71,9 +90,34 @@ test with no fake.
 
 `NextCall` is a call: an op and its arguments, with no tool. `render_next`
 (`server/transport/next_render.py`) renders it for the connection that asks, resolving the
-MCP tool from the operation registry. An op the connection cannot reach (hidden from MCP,
-a write on a read-only connection, a listing with neither the op's tool nor `loom_op`)
-renders as nothing, so a rendered reply never names a call that would be refused.
+MCP tool from the operation registry. An op the connection cannot reach (a write on a
+read-only connection, an op whose tool the listing does not carry and `loom_op` does not
+route, as for an op hidden from MCP) renders as nothing, so a rendered reply never names a
+call that would be refused. A tool the listing carries renders as itself, a hidden op's
+included: the `assistant` toolset lists `memory.search`.
+
+The MCP transport renders every continuation of a result in one place, `render_nexts`,
+after the lean pass and before the text block, for the listing of the call's connection.
+It reads only the places the op's output model types as a `NextCall`
+(`continuation_places`, worked out once per op from the model, with `loom_search`'s
+knowledge section read as the `knowledge.search` answer it holds), so JSON a caller
+wrote, such as a task's `brief` with a `next` key of its own, is served as written. The
+admitted call carries the connection's URL selectors, and `render_nexts` asks for the
+listing they make (`mcp_listing`, from the same `listed_tool_names` that `tools/list`
+reads) at the first continuation it meets. The listing is not cached: it follows the
+request's repository header and the settings. Only the dicts and lists on the way to a
+continuation are copied; a result that holds none is served as it is, and no listing is
+worked out. An idempotent replay renders before its fit for the assistant, as a served
+answer does. HTTP serves `NextCall` as it dumps, `{op, arguments}`, with no walk over its
+body. The full schema profile declares in each `outputSchema` a continuation as rendered
+(`{tool, arguments}`, or `{op, arguments}` from the previous build) and a lifecycle
+without a required `status`, which the lean pass leaves out when it is `current`
+(`mcp_schemas._leaf_served_shape`). The lean pass drops a document hit's `next` when it
+is the default read of its own whole document (`hit_evidence.is_default_next`), since
+the `loom_search` description tells a reader to make that read from the hit's address,
+and such a hit keeps its `namespace`; any other `next` is kept and rendered. A
+compact-shaped profile sends only the description's first paragraph, which does not
+say so, and there the default `next` stays (`mcp_call._AdmittedCall.reads_by_address`).
 
 ## Who asks
 
@@ -128,7 +172,12 @@ declarations, when it serves it.
 - `scripts/codegen/coverage_words.py`: the dashboard's `coverageWords.ts` and the phrase
   fixture.
 - `server/core/past_time.py`: `build_coverage`, the past-time fields.
-- `server/transport/next_render.py`: `Listing`, `render_next`.
+- `server/transport/next_render.py`: `Listing`, `render_next`, `render_nexts`,
+  `continuation_places`, `mcp_listing`.
+- `server/transport/lean_results.py`: `lean_document_hit`, `lean_evidence`, `EVIDENCE_DEFAULTS`,
+  `lean_discussion`.
+- `server/knowledge/app/hit_evidence.py`: `default_next`, `is_default_next`.
+- `server/transport/mcp_schemas.py`: `_leaf_served_shape`.
 - `server/auth/context.py`: `principal_of`.
 
 ## Related

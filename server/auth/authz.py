@@ -27,7 +27,7 @@ import time
 from collections.abc import Awaitable, Callable, Hashable, Iterable, Iterator
 from contextlib import contextmanager
 from enum import Enum
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from server.auth import org_host, sharing
 from server.auth.directory import ClassificationUnavailable, directory
@@ -43,7 +43,7 @@ from server.core.cell import ORG_FREE
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import log_value
-from server.core.naming import RESERVED_REFUSED, is_reserved_name
+from server.core.naming import RESERVED_REFUSED, is_reserved_name, sent_name_refusal
 from server.core.principals import USER, principal_id
 from server.core.ttl_cache import TtlCache
 
@@ -53,6 +53,7 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo, AuthorizationClaims
+    from server.auth.machines import Machine
     from server.core.errors import AuthInsufficientError
     from server.core.grant_cache import GrantMap
     from server.operations.base import Operation
@@ -91,6 +92,13 @@ UNWIELDED_NOTE = (
 ORG_HOST_NOTE = (
     "On an org host this token's PLATFORM_ADMIN counts as ORG_ADMIN of that org at most:"
     " calls across orgs run on the deployment's own host."
+)
+
+# How a person comes to hold org_admin, for a refusal of an org's own op.
+ORG_ADMIN_HOW = (
+    "an admin of every namespace is not an org admin: make the person one in the dashboard"
+    " (Users → Make org admin) or with org.admin.add, then sign in again, or on a deployment"
+    " with no sign-in mint their token with `loom mint-token --roles org_admin`"
 )
 
 
@@ -281,7 +289,7 @@ def may_act_in_org(auth: AuthorizationClaims, org: str) -> bool:
 def another_org_refusal(auth: AuthorizationClaims, org: str) -> str:
     """Why `may_act_in_org` refuses `auth` in `org`, naming the org the caller may act in:
     the token's, or on an org host the host's. Never `org`, which a plane may have filled
-    in (a code or tracker org the caller never sent), and the sentence is the same whether
+    in (a code org the caller never sent), and the sentence is the same whether
     `org` exists."""
     host = org_host.current()
     if host and org != host:
@@ -308,6 +316,10 @@ async def _check_provisioning(auth: AuthorizationClaims | None, org: str | None)
     if auth is None:
         return
     scope_org = auth.org if org is None else org
+    # Before the first read keyed by the org: an org name past the bound a call may send
+    # is refused as the claims check refuses it.
+    if reason := sent_name_refusal("org", scope_org):
+        raise PermissionError(reason)
     # Every gate runs this before a grant read: grants are keyed on (org, namespace,
     # subject) and a subject name is not unique across orgs (an org's admin mints any
     # subject), so one held in another org by the same name admits no other token.
@@ -348,19 +360,21 @@ async def check_acted_for(auth: AuthorizationClaims | None, org: str | None) -> 
         raise ActedForRefused(_ACTED_FOR_NO_BOT)
     if bot:
         spellings.add(machines.subject(bot))  # a revoked bot refuses its agents, as their mint does
-    if any(revocation.revoked_outright_any_case(s) for s in spellings):
+    if any(revocation.revoked_outright_any_case(s, acting_org) for s in spellings):
         raise ActedForRefused(_ACTED_FOR_REVOKED)
     for email in {s.lower() for s in spellings if "@" in s}:
-        if await _scim_deactivated(email):
+        if await _scim_deactivated(email, acting_org):
             raise ActedForRefused(_ACTED_FOR_REVOKED)
-    if bot and await _remembered(("bot", bot), _bot_ended):
-        raise ActedForRefused(_ACTED_FOR_NO_BOT)
+    if bot:  # a test of its own: after `bot and`, mypy types the memo's answer as a str
+        if await remembered(("bot", bot), _bot_ended):
+            raise ActedForRefused(_ACTED_FOR_NO_BOT)
 
 
-# (kind, key) -> ended, kept grant_cache_ttl_seconds from its read's start: a SCIM
-# deactivation, or a bot created or disabled, by another process reaches this one within
-# that, and one written here drops its entry (`forget_ended`).
-_ENDED: TtlCache[tuple[Hashable, ...], bool] = TtlCache(
+# (kind, key) -> its answer (whether it ended, or a bot's flags), kept
+# grant_cache_ttl_seconds from its read's start: a SCIM deactivation, or a bot created,
+# changed or disabled, by another process reaches this one within that, and one written
+# here drops its entry (`forget_ended`). A kind has one read, so its key holds one type.
+_ENDED: TtlCache[tuple[Hashable, ...], object] = TtlCache(
     lambda: settings.grant_cache_ttl_seconds, name="auth.ended", maxsize=10_000
 )
 # Forgets so far, so a read one overtook is not kept: per org for the org's person
@@ -371,7 +385,7 @@ _epoch = 0
 # key -> (the read in flight, the forgets when it began), which a check of the key joins
 # until a forget: checks side by side send one read. A key has one read function, so a
 # check that joins gets the answer or the error its own read would.
-_READING: dict[tuple[Hashable, ...], tuple[asyncio.Task[bool], int | None]] = {}
+_READING: dict[tuple[Hashable, ...], tuple[asyncio.Task[Any], int | None]] = {}
 
 
 def _person_decision(key: tuple[Hashable, ...]) -> bool:
@@ -379,27 +393,35 @@ def _person_decision(key: tuple[Hashable, ...]) -> bool:
 
 
 def _forgets_of(key: tuple[Hashable, ...]) -> int:
-    """The forgets that reach `key`: a person decision's org (key[3]) has its own."""
+    """The forgets that reach `key`: a person decision has its org's (key[3]) and, where
+    the token's org is another (key[4], else ''), that org's too."""
     if _person_decision(key):
-        return _epoch + _forgets.get(str(key[3]), 0)
+        orgs = {str(key[3]), str(key[4]) or str(key[3])}
+        return _epoch + sum(_forgets.get(org, 0) for org in orgs)
     return _epoch
 
 
 def forget_ended(kind: str, key: str) -> None:
-    """Drop the memo of a SCIM user ("scim", email) or bot ("bot", name) this process
-    just wrote, so its own write takes effect here at once. Every org's person decisions
-    go too: a deactivated email or a disabled bot can refuse a person in any org."""
+    """Drop the memo of a SCIM user ("scim", org, email), in every org, or bot ("bot", name)
+    this process just wrote, so its own write takes effect here at once; a bot's flags
+    ("bot_flags", name) go with it. Every org's person decisions go too: a deactivated
+    email or a disabled bot can refuse a person in any org."""
     global _epoch
-    _ENDED.pop((kind, key.lower()))
+    folded = key.lower()
+    kinds = (kind, "bot_flags") if kind == "bot" else (kind,)
+    _ENDED.pop_where(lambda k, _: k[0] in kinds and k[-1] == folded)
     _ENDED.pop_where(lambda k, _: _person_decision(k))
     _epoch += 1
 
 
 def _forget_orgs(orgs: tuple[str, ...]) -> None:
+    """Drop the person decisions asked of one of `orgs` or for a token of one of them."""
     if not orgs:
         forget_ended("identity", "")
         return
-    _ENDED.pop_where(lambda k, _: _person_decision(k) and k[3] in orgs)
+    _ENDED.pop_where(
+        lambda k, _: _person_decision(k) and (k[3] in orgs or str(k[4] or k[3]) in orgs)
+    )
     for org in orgs:
         _forgets[org] = _forgets.get(org, 0) + 1
 
@@ -415,38 +437,40 @@ def identity_write(*orgs: str) -> Iterator[None]:
         _forget_orgs(orgs)
 
 
-async def _remembered(key: tuple[Hashable, ...], read: Callable[[str], Awaitable[bool]]) -> bool:
+async def remembered[V](key: tuple[Hashable, ...], read: Callable[[str], Awaitable[V]]) -> V:
+    """`read(key[-1])`, kept under `key` in `_ENDED`; checks side by side join one read.
+    `read` answers a value that is never None."""
     from server.core.grant_cache import shared_load
 
     hit = _ENDED.get(key)
     if hit is not None:
-        return hit
+        return cast(V, hit)
     forgets = _forgets_of(key)
-    ended: bool = await shared_load(
+    answer: V = await shared_load(
         _READING, key, forgets, lambda: _read_and_keep(key, read, forgets)
     )
-    return ended
+    return answer
 
 
-async def _read_and_keep(
-    key: tuple[Hashable, ...], read: Callable[[str], Awaitable[bool]], forgets: int
-) -> bool:
+async def _read_and_keep[V](
+    key: tuple[Hashable, ...], read: Callable[[str], Awaitable[V]], forgets: int
+) -> V:
     started = time.monotonic()
-    ended = await read(str(key[-1]))
+    answer = await read(str(key[-1]))
     if _forgets_of(key) != forgets:
-        return ended  # a write here overtook the read: the next check reads afresh
-    _ENDED.put(key, ended, started=started)
-    return ended
+        return answer  # a write here overtook the read: the next check reads afresh
+    _ENDED.put(key, answer, started=started)
+    return answer
 
 
-async def _scim_deactivated(email: str) -> bool:
-    """Whether SCIM deactivated `email`, kept under the memo key and read that
+async def _scim_deactivated(email: str, org: str) -> bool:
+    """Whether SCIM deactivated `email` for `org`, kept under the memo key and read that
     `refuses_subject` uses, so the two join one read."""
     from server.auth import login, scim
     from server.core.errors import BackendUnavailableError, LoomServerError
 
     try:
-        return await _remembered(("scim", email), scim.deactivated)
+        return await scim.remembered_deactivated(email, org)
     except login.SignInUnavailable as e:
         if isinstance(e.__cause__, LoomServerError):
             raise e.__cause__ from None  # its own code and Retry-After, as _bot_ended does
@@ -455,15 +479,22 @@ async def _scim_deactivated(email: str) -> bool:
 
 async def _bot_ended(name: str) -> bool:
     """Whether no active bot holds `name`: it is disabled, or no bot ever held it."""
+    return await bot_row(name) is None
+
+
+async def bot_row(name: str) -> Machine | None:
+    """The row of the active bot `name`, None when no active bot holds it. A store error
+    keeps its own code; any other failed read refuses (BackendUnavailableError, 503), as
+    the grant read does."""
     from server.auth import machines
     from server.core.errors import BackendUnavailableError, LoomServerError
 
     try:
-        return await machines.get(name) is None
+        return await machines.get(name)
     except LoomServerError:
         raise
     except Exception as e:  # an unread bot row refuses, as the grant read does
-        raise BackendUnavailableError("cannot read whether the bot is active") from e
+        raise BackendUnavailableError("cannot read the bot's row") from e
 
 
 @marks_unverified
@@ -535,7 +566,7 @@ async def _check_authorized_claims(
     """Raise PermissionError if `auth` lacks `required_role` or access to `(org,
     namespace)`. Consults `loom.namespace_grants` as a fallback when the JWT role alone
     is insufficient. With `auth is None` (LOOM_AUTH_REQUIRED=false) it refuses only a
-    mirror's or a code store's name.
+    mirror's or a code store's name and a name past the bound a call may send.
     `deployment_scoped`: the op reads the deployment's own facts and no namespace, so a
     scoped token is gated on its best per-namespace role instead of being refused as
     IDENTITY_INCOMPLETE. `row_scoped`: the op is addressed by an id and its handler
@@ -550,6 +581,13 @@ async def _check_authorized_claims(
     # workers reach one.
     if namespace is not None and is_reserved_name(namespace):
         raise PermissionError(RESERVED_REFUSED)
+    # Nor does a name past its bound (`sent_name_refusal`), for any caller: this is the one
+    # check a route outside the op registry and a handler that authorizes a namespace
+    # itself both reach, before tenancy, a grant or the restricted set is read by the name.
+    if org is not None and (reason := sent_name_refusal("org", org)):
+        raise PermissionError(reason)
+    if namespace is not None and (reason := sent_name_refusal("namespace", namespace)):
+        raise PermissionError(reason)
     if auth is None:
         return
 
@@ -639,13 +677,7 @@ async def _check_authorized_claims(
             and required_role is Role.ORG_ADMIN
             and not org_admin_of(auth, scope_org)
         ):
-            raise _refusal(
-                f"an org admin of org {quoted_name(scope_org)} required; principal "
-                f"{quoted_name(auth.subject)} holds the role on a token of org "
-                f"{quoted_name(auth.org)}",
-                wielding_admits(auth),
-                auth,
-            )
+            raise _refusal(_not_org_admin_of(auth, scope_org), wielding_admits(auth), auth)
         return
 
     # Grants are per-namespace; with no (org, namespace) to bind one to,
@@ -653,8 +685,9 @@ async def _check_authorized_claims(
     if org is None or namespace is None:
         if not auth.has_role(required_role):
             wielded = [r.name for r in auth.wielded_roles]
+            how = f"; {ORG_ADMIN_HOW}" if required_role is Role.ORG_ADMIN else ""
             raise _refusal(
-                f"role {required_role.name} required; principal has {wielded}",
+                f"role {required_role.name} required; principal has {wielded}{how}",
                 wielding_admits(auth),
                 auth,
             )
@@ -695,6 +728,15 @@ def _denied_message(auth: AuthorizationClaims, org: str, namespace: str) -> str:
     return f"principal {quoted_name(auth.subject)} cannot access {quoted_scope(org, namespace)}"
 
 
+def _creator_named(auth: AuthorizationClaims) -> str:
+    """The account a delegated token reads the live grants of, as its refusals name it. A
+    `ceiling_bound` token (a strict bot's call for a person, and the tokens that call mints)
+    was not created by that account, so it is named as the account the token acts for."""
+    if auth.ceiling_bound:
+        return "the account this token acts for"
+    return "the account that created this token"
+
+
 def _uncovered_message(auth: AuthorizationClaims, org: str, namespace: str) -> str:
     """The refusal's words where neither the claim nor a grant reaches (org, namespace)."""
     return f"{_denied_message(auth, org, namespace)} (JWT namespaces + no grant)"
@@ -709,14 +751,25 @@ def _unnamed_message(
     role refusal (`_scoped_refusal`), else the uncovered claim's (`_claims_refusal`), with
     no join hint. The restricted gate, and `_claims_refusal` on a closed repository, refuse
     a token whose claim does not cover its namespace in them, so for that token the message
-    does not tell the two apart."""
+    does not tell the two apart. The words are those of a name the claim does not hold even
+    where it does (a grants-only bot's read, `missing_namespace_message`), so they never
+    say what the claim holds there."""
     if auth.creator:
         return _denied_message(auth, org, namespace)
     if auth.has_ns_roles():
-        return str(
-            _scoped_refusal(auth, required_role, org, namespace, None, cap=None, member_write=False)
-        )
+        return _scoped_words(required_role, org, namespace, None)
     return _uncovered_message(auth, org, namespace)
+
+
+def missing_namespace_message(
+    auth: AuthorizationClaims, required_role: Role, org: str, namespace: str | None
+) -> str:
+    """The words the gate refuses `namespace` in when it does not exist (`_unnamed_message`),
+    and with none named its generic refusal of the org: what a grants-only bot's read is
+    told (`bot_flags.refusal`), so a namespace it holds reads as a missing one."""
+    if namespace:
+        return _unnamed_message(auth, required_role, org, namespace)
+    return _denied_message(auth, org, "*")
 
 
 def _claims_refusal(
@@ -825,7 +878,9 @@ def _check_scoped_without_target(
     # Both admissions gate on the token's best role anywhere; the org the op
     # reads must still be the token's own.
     if (row_scoped or deployment_scoped) and org is not None and auth.org not in ("*", org):
-        raise PermissionError(f"scoped token of org {auth.org!r} cannot act in org {org!r}")
+        raise PermissionError(
+            f"scoped token of org {quoted_name(auth.org)} cannot act in org {quoted_name(org)}"
+        )
     if deployment_scoped or row_scoped:
         best = auth.best_ns_role()
         if best is not None and best.value >= required_role.value:
@@ -879,13 +934,13 @@ async def _check_creator(
     account_org = org or auth.org
     await _check_provisioning(auth, account_org)
     if not await creator_account_active(account_org, auth.creator):
-        raise PermissionError(f"the account that created this token is not active in {account_org}")
+        raise PermissionError(f"{_creator_named(auth)} is not active in {quoted_name(account_org)}")
     if namespace is None and required_role.value >= Role.WRITER.value:
         best = await creator_best_grant(account_org, auth.creator)
         if best is None or best.value < required_role.value:
             raise PermissionError(
-                f"role {required_role.name} required; the account that created this token "
-                f"holds {best.name if best else 'no grant'} in {account_org}"
+                f"role {required_role.name} required; {_creator_named(auth)} holds "
+                f"{best.name if best else 'no grant'} in {quoted_name(account_org)}"
             )
 
 
@@ -905,7 +960,10 @@ async def _check_delegated(
     The subject's own grants do not widen it. A restricted namespace also
     needs its two-factor check; an org-readable code namespace is read by
     anyone in the org; on any other code namespace the creator's grant alone
-    admits a read (the join is the read). `_check_creator` has checked the
+    admits a read (the join is the read). A `ceiling_bound` token reads code within
+    its claim too: an org-readable repository inside it with no grant, any other with
+    the creator's grant, and its refusals carry no join hint, so a repository outside
+    its reach answers as a missing one. `_check_creator` has checked the
     org. `known_grant` is the creator's grant and `grants` the subject's map, when
     the caller already read them. `member_write` as for `check_authorized`."""
     from server.auth.delegation import ceiling_role
@@ -924,15 +982,19 @@ async def _check_delegated(
     if restricted:
         await _check_restricted(auth, required_role, org, namespace, grants)
     elif is_read and auth.org == org and await is_org_readable_code_namespace(org, namespace):
+        if auth.ceiling_bound and ceiling_role(auth, org, namespace) is None:
+            raise PermissionError(denied())
         return
-    elif not (is_read and _is_code_namespace(org, namespace)):
+    elif auth.ceiling_bound or not (is_read and _is_code_namespace(org, namespace)):
         ceiling = ceiling_role(auth, org, namespace, write=not is_read)
         if ceiling is None or ceiling.value < required_role.value:
             # The member rule admits a member's own write at any ceiling that reaches the
             # repository (`member_writes`), so the creator's join is the remedy where it would
-            # admit the write. The repository and grant checks only spare reads.
+            # admit the write, but for a ceiling-bound token, whose refusals carry no join
+            # hint. The repository and grant checks only spare reads.
             if (
                 member_write
+                and not auth.ceiling_bound
                 and ceiling is not None
                 and _is_code_namespace(org, namespace)
                 and await _for_wording(_grant()) is None
@@ -949,8 +1011,9 @@ async def _check_delegated(
     grant = await _grant()
     if grant is not None and grant.value >= required_role.value:
         return
-    # A restricted namespace's refusal stays generic.
-    if restricted:
+    # A restricted namespace's refusal stays generic, and so does a ceiling-bound
+    # token's: the creator's join would not show it a namespace outside its claim.
+    if restricted or (grant is None and auth.ceiling_bound):
         raise PermissionError(denied())
     if grant is None:
         # The token is admitted through its creator's grant, so the creator is who joins: as
@@ -970,7 +1033,7 @@ async def _check_delegated(
         )
     # The creator is a member already: raising their grant is the remedy.
     raise PermissionError(
-        f"the account that created this token holds {grant.name} on "
+        f"{_creator_named(auth)} holds {grant.name} on "
         f"{quoted_scope(org, namespace)}, which does not allow {required_role.name}. "
         f"{_RAISE_GRANT}"
     )
@@ -993,8 +1056,9 @@ def delegated_role(
     restricted namespace, which `LOOM_RESTRICTED_SERVE=false` closes to everyone, the claim
     must also be of the namespace's org and name it, and the token's own direct grant
     (`own`) reach the role (`_check_restricted`); nowhere else does the token's own grant
-    count. An org-readable repository's read, which needs no grant, is the listing's to
-    show."""
+    count. A `ceiling_bound` token's code read needs the claim's read ceiling too. An
+    org-readable repository's read, which needs no grant, is the listing's to show, and
+    the listing's gate refuses it outside a `ceiling_bound` token's claim."""
     from server.auth.delegation import ceiling_role
 
     if restricted and not settings.restricted_serve:
@@ -1006,7 +1070,7 @@ def delegated_role(
     if role is None:
         return None
     if ceiling_role(auth, org, namespace) is None and (
-        restricted or not _is_code_namespace(org, namespace)
+        restricted or auth.ceiling_bound or not _is_code_namespace(org, namespace)
     ):
         return None
     write = ceiling_role(auth, org, namespace, write=True)
@@ -1197,6 +1261,24 @@ def org_reach(auth: AuthorizationClaims, org: str) -> bool:
     )
 
 
+def _not_org_admin_of(auth: AuthorizationClaims, org: str) -> str:
+    """Why `auth`, which holds org_admin, administers none of `org`'s ops that name no
+    namespace (`org_admin_of`): a token of `*` administers no org, and one of another org
+    administers that org alone."""
+    if auth.org in ORG_FREE:
+        why = f"a token of org {quoted_name(auth.org)} administers no org"
+        if org in ORG_FREE:
+            return f"{why}: use a token of the org you administer"
+        return (
+            f"an org admin of org {quoted_name(org)} required; {why}: use a token of org "
+            f"{quoted_name(org)}"
+        )
+    return (
+        f"an org admin of org {quoted_name(org)} required; principal "
+        f"{quoted_name(auth.subject)} holds the role on a token of org {quoted_name(auth.org)}"
+    )
+
+
 def org_admin_of(auth: AuthorizationClaims, org: str) -> bool:
     """Whether `auth` holds an org admin's authority over the ops of `org` that name no
     namespace: a token that wields platform_admin, or a token of `org` itself that holds
@@ -1332,11 +1414,16 @@ def _scoped_refusal(
     if own is None and auth.effective_role(org, namespace) is not None:
         member_repo = member_write and _is_code_namespace(org, namespace)
         return _write_claim_refusal(required_role, org, namespace, cap, member_repo=member_repo)
-    # A grant never lifts a scoped token above its own role, and nor does a join, so the
-    # refusal offers neither. A token minted anew is capped at the subject's grant there,
-    # which a token that does not name the namespace never reads.
+    return PermissionError(_scoped_words(required_role, org, namespace, own))
+
+
+def _scoped_words(required_role: Role, org: str, namespace: str, own: Role | None) -> str:
+    """A scoped token's refusal where its own role there, `own` (None: none), is below the
+    op's. A grant never lifts a scoped token above its own role, and nor does a join, so
+    the refusal offers neither. A token minted anew is capped at the subject's grant there,
+    which a token that does not name the namespace never reads."""
     capped = " (capped at any grant its subject holds there)" if own is None else ""
-    return PermissionError(
+    return (
         f"scoped token: {required_role.name} required on {quoted_scope(org, namespace)}; "
         f"token grants {own.name if own else 'no access'} there. To hold it: a token minted with "
         f"{required_role.name} on that namespace{capped}; a grant does not raise a scoped "
@@ -1584,9 +1671,20 @@ async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Rol
     (`grant_cache`). Pending grants are excluded: an unapproved writer-request must not
     elevate."""
     from server.auth.aliases import lowered
+    from server.core import pg, pg_grants
     from server.core.ch import get_client
 
     subjects = lowered(spellings)
+    if pg.enabled():
+        found = await pg.fetch_rows(
+            "SELECT role FROM loom.namespace_grants WHERE org = $1 AND namespace = $2"
+            f" AND lower(subject) = ANY($3::text[]) AND {LIVE_GRANT}"
+            f" ORDER BY {pg_grants.RANK} DESC LIMIT 1",
+            org,
+            namespace,
+            subjects,
+        )
+        return grant_role(found[0]["role"]) if found else None
     row = await get_client().query_one(
         """
         SELECT role FROM loom.namespace_grants FINAL
@@ -1640,7 +1738,7 @@ def _access_hint(auth: AuthorizationClaims, org: str, namespace: str, *, reader:
         return ""
     how = _JOIN_READER if reader else _ASK_MAINTAINERS
     if auth.creator:
-        how = f"the account that created this token can {how}"
+        how = f"{_creator_named(auth)} can {how}"
     elif reader:
         how += ", or call code.repos to see what you can join"
     return f" This is a repository namespace: {how}."
@@ -1840,9 +1938,9 @@ async def row_in_scope(
     """Second gate for ops addressed by an org-wide id (memory_id, …), asked
     once the handler has the row. True when the current principal may act on
     (org, namespace) at `required_role`, or with no auth context (but never on
-    a mirror); False on any refusal, so the caller hides the row
-    (`found=False`): a 403 would confirm the id exists. A refusal that could
-    not be verified marks the request the server's (`fail_closed`);
+    a mirror, nor under a name past its bound); False on any refusal, so the
+    caller hides the row (`found=False`): a 403 would confirm the id exists. A
+    refusal that could not be verified marks the request the server's (`fail_closed`);
     `hides_answer=False` when this refusal does not decide what the caller
     asked for. `files_row`: this check decides the namespace of the row the call
     acts on, and a true verdict files the call's ledger row there
@@ -1868,6 +1966,20 @@ async def row_reach(org: str, namespace: str, required_role: Role = Role.VIEWER)
     except IdentityIncompleteError:
         return False
     return True
+
+
+async def readable_among(org: str, namespaces: Iterable[str], *, unverified: str) -> list[str]:
+    """The namespaces among `namespaces` the bound caller may read (`row_reach`, viewer),
+    by name: a gate over namespaces Loom adds on its own, so a refused one is left out.
+    One whose grant could not be verified is left out too and noted as
+    `identity: <unverified>`, naming no namespace."""
+    from server.observability import degradations
+
+    names = sorted(set(namespaces))
+    allowed = await asyncio.gather(*(row_reach(org, ns, Role.VIEWER) for ns in names))
+    if None in allowed:
+        degradations.partial("identity", unverified)
+    return [ns for ns, ok in zip(names, allowed, strict=True) if ok]
 
 
 _check_claims = marks_unverified(_check_authorized_claims)
@@ -1908,6 +2020,7 @@ __all__ = [
     "own_reach",
     "platform_reach",
     "read_grant_role",
+    "readable_among",
     "restricted_allows",
     "restricted_refusal",
     "restricted_verdict",

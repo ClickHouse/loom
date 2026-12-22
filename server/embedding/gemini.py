@@ -108,7 +108,7 @@ class GeminiEmbedder:
             return await self._embed_one_raw_inner(text, who)
 
     async def _embed_one_raw_inner(self, text: str, who: customer.Customer) -> list[float]:
-        async for attempt in retrying():
+        async for attempt in retrying("gemini"):
             with attempt:
                 data = await self._post(self._endpoint, self._content_request(text), who)
                 # Billed once answered, whether or not the answer then parses.
@@ -161,7 +161,7 @@ class GeminiEmbedder:
             payload: dict[str, object] = {"requests": [self._content_request(t) for _, t in batch]}
             try:
                 with unavailable_after_retries("gemini", self.model_name), recording(_HEALTH):
-                    async for attempt in retrying():
+                    async for attempt in retrying("gemini"):
                         with attempt:
                             data = await self._post(self._batch_endpoint, payload, who)
                             sent = sum(self.count_tokens(text) for _, text in batch)

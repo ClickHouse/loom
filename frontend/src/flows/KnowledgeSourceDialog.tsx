@@ -41,6 +41,8 @@ import { useSourceAccount } from "./SourceAccountField";
 import { SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 import { SlackAttestation, SlackRefusal } from "./SlackNotice";
+import { SlackPrivateChannels, useClassification } from "./SlackPrivateChannels";
+import { FIRST_ASK, RemovalAskFields } from "./RemovalAskFields";
 import {
   ACCEPT_ABSENT_IGNORED,
   ACCEPT_ABSENT_SUBMIT,
@@ -59,20 +61,26 @@ import {
   emptyAssignmentDraft,
   emptySourceForm,
   formFollowStore,
+  isRequesterInvalid,
   KIND_FORM,
   KIND_OPTIONS,
   missingScopeLine,
   normalisedName,
   NOTHING_CHANGED,
+  notRemovedForGoodMessage,
   probeCount,
+  REMOVAL_WORDS,
+  removedForGoodMessage,
   retiredMessage,
   retireRetentionLines,
   sharedOnlyKind,
+  slackFollowOnly,
   slackFormChange,
   SOURCE_ADD_LABELS,
   SOURCE_FIELD_THEN,
   STORE_WORDS,
   slackRefusalLines,
+  SLACK_PRIVATE_ABOUT,
   sourceAddSent,
   sourceFormFingerprint,
   sourceFormProblems,
@@ -89,6 +97,7 @@ import {
   type KnowledgeSourceProbe,
   type PendingChange,
   type PlaceNoun,
+  type RemovalAsk,
   type SourceForm,
   type WorkerKind,
 } from "../lib/knowledgeSources";
@@ -270,6 +279,9 @@ type AddSourceProps = DialogProps & {
   allowShared?: boolean;
   /** The person picks where the copies go; without it the place is fixed to `namespace`. */
   destination?: SourceDestination;
+  /** `knowledge.source.list`'s `slack_private_channels`: a slack source may read private
+   *  channels of a restricted place. */
+  slackPrivateChannels?: boolean;
 };
 
 export function AddSourceDialog(props: AddSourceProps) {
@@ -290,6 +302,7 @@ function SourceRegistration({
   onAssigned,
   allowShared: fixedShared = true,
   destination,
+  slackPrivateChannels = false,
 }: AddSourceProps) {
   const allowShared = destination ? destination.admin : fixedShared;
   const noun = destination?.noun ?? openedNoun;
@@ -445,9 +458,25 @@ function SourceRegistration({
   // Add also needs the answer to state who reads the copies, in a policy this dashboard words.
   const passed = answered && rule.stated;
   // A slack source also needs the person's statement that each channel's members were
-  // told, given for the notice this check answered.
+  // told, given for the notice this check answered; one that follows channels by name and
+  // names none needs none, as nothing of a followed channel is read before its notice is
+  // confirmed.
   const slack = form.kind === "slack";
-  const attested = !slack || (form.membersNotified && !!checked?.notice);
+  const followOnly = slackFollowOnly(form);
+  // Private channels: offered on a fixed place the deployment allows them on, once
+  // `namespace.get` answers it restricted; namespace access also needs the audience statement.
+  const classification = useClassification(
+    org,
+    namespace,
+    slackPrivateChannels && !destination && slack && form.credentialMode === "shared",
+  );
+  const privateOffered = classification === "restricted";
+  useEffect(() => {
+    if (!privateOffered && (form.privateChannels !== "" || form.audienceAttested))
+      setForm((f) => slackFormChange(f, { ...f, privateChannels: "", audienceAttested: false }));
+  }, [privateOffered, form.privateChannels, form.audienceAttested]);
+  const audience = form.privateChannels !== "namespace" || form.audienceAttested;
+  const attested = !slack || ((followOnly || (form.membersNotified && !!checked?.notice)) && audience);
 
   // After an add that asked to delete what Zoom deleted: the source read back, and a note
   // when it does not, after the dialog closed. A failed read says nothing.
@@ -612,7 +641,9 @@ function SourceRegistration({
           ? ASSIGN_WORDS.about
           : connected
             ? "Choose your account and the content to keep in this destination."
-            : KIND_FORM[form.kind].about
+            : slack && form.privateChannels
+              ? SLACK_PRIVATE_ABOUT
+              : KIND_FORM[form.kind].about
       }
       footer={
         worker ? (
@@ -657,6 +688,15 @@ function SourceRegistration({
         allowShared={allowShared}
         destination={destination}
         repos={repos}
+        slackPrivate={
+          <SlackPrivateChannels
+            form={form}
+            set={set}
+            namespace={namespace}
+            title={label}
+            classification={classification}
+          />
+        }
       />
       {worker && (
         <Suspense fallback={<Loading layout="inline" label="Loading the form" />}>
@@ -731,7 +771,7 @@ function SourceRegistration({
         </ProbeResult>
       )}
       {/* The notice to post and the statement that it was, for the form this check passed. */}
-      {!worker && slack && checked && answered && rule.stated && (
+      {!worker && slack && !followOnly && checked && answered && rule.stated && (
         <SlackAttestation
           notice={checked.notice}
           names={checked.channels.map(channelName)}
@@ -1066,11 +1106,15 @@ export function RetireSourceDialog({
   onRetired: () => void;
 }) {
   const [typed, setTyped] = useState("");
-  const [deleteDocuments, setDeleteDocuments] = useState(false);
+  // Whether its documents are removed for good too, and why and who asked.
+  const [forGood, setForGood] = useState(false);
+  const [asked, setAsked] = useState<RemovalAsk>(FIRST_ASK);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A mirrored or worker source's copies go with it either way, restorably without
+  // `forGood`; a namespace source's stay unless they are removed for good.
   const always = access === "mirrored" || worker !== null;
-  const retireDocuments = always || deleteDocuments;
+  const retireDocuments = always || forGood;
   // What retiring its documents does to the decisions mined from them, read as it opens; a
   // failed read says nothing of them.
   const [decisions, setDecisions] = useState("");
@@ -1090,25 +1134,31 @@ export function RetireSourceDialog({
         : access === "mirrored"
           ? `Loom stops pulling from this source. Mirrored copies are always queued for retirement. Only this source's imported copies are retired over future sync passes${enabled ? "." : "; retirement waits until sync is on."}`
           : access === "namespace"
-            ? "Loom stops pulling from the source and clears any credential it stored. The documents it wrote stay unless you ask for them to go too."
-            : "Loom stops pulling from this source. Its stored access mode is one this dashboard does not know: imported copies may be retired even if you leave the retirement request unchecked.";
+            ? "Loom stops pulling from the source and clears any credential it stored. The documents it wrote stay unless you remove them for good."
+            : "Loom stops pulling from this source. Its stored access mode is one this dashboard does not know: imported copies may be retired even if you leave the removal unchecked.";
   const submit = async () => {
     setBusy(true);
     setError(null);
     try {
-      const out = await removeKnowledgeSource({ org, namespace }, name, typed.trim(), retireDocuments);
+      const out = await removeKnowledgeSource({ org, namespace }, name, typed.trim(), forGood ? asked : null);
       // A worker source's answer words its copies; an answer without the word, as of any
       // other source, keeps the sentence its kind and access give. An assigned source's
       // answer counts the copies still live, which says more than `retiring`.
       const said = worker === "assigned" && out.copies === "retiring" ? "" : copiesWords(out);
-      const retired = said
-        ? `Retired ${name}. ${said}`
-        : retiredMessage(name, retireDocuments, out.documents_pending, enabled, access, worker === "assigned");
-      toast(withKept(retired, out.documents_on_hold ?? 0, documentsOnHold != null), "ok");
+      // A server a release behind retires the documents restorably: never said to be gone.
+      const behind = forGood && notApplied(out, ["reason", "requester"]).length > 0;
+      const retired = behind
+        ? notRemovedForGoodMessage(name)
+        : forGood
+          ? removedForGoodMessage(name, out)
+          : said
+            ? `Retired ${name}. ${said}`
+            : retiredMessage(name, out.documents_pending, enabled, access, worker === "assigned");
+      toast(withKept(retired, out.documents_on_hold ?? 0, documentsOnHold != null), behind ? "error" : "ok");
       onRetired();
       onOpenChange(false);
     } catch (e) {
-      setError(humanizeError(e));
+      setError(isRequesterInvalid(e) ? REMOVAL_WORDS.requesterInvalid : humanizeError(e));
     } finally {
       setBusy(false);
     }
@@ -1135,16 +1185,18 @@ export function RetireSourceDialog({
         </>
       }
     >
-      {!always && (
-        <Checkbox
-          label={
-            access === "namespace" ? "Also retire the documents it wrote" : "Request retirement of imported documents"
-          }
-          checked={deleteDocuments}
-          onCheckedChange={(v) => setDeleteDocuments(v === true)}
-        />
+      {/* A worker source's copies go with it, as its kind says above. */}
+      {worker === null && (
+        <Checkbox label={REMOVAL_WORDS.forGood} checked={forGood} onCheckedChange={(v) => setForGood(v === true)} />
       )}
-      {retireDocuments && decisions && <p className="text-sm text-text-muted">{decisions}</p>}
+      {forGood && (
+        <>
+          <p className="text-sm text-text-muted">{REMOVAL_WORDS.forGoodBody}</p>
+          <RemovalAskFields value={asked} onChange={setAsked} disabled={busy} />
+        </>
+      )}
+      {/* What a restorable retirement does to the decisions; a removal for good restores nothing. */}
+      {retireDocuments && !forGood && decisions && <p className="text-sm text-text-muted">{decisions}</p>}
       {/* The documents stay: the retention that would have deleted them ends with the source. */}
       {!retireDocuments &&
         retireRetentionLines(retentionDays, pendingChanges).map((line) => (

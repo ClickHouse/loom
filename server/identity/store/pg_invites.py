@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import mode_steps, pg
+from server.core import governance_journal, mode_steps, pg
 from server.core.errors import ValidationError
 from server.identity.domain.invites import Invite
 
@@ -54,15 +54,26 @@ def _expiry(invite: Invite) -> datetime:
     return datetime.fromtimestamp(invite.expires_at, UTC)
 
 
+def _values(invite: Invite) -> list[Any]:
+    row = {**invite.row(), "expires_at": _expiry(invite)}
+    return [row[c] for c in COLUMNS]
+
+
+def refuse(invite: Invite) -> list[Any]:
+    """The invitation's values as `put` writes them, or ValidationError (422) for text
+    Postgres cannot store. `put` runs it, and a governed write's caller runs it before
+    `governed_write`."""
+    values = _values(invite)
+    if pg.unstorable(values):
+        raise ValidationError("the invitation holds a NUL character or a lone surrogate")
+    return values
+
+
 async def put(invite: Invite) -> None:
     """Write the invitation's state in place of the one its key held. Called under the
     invitation's claim."""
     await mode_steps.ready(STEP)
-    row = {**invite.row(), "expires_at": _expiry(invite)}
-    values = [row[c] for c in COLUMNS]
-    if pg.unstorable(values):
-        raise ValidationError("the invitation holds a NUL character or a lone surrogate")
-    await pg.execute(_UPSERT, *values)
+    await pg.execute(_UPSERT, *refuse(invite))
 
 
 async def get(org: str, namespace: str, invite_id: str) -> Invite | None:
@@ -159,8 +170,10 @@ EXPIRE_SQL = (
 
 async def expire(limit: int, after: datetime | None) -> tuple[int, datetime | None]:
     """Delete up to `limit` invitations a week past their expiry, the earliest first from
-    `after`: how many, and the latest expiry deleted."""
-    row = await pg.fetchrow(EXPIRE_SQL, int(limit), after)
+    `after`: how many, and the latest expiry deleted. Unjournalled: an expired invitation
+    admits no one."""
+    with governance_journal.ungoverned("invitations a week past their expiry"):
+        row = await pg.fetchrow(EXPIRE_SQL, int(limit), after)
     return int(row[0]), row[1]
 
 

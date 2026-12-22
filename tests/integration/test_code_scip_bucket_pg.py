@@ -1,6 +1,6 @@
 """Compiler-tier uploads whose parts are kept in the document bucket, under the Postgres
 authority with `document_object_store=s3`, on a database of the test's own (LOOM_PG_DSN),
-an in-memory bucket (FakeS3 of tests/unit/test_document_object_store.py) and the
+an in-memory bucket (FakeS3 of tests/unit/s3_fake.py) and the
 ClickHouse side in memory: each part an object of the prefix its job recorded, named by
 its put, the put sent too late or landing past its bound, the apply's reads, the
 retention sweep, the namespace erasure with its census, a job placed under former
@@ -20,7 +20,7 @@ from uuid import UUID
 import pytest
 
 from server.code.domain.index.scip_jobs import KIND, job_id
-from server.code.store.index import pg_scip_jobs
+from server.code.store.index import pg_scip_jobs, upload_jobs
 from server.core import object_store, pg
 from server.core.errors import OverloadedError, ValidationError
 from server.erasure.app import saga_steps
@@ -42,7 +42,7 @@ from tests.integration.test_code_scip_jobs_pg import (  # noqa: F401 — the `ch
     _upload,
     ch,
 )
-from tests.unit.test_document_object_store import FakeS3
+from tests.unit.s3_fake import FakeS3
 
 pytestmark = pytest.mark.asyncio
 
@@ -76,12 +76,12 @@ def bucket(ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch) -> _Bucket:  # noqa
     """The bucket, with the Postgres database and the ClickHouse side of `ch`, where no
     namespace is under a legal hold."""
 
-    async def no_holds(*_a: Any, **_k: Any) -> list[str]:
-        return []
+    async def no_holds(*_a: Any, **_k: Any) -> tuple[list[str], dict[str, str]]:
+        return [], {}
 
     fake = _Bucket(ch)
     monkeypatch.setattr(object_store, "_client", lambda: fake)
-    monkeypatch.setattr(steps_held, "held_namespaces", no_holds)
+    monkeypatch.setattr(steps_held, "scope_holders", no_holds)
     monkeypatch.setattr(settings, "document_s3_bucket", BUCKET)
     monkeypatch.setattr(settings, "document_s3_prefix", "loom/originals")
     monkeypatch.setattr(settings, "document_object_store", "s3")
@@ -107,7 +107,7 @@ def _short_lease(monkeypatch: pytest.MonkeyPatch, bound_s: float) -> None:
     """An upload lease ending a second after the job takes the part, and an insert bound
     of `bound_s` after it."""
     monkeypatch.setattr(settings, "pg_lease_margin_seconds", 0.0)
-    monkeypatch.setattr(pg_scip_jobs, "UPLOAD_LEASE_S", 1.0)
+    monkeypatch.setattr(upload_jobs, "UPLOAD_LEASE_S", 1.0)
     monkeypatch.setattr(pg, "insert_bound_s", lambda: bound_s)
 
 
@@ -151,7 +151,7 @@ async def test_a_part_is_an_object_of_its_jobs_prefix_and_the_apply_reads_it(
 async def test_a_put_the_lease_no_longer_covers_is_not_sent(
     bucket: _Bucket, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(pg_scip_jobs, "UPLOAD_LEASE_S", 0.0)
+    monkeypatch.setattr(upload_jobs, "UPLOAD_LEASE_S", 0.0)
     with pytest.raises(OverloadedError):
         await _upload(_batch(), 0)
     assert bucket.puts == []

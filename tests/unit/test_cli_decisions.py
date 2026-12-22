@@ -1,7 +1,8 @@
 """`loom decisions extract-pr` (server/cli/decisions.py): what it checks before it calls the
 extractor over one merged PR's description; and the repository `loom decisions extract
---repo` names, read without the user info of a URL, and refused before the command
-connects when the wire type of a repository reference refuses it."""
+--repo` names, read without the user info of a URL, refused before the command
+connects when the wire type of a repository reference refuses it, and named in the
+refusal for a repository that is not configured as an op's refusal names one."""
 
 from __future__ import annotations
 
@@ -181,17 +182,16 @@ def test_extract_pr_off_github_and_forgejo_exits_1(
     assert stub.forge_reads == 0 and stub.extracted == []
 
 
-def test_extract_reads_a_repo_url_without_its_user_info_and_quotes_it_so(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Fails when `loom decisions extract --repo` hands the extractor the user info of a
-    URL, or quotes it in the refusal for a repository that is not configured."""
+def _extract_unconfigured(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], typed: str
+) -> tuple[str, list[str], Any]:
+    """`loom decisions extract --repo <typed>` in an org that configures no repository:
+    the value the option's type read, the values the registry was asked for, and what
+    the command printed."""
     parser = argparse.ArgumentParser()
     cli.register_decisions_cli(parser.add_subparsers(dest="cmd"))
-    typed = "https://ci:made-up@git.example/acme/api.git"
     scope = ["--org", "made-up-org", "--namespace", "docs", "--source-uri", "handbook/a.md"]
     args = parser.parse_args(["decisions", "extract", *scope, "--repo", typed])
-    assert args.repo == "https://git.example/acme/api.git"
 
     async def may(org: str, namespace: str, role: Any) -> bool:
         return True
@@ -207,12 +207,60 @@ def test_extract_reads_a_repo_url_without_its_user_info_and_quotes_it_so(
     monkeypatch.setattr(repo_scope, "repo_trunk", no_trunk)
     monkeypatch.setattr(cli, "run_connected", lambda run, **_: asyncio.run(run(None)))
     assert cli._cmd_extract(args) == 1
-    printed = capsys.readouterr()
+    return args.repo, asked, capsys.readouterr()
+
+
+def test_extract_reads_a_repo_url_without_its_user_info_and_names_its_host_owner_name(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `loom decisions extract --repo` hands the extractor the user info of a
+    URL, or when the refusal for a repository that is not configured names the URL by
+    anything but its `host/owner/name`, as a quoted name."""
+    read, asked, printed = _extract_unconfigured(
+        monkeypatch, capsys, "https://ci:made-up@git.example/acme/api.git"
+    )
+    assert read == "https://git.example/acme/api.git"
     assert printed.err == (
-        "error: no repository 'https://git.example/acme/api.git' you may read is configured "
-        "in made-up-org\n"
+        "error: no repository 'git.example/acme/api' you may read is configured in made-up-org\n"
     )
     assert asked == ["https://git.example/acme/api.git"] and "made-up@" not in printed.out
+
+
+@pytest.mark.parametrize(
+    ("typed", "named"),
+    [
+        ("ci@git.example:acme/api", "'git.example/acme/api'"),
+        ("git@git.example:acme/api.git", "'git.example/acme/api'"),
+        ("ssh://git@git.example:2222/acme/api.git", "'git.example/acme/api'"),
+        ("https://git.example:8443/acme/api.git", "'git.example/acme/api'"),
+        ("https://git.example/acme/api?x=made-up", "of that name"),
+        ("/team/acme/api", "of that name"),
+        ("acme/api", "'acme/api'"),
+    ],
+    ids=[
+        "login-host-path",
+        "login-host-path-dot-git",
+        "ssh-url-with-a-port",
+        "https-url-with-a-port",
+        "query",
+        "path-on-the-machine",
+        "owner-name",
+    ],
+)
+def test_extract_names_a_repo_that_is_not_configured_as_an_op_names_one(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], typed: str, named: str
+) -> None:
+    """Fails when the refusal of `loom decisions extract --repo` for a repository that is
+    not configured names the value by anything but `written_ref`'s reading of it as a
+    quoted name: a remote as its `host/owner/name`, an `owner/name` as given, and a value
+    that reading names by no text (one with a query, a path on the machine) by none. The
+    line is the whole of the error stream, and the registry is asked for the value the
+    option's type read."""
+    read, asked, printed = _extract_unconfigured(monkeypatch, capsys, typed)
+    assert printed.err == (
+        f"error: no repository {named} you may read is configured in made-up-org\n"
+    )
+    assert asked == [read] and printed.out == ""
 
 
 # What the wire type of a repository reference answers for a value that, as read, may
@@ -282,3 +330,101 @@ def test_a_pr_report_names_its_own_repair(capsys: pytest.CaptureFixture[str]) ->
     assert "decision:a: failed: TimeoutError; a later run with --apply writes a missing one" in out
     assert "lineage worker" not in out
     assert "- deleted decision:b: the source no longer states it" in out
+
+
+DRIVE_COPY = "https://docs.example.com/document/d/doc1/edit"
+
+
+def _extract_copy(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    metadata: dict[str, Any],
+    *extra: str,
+    source: Any = None,
+) -> tuple[int, str, list[str]]:
+    """`loom decisions extract` of a stored copy with `metadata`, `source` the source its
+    `source_name` names: the exit code, what it printed to stderr, and the chunk reads.
+    No model is called: a run that reads the chunks finds none."""
+    from types import SimpleNamespace
+
+    from server.erasure.app import speaker_saga
+    from server.knowledge.app import document_reads
+    from server.knowledge.store import sources as source_store
+
+    parser = argparse.ArgumentParser()
+    cli.register_decisions_cli(parser.add_subparsers(dest="cmd"))
+    scope = ["--org", ORG, "--namespace", "docs", "--source-uri", DRIVE_COPY]
+    args = parser.parse_args(["decisions", "extract", *scope, *extra])
+    chunk_reads: list[str] = []
+
+    async def may(org: str, namespace: str, role: Any) -> bool:
+        return True
+
+    async def get(body: Any) -> Any:
+        return SimpleNamespace(
+            found=True, metadata=metadata, content="# Plan", title="Plan", tags=[], revision=1
+        )
+
+    async def chunks(org: str, namespace: str, uri: str) -> list[Any]:
+        chunk_reads.append(uri)
+        return []
+
+    async def get_source(org: str, namespace: str, name: str) -> Any:
+        return source if source is not None and name == source.name else None
+
+    async def no_saga(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(decision_extract, "no_model_error", lambda: "")
+    monkeypatch.setattr(decision_extract, "_may", may)
+    monkeypatch.setattr(repo_scope, "repo_trunk", lambda org, repo: (TRUNK, "repo:abc"))
+    monkeypatch.setattr(document_reads, "ordinary_get", get)
+    monkeypatch.setattr(document_reads, "document_chunks", chunks)
+    monkeypatch.setattr(source_store, "get_source", get_source)
+    monkeypatch.setattr(speaker_saga, "after_mined", no_saga)
+    monkeypatch.setattr(cli, "run_connected", lambda run, **_: asyncio.run(run(None)))
+    code = cli._cmd_extract(args)
+    return code, capsys.readouterr().err, chunk_reads
+
+
+@pytest.mark.parametrize(
+    "extra", [(), ("--apply",), ("--repo", "acme/api", "--into", "repo")], ids=str
+)
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"source_kind": "gdrive", "source_name": "plans", "source_terms": "rolling"},
+        {"source_kind": "gdrive", "source_name": "plans"},
+    ],
+    ids=["stamped", "unstamped"],
+)
+def test_extract_refuses_a_copy_of_a_rolling_source(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    metadata: dict[str, Any],
+    extra: tuple[str, ...],
+) -> None:
+    """Fails when `loom decisions extract` mines a copy of a rolling source, derived again
+    within the source's window, in a dry run, with --apply or into a repository: a decision
+    would outlive the copy. A copy written before the stamp existed is a Drive copy of a
+    default source, refused the same. Nothing is read past the document's head."""
+    from server.knowledge.domain.sources import KnowledgeSource
+
+    plans = KnowledgeSource(ORG, "docs", "plans", "gdrive", "id-plans")
+    code, err, chunk_reads = _extract_copy(monkeypatch, capsys, metadata, *extra, source=plans)
+    assert code == 1 and chunk_reads == []
+    assert "'plans'" in err and "source_terms: rolling" in err and "28-day window" in err
+
+
+def test_extract_reads_a_copy_of_a_drive_source_kept_as_any_source(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an unstamped copy of a Drive source that is not rolling (its terms
+    attested, no `rolling_days`) is refused: it is mined as any document is."""
+    from server.knowledge.domain.sources import KnowledgeSource
+
+    attested = {"terms_attestation": {"at": "2026-01-01T00:00:00+00:00", "sha256": "0" * 64}}
+    plans = KnowledgeSource(ORG, "docs", "plans", "gdrive", "id-plans", kind_options=attested)
+    metadata = {"source_kind": "gdrive", "source_name": "plans"}
+    code, err, chunk_reads = _extract_copy(monkeypatch, capsys, metadata, source=plans)
+    assert chunk_reads == [DRIVE_COPY] and "rolling" not in err and "no chunks" in err

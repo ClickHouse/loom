@@ -294,6 +294,109 @@ def in_postgres[T](work: Callable[[Any], Awaitable[T]]) -> T:
         return pool.submit(asyncio.run, run()).result()
 
 
+# The columns a grant seed names, in this order.
+GRANT_COLUMNS = ("org", "namespace", "subject", "role", "granted_by", "version")
+
+
+async def grant_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
+    """Grant rows as a server stores them: under the Postgres authority in the head, in a
+    transaction that moves each org's grants generation; else in `loom.namespace_grants`
+    through `ch`, a `server.core.ch` client."""
+    from server.core import pg, pg_grants
+
+    if pg.enabled():
+        await pg_grants.write(rows)
+    else:
+        await ch.insert("loom.namespace_grants", rows)
+
+
+async def stored_grants(ch: Any, org: str) -> list[dict[str, Any]]:
+    """Every grant row of `org` at its latest version, where a server stores it: the head
+    under the Postgres authority, else `loom.namespace_grants` read through `ch`."""
+    from server.core import pg, pg_grants
+
+    if pg.enabled():
+        columns = ", ".join(pg_grants.NAMES)
+        return await pg.fetch_rows(f"SELECT {columns} FROM {pg_grants.TABLE} WHERE org = $1", org)
+    sql = (
+        "SELECT * FROM loom.namespace_grants FINAL WHERE org = {org:String}"
+        " SETTINGS select_sequential_consistency = 1"
+    )
+    return list(await ch.query_all(sql, params={"org": org}))
+
+
+async def tree_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
+    """Collection tree rows as a server stores them: under the Postgres authority in the
+    head, in a transaction that moves each org's collections generation; else in
+    `loom.collections` through `ch`, a `server.core.ch` client."""
+    from server.core import pg, pg_groups
+
+    if pg.enabled():
+        await pg_groups.write_collections(rows)
+    else:
+        await ch.insert("loom.collections", rows)
+
+
+async def stored_tree(ch: Any, org: str) -> list[dict[str, Any]]:
+    """Every tree row of `org` at its latest version, deleted ones too, where a server
+    stores it: the head under the Postgres authority, else `loom.collections`."""
+    from server.core import pg
+
+    if pg.enabled():
+        return await pg.fetch_rows("SELECT * FROM loom.collections WHERE org = $1", org)
+    sql = (
+        "SELECT * FROM loom.collections FINAL WHERE org = {org:String}"
+        " SETTINGS select_sequential_consistency = 1"
+    )
+    return list(await ch.query_all(sql, params={"org": org}))
+
+
+async def stored_groups(ch: Any, org: str) -> list[dict[str, Any]]:
+    """Every group of `org` at its latest version with its members, deleted ones too,
+    where a server stores it: the head under the Postgres authority, else
+    `loom.principal_groups`."""
+    from server.core import pg
+
+    if pg.enabled():
+        return await pg.fetch_rows(
+            "SELECT g.*, ARRAY(SELECT m.member FROM loom.principal_group_members m"
+            " WHERE m.org = g.org AND m.group_id = g.group_id ORDER BY m.member) AS members"
+            " FROM loom.principal_groups g WHERE g.org = $1",
+            org,
+        )
+    sql = (
+        "SELECT * FROM loom.principal_groups FINAL WHERE org = {org:String}"
+        " SETTINGS select_sequential_consistency = 1"
+    )
+    return list(await ch.query_all(sql, params={"org": org}))
+
+
+async def connected(work: Callable[[], Awaitable[Any]]) -> Any:
+    """`work()` with this process's ClickHouse client connected, as a worker's is, on the
+    loop `asyncio.run` gives it. Under the Postgres authority the work opens this process's
+    Postgres pool on that loop, and the pool is closed before the loop ends. It is kept in a
+    registry of its own: `pg.close_pool()` refuses while another loop holds a pool, and a
+    test that ran before may have left one on the loop the tests share."""
+    import weakref
+
+    from server.core import pg
+    from server.core.ch import get_client
+
+    ch = get_client()
+    with pytest.MonkeyPatch.context() as own:
+        if pg.enabled():
+            for registry in ("_pools", "_opening", "_closing"):
+                own.setattr(pg, registry, weakref.WeakKeyDictionary())
+        await ch.connect()
+        try:
+            return await work()
+        finally:
+            await ch.disconnect()
+            if pg.enabled():
+                await pg.close_pool()
+                assert not pg._pools and not pg._closing, "the pool outlives its loop"
+
+
 def memory_rows(client: Any, org: str) -> list[tuple[Any, ...]]:
     """Each of the org's loom.memory rows at its latest version (FINAL), as its identity
     and the fields a write changes, for a "wrote nothing" check that compares two of
@@ -399,29 +502,21 @@ def _delete(client: Any, database: str, tables: list[str], orgs: frozenset[str])
         time.sleep(0.1)
 
 
-# The Postgres authority's tables that hold rows by org, children before parents.
-_PG_TABLES = (
-    "loom.knowledge_datasets",
-    "loom.knowledge_jobs",
-    "loom.knowledge_deliveries",
-    "loom.knowledge_heads",
-    "loom.memory_deliveries",
-    "loom.memory_revisions",
-    # A cell-wide read of the journal (a restore's republication, `restore_backlog`) would
-    # publish a purged org's rows into ClickHouse again.
-    "loom.memory_journal",
-    "loom.memory_journal_floor",
-    "loom.memory_redactions",
-    "loom.memory_current",
-    "loom.idempotency",
-    "loom.scope_generations",
-    "loom.erased_memories",
-    "loom.erased_documents",
-    "loom.audit_outbox",
-    "loom.idempotency_fences",
-    "loom.cursor_entries",
-    "loom.cursors",
-)
+# Tables an org's deletion keeps (counters and deletion evidence, no content); a test org's
+# rows in them are purged too.
+_PG_KEPT_PURGED = ("loom.scope_generations", "loom.erased_memories", "loom.erased_documents")
+
+
+def _pg_tables() -> tuple[str, ...]:
+    """The Postgres tables `purge_pg` empties: those an org's deletion empties, in its order
+    (children before parents), its audit outbox and `_PG_KEPT_PURGED`. A test org's row
+    left in one outlives the session, and the drills that run after it read the whole
+    database: a restore's republication reads the journal (`restore_backlog`), and a live
+    mirror row sets the mirror latch again (`latch_boot.reassert_after_restore`)."""
+    from server.erasure.store import org_scope
+
+    batches = (b.table for b in org_scope.PG_ORG_BATCHES)
+    return (*batches, org_scope.PG_ORG_PUBLISHED, *_PG_KEPT_PURGED)
 
 
 async def purge_pg(dsn: str, orgs: frozenset[str]) -> dict[str, int]:
@@ -437,7 +532,7 @@ async def purge_pg(dsn: str, orgs: frozenset[str]) -> dict[str, int]:
         if not await conn.fetchval("SELECT to_regclass('loom.memory_current') IS NOT NULL"):
             return {}
         left: dict[str, int] = {}
-        for table in _PG_TABLES:
+        for table in _pg_tables():
             await conn.execute(f"DELETE FROM {table} WHERE org = ANY($1::text[])", sorted(orgs))
             n = await conn.fetchval(
                 f"SELECT count(*) FROM {table} WHERE org = ANY($1::text[])", sorted(orgs)
@@ -500,8 +595,8 @@ def decides_as_single_user(base_url: str) -> bool:
     another environment the answer can be wrong."""
     from urllib.parse import urlsplit
 
-    from server.auth.public_url import is_loopback_host
     from server.auth.single_user import reachable_only_locally
+    from server.core.hosts import is_loopback_host
     from server.settings import settings
 
     return (

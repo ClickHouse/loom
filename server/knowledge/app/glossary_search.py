@@ -28,6 +28,7 @@ from collections.abc import Awaitable, Callable
 from server.core.background import create_deferred_task
 from server.core.error_summary import error_summary
 from server.core.hashing import query_text
+from server.core.read_envelope import CoverageNotes
 from server.knowledge.api.models_knowledge import (
     GlossaryDefinition,
     GlossaryResult,
@@ -38,12 +39,11 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import gaps as gaps_app
-from server.knowledge.app import source_publication
+from server.knowledge.app import hit_copies, source_publication
 from server.knowledge.app.knowledge_search import resolve_search, run_checked_search
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import prepare
 from server.knowledge.domain import mark_notes
-from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 from server.knowledge.domain.search_order import check_glossary
 from server.memory.app.search.term_leg import NamedDefinitions, named_definitions
 from server.memory.domain.definition_check import SharedDefinition
@@ -166,7 +166,7 @@ async def with_glossary(
     free, weak = _room_on_page(input.top_k, output.results)
     room = min(glossary_room(input.top_k), free + len(weak))
     try:
-        added = await _added(input, output, names, room) if names and room else []
+        added, notes = await _added(input, output, names, room) if names and room else ([], None)
     except Exception as e:  # noqa: BLE001 — the glossary's pass never fails the ordinary answer
         _withheld(e)
         log.warning("glossary pass failed, nothing added: %s", error_summary(e))
@@ -175,7 +175,7 @@ async def with_glossary(
     # no lexical or exact-key leg matched.
     dropped = {id(h) for h in weak[: max(0, len(added) - free)]}
     kept_hits = [h for h in output.results if id(h) not in dropped]
-    return _answered(output, "expanded", receipts, [*kept_hits, *added])
+    return _answered(output, "expanded", receipts, [*kept_hits, *added], notes)
 
 
 def _first_copy(m: NamedDefinitions, sha256: str) -> SharedDefinition | None:
@@ -215,19 +215,27 @@ def _answered(
     status: GlossaryStatus,
     receipts: list[GlossaryDefinition] | None = None,
     results: list[_SearchHit] | None = None,
+    notes: CoverageNotes | None = None,
 ) -> KnowledgeSearchOutput:
+    """`output` with the `glossary` block of `status`, serving `results` when the glossary
+    changed them, with the coverage `notes` of the pass whose passages they add."""
     glossary = GlossaryResult(status=status, definitions=receipts or [])
     if results is None:
         return output.model_copy(update={"glossary": glossary})
-    # The note speaks of the hits served: an added passage may name code, a dropped one
-    # may have been the only one that did.
-    return output.model_copy(
+    # The note and the copies' count speak of the hits served: an added passage may name
+    # code or hold copies, a dropped one may have been the only one that did.
+    answer = output.model_copy(
         update={
             "results": results,
             "glossary": glossary,
             "code_note": mark_notes.once_per_reply(results),
+            "dedupe_collapsed": hit_copies.folds(results),
         }
     )
+    if notes is not None:
+        # In a new slot: the copy shares the ordinary output's, which keeps its own notes.
+        answer._coverage_notes = CoverageNotes.joined(output._coverage_notes, notes)
+    return answer
 
 
 def other_names(query: str, names: list[str]) -> list[str]:
@@ -248,11 +256,14 @@ def other_names(query: str, names: list[str]) -> list[str]:
 
 async def _added(
     input: KnowledgeSearchInput, output: KnowledgeSearchOutput, names: list[str], room: int
-) -> list[_SearchHit]:
+) -> tuple[list[_SearchHit], CoverageNotes | None]:
     """The passages of one lexical pass over `names` that hold a whole name and that no
-    hit of `output` holds, at most `room`, each marked with its name. The pass ranks by
-    the names' words and takes the ordinary search's query vector for its distances, so
-    it calls no embedder."""
+    hit of `output` serves: not its passage, nor a copy it lists, nor with `dedupe` one
+    of its text or its link or of a seen hit's the search left out
+    (`KnowledgeSearchOutput._seen_copies`), nor under `collapse_documents` another
+    passage of its document. At most `room`, each marked with its name, with the pass's
+    coverage notes, None when it adds none. The pass ranks by the names' words and takes
+    the ordinary search's query vector for its distances, so it calls no embedder."""
     served = output.results
     extra = input.model_copy(
         update={
@@ -264,21 +275,32 @@ async def _added(
             "glossary": False,
             "live_sources": [],
             # The ordinary hits may come back too: read past them.
-            "top_k": min(MAX_SEARCH_TOP_K, input.top_k + room),
+            "top_k": min(settings.search_top_k_max, input.top_k + room),
         }
     )
     request = dataclasses.replace(
         await resolve_search(extra), gaps=False, query_vec=tuple(output.query_vec)
     )
-    checked = await run_checked_search(request, await prepare(input.org, list(request.namespaces)))
+    plan = await prepare(input.org, list(request.namespaces), counts_left_out=True)
+    checked = await run_checked_search(request, plan)
     prepared = [(n, Name.of(n)) for n in names]
-    seen = {_passage(h, input.collapse_sections) for h in served}
+    seen = {_passage(h, input) for h in served}
+    # The pass folds its own head: its hit kept can be a copy a served hit lists, or one
+    # of a served hit's text or link that the two searches' heads ranked apart.
+    copies = {ref for h in served for ref in _refs(h)}
+    shared = (
+        {key for h in served for key in hit_copies.copy_keys(h)} | output._seen_copies
+        if input.dedupe
+        else set()
+    )
     added: list[_SearchHit] = []
     for hit in checked.output.results:
         if len(added) == room:
             break
-        key = _passage(hit, input.collapse_sections)
-        if key in seen or (name := held_name(hit.content, prepared)) is None:
+        key = _passage(hit, input)
+        listed = not copies.isdisjoint(_refs(hit))
+        copy = listed or not shared.isdisjoint(hit_copies.copy_keys(hit))
+        if key in seen or copy or (name := held_name(hit.content, prepared)) is None:
             continue
         hit.glossary_name = name
         added.append(hit)
@@ -286,15 +308,25 @@ async def _added(
     # The pass's documents are evidence of the answer only when one of its hits is served.
     if added:
         source_publication.retain(checked.proofs)
+        return added, checked.output._coverage_notes
+    checked.discard()  # nothing of the pass is served: neither its proofs nor its notes
+    return added, None
+
+
+def _refs(hit: _SearchHit) -> list[str]:
+    """The refs of `hit` and of the copies folded into it."""
+    return [hit.ref, *(alt.ref for alt in hit.alternates)]
+
+
+def _passage(hit: _SearchHit, input: KnowledgeSearchInput) -> tuple[str, str, str]:
+    """What one served hit stands for: its document when the search serves one hit per
+    document, its section when it folds sections into one hit, else its chunk."""
+    if input.collapse_documents:
+        part = ""
+    elif input.collapse_sections and hit.section:
+        part = hit.section
     else:
-        checked.discard()  # nothing of the pass is served: neither its proofs nor its notes
-    return added
-
-
-def _passage(hit: _SearchHit, collapse: bool) -> tuple[str, str, str]:
-    """What one served hit stands for: its section when the search folds sections into
-    one hit, else its chunk."""
-    part = hit.section if collapse and hit.section else f"#{hit.chunk_idx}"
+        part = f"#{hit.chunk_idx}"
     return (hit.namespace, hit.source_uri, part)
 
 

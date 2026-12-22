@@ -261,6 +261,19 @@ async def _search_hits(
     ]
 
 
+async def _typed_edges(
+    client: _Client, org: str, namespace: str, *, no_links: bool
+) -> list[dict[str, Any]]:
+    """The namespace's live typed edges, none under --no-links. A listing the server did
+    not answer whole is named on stderr: the edge counts are then a lower bound."""
+    if no_links:
+        return []
+    edges, why = await _fetch_edges(client, org, namespace)
+    if why:
+        print(f"  typed edges of {namespace} read in part: {why}", file=sys.stderr)
+    return edges
+
+
 def _bench_post(client: _Client) -> Any:
     """`client` as the `post(path, body)` bench_namespaces takes."""
 
@@ -275,7 +288,7 @@ async def run(args: argparse.Namespace) -> int:
     if not token:
         print("LOOM_API_KEY required", file=sys.stderr)
         return 2
-    client = _Client(args.base_url, token)
+    client = _Client(argparse.Namespace(server_url=args.base_url), token)
     target = args.target or f"bench-okf-rt-{secrets.token_hex(4)}"
     minted = not args.target
     t0 = datetime.now(UTC)
@@ -297,7 +310,7 @@ async def run(args: argparse.Namespace) -> int:
             limit=args.limit,
         )
         # Typed edges travel as relates_to
-        src_edges = [] if args.no_links else await _fetch_edges(client, args.org, args.namespace)
+        src_edges = await _typed_edges(client, args.org, args.namespace, no_links=args.no_links)
         files = okf.plan_bundle(
             source,
             namespace=args.namespace,
@@ -310,7 +323,7 @@ async def run(args: argparse.Namespace) -> int:
         src_digests: list[okf_ev.DigestRecord] = []
         if not args.no_evidence:
             # Raw chunks and session digests travel too
-            src_chunks, src_digests, _ = await _fetch_evidence(
+            src_chunks, src_digests, _, _ = await _fetch_evidence(
                 client, args.org, args.namespace, include_high=True
             )
             paths = okf.concept_paths_by_key(okf.plan_concepts(source, src_edges))
@@ -372,7 +385,7 @@ async def run(args: argparse.Namespace) -> int:
         imp_digests: list[okf_ev.DigestRecord] = []
         if not args.no_evidence:
             # A round trip measures fidelity, so it keeps everything.
-            imp_chunks, imp_digests, _ = await _fetch_evidence(
+            imp_chunks, imp_digests, _, _ = await _fetch_evidence(
                 client, args.org, target, include_high=True
             )
         evidence = evidence_drift(src_chunks, imp_chunks, src_digests, imp_digests)
@@ -380,7 +393,7 @@ async def run(args: argparse.Namespace) -> int:
             {k: v for k, v in ev_totals.items() if k in ("failed", "edited", "skipped")}
         )
         drift = compare_rows(source, imported)
-        imp_edges = [] if args.no_links else await _fetch_edges(client, args.org, target)
+        imp_edges = await _typed_edges(client, args.org, target, no_links=args.no_links)
         edges = edge_drift(src_edges, imp_edges)
         edges["links_written"] = links_written
         # ---- retrieval overlap

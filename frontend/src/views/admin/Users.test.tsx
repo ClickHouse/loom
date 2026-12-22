@@ -14,6 +14,12 @@ import { ToastViewport } from "../../components/Toast";
 // that failed, and the page then holds no earlier answer as current: a read in flight
 // draws the loading state. Any other note is shown above the accounts.
 
+const addAlias = vi.fn();
+const removeAlias = vi.fn();
+vi.mock("../../api/aliases", () => ({
+  addAlias: (...a: unknown[]) => addAlias(...a),
+  removeAlias: (...a: unknown[]) => removeAlias(...a),
+}));
 const adminListUsers = vi.fn();
 const changeOrgAdmin = vi.fn();
 const confirmAction = vi.fn();
@@ -88,6 +94,19 @@ describe("Users gate", () => {
     expect(adminListUsers).not.toHaveBeenCalled();
   });
 
+  // A token of `*` administers no org (`authz.org_admin_of`), whatever role it holds.
+  it("reads nothing for an org admin's token of org `*`, and says which token opens it", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "op@example.com", org: "*", roles: ["ORG_ADMIN"], namespaces: [] },
+    });
+    render(<Users />);
+    expect(
+      screen.getByText("A token of org * administers no org: sign in, or use a token, of the org you administer."),
+    ).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(adminListUsers).not.toHaveBeenCalled();
+  });
+
   it("tells a caller without the role which accounts the view lists", () => {
     useStore.setState({
       whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["ADMIN"], namespaces: [] },
@@ -137,6 +156,29 @@ describe("Users table", () => {
     expect(await screen.findByText("user-1@example.com")).toBeInTheDocument();
     expect(bodyRows()).toHaveLength(3);
     expect(screen.queryByRole("navigation", { name: "Users pages" })).toBeNull();
+  });
+
+  // Fails when a person who signs in with a token reads as a service account, a service
+  // account as a person, or an account with no evidence either way (a person granted
+  // before their first call) as either.
+  it("says how each account signs in, and which are service accounts", async () => {
+    adminListUsers.mockResolvedValue(
+      result([
+        user(1),
+        { ...user(2), has_password_auth: false, is_service_account: false },
+        { ...user(3), has_password_auth: false, is_service_account: true },
+        { ...user(4), has_password_auth: false, is_service_account: null },
+        { ...user(5), has_password_auth: false },
+      ]),
+    );
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    const [pw, person, bot, unknown, older] = bodyRows();
+    expect(within(pw).getByText("password")).toBeInTheDocument();
+    expect(within(person).getByText("token or SSO")).toBeInTheDocument();
+    expect(within(bot).getByText("service account")).toBeInTheDocument();
+    expect(within(unknown).getByText("token / SA")).toBeInTheDocument();
+    expect(within(older).getByText("token / SA")).toBeInTheDocument();
   });
 
   it("draws the first read as the table's header over a skeleton, marked busy", async () => {
@@ -675,6 +717,31 @@ describe("Users, org admins", () => {
     expect(confirmAction.mock.calls[1][0].danger).toBe(true);
   });
 
+  // Fails when Remove stays live on the org's only org admin, whom the server never removes
+  // (the click then ends in a failure toast), or when it is held back while another org
+  // admin exists, or on a server that does not say how many there are.
+  it("holds Remove back on the org's only org admin, with the reason", async () => {
+    adminListUsers.mockResolvedValue({ ...result([admin(1), member(2)]), org_admin_count: 1 });
+    const { unmount } = render(<Users />);
+    const remove = await screen.findByRole("button", { name: "Remove org admin: user-1@example.com" });
+    expect(remove).toHaveAttribute("aria-disabled", "true");
+    expect(remove).toHaveAccessibleDescription("The last org admin of acme can't be removed: make another one first.");
+    fireEvent.click(remove);
+    expect(confirmAction).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Make org admin: user-2@example.com" })).not.toHaveAttribute(
+      "aria-disabled",
+    );
+    unmount();
+    for (const counted of [{ org_admin_count: 2 }, {}]) {
+      adminListUsers.mockResolvedValue({ ...result([admin(1)]), ...counted });
+      const view = render(<Users />);
+      expect(await screen.findByRole("button", { name: "Remove org admin: user-1@example.com" })).not.toHaveAttribute(
+        "aria-disabled",
+      );
+      view.unmount();
+    }
+  });
+
   it("offers the change to a platform admin of another org", async () => {
     useStore.setState({
       whoami: { authenticated: true, subject: "root@example.com", org: "root", roles: ["platform_admin"] },
@@ -713,5 +780,68 @@ describe("Users, org admins", () => {
     adminListUsers.mockResolvedValue(result([member(1)]));
     render(<Users />);
     expect(await screen.findByText(/makes one here/)).toBeInTheDocument();
+  });
+});
+
+describe("Users, a person's email aliases", () => {
+  const withAlias = (state: "pending" | "verified"): AdminUserRow => ({
+    ...user(1),
+    is_service_account: false,
+    aliases: [{ alias_id: "a1", address: "u1@acme.example.com", state, origin: "admin", proved_at: null }],
+  });
+
+  // Only the person confirms an alias: the admin's row says where, and offers no Confirm.
+  it("says a pending alias waits for the person, with no Confirm", async () => {
+    adminListUsers.mockResolvedValue(result([withAlias("pending")]));
+    render(<Users />);
+    fireEvent.click(await screen.findByRole("button", { name: "Aliases (1)" }));
+    const panel = screen.getByRole("group", { name: "Aliases of user-1@example.com" });
+    expect(panel).toHaveTextContent("u1@acme.example.com");
+    expect(panel).toHaveTextContent("Waiting for the person to confirm it in Settings → Connected accounts");
+    expect(within(panel).queryByRole("button", { name: /Confirm/ })).toBeNull();
+  });
+
+  it("adds an alias and reads the list again, and removes one once confirmed", async () => {
+    adminListUsers.mockResolvedValue(result([withAlias("verified")]));
+    addAlias.mockResolvedValue({ person: "user-1@example.com", alias: {}, changed: true });
+    removeAlias.mockResolvedValue({ removed: true });
+    confirmAction.mockResolvedValue(true);
+    render(<Users />);
+    fireEvent.click(await screen.findByRole("button", { name: "Aliases (1)" }));
+    expect(screen.getByRole("group", { name: "Aliases of user-1@example.com" })).toHaveTextContent("Confirmed");
+    fireEvent.change(screen.getByRole("textbox", { name: "New alias of user-1@example.com" }), {
+      target: { value: " u1-other@acme.example.com " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add alias" }));
+    await waitFor(() =>
+      expect(addAlias).toHaveBeenCalledWith("acme", "user-1@example.com", "u1-other@acme.example.com"),
+    );
+    await waitFor(() => expect(adminListUsers).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole("button", { name: "Remove alias u1@acme.example.com" }));
+    await waitFor(() => expect(removeAlias).toHaveBeenCalledWith("acme", "user-1@example.com", "u1@acme.example.com"));
+    // A removal ends what a list naming the address admits; a grant made to it is the person's.
+    const asked = confirmAction.mock.calls[0][0];
+    expect(asked.message).toContain("Documents whose access lists name this address stop reaching this person.");
+    expect(asked.message).toContain("Grants made to it while it was confirmed are the person's and stay.");
+  });
+
+  // The server lists and writes aliases on the login-handle row, the one naming an email: a
+  // row granted under that email points there, and a row with no account offers none.
+  it("offers aliases on the login-handle row alone", async () => {
+    const handle = { ...user(1), subject: "lee", contact_email: "lee@example.com", is_service_account: false };
+    const byEmail = { ...user(2), subject: "Lee@Example.com", is_service_account: false };
+    const noAccount = { ...user(3), is_service_account: false };
+    adminListUsers.mockResolvedValue(result([handle, byEmail, noAccount]));
+    render(<Users />);
+    expect(await screen.findByRole("button", { name: "Aliases (0)" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /^Aliases/ })).toHaveLength(1);
+    expect(screen.getByText("Aliases: on the row of lee")).toBeInTheDocument();
+  });
+
+  it("offers no aliases for a service account", async () => {
+    adminListUsers.mockResolvedValue(result([{ ...user(1), is_service_account: true }]));
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    expect(screen.queryByRole("button", { name: /^Aliases/ })).toBeNull();
   });
 });

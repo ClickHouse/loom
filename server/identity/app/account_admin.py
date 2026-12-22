@@ -13,20 +13,22 @@ from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from typing import Any
 
-from server.auth import agents, machines, revocation, sso_links
+from server.auth import agents, bot_flags, machines, namespace_rows, revocation, sso_links
 from server.auth.grant_claims import (
     account_change,
     bot_change,
     to_its_end_within_claims,
     trusts_change,
 )
-from server.core import pg, pg_mirrors, pg_registry
+from server.core import pg, pg_grants, pg_registry
 from server.core.errors import AuthInsufficientError, GrantBusyError
+from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
 from server.core.principals import account_address_refusal
 from server.core.shielded import drain_waits_for, to_its_end
 from server.observability import audit
+from server.operations.base import Role
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -76,7 +78,7 @@ async def adopt_plan(
         raise ValueError(
             f"no unlinked account at {domain} has email {', '.join(sorted(unmatched))}"
         )
-    on_sso = await sso_links.reached_by_sso(list(by_email))
+    idp_reaches_now = await sso_links.reached_by_sso(list(by_email))
     return [
         {
             "email": email,
@@ -86,7 +88,7 @@ async def adopt_plan(
             "created_at": str(r["created_at"])[:10],
             "skip": "left out by the operator"
             if email.lower() in left_out
-            else _skip_reason(accounts, email in on_sso),
+            else _skip_reason(accounts, idp_reaches_now.get(email)),
         }
         for email, accounts in by_email.items()
         for r in accounts
@@ -102,10 +104,18 @@ async def _admitted(orgs: Iterable[str], admit: Admit | None) -> set[str]:
     return {org for org in found if await admit(org)}
 
 
-def _skip_reason(accounts: list[dict[str, Any]], on_sso: bool) -> str:
-    """Each of these would land an SSO sign-in on someone else's subject, or on none."""
-    if on_sso:
+def _skip_reason(accounts: list[dict[str, Any]], idp_reaches_now: bool | None) -> str:
+    """Each of these would land an SSO sign-in on someone else's subject, or on none.
+    `idp_reaches_now`: True when the deployment's own IdP reaches an SSO account or a link
+    naming the address now, False when only an org's connection does, None when none names
+    it (`sso_links.reached_by_sso`)."""
+    if idp_reaches_now:
         return "already signs in with SSO; link by its password instead"
+    if idp_reaches_now is False:
+        # Only an org's own connection reaches it now. A password link through the
+        # deployment's IdP would leave that IdP reaching two accounts for the address once
+        # the connection is turned off, so this reason advises none.
+        return "already signs in with SSO through an org's own connection"
     if len({a["org"] for a in accounts}) > 1:
         return "accounts in several orgs"
     if len({a["owner_email"] for a in accounts}) > 1:
@@ -165,7 +175,17 @@ async def _verified_elsewhere(org: str, namespace: str, email: str) -> bool:
     from server.core.ch import get_client, own_write_reads
     from server.core.grant_sql import VERIFIED_EMAIL_SQL
 
-    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            "SELECT 1 AS held FROM loom.namespaces AS n WHERE n.org = $1 AND n.namespace <> $2"
+            f" AND n.active AND {pg_registry.exactly('n.contact_email', '$3')}"
+            f" AND {pg_grants.VERIFIED_EMAIL} LIMIT 1",
+            org,
+            namespace,
+            email,
+        )
+        return bool(rows)
+    with own_write_reads():
         row = await get_client().query_one(
             f"""
             SELECT 1 AS held FROM loom.namespaces FINAL
@@ -185,7 +205,10 @@ async def _account_naming(email: str) -> dict[str, Any] | None:
 
     if pg.enabled():
         rows = await pg_registry.select(
-            ("org", "namespace"), "contact_email = $1 AND active", email, limit=1
+            ("org", "namespace"),
+            f"{pg_registry.equals('contact_email', '$1')} AND active",
+            email,
+            limit=1,
         )
         return rows[0] if rows else None
     return await get_client().query_one(
@@ -207,7 +230,7 @@ async def link_plan(
     another account that names `email`: the refusal names that account where its org
     admits the caller, and the address alone where it refuses."""
     from server.auth.claim_codes import is_unclaimed
-    from server.core.ch import get_client, own_write_reads
+    from server.core.ch import own_write_reads
     from server.identity.store import namespaces
 
     if settings.oauth_login_provider != "oidc":
@@ -255,11 +278,7 @@ async def link_plan(
                 f"sign-in made it?): `loom claim-release {taken}` first; its memories stay "
                 "behind in it, and grants made to it must be made again"
             )
-        grants = await get_client().query_all(
-            "SELECT * FROM loom.namespace_grants FINAL WHERE org = {org:String} "
-            "AND lower(subject) = {was:String}",
-            params={"org": org, "was": was.lower()},  # grants match in any case, as at the gate
-        )
+        grants = await _grants_under(org, was)
     pending = [g for g in grants if g["revoked_at"] is None and g["status"] == "pending"]
     live = [g for g in grants if g["revoked_at"] is None]
     was_linked = elsewhere = False
@@ -300,16 +319,42 @@ async def link_plan(
     # every row is carried: each goes to the subject revoked, so the cap outlives the tie.
     revoked = [g for g in grants if elsewhere or g["revoked_at"] is not None] if was else []
     if revoked:
-        with own_write_reads():
-            own = await get_client().query_all(
-                "SELECT DISTINCT namespace FROM loom.namespace_grants FINAL "
-                "WHERE org = {org:String} AND lower(subject) = lower({owner:String})",
-                params={"org": org, "owner": str(row["owner_email"])},
-            )
+        mine = await _namespaces_granted(org, str(row["owner_email"]))
         # Where the subject has a row of its own it caps its tokens already.
-        mine = {r["namespace"] for r in own}
         revoked = [g for g in revoked if g["namespace"] not in mine]
     return {"row": row, "was": was, "revoked": revoked, "elsewhere": elsewhere}
+
+
+async def _grants_under(org: str, address: str) -> list[dict[str, Any]]:
+    """Every row stored under `address` in any case, as the gate matches a grant."""
+    from server.core.ch import get_client
+
+    if pg.enabled():
+        return await pg.fetch_rows(
+            "SELECT * FROM loom.namespace_grants WHERE org = $1 AND lower(subject) = $2",
+            org,
+            address.lower(),
+        )
+    return await get_client().query_all(
+        "SELECT * FROM loom.namespace_grants FINAL WHERE org = {org:String} "
+        "AND lower(subject) = {was:String}",
+        params={"org": org, "was": address.lower()},
+    )
+
+
+async def _namespaces_granted(org: str, subject: str) -> set[str]:
+    """The namespaces where `subject`, in any case, holds a row."""
+    from server.core.ch import get_client, own_write_reads
+
+    if pg.enabled():
+        return set(await pg_grants.granted_namespaces(org, [subject]))
+    with own_write_reads():
+        own = await get_client().query_all(
+            "SELECT DISTINCT namespace FROM loom.namespace_grants FINAL "
+            "WHERE org = {org:String} AND lower(subject) = lower({owner:String})",
+            params={"org": org, "owner": subject},
+        )
+    return {r["namespace"] for r in own}
 
 
 @pg_registry.landing()
@@ -329,7 +374,6 @@ async def link_account(
     under the account and email claims. `admit` is `link_plan`'s, asked before
     anything is written."""
     from server.auth import identity_index
-    from server.auth.authz import identity_write
     from server.auth.self_signup import CLAIM_TTL_S, email_claim
     from server.core import leases
     from server.core.ch import get_client
@@ -352,17 +396,14 @@ async def link_account(
             await sso_links.unlink(was, [(org, namespace)], by)
         old = str(row.get("contact_email") or "")
         await identity_index.account_added(email, org, role="member", verified=True)
-        if pg.enabled():
-            await pg_registry.change(
-                org, namespace, lambda held: held and {**held, "contact_email": email}
-            )
-        else:
-            # Insert-as-replace carrying every other column forward.
-            with identity_write(org):
-                await get_client().insert(
-                    "loom.namespaces",
-                    [{**row, "contact_email": email, "updated_at": max(now, row["updated_at"])}],
-                )
+        # Insert-as-replace carrying every other column forward.
+        linked = {**row, "contact_email": email, "updated_at": max(now, row["updated_at"])}
+        await namespace_rows.write(
+            org,
+            [linked],
+            edit=lambda held: held and {**held, "contact_email": email},
+            ch=get_client(),
+        )
         await sso_links.link(email, [(org, namespace)], by)
     if old and old != email:
         await identity_index.account_gone(old, org)
@@ -399,12 +440,15 @@ async def _carry_revoked(revoked: list[dict[str, Any]], owner: str, by: str) -> 
     async with AsyncExitStack() as held:
         for ns in names:  # sorted, as grant claims nest
             await held.enter_async_context(grant_change(org, ns, owner))
-        rows = await get_client().query_all(
-            "SELECT namespace FROM loom.namespace_grants FINAL WHERE org = {org:String} "
-            "AND namespace IN {names:Array(String)} AND lower(subject) = lower({owner:String})",
-            params={"org": org, "names": names, "owner": owner},
-        )
-        has = {r["namespace"] for r in rows}
+        if pg.enabled():
+            has = set(await pg_grants.granted_namespaces(org, [owner])) & set(names)
+        else:
+            rows = await get_client().query_all(
+                "SELECT namespace FROM loom.namespace_grants FINAL WHERE org = {org:String} "
+                "AND namespace IN {names:Array(String)} AND lower(subject) = lower({owner:String})",
+                params={"org": org, "names": names, "owner": owner},
+            )
+            has = {r["namespace"] for r in rows}
         now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
         carried = {g["namespace"]: g for g in revoked if g["namespace"] not in has}
         await grants.insert_rows(
@@ -484,13 +528,20 @@ def bot_from(
     max_agents: int = 1000,
     max_access_token_s: int = machines.TOKEN_TTL,
     platform_admin: bool = False,
+    read_only: bool = False,
+    grants_only: bool = False,
+    grants_only_max_role: str = "viewer",
+    acting_for: str = "attribution",
 ) -> machines.Machine:
     """A bot from what an operator gave; ValueError says what is wrong. With
     `agent_claim`, a trust whose agents each get their own subject and
     namespace (server/auth/agents.py); its namespace roles are what they share.
     `max_access_token_s` caps each token, the hour-long default included. With
     `platform_admin`, every token carries that role, which spans every org: it
-    names no namespace and tells no agents apart."""
+    names no namespace and tells no agents apart. The flags narrow the bot
+    (server/auth/bot_flags.py): `read_only` holds every role at viewer, `grants_only`
+    manages persons' grants up to `grants_only_max_role` and reads nothing, and
+    `acting_for` `strict` reads for a person only what that person may read."""
     from server.auth.authz import GRANT_ROLES
 
     if not _BOT_NAME.fullmatch(name):
@@ -499,7 +550,7 @@ def bot_from(
         raise ValueError("name: may not end in '-' and six hex digits, as service accounts do")
     # One concrete org: never empty, never the `*` a token reads as every org.
     if not org.strip() or "*" in org or org != org.strip():
-        raise ValueError(f"org must name one org, got {org!r}")
+        raise ValueError(f"org must name one org, got {quoted_name(org)}")
     ns_roles: dict[str, str] = {}
     for item in namespace_roles:
         ns, sep, role = item.partition("=")
@@ -538,6 +589,13 @@ def bot_from(
         )
     if not (trust or public_key_pem):
         raise ValueError("give the bot a public key or a CI trust")
+    _check_flags(
+        platform_admin=platform_admin,
+        read_only=read_only,
+        grants_only=grants_only,
+        max_role=grants_only_max_role,
+        acting_for=acting_for,
+    )
     jwks_uri = jwks_uri.strip()
     if jwks_uri and not (trust and jwks_uri.startswith("https://")):
         raise ValueError("a jwks_uri is the https address of a CI trust's issuer keys")
@@ -569,7 +627,45 @@ def bot_from(
         "max_agents": max_agents,
         "max_access_token_s": max_access_token_s,
         "platform_admin": platform_admin,
+        **bot_flags.to_row(
+            bot_flags.BotFlags(
+                read_only=read_only,
+                grants_only=grants_only,
+                grants_only_max_role=(
+                    Role.WRITER if grants_only_max_role == "writer" else Role.VIEWER
+                ),
+                acting_for="strict" if acting_for == "strict" else "attribution",
+            )
+        ),
     }
+
+
+def _refuse_dropping_flags(existing: machines.Machine, bot: machines.Machine) -> None:
+    """Refuse a replace that would leave unset a flag or attribute the saved bot carries:
+    the caller passes it again, or clears it on purpose (`clear_flags`)."""
+    dropped = bot_flags.dropped(bot_flags.from_row(existing), bot_flags.from_row(bot))
+    if dropped:
+        raise ValueError(
+            f"replacing bot {bot['name']!r} would drop {', '.join(dropped)}; "
+            "pass them again, or clear_flags (--clear-flags) to drop them"
+        )
+
+
+def _check_flags(
+    *, platform_admin: bool, read_only: bool, grants_only: bool, max_role: str, acting_for: str
+) -> None:
+    """A bot narrowed one way: read-only or grants-only, and no narrowing flag beside
+    platform_admin, whose reach no flag of its tokens would bound."""
+    if max_role not in ("viewer", "writer") or acting_for not in ("attribution", "strict"):
+        raise ValueError(
+            "grants_only_max_role is viewer or writer, and acting_for attribution or strict"
+        )
+    if read_only and grants_only:
+        raise ValueError("a bot is read-only or grants-only, not both")
+    if platform_admin and (read_only or grants_only or acting_for == "strict"):
+        raise ValueError("a platform-admin bot takes no read-only, grants-only or strict flag")
+    if max_role == "writer" and not grants_only:
+        raise ValueError("a maximum role is a grants-only bot's (--grants-only writer)")
 
 
 def _wanted_claims(claims: list[str]) -> dict[str, str]:
@@ -639,17 +735,30 @@ async def create_bot(
     replace: bool,
     admitted: frozenset[str] | None = None,
     may_name: Admit | None = None,
-) -> None:
+    clear_flags: bool = False,
+) -> machines.Machine | None:
     """Save `bot`, over the one of its name when `replace` (or a disabled one), and end the
-    tokens the one it replaces holds; SaveUnfinished for a failure from the save on, which
-    a caller tells apart by type, not by the failure's own. `admitted`, the orgs
-    `admit_bot_move` admitted (the host CLI passes none), is checked under the bot's lock
-    against the org of the bot saved under the name: GrantBusyError (retry) when a replace
-    moved it to another org since. `may_name` says whether a refusal may name a trust of
-    an org the create does not act in (`_shown`)."""
+    tokens the one it replaces holds; return that bot, None for a new name. SaveUnfinished
+    for a failure from the save on, which a caller tells apart by type, not by the
+    failure's own. `admitted`, the orgs `admit_bot_move` admitted (the host CLI passes
+    none), is checked under the bot's lock against the org of the bot saved under the
+    name: GrantBusyError (retry) when a replace moved it to another org since. `may_name`
+    says whether a refusal may name a trust of an org the create does not act in
+    (`_shown`).
+
+    A narrowing flag is set only once every replica enforces it (`bot_flags.state`). A
+    replace is the one way a flag or attribute changes: one that would leave unset a
+    flag or attribute the saved bot carries is refused unless `clear_flags`, naming each
+    as `loom bot create` takes it (`bot_flags.dropped`)."""
     from server.core.ch import get_client
 
     name = bot["name"]
+    if bot_flags.from_row(bot).narrowing() and await bot_flags.state() != "enforced":
+        raise ValueError(
+            "read-only, grants-only and strict bots wait until every replica in loom.instances "
+            f"runs migration {bot_flags.BOT_FLAGS_MIGRATION} or later (ops.capabilities "
+            "reports bot_flags: pending)"
+        )
     if bot["max_access_token_s"] != machines.TOKEN_TTL and not (
         await machines.access_token_maximum_ready(get_client())
     ):
@@ -662,7 +771,12 @@ async def create_bot(
         raise ValueError(f"{machines.subject(name)} is revoked outright; it could never sign in")
     with drain_waits_for(f"bot-create {name}"):  # its cutoff starts once its claims are released
         existing = await _save_checked(
-            bot, by=by, replace=replace, admitted=admitted, may_name=may_name
+            bot,
+            by=by,
+            replace=replace,
+            admitted=admitted,
+            may_name=may_name,
+            clear_flags=clear_flags,
         )
         try:
             cutoff = await _cut_off_and_audit(bot, existing, by=by)
@@ -671,6 +785,7 @@ async def create_bot(
     if cutoff is not None:
         # Returning once every replica is past it lets the new key's first token live.
         await revocation.wait_out(cutoff)
+    return existing
 
 
 async def _save_checked(
@@ -680,6 +795,7 @@ async def _save_checked(
     replace: bool,
     admitted: frozenset[str] | None,
     may_name: Admit | None,
+    clear_flags: bool,
 ) -> machines.Machine | None:
     """Save `bot` under the claims its checks need, and return the bot of its name it
     replaces, active or disabled. SaveUnfinished for a failure once the save began. The
@@ -721,6 +837,8 @@ async def _save_checked(
             existing = live or await machines.get(name, active_only=False)
             if admitted is not None and existing is not None and existing["org"] not in admitted:
                 raise machines.moved(name)
+            if existing is not None and not clear_flags:
+                _refuse_dropping_flags(existing, bot)
             if bot["agent_claim"]:
                 await _refuse_overlap(name, may_name)
             if bot["issuer"]:
@@ -801,6 +919,7 @@ async def _audit_created(
         "issuer": bot["issuer"],
         "max_access_token_s": bot["max_access_token_s"],
         "platform_admin": bool(bot.get("platform_admin", False)),
+        "flags": bot_flags.to_claim(bot_flags.from_row(bot)) or {},
     }
     left = org if existing is None else existing["org"]
     if left != org:

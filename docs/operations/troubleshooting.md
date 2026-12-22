@@ -71,6 +71,12 @@ each field means is in [monitoring](./monitoring.md#health-checks).
     exclude_materialize_skip_indexes_on_merge = '<existing list>,<index name>';
   ```
 
+  For `content_text` or `context_text` on `loom.chunks`, set
+  `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES=false` on every process and run `loom migrate` instead:
+  each run adds or removes those two names from the setting and would undo an edit of them
+  by hand ([text indexes through merges](upgrades.md#text-indexes-on-document-chunks-through-merges)).
+  Any other `chunks` index is excluded as above, and `loom migrate` keeps it.
+
   Part counts fall within minutes once merges succeed. Do not drop the index first
   (rebuilding it later rewrites the table), and do not only raise
   `parts_to_throw_insert`: with merges stopped the count keeps growing. If no merge is
@@ -133,7 +139,8 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   `LOOM_CH_BATCHED_INSERT_BACKGROUND_WAIT_MAX_MS` and the flush
   ([batched inserts](../architecture/clickhouse.md#batched-inserts)). `OVERLOADED` can also
   mean a statement found ClickHouse short of the server's or the ClickHouse user's memory
-  (code 241, shared by every query; the server log has `ClickHouse is short of memory` with
+  (code 241, shared by every query, or a mutation's code 341 that names that 241 as the
+  error a part failed with; the server log has `ClickHouse is short of memory` with
   ClickHouse's line, once per 5 s). A statement or health ping refused with code 202
   (`TOO_MANY_SIMULTANEOUS_QUERIES`, a `DatabaseError` rather than `OVERLOADED`) met one of
   ClickHouse's concurrent-query limits, a server's or a user's: ClickHouse's line names

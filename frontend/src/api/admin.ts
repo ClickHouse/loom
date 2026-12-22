@@ -3,6 +3,7 @@
 // still import from `api.ts`.
 import { post } from "../api";
 import type { BudgetStatus, ClaimReleaseResponse, ConnectedAgentRow, Identity, RequestOpts } from "../api";
+import type { PersonAlias } from "./aliases";
 import type { DocumentReview, DocumentRulesOut } from "./knowledge";
 
 /** One row of the coding agent's own spend (`server/insights/api/models_cost.py`). */
@@ -36,7 +37,7 @@ export async function getAgentSpend(
 }
 
 /** The last `days` days, today included, as the inclusive UTC dates the cost ops take. */
-function lastDays(days: number): { from_date: string; to_date: string } {
+export function lastDays(days: number): { from_date: string; to_date: string } {
   const day = (d: Date) => d.toISOString().slice(0, 10);
   const today = new Date();
   return { from_date: day(new Date(today.getTime() - (days - 1) * 86_400_000)), to_date: day(today) };
@@ -165,7 +166,7 @@ export interface MentorHint {
   ops: string[];
   // The counts the rule fired on — checkable, never a value. For a hint about one key or
   // one key prefix, also the name `mentor.brief` read from the request ledger for this
-  // brief; for `tracker_unused`, also the names of the tracker org's sources.
+  // brief; for `tracker_unused`, also the names of the org's tracker sources.
   evidence: Record<string, unknown>;
   // The plane of the first of the hint's ops that has one (a `planes` name); null or absent
   // (a server a release behind) when none does.
@@ -324,9 +325,59 @@ export interface NamespaceInfo {
   document_rules?: DocumentRulesOut | null;
   /** What a person's token is told where protection or Agent drafts do not hold its writes. */
   document_rules_note?: string;
+  /** The date it is archived from ("YYYY-MM-DD"); null when none is set. */
+  archived_on?: string | null;
+  /** The namespaces that replace it, only those the caller reaches. */
+  preferred_namespaces?: string[] | null;
+  /** The factor a down-ranked search multiplies its archived hits by; null for the server's. */
+  archived_down_rank_factor?: number | null;
+  /** The attribution opt-out list, oldest first; null unless the caller administers it. */
+  attribution_opt_out?: OptOutEntry[] | null;
   created_at: string;
   updated_at: string;
 }
+
+/** A person on an attribution opt-out list, as an administrator recognizes them: the
+ *  email masked to its first character and its domain. */
+export interface OptOutEntry {
+  hint: string;
+  added_at: string;
+}
+
+/** What a change to the attribution opt-out list rewrites: the dry run's counts with the
+ *  `preview_sha256` that confirms them, or the confirmed change's, whose hash is "". */
+export interface AttributionPreview {
+  meeting_maps: number;
+  held: number;
+  mirrored: boolean;
+  added: number;
+  removed: number;
+  preview_sha256: string;
+}
+
+/** The settings a namespace (`namespace.register`) and a collection
+ *  (`collection.settings_set`) both take, each sent only when set, and the dry run and
+ *  confirmation of a change the server previews. */
+export interface SharedSettingsFields {
+  /** "YYYY-MM-DD"; null clears it. */
+  archived_on?: string | null;
+  /** The whole list; [] clears it. */
+  preferred_namespaces?: string[];
+  attribution_opt_out_add?: string[];
+  attribution_opt_out_remove?: string[];
+  dry_run?: boolean;
+  preview_sha256?: string;
+}
+// Every shared field, which the compiler holds to the interface both ways: a field missing
+// here would be dropped from each namespace save that sets it.
+const SHARED_SETTINGS = Object.keys({
+  archived_on: 1,
+  preferred_namespaces: 1,
+  attribution_opt_out_add: 1,
+  attribution_opt_out_remove: 1,
+  dry_run: 1,
+  preview_sha256: 1,
+} satisfies Record<keyof SharedSettingsFields, 1>) as (keyof SharedSettingsFields)[];
 
 export async function getNamespace(
   id: Pick<Identity, "org" | "namespace">,
@@ -379,7 +430,7 @@ export async function setConversationLogging(
 }
 
 /** The fields namespace.register writes. */
-export interface NamespaceRegisterFields {
+export interface NamespaceRegisterFields extends SharedSettingsFields {
   owner_email: string;
   description?: string;
   visibility?: "private" | "public";
@@ -428,6 +479,8 @@ export type RegisterResult = {
   ignored_args?: string[];
   /** The document rules as stored, when the call named one. */
   document_rules?: DocumentRulesOut | null;
+  /** The count of the call's change to the attribution opt-out list; null for none. */
+  attribution_preview?: AttributionPreview | null;
 };
 
 /** Register or update the namespace. Doubles as the flag-flip op: a
@@ -500,6 +553,7 @@ export async function registerNamespace(
   if (opts.protected_prefixes !== undefined) {
     body["protected_prefixes"] = opts.protected_prefixes;
   }
+  for (const key of SHARED_SETTINGS) if (opts[key] !== undefined) body[key] = opts[key];
   return post("/v1/namespace.register", body);
 }
 
@@ -610,6 +664,12 @@ export interface AdminUserRow {
   is_org_admin?: boolean | null;
   last_active: string | null;
   has_password_auth: boolean;
+  /** True for a service account's subject (`sa:…`), false with evidence of a person, null
+   *  without evidence either way; absent from a server a release behind. */
+  is_service_account?: boolean | null;
+  /** The person's email aliases, pending and verified; absent from a server a release
+   *  behind. */
+  aliases?: PersonAlias[];
 }
 
 export interface AdminUsersResult {
@@ -618,6 +678,9 @@ export interface AdminUsersResult {
   total_pending_elevations: number;
   total_active_last_7d: number;
   platform_admins_configured: string[];
+  /** How many hold a live org admin row of the org; `org.admin.remove` keeps the last one.
+   *  Null or absent where the server keeps none or does not say. */
+  org_admin_count?: number | null;
   /** Pass as `cursor` for the next page; null on the last. */
   next_cursor?: string | null;
   /** Inputs this server does not know (a release behind), named rather than refused. */
@@ -806,6 +869,10 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   residue_count: number;
   residue: Record<string, number>;
   verified_at: string | null;
+  /** Every store the saga reached, with what it left; `null` while it runs, without a
+   *  complete census and for a receipt written without it, `[]` for a withheld mirror
+   *  receipt; absent from a server a release behind. */
+  copies_reached?: CopyReached[] | null;
   /** For a user erasure: the organization's sources in collections no one can read now
    *  (its present state, no part of the receipt). `null` could not be read; absent from a
    *  server a release behind. */
@@ -824,6 +891,42 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   found_after_preview?: number | null;
   name_only_not_erased?: number | null;
   deleted_documents_purged?: number | null;
+  /** Listed documents whose current text no longer held the person while an older version
+   *  or a deleted head did (every version purged), those no copy held any more, and those
+   *  the request left out; absent from a server a release behind. */
+  copies_purged?: number | null;
+  already_removed?: number | null;
+  left_out?: number | null;
+  /** Change-history rows by the person's code-host logins written again without their text. */
+  code_rows_stripped?: number | null;
+  /** The upstream ids the preview matched, each as its hash. */
+  matched_ids?: { kind: string; id_sha256: string; step: string }[] | null;
+  /** One line per mirror the request named; `count` for a platform admin only. */
+  mirror_lines?: { code: string; choice: "include" | "leave"; count?: number | null }[] | null;
+  /** The source kinds whose upstream system keeps its own original. */
+  upstream_holders?: string[] | null;
+  /** The copies of the person's words Loom keeps no record of, which no erasure reaches. */
+  held_outside?: string[] | null;
+  /** The fixed words for what the erasure leaves inside a unit credited to another author. */
+  unattributed?: string | null;
+  /** The fixed words for what the erasure covered, for the kind of view its requester had. */
+  scope_sentence?: string | null;
+}
+
+/** Mirrors `server/erasure/api/erasure.py::CopyReachedOut`: one store an erasure reached. */
+export interface CopyReached {
+  /** The census key, kept for scripts; the dashboard shows `label`. */
+  store: string;
+  label: string;
+  /** Rows or objects left; `null` when not counted (`note` says why). */
+  residue: number | null;
+  rows?: number | null;
+  step?: string;
+  /** When a copy that expires by itself is gone at the latest (UTC). */
+  gone_by?: string | null;
+  /** `noncurrent_days:<n>`, `no_noncurrent_expiry`, `not_versioned`, `lifecycle_unreadable`,
+   *  `keys_not_listed`, `ttl`, `codes_only` or `""`. */
+  note?: string;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::SourceWithoutReader`. */
@@ -1060,6 +1163,9 @@ export interface PolicyRule {
   policy_id: string;
   effect: PolicyEffect;
   actions: string[];
+  /** The entries of `actions` that match no operation a call of which the rules judge;
+   *  absent from a server that does not report them. */
+  unjudged_actions?: string[];
   condition: PolicyCondition;
   description: string;
   enabled: boolean;
@@ -1132,6 +1238,9 @@ export interface PolicyRuleVerdict {
 }
 
 export interface PolicyCheckResponse {
+  /** False when no call to the operation is judged by a namespace's rules; an answer
+   *  without it is a judged one. */
+  judged?: boolean;
   decision: PolicyDecisionKind;
   would_enforce: boolean;
   mode: string;
@@ -1203,7 +1312,24 @@ export async function listPolicyDecisions(
 // Shape backed by /v1/cost.summary — field names mirror the backend
 // (loom.agent_cost_rollup MV). Do NOT rename here; the server controls
 // these.
-export type CostGroupDim = "namespace" | "agent" | "day" | "operation" | "memory_key" | "user_id" | "model";
+export type CostGroupDim =
+  | "namespace"
+  | "agent"
+  | "day"
+  | "operation"
+  | "memory_key"
+  | "user_id"
+  | "model"
+  // A caller-declared turn, the server's run and the session: each the only dimension.
+  | "prompt_id"
+  | "run_id"
+  | "session_id"
+  | "bot"
+  | "source"
+  | "idp_group";
+
+/** What a summary reads beside the ledger: storage and index memory per namespace, compute per row. */
+export type CostMeasure = "storage" | "index_memory" | "compute";
 
 export interface CostRow {
   day: string | null;
@@ -1212,6 +1338,14 @@ export interface CostRow {
   user_id: string | null;
   // Grouped by model: the model whose own cost the row books ('' = no model call).
   model: string | null;
+  // Grouped by bot: the bot the calls ran as ('' = none recorded).
+  bot?: string | null;
+  // Grouped by source: its id ('' = work of no source) and name, a removed source's included
+  // ('' = an id the registry no longer holds, or a source outside what the caller reads).
+  source?: string | null;
+  source_name?: string | null;
+  // Grouped by identity-provider group: `group:<id>` ('' = a caller in no group).
+  idp_group?: string | null;
   operation: string;
   ops: number;
   errors: number;
@@ -1221,12 +1355,63 @@ export interface CostRow {
   latency_p50_ms: number;
   latency_p95_ms: number;
   latency_p99_ms: number;
+  // Ops that called a model with no price; by model, the ops whose calls of this model had
+  // none. Absent from a server that does not count them.
+  unpriced_ops?: number;
+  // Estimated tokens the row's ops handed back (`response_tokens_basis`), not provider usage.
+  response_tokens?: number | null;
+  response_tokens_basis?: string;
+  // Grouped by turn, run or session: the id ('' = the undeclared group) and the turn's own
+  // figures. Absent on every other grouping.
+  prompt_id?: string | null;
+  run_id?: string | null;
+  session_id?: string | null;
+  started_at?: string | null;
+  calls?: number | null;
+  calls_empty?: number | null;
+  loom_ms?: number | null;
+  provider_wait_ms?: number | null;
+  first_evidence_ms?: number | null;
+  top_ops?: { op: string; n: number }[] | null;
+  // With measures: bytes on disk and loaded index bytes (namespace rows), CPU seconds, and
+  // their cost at the deployment's unit prices (null when no measure the row holds has a price).
+  storage_bytes?: number | null;
+  index_memory_bytes?: number | null;
+  compute_cpu_s?: number | null;
+  estimated_cost_usd?: number | null;
+}
+
+/** `/v1/cost.summary`'s answer. Grouped by identity-provider group the rows overlap: the
+ *  totals count each call once. */
+export interface CostSummary {
+  rows: CostRow[];
+  total_ops: number;
+  total_unpriced_ops?: number;
+  total_cost_usd?: number;
+  total_storage_bytes?: number | null;
+  total_index_memory_bytes?: number | null;
+  total_compute_cpu_s?: number | null;
+  total_estimated_cost_usd?: number | null;
+  // True when a measure read has a unit price: each estimated cost is an estimate at those prices.
+  estimated?: boolean;
+  // The first day the query log holds in the window; compute before it is not counted.
+  compute_from?: string | null;
+  // The request fields the server did not apply: `measures` from a server a release behind.
+  ignored_args?: string[] | null;
+  // The group_by values the server accepts; absent from a server that lists none.
+  group_by_values?: string[];
 }
 
 export async function listCostRollup(
   id: Pick<Identity, "org" | "namespace">,
-  opts: { days?: number; groupBy?: CostGroupDim[]; orgWide?: boolean; includeCache?: boolean } & RequestOpts = {},
-): Promise<{ rows: CostRow[]; total_ops: number }> {
+  opts: {
+    days?: number;
+    groupBy?: CostGroupDim[];
+    orgWide?: boolean;
+    includeCache?: boolean;
+    measures?: CostMeasure[];
+  } & RequestOpts = {},
+): Promise<CostSummary> {
   const body: Record<string, unknown> = {
     org: id.org,
     ...lastDays(opts.days ?? 7),
@@ -1241,6 +1426,8 @@ export async function listCostRollup(
   // Omit namespace for the org-wide operator view — the backend then scopes by
   // role (platform/org admin → every namespace; everyone else → their own).
   if (!opts.orgWide) body.namespace = id.namespace;
+  // The measures read every org-keyed table and the query log: sent only when asked for.
+  if (opts.measures?.length) body.measures = opts.measures;
   return post("/v1/cost.summary", body, opts.signal);
 }
 

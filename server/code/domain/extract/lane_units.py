@@ -24,7 +24,6 @@ and Scala lanes, which have a grammar, take their chunks and edges from here too
 
 from __future__ import annotations
 
-import functools
 import heapq
 import importlib
 import io
@@ -43,6 +42,7 @@ from server.code.domain.extract.edges_treesitter import REPO_WIDE_CONFIDENCE, Ed
 from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.extract.lang_sql_model import STATEMENT_KIND
 from server.code.domain.extract.treesitter import FileUnit, ParsedFile, Symbol
+from server.core.ttl_cache import memo
 
 _MIN_CHUNK_CHARS = 40  # the chunker's floor for a body / leftover chunk
 _HEADER_MIN_CHARS = 10  # and its lower floor for a header
@@ -616,7 +616,7 @@ def ancestor_candidates(from_path: str, spec: str) -> list[str]:
     return list(dict.fromkeys(f"{base}/{spec}" if base else spec for base in bases))
 
 
-@functools.lru_cache(maxsize=256)
+@memo(maxsize=256)
 def ancestor_dirs(from_path: str) -> tuple[str, ...]:
     """The file's directory and its ancestors, nearest first, `MAX_ANCESTOR_DIRS` of them
     at most counting the file's own, the root left out; read once per file."""

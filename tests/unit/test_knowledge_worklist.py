@@ -5,8 +5,10 @@ address is named only for a document of the namespace itself that it still holds
 lister of the regression suites whose draft cases wait: one entry a suite, with the
 suite's name, how many drafts it holds and when the oldest was filed, from one read
 made under sequential reads. Its listers of stale sections and of the agents' document
-drafts leave a withheld copy out of both the count and the page. The statements run
-against ClickHouse in tests/integration/test_namespace_worklist.py."""
+drafts leave a withheld copy out of both the count and the page. Its lister of the Slack
+channels waiting for their notice: one entry a channel, the longest waiting first, a
+channel a confirmation settled left out before the next turn. The statements run against
+ClickHouse in tests/integration/test_namespace_worklist.py."""
 
 from __future__ import annotations
 
@@ -25,7 +27,8 @@ from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.domain import sections
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.drafts import OpenCounts, OpenRow
-from server.knowledge.domain.reports import OPEN_STATES
+from server.knowledge.domain.reports import OPEN_STATES, ReportPage
+from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import reports as reports_store
 from server.memory.app import worklist as worklist_app
@@ -93,9 +96,9 @@ class _Reads:
         }
         return {**counts, "oldest_at": min((r["created_at"] for r in self.rows), default=None)}
 
-    async def _list_reports(self, org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
+    async def _list_reports(self, org: str, namespace: str, **kw: Any) -> ReportPage:
         self.listed.append({"org": org, "namespace": namespace, **kw})
-        return self.rows[: kw["limit"]]
+        return ReportPage(self.rows[: kw["limit"]])
 
     async def _known_uris(self, org: str, namespace: str, source_uris: list[str]) -> set[str]:
         assert (org, namespace) == ("o", "n")
@@ -318,7 +321,7 @@ class _Marks:
     async def _kept(self, org: str, namespace: str, exclude: Term) -> list[dict[str, Any]]:
         """The rows a statement keeps."""
         held = await _withheld_by(org, namespace, exclude)
-        return [r for r in self.rows if not held.hides(namespace, r["source_uri"])]
+        return [r for r in self.rows if not held.hides_address(namespace, r["source_uri"], tags=())]
 
     async def index(self, org: str, keys: list[tuple[str, str]]) -> dict[Any, Any]:
         self.indexed.append(keys)
@@ -461,7 +464,7 @@ class _Drafts:
     async def _kept(self, org: str, namespaces: list[str], exclude: Term) -> list[OpenRow]:
         assert namespaces == ["n"]
         held = await _withheld_by(org, "n", exclude)
-        return [r for r in self.rows if not held.hides(r.namespace, r.source_uri)]
+        return [r for r in self.rows if not held.hides_address(r.namespace, r.source_uri, tags=())]
 
 
 def _draft(uri: str, n: int) -> OpenRow:
@@ -668,3 +671,251 @@ def test_a_caller_below_admin_never_reaches_the_suite_read(
         ("suite_draft", "billing", "2 draft cases")
     ]
     assert found.not_listed == [] and "suite_draft" in worklist_app.ANY_CALLER
+
+
+# The Slack channels waiting for their notice.
+WAITED = "2026-01-05T09:30:00+00:00"
+FOLLOW = {"type": "follow", "include": ["eng-*"], "exclude": []}
+# The namespace's mirror, where a member-access source keeps its state.
+MIRROR = "n-mirror"
+
+
+def _at(hours: int) -> str:
+    """`WAITED` plus `hours`, as the sync state stores a time."""
+    return (datetime.fromisoformat(WAITED) + timedelta(hours=hours)).isoformat()
+
+
+def _slack(name: str, items: list[dict[str, Any]] | None = None, **over: Any) -> KnowledgeSource:
+    return KnowledgeSource(
+        org="o",
+        namespace="n",
+        name=name,
+        kind=over.pop("kind", "slack"),
+        source_id=f"id-{name}",
+        items=[FOLLOW] if items is None else items,
+        **over,
+    )
+
+
+def _pending(name: str, hours: int) -> dict[str, str]:
+    """A followed channel's entry, waiting since `hours` after `WAITED`, as stored."""
+    return {"name": name, "follow": "pending_notice", "pending_since": _at(hours)}
+
+
+class _Channels:
+    """The namespace's sources and their sync states as the store answers them, and the
+    hash of each source's notice as it reads now (`notice`); `asked` holds whether each
+    read ran under sequential reads, and `noticed` the sources whose notice was built. A
+    source whose copies live in the namespace's mirror keeps its state in its own row of
+    the `mirror` ('' when the namespace has none), keyed by its id."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.sources: list[KnowledgeSource] = []
+        self.details: dict[str, dict[str, Any]] = {}
+        self.asked: list[tuple[str, bool]] = []
+        self.notice = "a" * 64
+        self.noticed: list[str] = []
+        self.mirror = MIRROR
+        monkeypatch.setattr(knowledge_worklist, "sources_store", self)
+        monkeypatch.setattr(knowledge_worklist.slack_sources, "store", self)
+        monkeypatch.setattr(knowledge_worklist.slack_sources.mirrors, "live_mirror", self.live)
+        monkeypatch.setattr(
+            knowledge_worklist.slack_sources, "follow_notice_sha256", self.notice_sha256
+        )
+
+    async def notice_sha256(self, src: KnowledgeSource, detail: dict[str, Any]) -> str:
+        # The source's own state, whose config copy the notice's window may come from.
+        assert detail["slack_channels"] == self.details[src.source_id]["slack_channels"]
+        self.noticed.append(src.name)
+        return self.notice
+
+    def add(self, src: KnowledgeSource, channels: dict[str, Any], **detail: Any) -> None:
+        self.sources.append(src)
+        self.details[src.source_id] = {"slack_channels": channels, **detail}
+
+    async def list_sources(self, org: str, namespace: str) -> list[KnowledgeSource]:
+        assert (org, namespace) == ("o", "n")
+        self.asked.append(("list", sequential_reads_var.get()))
+        return self.sources
+
+    async def live(self, org: str, namespace: str) -> str:
+        assert (org, namespace) == ("o", "n")
+        return self.mirror
+
+    async def read_follow_states(
+        self, org: str, namespace: str, names: dict[str, str]
+    ) -> dict[str, dict[str, Any]]:
+        mirrored = namespace == MIRROR
+        self.asked.append(("mirror" if mirrored else "states", sequential_reads_var.get()))
+        # A namespace row by the source's name, a mirror row by its id.
+        rows = {
+            s.source_id if mirrored else s.name: s.source_id
+            for s in self.sources
+            if (s.access == "mirrored") == mirrored
+        }
+        assert names == {k: v for k, v in rows.items() if k in names}
+        members = ("slack_channels", "follow_confirmed", "slack_config")
+        return {
+            n: {m: self.details[sid].get(m) or {} for m in members}
+            for n, sid in names.items()
+            if sid in self.details
+        }
+
+
+def _channels(limit: int = 10) -> tuple[int, bool, list[Entry]]:
+    return asyncio.run(knowledge_worklist.channels_waiting("o", "n", limit, ADMIN))
+
+
+def test_each_waiting_channel_is_one_entry_naming_its_source_the_longest_waiting_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an entry names anything but the source, the channel's id and name and
+    when it began to wait, or when the entries are not the longest waiting first across
+    the sources."""
+    store = _Channels(monkeypatch)
+    store.add(_slack("eng"), {"C0API": _pending("eng-api", 2), "C0WEB": _pending("eng-web", 0)})
+    store.add(_slack("ops"), {"C0OPS": _pending("", 1)})
+    total, capped, entries = _channels()
+    assert (total, capped) == (3, False)
+    assert entries[0] == Entry(
+        kind="channel_pending_notice",
+        target_kind="channel",
+        target_key="eng",
+        agent="-",
+        ref="C0WEB",
+        revision=None,
+        state="pending_notice",
+        label="#eng-web",
+        waiting_since=datetime.fromisoformat(WAITED).replace(tzinfo=None),
+    )
+    # A channel whose name was not read yet is labelled by its id.
+    assert [(e.target_key, e.ref, e.label) for e in entries] == [
+        ("eng", "C0WEB", "#eng-web"),
+        ("ops", "C0OPS", "#C0OPS"),
+        ("eng", "C0API", "#eng-api"),
+    ]
+    assert [e.waiting_since.hour for e in entries] == [9, 10, 11]
+    # Both reads after the caller's own writes: a confirmation just made is seen.
+    assert store.asked == [("list", True), ("states", True)]
+
+
+def test_a_confirmed_channel_leaves_the_list_before_any_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a confirmation since a channel began to wait leaves it counted until the
+    next turn, or when an older confirmation settles a channel that waits again."""
+    store = _Channels(monkeypatch)
+    confirmed = {
+        "C0API": {"at": _at(3), "notice_sha256": "a" * 64},
+        # Given before the channel began to wait again.
+        "C0WEB": {"at": _at(-1), "notice_sha256": "a" * 64},
+    }
+    store.add(
+        _slack("eng"),
+        {"C0API": _pending("eng-api", 2), "C0WEB": _pending("eng-web", 0)},
+        follow_confirmed=confirmed,
+    )
+    total, _, entries = _channels()
+    assert (total, [e.ref for e in entries]) == (1, ["C0WEB"])
+    assert store.noticed == ["eng"]
+
+
+def test_a_channel_confirmed_for_a_notice_changed_since_stays_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a confirmation of an older notice, or one checked against a notice that
+    could not be built, leaves the channel out while the source's details show it waiting,
+    or when the notice is built for a source with no confirmation a turn has yet to take."""
+    store = _Channels(monkeypatch)
+    store.add(
+        _slack("eng"),
+        {"C0API": _pending("eng-api", 2)},
+        follow_confirmed={"C0API": {"at": _at(3), "notice_sha256": "b" * 64}},
+    )
+    store.add(_slack("ops"), {"C0OPS": _pending("eng-ops", 1)})
+    for notice in ("a" * 64, ""):
+        store.notice = notice
+        total, _, entries = _channels()
+        assert (total, [e.ref for e in entries]) == (2, ["C0OPS", "C0API"])
+    assert store.noticed == ["eng", "eng"]
+
+
+def test_only_a_followed_channel_waiting_for_its_notice_is_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a channel item, a followed channel read, stopped or past the follow
+    limit, a removed follow item's entries, or another kind's state or that of a source
+    whose access this build does not serve is listed."""
+    store = _Channels(monkeypatch)
+    channels = {
+        "C0ITEM": {"name": "design", "read_from": _at(0)},
+        "C0READ": {"name": "eng-api", "follow": "reading", "pending_since": _at(0)},
+        "C0STOP": {"name": "eng-old", "follow": "stopped", "pending_since": _at(0)},
+        "C0CAP": {"name": "eng-x", "follow": "follow_capped", "pending_since": _at(0)},
+        "C0WEB": _pending("eng-web", 1),
+    }
+    store.add(_slack("eng", [{"type": "channel", "id": "C0ITEM"}, FOLLOW]), channels)
+    store.add(_slack("unfollowed", [{"type": "channel", "id": "C0ITEM"}]), channels)
+    store.add(_slack("drive", kind="gdrive"), channels)
+    store.add(_slack("later", access="team"), channels)
+    total, _, entries = _channels()
+    assert (total, [(e.target_key, e.ref) for e in entries]) == (1, [("eng", "C0WEB")])
+
+
+def test_a_private_source_s_waiting_channels_are_read_from_its_mirror_row_and_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the channels of a source of private channels whose copies live in the
+    namespace's mirror are left out, or read from its namespace row, which holds no
+    channel: its turns and confirmations keep them in its own row of the mirror."""
+    store = _Channels(monkeypatch)
+    store.add(_slack("eng"), {"C0WEB": _pending("eng-web", 1)})
+    private = {"private_channels": {"access": "members"}}
+    store.add(
+        _slack(
+            "secret", [{**FOLLOW, "include": ["secret-*"]}], access="mirrored", kind_options=private
+        ),
+        {"G0API": _pending("secret-api", 0), "G0OPS": _pending("secret-ops", 2)},
+        follow_confirmed={"G0OPS": {"at": _at(3), "notice_sha256": "a" * 64}},
+    )
+    total, _, entries = _channels()
+    assert (total, [(e.target_key, e.ref, e.label) for e in entries]) == (
+        2,
+        [("secret", "G0API", "#secret-api"), ("eng", "C0WEB", "#eng-web")],
+    )
+    # The confirmation in the mirror row settles its channel at once.
+    assert store.noticed == ["secret"]
+    assert store.asked == [("list", True), ("states", True), ("mirror", True)]
+    # A namespace with no mirror holds no state of the source: none of its channels.
+    store.mirror = ""
+    total, _, entries = _channels()
+    assert (total, [e.ref for e in entries]) == (1, ["C0WEB"])
+
+
+def test_a_channel_an_exclude_pattern_now_matches_leaves_the_list_before_any_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a channel the follow item's patterns no longer match stays listed until
+    the next turn drops it."""
+    store = _Channels(monkeypatch)
+    follow = {"type": "follow", "include": ["eng-*"], "exclude": ["eng-web"]}
+    channels = {"C0API": _pending("eng-api", 2), "C0WEB": _pending("eng-web", 0)}
+    store.add(_slack("eng", [follow]), channels)
+    total, _, entries = _channels()
+    assert (total, [e.ref for e in entries]) == (1, ["C0API"])
+
+
+def test_a_count_of_waiting_channels_answers_the_whole_count_and_lists_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Channels(monkeypatch)
+    store.add(_slack("eng"), {f"C0{n}": _pending(f"eng-{n}", n) for n in range(4)})
+    assert _channels(0) == (4, False, [])
+    total, _, entries = _channels(2)
+    assert (total, [e.ref for e in entries]) == (4, ["C00", "C01"])
+
+
+def test_a_namespace_with_no_slack_source_reads_no_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _Channels(monkeypatch)
+    assert _channels() == (0, False, [])
+    assert store.asked == [("list", True)]

@@ -20,8 +20,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from server.operations.reply_shape import ReplyChars
 
-class MentorBriefInput(BaseModel):
+
+class MentorBriefInput(ReplyChars):
     """One agent's usage profile and the store's hints. `agent` defaults
     to the caller's; `window_seconds` bounds the ledger read (7 days)."""
 
@@ -40,7 +42,7 @@ class MentorHint(BaseModel):
     # The counts the rule fired on — checkable, never a value. For a hint about one key or
     # one key prefix, also the name `mentor.brief` read from the request ledger for this
     # brief, given only while a live row of the namespace holds the key, or a numbered key
-    # under the prefix; for `tracker_unused`, also the names of the tracker org's sources.
+    # under the prefix; for `tracker_unused`, also the names of the org's tracker sources.
     evidence: dict[str, Any] = Field(default_factory=dict)
     # The plane of the first of the hint's ops that has one (a `planes` name), null when none
     # does.
@@ -159,7 +161,7 @@ class MentorBriefOutput(BaseModel):
     healthy: bool = True
 
 
-class MentorGuideInput(BaseModel):
+class MentorGuideInput(ReplyChars):
     """The agent guide this server ships; the same for every caller."""
 
     org: str = ""

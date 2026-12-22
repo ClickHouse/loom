@@ -1,6 +1,7 @@
-"""In-process seeding of the speaker preview's integration cases: a Zoom transcript, a
-Meet export and a Slack thread written as their sources' sync passes write them, and a
-decision the extractor holds from a transcript with one located quote.
+"""In-process seeding of the discussion integration cases: a Zoom transcript, a Meet
+export and a Slack thread written as their sources' sync passes write them, a Slack thread
+rendered from its messages as the Slack sync renders one, and a decision the extractor
+holds from a transcript with one located quote.
 
 Every call runs with this process's ClickHouse client connected: inside
 `_in_process.stores()` in an async test, or `_in_process.run` from a sync one."""
@@ -8,13 +9,16 @@ Every call runs with this process's ClickHouse client connected: inside
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from server.knowledge.app import discussion_writes
 from server.knowledge.app.source_sync_recording import listing_meta
+from server.knowledge.domain import slack
+from server.knowledge.domain.access_list import UNREAD, AccessList
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, Participant, Turn, TurnMap
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, mirror_uri
 from server.knowledge.domain.transcripts import (
     Entry,
     drive_export_turn_map,
@@ -97,12 +101,23 @@ async def thread(
     title: str,
     lines: Sequence[tuple[str, str]],
     participants: Sequence[Participant],
+    *,
+    permissions: AccessList = UNREAD,
+    link: str = "",
+    numbers: Sequence[int] = (),
+    modified: datetime | None = None,
 ) -> str:
     """Write a Slack thread as a Slack source writes a chat item: one message a line,
-    each placed on the participant of its name; its address."""
-    uri = f"https://acme.slack.com/archives/C0LAUNCH/p{uuid.uuid4().int % 10**16:016d}"
+    each placed on the participant of its name; its address. A mirrored source with its
+    `mirror` set writes it there, under `permissions`, at the address its copy keeps
+    (`mirror_uri`). `link`, a thread's link, syncs that thread again, changed at
+    `modified`; `numbers` are its messages' numbers in their links (1, 2, ... when
+    empty)."""
+    link = link or f"https://acme.slack.com/archives/C0LAUNCH/p{uuid.uuid4().int % 10**16:016d}"
+    uri = mirror_uri(link, src.source_id) if src.mirror else link
     text, turns = "", []
     for n, (who, words) in enumerate(lines, 1):
+        number = numbers[n - 1] if numbers else n
         paragraph = f"{who}: {words}"
         turns.append(
             Turn(
@@ -111,10 +126,10 @@ async def thread(
                 speaker_ref=speaker_ref(who, participants),
                 offset_start_ms=None,
                 offset_end_ms=None,
-                said_at=START + timedelta(minutes=n),
+                said_at=START + timedelta(minutes=number),
                 char_start=len(text),
                 char_end=len(text) + len(paragraph),
-                permalink=f"{uri}?m={n}",
+                permalink=f"{link}?m={number}",
                 asr_confidence=None,
             )
         )
@@ -132,12 +147,61 @@ async def thread(
         low_confidence=(),
         confidence_available=False,
     )
-    item_id = uri.rsplit("/p", 1)[-1]
-    f = {"id": f"thread-{item_id}", "name": title, "modifiedTime": "2026-11-03T14:00:00Z"}
+    item_id = link.rsplit("/p", 1)[-1]
+    f = {
+        "id": f"thread-{item_id}",
+        "name": title,
+        "modifiedTime": (modified or START).isoformat().replace("+00:00", "Z"),
+    }
     meta = ItemMeta(f["id"], uri, "slack_thread", START, title)
     item = DiscussionItem(meta, title, text, tm, {"source_item_type": "slack_thread"})
     with pipeline_actor(SYNC_WORKER_ACTOR):
-        assert await discussion_writes.write_item(src, f, item, ingested_format="markdown")
+        assert await discussion_writes.write_item(
+            src, f, item, ingested_format="markdown", permissions=permissions
+        )
+    return uri
+
+
+async def rendered_thread(
+    src: KnowledgeSource,
+    messages: Sequence[Mapping[str, Any]],
+    people: Mapping[str, slack.Person],
+    *,
+    team: str,
+    channel: str,
+    channel_name: str,
+) -> str:
+    """Write the Slack thread `messages`, the first its parent, as the Slack sync renders
+    and writes one, each turn with its author kind; its address."""
+    ts = str(messages[0]["ts"])
+    rendered = slack.render(
+        messages,
+        item_type="slack_thread",
+        channel_id=channel,
+        channel_name=channel_name,
+        team_url="https://acme.slack.com/",
+        thread_ts=ts,
+        people=people,
+    )
+    assert rendered is not None
+    uri = slack.thread_address(team, channel, ts)
+    title = slack.thread_title(channel_name, rendered.first_at)
+    f = {"id": f"{channel}/{ts}", "name": title, "modifiedTime": rendered.last_at.isoformat()}
+    meta = slack.rendered_meta(
+        rendered,
+        item_id=f["id"],
+        address=uri,
+        title=title,
+        channel_id=channel,
+        channel_name=channel_name,
+        thread_ts=ts,
+    )
+    metadata = {"source_item_type": "slack_thread", "source_channel_id": channel}
+    item = DiscussionItem(meta, title, rendered.text, rendered.turn_map, metadata)
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        assert await discussion_writes.write_item(
+            src, f, item, ingested_format="slack", description=f"Slack thread in #{channel_name}"
+        )
     return uri
 
 

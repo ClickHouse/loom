@@ -55,6 +55,7 @@ from loom.tools import AgentTools
 
 if TYPE_CHECKING:
     from loom.agent import Agent
+    from loom.ops import MemoryListEntry
 
 
 def loom_tools(
@@ -162,14 +163,14 @@ class LoomSession:
     def _scope(self) -> dict[str, Any]:
         return {"user_id": self._user_id, "session_id": self._loom_session}
 
-    async def _latest(self, limit: int | None) -> list[dict[str, Any]]:
+    async def _latest(self, limit: int | None) -> list[MemoryListEntry]:
         """The session's latest `limit` item rows (all when None), oldest first.
 
         Server arrival order can differ from writer keys, so even a limited read
         scans every page before selecting the key-ordered suffix."""
         if limit is not None and limit <= 0:
             return []
-        rows: list[dict[str, Any]] = []
+        rows: list[MemoryListEntry] = []
         seen: set[str] = set()
         offset = 0
         while True:
@@ -194,7 +195,7 @@ class LoomSession:
         rows.sort(key=lambda r: str(r["memory_key"]))
         return rows if limit is None else rows[-limit:]
 
-    async def _value(self, row: dict[str, Any]) -> TResponseInputItem:
+    async def _value(self, row: MemoryListEntry) -> TResponseInputItem:
         """A row's item: the listed value, or the whole one by key when the list cut it
         (or, for a row Loom labels sensitive, sent none)."""
         if row.get("value_truncated") or row.get("value") is None:

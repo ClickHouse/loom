@@ -58,6 +58,19 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+Jina Reranker v1 Tiny English reranking model
+---------------------------------------------
+
+Files: /app/models/rerank/jina-v1-tiny/<revision>/ in the server image
+Project: jinaai/jina-reranker-v1-tiny-en,
+https://huggingface.co/jinaai/jina-reranker-v1-tiny-en
+License: Apache License 2.0 (the model card)
+Changes: none; the files are the ONNX export in the model's own repository, the
+one the fastembed package downloads for it; each is byte-identical to the
+revision and sha256 pinned in server/embedding/local_models.py.
+
+The Apache License 2.0 text is in the repository's LICENSE file.
+
 WordNet 3.0 noun lexicon
 ------------------------
 

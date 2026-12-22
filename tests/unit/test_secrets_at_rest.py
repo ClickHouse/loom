@@ -40,8 +40,8 @@ def test_stored_ciphertexts_still_open(
 
 @pytest.fixture(autouse=True)
 def _no_analysis_lease(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The reseal holds the analysis and assistant leases over their rows; these
-    fakes model the sealed tables, not the lease store."""
+    """The reseal holds the analysis, assistant, hold-key and entity-key leases over their
+    rows; these fakes model the sealed tables, not the lease store."""
     import contextlib
 
     from server.insights.app import analysis
@@ -51,6 +51,12 @@ def _no_analysis_lease(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setitem(
         secrets._LEASED, "loom.assistant_service", lambda ch=None: contextlib.nullcontext()
+    )
+    monkeypatch.setitem(
+        secrets._LEASED, "loom.knowledge_hold_key", lambda ch=None: contextlib.nullcontext()
+    )
+    monkeypatch.setitem(
+        secrets._LEASED, "loom.entity_hash_key", lambda ch=None: contextlib.nullcontext()
     )
 
 
@@ -140,6 +146,12 @@ def _variable_purposes() -> dict[tuple[str, str], set[object]]:
     return {
         # `_sealed` seals under the purpose its caller passes.
         (sources.as_posix(), "purpose"): set(_purposes_passed(sources, "_sealed").values()),
+        # A sealed deployment key seals under the purpose its `SealedKey` names first.
+        ("server/core/sealed_keys.py", "key.purpose"): {
+            purpose
+            for path in sorted(Path("server").rglob("*.py"))
+            for purpose in _purposes_passed(path, "SealedKey").values()
+        },
         # A feed seals under its provider's purpose.
         ("server/tracker/app/github_feed.py", "spec.purpose"): {
             spec.purpose for spec in github_feed._PROVIDERS.values()
@@ -197,7 +209,14 @@ def test_every_sealed_postgres_column_is_resealed() -> None:
     }
     assert found == named
     # The repository registry's head keeps ClickHouse's column name.
-    repos = ("loom.code_repos", ("org", "namespace"), "github_token_enc", "code_repos.token", "")
+    repos = (
+        "loom.code_repos",
+        ("org", "namespace"),
+        "github_token_enc",
+        (),
+        "code_repos.token",
+        "",
+    )
     assert repos in PG_SEALED
 
 
@@ -227,8 +246,12 @@ async def test_under_postgres_the_registry_tokens_are_resealed_in_the_head_alone
     async def no_root(kid: str) -> str:
         return ""
 
+    async def no_pending(ch: object) -> None:
+        return None
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr("server.auth.pg_keyring.root_record", no_root)
+    monkeypatch.setattr(cli, "_refuse_pending_model_change", no_pending)
     monkeypatch.setattr(mode_steps, "_passed", set())
     monkeypatch.setattr(mode_steps, "open_steps", unpassed)
     with pytest.raises(mode_steps.StepOpen, match=pg_code_repos.STEP):
@@ -283,6 +306,9 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
                 # No signing key here; the root's record is never read as one.
                 assert "AND kid <> 'default'" in sql
                 return []
+            if "FROM loom.provider_configuration" in sql:
+                assert args == ("",)
+                return []  # no model provider configuration here
             # Read in key order from past the cursor: one page holds every row.
             assert args == ("", "") and f"LIMIT {secrets._PG_BATCH}" in sql
             if "FROM loom.code_repos" in sql:
@@ -306,7 +332,13 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
     key = "loom.org_oidc_connections.client_secret_sealed"
     keys = "loom.signing_keys.sealed_key"
     repo_key = "loom.code_repos.github_token_enc"
-    resealed = {keys: 0, key: 1, repo_key: 1}
+    resealed = {
+        keys: 0,
+        key: 1,
+        repo_key: 1,
+        "loom.provider_configuration.envelope": 0,
+        "loom.provider_configuration.progress": 0,
+    }
     assert await secrets.reseal_postgres(dry_run=True) == (resealed, {key: ["beta/c-2"]})
     assert written == {}
     counts, unopened = await secrets.reseal_postgres(dry_run=False)
@@ -363,6 +395,15 @@ SHORT_LIVED: dict[str, str] = {
         "the position inside a memory.suggestions cursor, which only the caller holds: "
         "nothing is stored to reseal, and a cursor sealed under a root no longer configured "
         "is refused with VALIDATION_FAILED, so the list is started again"
+    ),
+    "knowledge.held.cursor": (
+        "the position inside a knowledge.source.held list cursor, which only the caller "
+        "holds: nothing is stored to reseal, and a cursor sealed under a root no longer "
+        "configured is refused as invalid, so the list is started again"
+    ),
+    "alias-confirm": (
+        "the ticket that starts an email alias proof, which the dashboard posts at once and "
+        "which is refused after 120 seconds (TICKET_TTL_S): nothing is stored to reseal"
     ),
 }
 
@@ -985,7 +1026,7 @@ async def test_reseal_reaches_query_history_passwords_and_stops_at_an_erased_nam
         key = "loom.query_history_sources.password_enc"
         assert counts[key] == 2 and lost == {key: ["acme/docs/lost"]} and inserted == []
         return
-    with pytest.raises(ErasureRunningError, match="acme/erased"):
+    with pytest.raises(ErasureRunningError, match="an erasure of 'acme/erased' may still run"):
         await cli.reseal_all(Ch(), dry_run=False)
     [(table, written)] = inserted
     assert table == "loom.query_history_sources"

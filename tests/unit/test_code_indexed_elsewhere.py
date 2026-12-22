@@ -129,12 +129,15 @@ async def test_a_read_that_serves_without_the_mirror_says_the_entry_is_indexed_e
             row = {"indexed_commit": HEAD, "blob_sha": "b" * 40, "chunk_count": 1, "lang": "py"}
             return {"src/a.py": row}
 
-    async def as_of(*_: Any) -> dict[str, Any]:
+        async def state_with_clock(self, org: str, nss: list[str]) -> Any:
+            return {ns: {} for ns in nss}, 0  # the shipment reads: no shipment yet
+
+    async def as_of(*_: Any, **__: Any) -> dict[str, Any]:
         return {}
 
     monkeypatch.setattr(index_status, "CodeRepo", Repo)
     monkeypatch.setattr(read, "CodeRepo", Repo)
-    monkeypatch.setattr(read, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(read, "schedule_code_trace", lambda **row: None)
     index_status.reset_repo_status_cache()
     try:
@@ -463,24 +466,20 @@ async def test_repos_and_status_name_the_indexer(monkeypatch: pytest.MonkeyPatch
     """`code.index_status` and each `code.repos` row of the entry, the request-only one
     too, say that another instance builds its index. Until an index of it arrives that is
     the one gap its status names: no first pass, mirror fetch or compiler tier of this
-    deployment is owed to it."""
+    deployment is owed to it. Once it has arrived, the gap it names is an extractor of the
+    indexer's that differs from this deployment's."""
     from server.code.api.models_repos import CodeReposInput
     from server.code.app import index_status
     from server.code.app import repos as listing
-    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
+    from server.code.app.index import paths_apply
+    from server.code.domain.extract.extractor_stamp import language_stamps, stage_stamps
+    from tests.unit import code_paths_kit as kit
 
-    indexed = {"head": ""}
+    indexed: dict[str, dict[str, str]] = {}
 
     class Repo:
         async def all_state(self, org: str, ns: str) -> dict[str, Any]:
-            if not indexed["head"]:
-                return {}
-            # the tree calls for the Python tier, which has not run
-            tree = f"{indexed['head']}:{tree_scope(cfg)}:python"
-            return {
-                "git_head": {"value": indexed["head"], "detail": "", "updated_at": None},
-                TREE_KEY: {"value": tree, "detail": "", "updated_at": None},
-            }
+            return {k: {"value": v, "detail": "", "updated_at": None} for k, v in indexed.items()}
 
         async def all_state_many(self, pairs: list[tuple[str, str]]) -> dict[Any, Any]:
             return {pair: await self.all_state(*pair) for pair in pairs}
@@ -517,6 +516,7 @@ async def test_repos_and_status_name_the_indexer(monkeypatch: pytest.MonkeyPatch
         assert status.quality_warnings == [
             "No index of this entry has been received from its indexer yet."
         ]
+        # no compiler tier of this deployment is owed to the entry
         assert (status.indexer, status.compiler_candidates) == ("external", [])
         [row] = (await listing.handle_code_repos(CodeReposInput(org=ORG))).repos
         assert (row.readable, row.indexer) == (True, "external")
@@ -524,9 +524,24 @@ async def test_repos_and_status_name_the_indexer(monkeypatch: pytest.MonkeyPatch
         [row] = (await listing.handle_code_repos(CodeReposInput(org=ORG))).repos
         assert (row.readable, row.indexer) == (False, "external")
 
-        indexed["head"] = HEAD  # an index of the entry has arrived
-        status = await index_status._repo_status(cfg)
-        assert (status.quality_warnings, status.compiler_candidates) == ([], ["python"])
+        # an index of the entry has arrived, at the stamps the apply recorded with it
+        stamps = paths_apply.header_stamps(kit.header(cfg))
+        indexed.update(stamps, git_head=HEAD)
+        index_status.reset_repo_status_cache()
+        assert (await index_status._repo_status(cfg)).quality_warnings == []
+        # its indexer's extractor is not this deployment's in one stage and one family
+        moved = kit.header(
+            cfg,
+            stage_stamps={**stage_stamps(), "symbol": "e" * 16},
+            language_stamps={**language_stamps(), "python": "e" * 16},
+        )
+        indexed.update(paths_apply.header_stamps(moved))
+        index_status.reset_repo_status_cache()
+        (warning,) = (await index_status._repo_status(cfg)).quality_warnings
+        assert warning.startswith(
+            "The indexer's extractor differs from this deployment's (symbol stage, python "
+            "family): the index is served as the indexer built it"
+        )
     finally:
         index_status.reset_repo_status_cache()
 
@@ -595,24 +610,25 @@ async def test_coverage_skips_the_named_tier_its_index_lacks(
 
 def test_no_tier_rule_or_unrun_warning_for_an_entry_indexed_elsewhere() -> None:
     """No tier of this deployment runs for the entry, so neither the status nor a commit's
-    refresh of it names a rule for one or warns about one that has not run, even when a
-    published tree calls for the tier the entry names."""
+    refresh of it lists one, names a rule for one or warns about one that has not run, even
+    when a published tree calls for the tier the entry names."""
     from server.code.api.models_status import CodeIndexStatusOutput
     from server.code.app import index_status
+    from server.code.app.index import paths_apply
+    from tests.unit import code_paths_kit as kit
 
     cfg = _entry()
-    state: dict[str, Any] = {"git_head": {"value": HEAD, "detail": "", "updated_at": None}}
+    rows = {**paths_apply.header_stamps(kit.header(cfg)), "git_head": HEAD}
+    state: dict[str, Any] = {
+        k: {"value": v, "detail": "", "updated_at": None} for k, v in rows.items()
+    }
     quality = index_status._index_quality(
         cfg, state, ["python"], git_head=HEAD, fetch_overdue=False
     )
-    assert quality == (["python"], {}, [])
+    assert quality == ([], {}, [])
     st = CodeIndexStatusOutput(repo=cfg.repo, branch=cfg.git_branch, namespace=NS)
     index_status._fresh_selection(st, cfg, state, ["python"])
-    assert (st.compiler_candidates, st.compiler_tier_rules, st.quality_warnings) == (
-        ["python"],
-        {},
-        [],
-    )
+    assert (st.compiler_candidates, st.compiler_tier_rules, st.quality_warnings) == ([], {}, [])
 
 
 async def test_a_mirror_command_refuses_an_externally_indexed_entry(

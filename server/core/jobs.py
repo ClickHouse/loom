@@ -19,7 +19,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID, uuid4
 
-from server.core import election_fence, org_registry, pg, pg_lease
+from server.core import election_fence, governance_journal, org_registry, pg, pg_lease
 from server.core.error_summary import error_summary
 from server.core.errors import ValidationError
 from server.core.hashing import as_valid_unicode
@@ -42,9 +42,16 @@ _SERIAL_FREE = (
 )
 
 
-def _org_pick(past: str) -> str:
+def _in_scope(n: int) -> str:
+    """A claim's term that takes the jobs of the namespaces its scope holds (`Namespaces`):
+    ${n} the names, ${n + 1} whether the scope is the names listed or every other one."""
+    return f" AND (j.namespace = ANY(${n}::text[])) = ${n + 1}"
+
+
+def _org_pick(past: str, scope: str = "") -> str:
     """The first org (past $3 with `past`) holding a job of kind $1 a claim may take, the
-    refused orgs ($2) and deleted ones aside. A skip scan: each step is one descent of
+    refused orgs ($2) and deleted ones aside, and with `scope` (`_in_scope`) only a job of
+    a namespace the claim's scope holds. A skip scan: each step is one descent of
     `jobs_due` to the next org holding an open job of the kind, so an org's backlog costs a
     claim that passes it one descent and one refusal check, however many jobs it holds."""
     return f"""
@@ -58,27 +65,31 @@ WITH RECURSIVE orgs(org) AS (
 SELECT c.org FROM orgs c
 WHERE c.org IS NOT NULL AND {org_registry.pg_refused_sql("c.org", 2)}
   AND EXISTS (SELECT 1 FROM loom.jobs j WHERE j.kind = $1 AND j.org = c.org AND {_DUE}
-              AND {_SERIAL_FREE})
+              AND {_SERIAL_FREE}{scope})
 LIMIT 1
 """
 
 
-_FIRST_ORG = _org_pick("")
-_NEXT_ORG = _org_pick(" AND j.org > $3")
-# The org $3 when it holds a job of kind $1 a claim may take and is not refused ($2).
-_THIS_ORG = f"""
+def _this_org(scope: str = "") -> str:
+    """The org $3 when it holds a job of kind $1 a claim may take and is not refused ($2),
+    with `scope` (`_in_scope`) of a namespace the claim's scope holds."""
+    return f"""
 SELECT j.org FROM loom.jobs j
-WHERE j.kind = $1 AND j.org = $3 AND {_DUE} AND {_SERIAL_FREE}
+WHERE j.kind = $1 AND j.org = $3 AND {_DUE} AND {_SERIAL_FREE}{scope}
   AND {org_registry.pg_refused_sql("j.org", 2)}
 LIMIT 1
 """
-# The org's earliest due jobs ($3 of them), then a serial key's oldest, then each fairness
-# key's first, each one's second, and so on ($4 in all).
-_PICK = f"""
+
+
+def _pick(scope: str = "") -> str:
+    """The org's earliest due jobs ($3 of them), then a serial key's oldest, then each
+    fairness key's first, each one's second, and so on ($4 in all); with `scope`
+    (`_in_scope`), of the namespaces the claim's scope holds alone."""
+    return f"""
 WITH due AS (
     SELECT j.org, j.id, j.fair_key, j.serial_key, j.lease_until, j.created_at
     FROM loom.jobs j
-    WHERE j.org = $1 AND j.kind = $2 AND {_DUE} AND {_SERIAL_FREE}
+    WHERE j.org = $1 AND j.kind = $2 AND {_DUE} AND {_SERIAL_FREE}{scope}
     ORDER BY j.lease_until, j.created_at, j.id LIMIT $3
 ), heads AS (
     SELECT *, row_number() OVER (PARTITION BY serial_key ORDER BY created_at, id) AS place
@@ -90,6 +101,17 @@ WITH due AS (
 )
 SELECT org, id, serial_key FROM turns ORDER BY turn, lease_until, created_at, id LIMIT $4
 """
+
+
+_FIRST_ORG = _org_pick("")
+_NEXT_ORG = _org_pick(" AND j.org > $3")
+_THIS_ORG = _this_org()
+_PICK = _pick()
+# The same, for a claim with a scope: its two values follow the statement's own.
+_FIRST_ORG_IN = _org_pick("", _in_scope(3))
+_NEXT_ORG_IN = _org_pick(" AND j.org > $3", _in_scope(4))
+_THIS_ORG_IN = _this_org(_in_scope(4))
+_PICK_IN = _pick(_in_scope(5))
 # The listed jobs of the org still due, oldest first, for `claim_ids`.
 _PICK_IDS = f"""
 SELECT j.org, j.id, j.serial_key FROM loom.jobs j
@@ -374,6 +396,10 @@ _COMPLETE = (
     "finished_at = clock_timestamp(), updated_at = clock_timestamp() "
     f"WHERE {_HELD} RETURNING 1"
 )
+# A held job its writer ended, deleted: no run but the writer's ever held it (one attempt,
+# its token unmoved), so once the writer's committed inserts returned nothing of it can
+# still land, and no fence need wait it out, as a done row would have it do.
+_FINISH_HELD = f"DELETE FROM loom.jobs j WHERE {_HELD} AND j.attempts = 1 RETURNING 1"
 # A retry: the run's failed send started before now, so an erasure waits out the insert
 # bound from now (`fenced_until`); `lease_until` becomes the job's next due time.
 _RETRY = (
@@ -635,6 +661,30 @@ WITH named AS (
             FROM jsonb_each(j.payload->'memories') ns
         ))
     FROM locked WHERE j.org = locked.org AND j.id = locked.id
+)
+SELECT left_s FROM locked
+"""
+# The open jobs of kind $2 carrying memory $4 of namespace $3 (`job_memories`), locked in
+# id order, its entry in each payload merged with $5 after the keys $6 are dropped, and
+# their tokens raised, so a run in flight sends the new entry again; with the lease each
+# run may still send the old one under, read before the rewrite.
+_REWRITE_MEMORY = f"""
+WITH named AS (
+    SELECT m.job_id, m.user_id FROM loom.job_memories m
+    WHERE m.org = $1 AND m.namespace = $3 AND m.memory_id = $4::uuid
+), locked AS (
+    SELECT j.org, j.id, n.user_id, {_LEFT_S} AS left_s FROM loom.jobs j
+    JOIN named n ON n.job_id = j.id
+    WHERE j.org = $1 AND j.kind = $2 AND {_OPEN}
+    ORDER BY j.id FOR UPDATE OF j
+), rewritten AS (
+    UPDATE loom.jobs j SET token = j.token + 1, updated_at = clock_timestamp(),
+        payload = jsonb_set(j.payload, ARRAY['memories', $3, locked.user_id, $4::text],
+            ((j.payload #> ARRAY['memories', $3, locked.user_id, $4::text]) - $6::text[])
+            || $5::jsonb)
+    FROM locked
+    WHERE j.org = locked.org AND j.id = locked.id
+      AND j.payload #> ARRAY['memories', $3, locked.user_id, $4::text] IS NOT NULL
 )
 SELECT left_s FROM locked
 """
@@ -1182,6 +1232,15 @@ async def _take(
     return _taken(rows, kind, pg_lease.lease_deadline(lease_s, started))
 
 
+@dataclasses.dataclass(frozen=True)
+class Namespaces:
+    """The namespaces a claim takes jobs of: the ones `names` lists when `listed`, else
+    every one it does not list."""
+
+    names: tuple[str, ...]
+    listed: bool
+
+
 async def claim(
     kind: str,
     *,
@@ -1190,27 +1249,34 @@ async def claim(
     after: str | None = None,
     refused: Sequence[str] = (),
     org_only: str | None = None,
+    namespaces: Namespaces | None = None,
 ) -> tuple[str | None, list[Job]]:
     """Up to `limit` due jobs of `kind` of one org, each leased for `lease_s`: the first org
     past `after` (the org this caller served last, None at first) holding one, or past the
     last org, the first. Returns that org, which is the caller's next `after`, and the jobs
-    it took; no org when none holds a due job. With `org_only`, that org's jobs alone. The
-    `refused` orgs (`org_registry.work_refused`) and deleted ones are left out, each
+    it took; no org when none holds a due job. With `org_only`, that org's jobs alone; with
+    `namespaces`, the jobs of the namespaces it holds alone, an org counting only for those.
+    The `refused` orgs (`org_registry.work_refused`) and deleted ones are left out, each
     checked once."""
     started = time.monotonic()
+    first, past, this, pick = _FIRST_ORG, _NEXT_ORG, _THIS_ORG, _PICK
+    scope: tuple[Any, ...] = ()
+    if namespaces is not None:
+        first, past, this, pick = _FIRST_ORG_IN, _NEXT_ORG_IN, _THIS_ORG_IN, _PICK_IN
+        scope = (list(namespaces.names), namespaces.listed)
     async with pg.transaction() as conn:
         org = None
         if org_only is not None:
-            org = await conn.fetchval(_THIS_ORG, kind, list(refused), org_only)
+            org = await conn.fetchval(this, kind, list(refused), org_only, *scope)
             if org is None:
                 return None, []
         elif after is not None:
-            org = await conn.fetchval(_NEXT_ORG, kind, list(refused), after)
+            org = await conn.fetchval(past, kind, list(refused), after, *scope)
         if org is None:
-            org = await conn.fetchval(_FIRST_ORG, kind, list(refused))
+            org = await conn.fetchval(first, kind, list(refused), *scope)
         if org is None:
             return None, []
-        picks = await conn.fetch(_PICK, org, kind, limit * _CANDIDATES_PER_JOB, limit)
+        picks = await conn.fetch(pick, org, kind, limit * _CANDIDATES_PER_JOB, limit, *scope)
         return org, await _take(conn, kind, picks, lease_s, started)
 
 
@@ -1264,7 +1330,8 @@ async def withdraw(org: str, kind: str, ids: Sequence[UUID]) -> int:
     quiet. A finished one is left as it is. Returns how many it deleted or cancelled."""
     async with pg.transaction() as conn:
         await conn.execute(_LOCK_WITHDRAWN, org, kind, list(ids))
-        deleted = await conn.fetchval(_WITHDRAW_UNSTARTED, org, kind, list(ids))
+        with governance_journal.not_journalled("store.settled"):
+            deleted = await conn.fetchval(_WITHDRAW_UNSTARTED, org, kind, list(ids))
         cancelled = await conn.fetchval(_WITHDRAW_STARTED, org, kind, list(ids))
     return int(deleted) + int(cancelled)
 
@@ -1425,6 +1492,14 @@ async def complete(job: Job, *, summary: Mapping[str, Any] | None = None, conn: 
     await _fenced(_COMPLETE, (job.org, job.id, job.token, _summary(summary)), conn)
 
 
+async def finish_held(job: Job) -> None:
+    """The end of a job its writer enqueued held (`enqueue_held`) and sent itself: deleted,
+    as a delivery its first holder ends is. JobLost when another run took it or a fence
+    moved its token: it then ends as any run's job does."""
+    with governance_journal.not_journalled("store.settled"):
+        await _fenced(_FINISH_HELD, (job.org, job.id, job.token), None)
+
+
 async def fail(
     job: Job,
     error: str,
@@ -1497,7 +1572,8 @@ async def sweep(
     more than `keep_s` ago, oldest first from `after` (a retention sweep's cursor), except
     one a run may still send under; returns how many, and the latest finish deleted."""
     args = (*_finished_due_args(kind, keep_s, states, after), int(limit))
-    row = await pg.fetchrow(_SWEEP_FINISHED, *args, *election_fence.fence_args())
+    with governance_journal.not_journalled("pg.retention_sweep"):
+        row = await pg.fetchrow(_SWEEP_FINISHED, *args, *election_fence.fence_args())
     return int(row[0]), row[1]
 
 
@@ -1532,7 +1608,8 @@ async def sweep_enqueued(
     time after its enqueue; returns how many, and the latest enqueue deleted. A job a run
     may still send under is left to a later pass."""
     args = (kind, pg.insert_bound_s(), float(keep_s), int(limit), after)
-    row = await pg.fetchrow(_SWEEP_ENQUEUED, *args, *election_fence.fence_args())
+    with governance_journal.not_journalled("pg.retention_sweep"):
+        row = await pg.fetchrow(_SWEEP_ENQUEUED, *args, *election_fence.fence_args())
     return int(row[0]), row[1]
 
 
@@ -1573,7 +1650,8 @@ async def delete_quiet(kind: str, keep_s: float, keys: Sequence[Candidate]) -> l
     if not keys:
         return []
     args = (kind, pg.insert_bound_s(), float(keep_s), [k.org for k in keys], [k.id for k in keys])
-    rows = await pg.fetch(_DELETE_QUIET, *args, *election_fence.fence_args())
+    with governance_journal.not_journalled("pg.retention_sweep"):
+        rows = await pg.fetch(_DELETE_QUIET, *args, *election_fence.fence_args())
     return [
         Swept(r["org"], r["id"], r["created_at"], int(r["received"]), dict(r["payload"]))
         for r in rows
@@ -1591,7 +1669,8 @@ async def sweep_expired(kind: str, keep_s: float, *, limit: int) -> int:
     `keep_s` ago, whatever their state, oldest first, except one a run may still send
     under; returns how many."""
     args = (kind, pg.insert_bound_s(), float(keep_s), int(limit))
-    return int(await pg.fetchval(_SWEEP_EXPIRED, *args, *election_fence.fence_args()) or 0)
+    with governance_journal.not_journalled("pg.retention_sweep"):
+        return int(await pg.fetchval(_SWEEP_EXPIRED, *args, *election_fence.fence_args()) or 0)
 
 
 async def erase_finished(
@@ -1686,6 +1765,26 @@ async def scrub_memories(conn: Any, org: str, pairs: Sequence[tuple[str, UUID]])
         return []
     rows = await conn.fetch(
         _SCRUB_MEMORIES, org, [ns for ns, _ in pairs], [mid for _, mid in pairs]
+    )
+    return [float(r["left_s"]) for r in rows if r["left_s"] is not None]
+
+
+async def rewrite_memory(
+    conn: Any,
+    org: str,
+    kind: str,
+    namespace: str,
+    memory_id: UUID,
+    entry: Mapping[str, Any],
+    *,
+    drop: Sequence[str] = (),
+) -> list[float]:
+    """In `conn`'s transaction, the entry of `memory_id` in every open job of `kind` that
+    carries it, its keys `drop` removed and `entry`'s keys set, each job's token raised so a
+    run in flight sends it again. Returns the leases under which those runs may still send
+    the entry as it was."""
+    rows = await conn.fetch(
+        _REWRITE_MEMORY, org, kind, namespace, memory_id, dict(entry), list(drop)
     )
     return [float(r["left_s"]) for r in rows if r["left_s"] is not None]
 

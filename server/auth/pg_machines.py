@@ -11,6 +11,7 @@ import logging
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
+from server.auth import bot_flags
 from server.core import mode_steps, pg
 from server.core.errors import ValidationError
 
@@ -35,6 +36,7 @@ COLUMNS = (
     "max_agents",
     "platform_admin",
     "max_access_token_s",
+    *bot_flags.COLUMNS,
 )
 _SELECT = f"SELECT {', '.join(COLUMNS)} FROM loom.machine_identities"
 
@@ -93,7 +95,8 @@ async def listed() -> list[dict[str, Any]]:
     rows = await pg.fetch(
         "SELECT name, org, ns_roles, public_keys <> '' AS has_key, issuer, audience, claims, "
         "agent_claim, jwks_uri, max_token_s, max_agents, max_access_token_s, platform_admin, "
-        "active, updated_by, updated_at FROM loom.machine_identities ORDER BY name"
+        f"{', '.join(bot_flags.COLUMNS)}, active, updated_by, updated_at "
+        "FROM loom.machine_identities ORDER BY name"
     )
     return [dict(r) for r in rows]
 
@@ -128,16 +131,27 @@ def _columns(row: dict[str, Any]) -> dict[str, Any]:
         "max_agents": int(row["max_agents"]),
         "platform_admin": bool(row["platform_admin"]),
         "max_access_token_s": int(row["max_access_token_s"]),
+        # A ClickHouse row holds UInt8 flags, which a Postgres boolean takes as bool.
+        **{c: bool(row[c]) for c in bot_flags.BOOL_COLUMNS},
+        **{c: [str(v) for v in row[c]] for c in bot_flags.LIST_COLUMNS},
     }
+
+
+def refuse(row: dict[str, Any]) -> dict[str, Any]:
+    """The bot's columns as `save` writes them, or ValidationError (422) for text Postgres
+    cannot store. `save` runs it, and a governed write's caller runs it before
+    `governed_write`."""
+    stored = _columns(row)
+    if pg.unstorable(stored):
+        raise ValidationError("the bot holds a NUL character or a lone surrogate")
+    return stored
 
 
 async def save(row: dict[str, Any]) -> None:
     """Write bot `row` in place under (org, name), after deleting the name's row in any
     other org: a replace that moves a bot leaves one row. Called under the name's claim."""
     await mode_steps.ready(STEP)
-    stored = _columns(row)
-    if pg.unstorable(stored):
-        raise ValidationError("the bot holds a NUL character or a lone surrogate")
+    stored = refuse(row)
     updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in COLUMNS[2:])
     async with pg.transaction() as conn:
         await conn.execute(

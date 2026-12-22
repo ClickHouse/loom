@@ -426,6 +426,8 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.outcome": _CODE_INDEX,
     "code.outline": _CODE_LESSONS,
     "code.path_guards": _CODE_INDEX,
+    "code.paths_ingest": _CODE_INDEX,
+    "code.paths_status": _CODE_INDEX,
     "code.pr_check": _CODE_INDEX,
     "code.read": _CODE_INDEX,
     "code.recent_commits": _CODE_INDEX,
@@ -519,13 +521,16 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "namespace.list_categories": "registered category names",
     "namespace.register_category": "registers a category",
     "namespace.list_ontology": "the registered ontology",
+    "namespace.try_ontology": "the registered vocabulary's lines; no memory",
     "namespace.register_ontology": "registers an ontology",
-    # Writes that answer with what they wrote (ids, versions, counts). Each looks
-    # its target row up inside the read scope, so another user's row is absent,
-    # and the transport refuses a body naming a user other than the token's pin.
-    # Not here: writes to tables keyed without a user (records, decisions,
-    # procedure_runs, conversation threads, context blobs), which would fold
-    # into or overwrite another user's row.
+    "namespace.confirm_ontology": "confirms an ontology entry against its code",
+    # Writes that answer with what they wrote (ids, versions, counts). Each looks its target
+    # row up inside the read scope, so another user's row is absent, and the transport
+    # refuses a body naming a user other than the token's pin. Not here: writes to tables
+    # keyed without a user (records, decisions, procedure_runs, conversation threads,
+    # context blobs), which would fold into or overwrite another user's row. The two
+    # deletes' cleanup by key and a suggestion's reject write such tables anyway, as their
+    # entries say.
     "conversation.save_message": "a write: the turn is saved as the pinned user, and a "
     "stored turn another user owns is refused, not claimed",
     "conversation.unsave_message": "a write: only the pinned user's saved row changes; "
@@ -544,7 +549,11 @@ NARROW_SAFE_OPS: dict[str, str] = {
         "files is a learnings candidate, never a memory: for the token's signed agent "
         "when the token is pinned to one user (`read_user_id`), else for the body's agent"
     ),
-    "memory.delete": "a write",
+    "memory.delete": "a write: its cleanup by key reaches the rows every user derived from "
+    "the key (summaries, records, run ledgers, shared chunks)",
+    "memory.delete_version": "a write: it reads the version it ends under the read scope, "
+    "and puts back a removed chunk only for a row inside the scope (of the user the delete "
+    "named when the worker finishes it); its other cleanup by key is memory.delete's",
     "memory.touch": "a write",
     "memory.lock": "a write",
     "memory.unlock": "a write",
@@ -637,6 +646,7 @@ NARROW_REFUSED_OPS = frozenset(
         "knowledge.source.worker.claim",
         "knowledge.source.worker.commit",
         "knowledge.source.worker.put",
+        "knowledge.source.worker.renew",
         "knowledge.source.worker.stored",
         "knowledge.source.worker_accounts",
         "knowledge.source.worker_approve",

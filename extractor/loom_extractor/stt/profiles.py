@@ -5,7 +5,7 @@ declares in `/v1/capabilities`. Pure."""
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -14,6 +14,8 @@ if TYPE_CHECKING:
 MEDIA_FORMATS = ("audio", "video")
 # The options a local route takes on /v1/extract (`options.parse_options`).
 OPTIONS = ("language", "diarize", "max_media_seconds", "deadline_factor")
+# A remote route also takes a vocabulary, which the endpoint reads as its prompt.
+REMOTE_OPTIONS = ("language", "diarize", "vocabulary", "max_media_seconds", "deadline_factor")
 LANGUAGES_CPU = (
     "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it",
     "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk",
@@ -69,6 +71,11 @@ class FormatCaps:
     model: str
     profile: str
 
+    @property
+    def parser_version(self) -> str:
+        """The artifact's `parser_version`, which a qualification record binds to."""
+        return f"1+{self.profile}+{self.backend}+{self.model}"
+
     def to_json(self) -> dict[str, Any]:
         return {k: list(v) if isinstance(v, tuple) else v for k, v in asdict(self).items()}
 
@@ -79,7 +86,11 @@ class Declared:
 
 
 def declared_by_profile(config: SttConfig) -> Declared:
-    """Both media formats, each with every capability of the configured profile."""
+    """Both media formats, each with every capability of the configured profile: what
+    `qualify.declared` narrows to what the profile's qualification record passes. On the
+    openai_compatible backend speakers stay the profile's, as clustering runs here; the
+    endpoint's words carry no confidence, its languages and model are the settings', and
+    its word times are declared until the startup check finds an answer without them."""
     p = PROFILES[config.profile]
     caps = FormatCaps(
         options=OPTIONS,
@@ -92,4 +103,13 @@ def declared_by_profile(config: SttConfig) -> Declared:
         model=p.model,
         profile=p.name,
     )
+    if config.backend == "openai_compatible":
+        caps = replace(
+            caps,
+            options=REMOTE_OPTIONS,
+            word_times=True,
+            word_confidence=False,
+            languages=config.remote_languages,
+            model=config.remote_model,
+        )
     return Declared({fmt: caps for fmt in MEDIA_FORMATS})

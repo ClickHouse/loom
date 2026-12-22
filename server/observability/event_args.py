@@ -16,6 +16,8 @@ keeps. Three classes, by field NAME, independent of operation:
 * **free text** — never stored; replaced by `sha256:<16 hex>/<length>` so
   "the same query" or "the same value" is answerable (and exact repeats
   countable) without persisting the text. `value`, `query`, `content`, …
+* **counted** — a list stored as how many entries it holds, never what they
+  are: the source names and kinds a search filters by.
 * everything else — dropped. Identity fields are already columns; nested
   structures are neither identifiers nor text we can digest meaningfully.
 
@@ -32,11 +34,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any
 
 from server.auth.directory import DirectoryNotWired, directory
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.operations.toolsets import ASSISTANT_FOUND_FIELD
+from server.settings.catalog import DOC_SETS_CEILING
 
 # Fields that already live in dedicated columns on the row; never duplicated
 # into the map.
@@ -85,6 +90,8 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "definitions_partial",
         "source_uri",
         "source",
+        # The registered source a request proved or a sync turn ran for: an id.
+        "source_id",
         "subject",
         "entity",
         "category",
@@ -97,10 +104,25 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "outcome",
         "kind",
         "scope",
+        # search.query: the corpora a call selected and how much of its coverage block it
+        # asked for, so the share of narrowed searches is one GROUP BY away.
+        "sections",
+        "coverage",
         "search_mode",
-        # knowledge.search: whether its literal matched as a whole identifier; never the
-        # literal itself.
+        # A search's order and the date its window compares, each one of a fixed set of
+        # words.
+        "order",
+        "date",
+        # A search's enum and numeric knobs, never text: whether a literal matched as a
+        # whole identifier, whether every query word must match, whether the literal
+        # passes ran, the similarity floor asked for, and whether copies fold and one hit
+        # per document is kept.
         "contains_whole",
+        "match",
+        "literal",
+        "min_similarity",
+        "dedupe",
+        "collapse_documents",
         "as_of",
         "as_of_basis",
         "from_org",
@@ -381,8 +403,17 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "status",
         "decision",
         "outcome",
+        "sections",
+        "coverage",
         "search_mode",
+        "order",
+        "date",
         "contains_whole",
+        "match",
+        "literal",
+        "min_similarity",
+        "dedupe",
+        "collapse_documents",
         "read_scope",
         "namespace_scope",
         "as_of",
@@ -519,8 +550,14 @@ TEXT_KEYS: frozenset[str] = frozenset(
         "code",
         # knowledge.citations.check: each citation carries the quoted words.
         "citations",
+        # The literal text a search's hits must hold.
+        "contains",
     }
 )
+
+# Stored as their count: the names a search filters by may name a customer or a team,
+# and the refs it excludes name memory keys.
+COUNTED_KEYS: frozenset[str] = frozenset({"sources", "kinds", "exclude"})
 
 _MAX_IDENT_CHARS = 200
 _MAX_LIST_ITEMS = 20
@@ -551,10 +588,10 @@ def _canonical(value: Any) -> str:
         return repr(value)
 
 
-def _clip(text: str) -> str:
-    if len(text) <= _MAX_IDENT_CHARS:
+def _clip(text: str, limit: int = _MAX_IDENT_CHARS) -> str:
+    if len(text) <= limit:
         return text
-    return text[: _MAX_IDENT_CHARS - 1] + "…"
+    return text[: limit - 1] + "…"
 
 
 def _identifier(value: Any) -> str | None:
@@ -661,6 +698,8 @@ def project_args(raw: Any) -> dict[str, str]:
                 rendered = _identifier(value)
             elif key in TEXT_KEYS:
                 rendered = _text(value)
+            elif key in COUNTED_KEYS:
+                rendered = str(len(value)) if isinstance(value, (list, tuple)) else None
             else:
                 continue
             if rendered is not None:
@@ -768,6 +807,32 @@ def _retrieval_work_columns(work: Any) -> dict[str, str]:
     return out
 
 
+def _doc_set_columns(result: Mapping[str, Any], *, names: bool) -> dict[str, str]:
+    """`out_doc_sets` of an `insights.query` answer: its document sets, at most
+    `DOC_SETS_CEILING`, as many as one request may name, as compact JSON `[{name,
+    documents, from_mirrors, form, truncated, cut, resolve_ms}]`, `cut` the reason it was
+    cut or null. Set names, counts and flags only; `names` False leaves the names out."""
+    sets = result.get("doc_sets")
+    entries: list[dict[str, Any]] = []
+    for report in sets[:DOC_SETS_CEILING] if isinstance(sets, list) else ():
+        if not isinstance(report, Mapping):
+            continue
+        cut = report.get("cut")
+        entry = {"name": report.get("name")} if names else {}
+        entry |= {
+            "documents": report.get("documents"),
+            "from_mirrors": report.get("from_mirrors"),
+            "form": report.get("form"),
+            "truncated": report.get("truncated"),
+            "cut": cut.get("reason") if isinstance(cut, Mapping) else None,
+            "resolve_ms": report.get("resolve_ms"),
+        }
+        entries.append(entry)
+    if not entries:
+        return {}
+    return {RESULT_PREFIX + "doc_sets": json.dumps(entries, separators=(",", ":"))}
+
+
 def _json_list(entries: list[Any]) -> str:
     return json.dumps([str(e) for e in entries], ensure_ascii=False, separators=(",", ":"))
 
@@ -780,16 +845,20 @@ def request_work_columns(work: Any) -> dict[str, str]:
     aside); `out_ch_share_wait_ms` and `out_ch_share_peak`, the longest wait for a slot of
     the pool's share and the most share slots held at once; `out_pg_statements`,
     `out_pg_elapsed_ms`, `out_pg_wait_ms` from the bag's pooled Postgres statements and wait;
-    `out_provider_wait_ms`, its waits on model providers, which its Loom time leaves out;
+    `out_provider_wait_ms`, its waits on model providers and live sources, which its Loom
+    time leaves out;
     `out_injected_facts` / `out_injected_chunks` from identifier injection; `schema_skipped`
     — the tables a pending migration creates that a leg tried to read and continued without;
     `out_marked_sections`, the knowledge hits it served ranked lower for an open mark on
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
-    JSON array of the same form; and, when the handler marked stages of its own and the
-    result carries no `retrieval_work` partition (memory.ask), the `out_stage_ms` stage
-    columns from the bag's partition. Pure; anything odd yields nothing; a bag that
-    recorded nothing yields nothing."""
+    JSON array of the same form; `out_idempotent_replay`, how the call's idempotency key
+    answered it (`replayed`, `committed` or `refused`); `reply_chars` and `cut`, the reply
+    budget and its cut (`_reply_columns`); each of an assistant answer's facts as
+    `out_<key>` (`_answer_fact_columns`); and, when the handler marked stages of its own
+    and the result carries no `retrieval_work` partition (memory.ask), the `out_stage_ms`
+    stage columns from the bag's partition. Pure; anything odd yields
+    nothing; a bag that recorded nothing yields nothing."""
     if work is None:
         return {}
     out: dict[str, str] = {}
@@ -837,8 +906,41 @@ def request_work_columns(work: Any) -> dict[str, str]:
         if isinstance(sections, list) and sections:
             # bounded where it is noted: three entries, each URI cut at 160 characters
             out[RESULT_PREFIX + "document_sections"] = _json_list(sections)
+        replay = getattr(work, "idempotent_replay", "")
+        if isinstance(replay, str) and replay:
+            out[RESULT_PREFIX + "idempotent_replay"] = replay
+        out.update(_reply_columns(work))
+        out.update(_answer_fact_columns(work))
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         return {}
+    return out
+
+
+def _answer_fact_columns(work: Any) -> dict[str, str]:
+    """An assistant answer's facts (`RequestWork.answer_facts`), each `out_<key>`: a key
+    that is an identifier with a string value that is not empty, cut at `_MAX_MAP_CHARS`,
+    not at the identifier bound, so a coverage legs entry keeps its 400-character form and
+    its `,+N` tail."""
+    facts = getattr(work, "answer_facts", None)
+    if not isinstance(facts, dict):
+        return {}
+    return {
+        RESULT_PREFIX + key: _clip(value, _MAX_MAP_CHARS)
+        for key, value in facts.items()
+        if isinstance(key, str) and key.isidentifier() and isinstance(value, str) and value
+    }
+
+
+def _reply_columns(work: Any) -> dict[str, str]:
+    """`reply_chars`, the reply budget the request ran under, and `cut`, how its reply was
+    cut (`<reason>:<dropped>:<clipped>`); each absent when there is none."""
+    out: dict[str, str] = {}
+    chars = getattr(work, "reply_chars", None)
+    if isinstance(chars, int):
+        out["reply_chars"] = str(chars)
+    cut = getattr(work, "reply_cut", "")
+    if isinstance(cut, str) and cut:
+        out["cut"] = cut
     return out
 
 
@@ -889,6 +991,63 @@ def _read_outcome_columns(result: dict[str, Any]) -> dict[str, str]:
         )
         out[RESULT_PREFIX + "section_hits"] = str(hits)
     return out
+
+
+# The ops whose answer always carries a coverage block (`coverage_columns`).
+COVERAGE_OPS: frozenset[str] = frozenset(
+    {"search.query", "knowledge.search", "memory.search", "context.pack"}
+)
+
+
+def coverage_columns(result: Mapping[str, Any]) -> dict[str, str]:
+    """An answer's coverage block on the ledger: `out_coverage_complete` (`true` or
+    `false`) and `out_coverage_legs`, each leg as `leg=state` or `leg=state:reason`
+    joined by `,` (`memory=searched,knowledge=partial:fanout_limit`), cut within
+    `_MAX_MAP_CHARS` with `,+N` counting the legs left out. {} without a block. States,
+    reasons and leg names only: a named live source's leg (`live:<name>`) is `live`."""
+    coverage = result.get("coverage")
+    if not isinstance(coverage, Mapping):
+        return {}
+    out: dict[str, str] = {}
+    if isinstance(complete := coverage.get("complete"), bool):
+        out[RESULT_PREFIX + "coverage_complete"] = "true" if complete else "false"
+    entries: list[str] = []
+    for leg in coverage.get("legs") or ():
+        if not isinstance(leg, Mapping) or not leg.get("leg") or not leg.get("state"):
+            continue
+        name = str(leg["leg"]).split(":", 1)[0]
+        reason = leg.get("reason")
+        entries.append(f"{name}={leg['state']}" + (f":{reason}" if reason else ""))
+    if entries:
+        out[RESULT_PREFIX + "coverage_legs"] = _joined_within(entries, _MAX_MAP_CHARS)
+    return out
+
+
+# The ops whose document hits fold copies (`dedupe`), and where their answer counts them.
+_FOLDING_OPS: Mapping[str, str] = MappingProxyType(
+    {"knowledge.search": "dedupe_collapsed", "search.query": "knowledge.dedupe_collapsed"}
+)
+
+
+def _folded_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
+    """`out_dedupe_collapsed`: how many document hits folded into another hit's
+    `alternates`, summed over the reasons; nothing when none did."""
+    counts = _at(result, _FOLDING_OPS[op_name])
+    if not isinstance(counts, dict):
+        return {}
+    folded = sum(n for n in counts.values() if isinstance(n, int) and not isinstance(n, bool))
+    return {RESULT_PREFIX + "dedupe_collapsed": str(folded)} if folded else {}
+
+
+def _joined_within(entries: list[str], limit: int) -> str:
+    """`entries` joined by `,`, as many as fit in `limit` characters with `,+N` counting
+    the rest."""
+    for kept in range(len(entries), -1, -1):
+        rest = len(entries) - kept
+        text = ",".join([*entries[:kept], *([f"+{rest}"] if rest else [])])
+        if len(text) <= limit:
+            return text
+    return f"+{len(entries)}"
 
 
 def _pack_size_columns(result: dict[str, Any]) -> dict[str, str]:
@@ -998,9 +1157,15 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
         out.update(_hits_column(op_name, result))
         if op_name == "memory.for_file":
             out.update(_documents_columns(result))
-        # Before the identifier loop, so the map's entry cap never drops the pack's keys.
+        # Before the identifier loop, so the map's entry cap never drops these keys.
+        if op_name in COVERAGE_OPS:
+            out.update(coverage_columns(result))
+        if op_name in _FOLDING_OPS:
+            out.update(_folded_column(op_name, result))
         if op_name == "context.pack":
             out.update(_pack_size_columns(result))
+        if op_name == "insights.query":
+            out.update(_doc_set_columns(result, names=names))
         # A conditional poll returns the same id and version as a read of that revision.
         if op_name == "memory.get" and isinstance(unchanged := result.get("unchanged"), bool):
             out[RESULT_PREFIX + "unchanged"] = "true" if unchanged else "false"
@@ -1074,12 +1239,15 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
 
 
 __all__ = [
+    "COUNTED_KEYS",
+    "COVERAGE_OPS",
     "IDENTIFIER_KEYS",
     "IDENTITY_KEYS",
     "RESULT_PREFIX",
     "TEXT_KEYS",
     "UNPLACED_ROW_KEYS",
     "bounded_error",
+    "coverage_columns",
     "marked_request_args",
     "project_args",
     "project_result",

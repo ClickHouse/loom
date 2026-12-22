@@ -17,11 +17,21 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.core.errors import BadConfigError
+from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX, POLICIES
 from server.memory.domain.lineage import ITEM_TYPES
 
 # The migration that creates the controls tables; tests/unit/test_source_controls.py ties
 # it to the file.
 SOURCE_CONTROLS_MIGRATION = 254
+# The migration that adds the document screen's table and the controls' secret policy:
+# the screen's hidden reasons, held rows and a source's policy are written only once every
+# live replica runs it (schemas/migrations/309_document_screening.sql).
+SCREEN_MIGRATION = 306
+# The first build whose purge of a document's older versions keeps a held value's
+# released or purged row: `knowledge.source.held` stores a decision only once every live
+# replica runs it, since an older build's purge deletes it
+# (schemas/migrations/312_held_decisions_gate.sql).
+HELD_DECISIONS_MIGRATION = 312
 MAX_RETENTION_DAYS = 36500  # not a setting: the wire contract, as namespace and org retention
 PENDING_DELAY = timedelta(hours=1)  # not a setting: the wire contract (a person may cancel)
 PREVIEW_TTL = timedelta(hours=1)  # not a setting: the wire contract
@@ -37,7 +47,9 @@ RETENTION_KINDS = frozenset({"recording", "gdrive", "notion", "linear", "slack"}
 REACTION_KINDS = frozenset({"slack"})
 # What a change's `next` sets; any other key (a later build's) is not a control.
 APPLIED_FIELDS = ("retention_days", "retention_scope", "follow_store")
-CHANGE_CAUSES = ("retention", "rule", "store_check")
+# `source_removed`: a source removed with its documents, written applied; it deletes
+# nothing itself and records who asked (`reason`, `requester`).
+CHANGE_CAUSES = ("retention", "rule", "store_check", "source_removed")
 CHANGE_STATES = ("pending", "cancelled", "applied")
 RETENTION_CAUSES = frozenset({"retention", "store_check"})  # "the" retention entry of a source
 ACTING_STATES = ("pending", "applied")  # the change rows a sync turn or a pass acts on
@@ -56,8 +68,15 @@ RETENTION_UNREADABLE = "retention_unreadable"
 RULES_UNREADABLE = "exclusion_rules_unreadable"
 HOLDS_UNREADABLE = "holds_unreadable"
 SUPPRESSION_UNREADABLE = "suppression_unreadable"
+OPTOUT_UNREADABLE = "optout_unreadable"  # the namespace's attribution opt-out list
 # Display priority: the first present is the one shown.
-BLOCK_REASONS = (RETENTION_UNREADABLE, RULES_UNREADABLE, HOLDS_UNREADABLE, SUPPRESSION_UNREADABLE)
+BLOCK_REASONS = (
+    RETENTION_UNREADABLE,
+    RULES_UNREADABLE,
+    HOLDS_UNREADABLE,
+    SUPPRESSION_UNREADABLE,
+    OPTOUT_UNREADABLE,
+)
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -91,6 +110,12 @@ def kind_not_ready(kind: str) -> BadConfigError:
     )
 
 
+def retention_cutoff(retention_days: int, now: datetime) -> datetime | None:
+    """Item times strictly before it are past a retention of `retention_days`; None
+    without retention (0)."""
+    return now - timedelta(days=retention_days) if retention_days > 0 else None
+
+
 @dataclass(frozen=True, slots=True)
 class Controls:
     source_id: str
@@ -99,10 +124,15 @@ class Controls:
     follow_store: bool = False
     recording_links: bool = False
     optout_reaction: str = ""
+    # What a document write does with a credential-shaped value: '' the deployment's
+    # default, else one of `screen.POLICIES`.
+    secret_policy: str = ""
+    # RE2 patterns of identifiers that look like credentials and are not.
+    secret_allow_patterns: tuple[str, ...] = ()
 
     def cutoff(self, now: datetime) -> datetime | None:
         """Item times strictly before it are past retention; None without retention."""
-        return now - timedelta(days=self.retention_days) if self.retention_days > 0 else None
+        return retention_cutoff(self.retention_days, now)
 
     def in_scope(self, kind: str, item_type: str) -> bool:
         """An empty item type (a Drive file not fetched yet) is in scope only under `all`."""
@@ -151,6 +181,10 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         links = int(row["recording_links"])
         reaction = str(row["optout_reaction"] or "")
         version = int(row["version"])
+        policy = str(row["secret_policy"] or "")
+        patterns = row["secret_allow_patterns"]
+        if not isinstance(patterns, list | tuple) or not all(isinstance(p, str) for p in patterns):
+            raise TypeError("secret_allow_patterns")
     except (KeyError, TypeError, ValueError):
         raise ControlsUnreadable("a column is missing or not its type") from None
     if not 0 <= days <= MAX_RETENTION_DAYS or raw not in ("", *SCOPES):
@@ -163,8 +197,19 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         raise ControlsUnreadable("a reaction name past its bound")
     if reaction and kind not in REACTION_KINDS:
         raise ControlsUnreadable("an opt-out reaction on a kind this build does not apply")
+    if policy not in ("", *POLICIES) or len(patterns) > ALLOW_PATTERNS_MAX:
+        raise ControlsUnreadable("a secret policy this build does not write")
+    if any(len(p) > ALLOW_PATTERN_CHARS_MAX for p in patterns):
+        raise ControlsUnreadable("an allow pattern past its bound")
     controls = Controls(
-        source_id, days, resolve_scope(kind, raw), bool(follow), bool(links), reaction
+        source_id,
+        days,
+        resolve_scope(kind, raw),
+        bool(follow),
+        bool(links),
+        reaction,
+        policy,
+        tuple(patterns),
     )
     return StoredControls(controls, raw, version)
 
@@ -224,6 +269,8 @@ class Change:
     confirmed_by: str
     created_at: datetime
     changed_at: datetime
+    reason: str = ""  # a source removal's: REASONS
+    requester: str = ""  # a source removal's: an email address or a principal
 
     def wire_cause(self, *, admin: bool) -> str:
         """retention, store_check, or rule:<id> (`rule` alone for a non-admin)."""
@@ -271,6 +318,7 @@ def decode_change(row: Mapping[str, Any]) -> Change:
         times = (_time(row["deletes_at"]), _time(row["created_at"]), _time(row["changed_at"]))
         change_id, source_id = str(row["change_id"]), str(row["source_id"])
         rule_id, confirmed_by = str(row.get("rule_id") or ""), str(row.get("confirmed_by") or "")
+        reason, requester = str(row.get("reason") or ""), str(row.get("requester") or "")
     except (KeyError, TypeError, ValueError):
         raise ControlsUnreadable("a column is missing or not its type") from None
     if cause not in CHANGE_CAUSES or state not in CHANGE_STATES:
@@ -296,6 +344,40 @@ def decode_change(row: Mapping[str, Any]) -> Change:
         confirmed_by=confirmed_by,
         created_at=times[1],
         changed_at=times[2],
+        reason=reason,
+        requester=requester,
+    )
+
+
+def removal_change(
+    source_id: str,
+    change_id: str,
+    *,
+    documents: int,
+    reason: str,
+    requester: str,
+    confirmed_by: str,
+    now: datetime,
+) -> Change:
+    """The applied change a removal with its documents records: how many copies it found,
+    why, for whom and who confirmed it. It deletes nothing itself: the retirement reads it
+    to remove every copy for good."""
+    return Change(
+        change_id=change_id,
+        source_id=source_id,
+        cause="source_removed",
+        rule_id="",
+        state="applied",
+        deletes_at=now,
+        documents=documents,
+        by_type={},
+        previous={},
+        next={},
+        confirmed_by=confirmed_by,
+        created_at=now,
+        changed_at=now,
+        reason=reason,
+        requester=requester,
     )
 
 
@@ -494,6 +576,19 @@ def unsettled_of(detail: Mapping[str, Any]) -> list[str]:
     return _strings(detail.get("unsettled"))
 
 
+def swept_of(detail: Mapping[str, Any]) -> list[str]:
+    """The rules whose stored matches a sweep removed (`swept_rules`)."""
+    return _strings(detail.get("swept_rules"))
+
+
+def sweep_cursors_of(detail: Mapping[str, Any]) -> dict[str, str]:
+    """Where each rule's sweep goes on (`sweep_cursor`): rule id -> the address after
+    which it scans. An entry that does not read is left out, and the row's next cursor
+    write drops it."""
+    raw = detail.get("sweep_cursor")
+    return {r: c for r, c in raw.items() if isinstance(c, str)} if isinstance(raw, dict) else {}
+
+
 def purge_owed(detail: Mapping[str, Any]) -> dict[str, int]:
     """The purges thread rewrites still owe (`purge_owed`): address -> the revision below
     which its versions go. An entry that does not read is left out, and the row's next
@@ -533,9 +628,7 @@ def apply_state_delta(
         swept = [r for r in _strings(out.get("swept_rules")) if r not in delta.swept_drop]
         out["swept_rules"] = list(dict.fromkeys([*swept, *delta.swept_add]))
     if delta.cursor_set or delta.cursor_drop:
-        kept = out.get("sweep_cursor")
-        cursor: dict[str, Any] = kept if isinstance(kept, dict) else {}
-        cursor = {k: v for k, v in cursor.items() if k not in delta.cursor_drop}
+        cursor = {k: v for k, v in sweep_cursors_of(out).items() if k not in delta.cursor_drop}
         out["sweep_cursor"] = {**cursor, **delta.cursor_set}
     if delta.rule_removed_add:
         removed = out.get("rule_removed")

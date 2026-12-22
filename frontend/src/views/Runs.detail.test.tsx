@@ -428,6 +428,33 @@ describe("Runs page", () => {
     expect(within(dialog).getByRole("button", { name: "Regrade: held up" })).toBeInTheDocument();
   });
 
+  // Fails when a run its client closed twice reads as closed once, with no word that its
+  // response is the later close's while its status is the first's.
+  it("says a run was closed more than once and which close its response and status come from", async () => {
+    const twice = { ...full, final_response: "Second answer.", metadata: { closes: 2 } };
+    listRuns.mockResolvedValue([twice]);
+    getRun.mockResolvedValue(detail({ run: twice }));
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("Closed 2 times")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("The newest response of the run's 2 closes; its status is the first close's."),
+    ).toBeInTheDocument();
+  });
+
+  it("says nothing of closes for a run closed once", async () => {
+    const once = { ...full, final_response: "The answer." };
+    listRuns.mockResolvedValue([once]);
+    getRun.mockResolvedValue(detail({ run: once }));
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("The answer.");
+    expect(within(dialog).queryByText(/Closed \d+ times/)).toBeNull();
+    expect(within(dialog).queryByText(/closes; its status/)).toBeNull();
+  });
+
   it("shows the run's budget and which part of it the run went past", async () => {
     const budgeted = { ...full, budget_usd: 1, budget_seconds: 1800 };
     listRuns.mockResolvedValue([budgeted]);

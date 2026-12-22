@@ -193,16 +193,17 @@ export function withHeld(state, keys, now) {
 const MEMORY_CITE = "memory:";
 
 /**
- * Keep the records a prompt handed the main thread whole: `citations` are the
- * prompt recall's for them (renderRecall's `whole`), and a `memory:<namespace>/
- * <key>` one names its record as recordId does. A citation that also names the
- * record's source (`…#<source>`) matches no row, and a decision or a procedure
- * is another rendering of its row: those are still printed at their file.
+ * Keep the records a recall handed the main thread, or the subagent `agentId`,
+ * whole: `citations` are the recall's for them (renderRecall's `whole`), and a
+ * `memory:<namespace>/<key>` one names its record as recordId does. A citation
+ * that also names the record's source (`…#<source>`) matches no row, and a
+ * decision or a procedure is another rendering of its row: those are still
+ * printed at their file.
  */
-export function holdPromptRecords(sessionId, citations, now = Date.now()) {
+export function holdPromptRecords(sessionId, citations, { agentId = "", now = Date.now() } = {}) {
   const keys = citations
     .filter((cite) => typeof cite === "string" && cite.startsWith(MEMORY_CITE))
-    .map((cite) => seenKey("", cite.slice(MEMORY_CITE.length)));
+    .map((cite) => seenKey(agentId, cite.slice(MEMORY_CITE.length)));
   if (!keys.length) return;
   const state = readSessionState(FILE_CONTEXT_STATE, sessionId);
   writeSessionState(FILE_CONTEXT_STATE, sessionId, withHeld(state, keys, now));
@@ -425,20 +426,28 @@ export function teamRulesNamespace(entry, scope) {
 
 // The most tags one memory.for_file request takes (server/memory/api/models_for_file.py).
 const FOR_FILE_TAGS_MAX = 16;
+// checkoutRepoIds' answer for each scope object it was asked about.
+const repoIdsOf = new WeakMap();
 
 /** The ids a row written from this checkout can carry as `repo:<id>`: the scope's
  *  and each remote's. The scope's id is one remote's, and which one moves with
  *  the shared cache entry (resolveRemote: the indexed match while one is cached,
  *  else `upstream`, else `origin`, else the first), so a row carries the id of the moment it was
- *  written. `LOOM_REPO_REMOTE` names the one remote; none without a repository. */
+ *  written. `LOOM_REPO_REMOTE` names the one remote; none without a repository.
+ *  The remotes are read once per scope object, which a hook's parts share (hookCheckout). */
 export function checkoutRepoIds(scope, cwd) {
   if (!scope.repo) return [];
   if ((process.env.LOOM_REPO_REMOTE || "").trim()) return [scope.repo.id];
-  const remotes = git(["config", "--get-regexp", "^remote\\..*\\.url$"], cwd)
-    .split("\n")
-    .map((line) => repoIdentity(line.slice(line.indexOf(" ") + 1))?.id)
-    .filter(Boolean);
-  return [...new Set([scope.repo.id, ...remotes])].slice(0, FOR_FILE_TAGS_MAX);
+  let ids = repoIdsOf.get(scope);
+  if (!ids) {
+    const remotes = git(["config", "--get-regexp", "^remote\\..*\\.url$"], cwd)
+      .split("\n")
+      .map((line) => repoIdentity(line.slice(line.indexOf(" ") + 1))?.id)
+      .filter(Boolean);
+    ids = [...new Set([scope.repo.id, ...remotes])].slice(0, FOR_FILE_TAGS_MAX);
+    repoIdsOf.set(scope, ids);
+  }
+  return ids;
 }
 
 /** True while the checkout's last repository lookup is one the server did not

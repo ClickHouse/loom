@@ -263,7 +263,7 @@ class _WorkerRows:
     async def own_spelling(self, _org, subject):
         return [subject]
 
-    async def outright(self, spellings):
+    async def outright(self, spellings, *, org=""):
         return dict.fromkeys(spellings)
 
 
@@ -424,7 +424,7 @@ async def test_worker_rows_registered_since_the_cutoff_are_kept(monkeypatch):
     rows = [("team", "shared-space", "person", 299), ("team", "shared-space", "person", 300)]
     worker = _WorkerRows(monkeypatch, world, rows)
 
-    async def cutoffs(_spellings):
+    async def cutoffs(_spellings, *, org=""):
         return {"person": 300}
 
     monkeypatch.setattr(connections.revocation, "cutoffs", cutoffs)
@@ -457,7 +457,7 @@ async def test_an_owner_the_cutoff_leaves_untouched_is_not_erased(monkeypatch):
     async def no_owners(*, org=None):
         return []
 
-    async def no_cutoffs(_spellings):
+    async def no_cutoffs(_spellings, *, org=""):
         return {}
 
     monkeypatch.setattr(connections.store, "owner_identities", no_owners)
@@ -526,6 +526,10 @@ def _directory(monkeypatch: pytest.MonkeyPatch, address: str, revoked: str) -> N
 
     class _Directory:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            if (
+                "SELECT person, address FROM loom.person_aliases" in sql
+            ):  # the person holds no email alias
+                return []
             assert "FROM loom.namespaces FINAL" in sql
             row = {"owner_email": "person", "contact_email": address}
             named = params["org"] == "team" and params["sub"].lower() in row.values()
@@ -534,7 +538,7 @@ def _directory(monkeypatch: pytest.MonkeyPatch, address: str, revoked: str) -> N
     async def owners(*, org: str | None = None) -> list[tuple[str, str]]:
         return [("team", "person")]
 
-    async def cutoffs(spellings: list[str]) -> dict[str, int | None]:
+    async def cutoffs(spellings: list[str], *, org: str = "") -> dict[str, int | None]:
         return {s: None for s in spellings if s == revoked}
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: _Directory())

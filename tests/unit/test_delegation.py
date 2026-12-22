@@ -8,11 +8,13 @@ the directory and the account lookup are faked."""
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import time
 from types import SimpleNamespace
 from typing import Any
 
+import jwt
 import pytest
 from fastapi import HTTPException
 
@@ -165,6 +167,58 @@ async def test_a_child_token_does_not_inherit_capture_origin(world) -> None:
     assert child.roles == (Role.WRITER,)
     assert child.parents == (*parent.parents, parent.token_id)
     assert await _reaches(child, "a", Role.WRITER)
+
+
+@pytest.mark.asyncio
+async def test_a_child_of_a_flagged_bots_token_narrows_as_the_bot_does(world) -> None:
+    """Fails when a token minted from a flagged bot's token drops the bot's flags, which
+    would serve the child wider than the bot, or when an unflagged parent's child gains
+    a claim."""
+    from server.auth.bot_flags import BotFlags
+
+    world["grants"][(ORG, "a", "sa:triage")] = Role.WRITER
+    grants_only = BotFlags(grants_only=True, grants_only_max_role=Role.WRITER)
+    for flags in (BotFlags(), grants_only):
+        parent = _login(subject="sa:triage", bot_flags=flags)
+        d = await delegate(
+            parent,
+            org=ORG,
+            requested={"a": "writer"},
+            scoped=True,
+            ttl_seconds=3600,
+            is_service_account=True,
+        )
+        token = d.mint("sa:triage-child")
+        claims = jwt.decode(token, options={"verify_signature": False})
+        assert claims.get("bot_flags") == (
+            {"grants_only": True, "grants_only_max_role": "writer"} if flags.grants_only else None
+        )
+        assert verify_token(token).bot_flags == flags
+        assert d.as_auth("sa:triage-child").bot_flags == flags
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound", [True, False])
+async def test_a_child_of_a_ceiling_bound_call_stays_ceiling_bound(world, bound: bool) -> None:
+    """Fails when a token minted under a strict bot's call for a person reads code past the
+    bot's roles, or when any other token's child is narrowed to its claim's code reads."""
+    world["grants"][(ORG, "a", "alice")] = Role.WRITER
+    parent = _scoped()
+    if bound:  # as `gateway.effective_auth` makes it for a strict bot acting for alice
+        parent = dataclasses.replace(parent, subject="alice", creator="alice", ceiling_bound=True)
+    d = await delegate(
+        parent,
+        org=ORG,
+        requested={"a": "viewer"},
+        scoped=True,
+        ttl_seconds=3600,
+        is_service_account=True,
+    )
+    token = d.mint("sa:child-1")
+    claims = jwt.decode(token, options={"verify_signature": False})
+    assert claims.get("ceiling_bound") is (True if bound else None)
+    assert verify_token(token).ceiling_bound is bound
+    assert d.as_auth("sa:child-1").ceiling_bound is bound
 
 
 async def _reaches(token: AuthInfo, ns: str, role: Role = Role.VIEWER, org: str = ORG) -> bool:
@@ -1145,7 +1199,7 @@ async def test_a_mint_reads_the_parents_revocations_from_the_store(
     monkeypatch.setattr(delegation, "_refuse_a_revoked_parent", _REFUSE_A_REVOKED_PARENT)
     asked: list[list[str]] = []
 
-    async def cutoffs(subjects: list[str]) -> dict[str, int | None]:
+    async def cutoffs(subjects: list[str], *, org: str = "") -> dict[str, int | None]:
         asked.append(subjects)
         return {s: c for s, c in revoked.items() if s in subjects}
 
@@ -1172,7 +1226,7 @@ async def test_a_mint_judges_each_ancestor_by_its_own_issue_time(world, monkeypa
         issued_at=now,
     )
 
-    async def cutoffs(subjects: list[str]) -> dict[str, int | None]:
+    async def cutoffs(subjects: list[str], *, org: str = "") -> dict[str, int | None]:
         return {"sa:root": now - 50}  # narrowed after the root ancestor was issued
 
     monkeypatch.setattr(revocation, "cutoffs", cutoffs)
@@ -1189,7 +1243,7 @@ async def test_a_mint_from_an_ended_sign_in_session_is_refused(world, monkeypatc
     # A logout ends a first-party session too; a stale replica still takes its token.
     monkeypatch.setattr(delegation, "_refuse_a_revoked_parent", _REFUSE_A_REVOKED_PARENT)
 
-    async def cutoffs(subjects: list[str]) -> dict[str, int | None]:
+    async def cutoffs(subjects: list[str], *, org: str = "") -> dict[str, int | None]:
         return {}
 
     async def revoked_outright(jti: str) -> bool:
@@ -1206,7 +1260,7 @@ async def test_a_mint_from_an_ended_sign_in_session_is_refused(world, monkeypatc
 async def test_a_mint_whose_revocation_read_fails_mints_nothing(world, monkeypatch) -> None:
     monkeypatch.setattr(delegation, "_refuse_a_revoked_parent", _REFUSE_A_REVOKED_PARENT)
 
-    async def cutoffs(subjects: list[str]) -> dict[str, int | None]:
+    async def cutoffs(subjects: list[str], *, org: str = "") -> dict[str, int | None]:
         raise RuntimeError("ClickHouse is away")
 
     monkeypatch.setattr(revocation, "cutoffs", cutoffs)

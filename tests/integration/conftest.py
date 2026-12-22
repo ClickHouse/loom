@@ -59,6 +59,7 @@ import pytest
 import pytest_asyncio
 
 from tests import _loop_state
+from tests._per_item_scope import handlers_run_as_a_read  # noqa: F401 — a fixture
 from tests.integration import _moved_tables
 from tests.integration._redact import redact
 from tests.integration._resources import (
@@ -70,7 +71,9 @@ from tests.integration._resources import (
     purge,
     purge_pg,
     remove_worker_sources,
+    unique_org,
 )
+from tests.integration._tracker_contract_db import tracker_contract_db  # noqa: F401 — a fixture
 
 _TIERS = {
     "slow": "spends seconds of wall clock on purpose (lapses, retries, refresh cycles)",
@@ -361,12 +364,16 @@ async def _store_state_on_the_shared_loop(
     tests after it do not fail on it instead (`tests/_loop_state.py`). Then close the pool
     the test left on the shared loop: while it is open, a close on any other loop refuses,
     `_in_process.run`'s among them. The close runs after the forgetting, since state on
-    another loop makes it refuse too. No autouse fixture takes `monkeypatch`, so what a
-    test patched is put back before it reads."""
+    another loop makes it refuse too, and under the Postgres authority after the work the
+    test left running, which would open the pool again. No autouse fixture takes
+    `monkeypatch`, so what a test patched is put back before it reads."""
     from server.core import pg
+    from tests.integration import _in_process
 
     yield
     forgotten = _loop_state.forget_state_off(_shared_loop, _ch_connected_on)
+    if pg.enabled():
+        await _in_process.drain()
     await pg.close_pool()
     if forgotten:
         pytest.fail(forgotten, pytrace=False)
@@ -469,6 +476,48 @@ def _purge_minted_orgs() -> Iterator[None]:
     finally:
         client.close()
     assert not left, f"rows of test orgs survived the purge: {left}"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def governance_bypass_none(_purge_minted_orgs: None) -> Iterator[None]:
+    """No write the server made in the run reached a governance table outside
+    `governance_journal.governed_write`, nor wrote a field its inventory does not classify:
+    `ops.health`'s `governance_journal_bypass` check, which only a platform admin reads.
+    It runs before the purge, which then takes what the check's request left."""
+    yield
+    if not _server_used:
+        return
+    from server.auth.jwt import mint_token
+
+    org = unique_org("governance-check")
+    token = mint_token(
+        subject="test-suite", org=org, namespaces=["*"], roles=["platform_admin"], ttl_seconds=60
+    )
+    with httpx.Client(base_url=_server_used[0], timeout=60.0) as c:
+        response = c.post(
+            "/v1/ops.health", json={"org": org}, headers={"Authorization": f"Bearer {token}"}
+        )
+    check = next(
+        (
+            c
+            for c in (response.json().get("checks") or [] if response.status_code == 200 else [])
+            if c["name"] == "governance_journal_bypass"
+        ),
+        None,
+    )
+    # A server that refuses the suite's platform admin token, or answers without the check,
+    # has not shown its bypasses: that fails the run as a bypass would.
+    assert check is not None, (
+        f"the server's governance bypasses were not read: ops.health {response.status_code}"
+    )
+
+    def line(s: dict[str, Any]) -> str:
+        value = f" value {s['value']!r}" if s["value"] else ""
+        return f"{s['kind']} {s['table']} {s['field']}{value} from {s['site']} ({s['count']}x)"
+
+    assert check["status"] == "ok", "governance writes outside the journal:\n" + "\n".join(
+        line(s) for s in check["data"]["sites"]
+    )
 
 
 @pytest.fixture(scope="session", autouse=True)

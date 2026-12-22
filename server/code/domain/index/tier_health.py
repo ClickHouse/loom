@@ -17,7 +17,13 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 
 from server.code.domain.index.compiler_tiers import TIERS as COMPILER_TIER_SPECS
-from server.code.domain.index.state import GIT_PROXY_REFUSAL, GIT_PROXY_REFUSED, IndexState
+from server.code.domain.index.state import (
+    EGRESS_REFUSAL,
+    GIT_PROXY_REFUSAL,
+    GIT_PROXY_REFUSED,
+    UNCHECKED_NETWORK_REFUSAL,
+    IndexState,
+)
 from server.core.datetimes import parse_iso_dt, to_naive_utc
 from server.settings import settings
 
@@ -309,10 +315,11 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "egress",
         re.compile(
             # a proxy's refusal in git's words, the fixed sentence a clone and the add's
-            # ls-remote show for one by the operator's git proxy, and Loom's own refusal
-            # of a job that cannot go through that proxy
+            # ls-remote show for one by the operator's git proxy, Loom's own refusal of a
+            # job that cannot go through that proxy, and its refusal of a plain job under
+            # outbound_hosts_mode=enforce
             rf"{_CONNECT_REFUSED.pattern}|{re.escape(GIT_PROXY_REFUSED)}"
-            rf"|{re.escape(GIT_PROXY_REFUSAL)}",
+            rf"|{re.escape(GIT_PROXY_REFUSAL)}|{re.escape(EGRESS_REFUSAL)}",
             re.IGNORECASE,
         ),
     ),
@@ -607,6 +614,16 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
             f"A pinned commit is gone upstream{at}: the submodule's history was rewritten. "
             "Point the pin at a commit that exists, or mirror the submodule."
         )
+    if kind == "egress" and EGRESS_REFUSAL in text:
+        # Under LOOM_CODE_GIT_PROXY_URL the sandbox refuses network git, so there it is a
+        # remedy only for the job that names no remote.
+        sandbox = not settings.code_git_proxy_url or UNCHECKED_NETWORK_REFUSAL in text
+        return (
+            "Loom refused the job: outbound_hosts_mode is enforce, and without the sandbox "
+            "a job reaches only hosts on outbound_hosts_allowlist (the egress_refused "
+            "Health problem names the host) and no job that names no remote runs. List "
+            "the host" + (", or run the workers where the sandbox runs." if sandbox else ".")
+        )
     if kind == "egress" and GIT_PROXY_REFUSAL in text:
         return (
             "Loom refused the job rather than connect without the operator's git proxy "
@@ -756,6 +773,12 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
         )
     if kind == "harness":
         return "The indexer failed: the error holds the tail of its output."
+    if kind == "shipment":
+        return (
+            "A shipped index was refused (the error names the first difference): ship from "
+            "an indexer whose format version this deployment reads and whose entry matches "
+            "this one; code.paths_status shows this entry's shape."
+        )
     return (
         "The error matches no known cause: read it in code.index_status or on the "
         "repository page and fix what it names. The tier retries every pass."
@@ -782,6 +805,7 @@ REASONS: dict[str, str] = {
     "jvm_partly_built": "some sources not built",
     "jvm_build": "JVM build failed",
     "jvm_dependency": "JVM dependency unavailable",
+    "shipment": "shipped index refused",
     "unknown": "unclassified error",
 }
 # Whose fix each kind is, for the fleet gauges: `tenant` for the tenant's own
@@ -801,6 +825,8 @@ OWNER_BY_KIND: dict[str, str] = {
     "jvm_not_built": "tenant",
     "jvm_partly_built": "tenant",
     "jvm_build": "tenant",
+    # the indexer instance that ships the entry's index is the tenant's
+    "shipment": "tenant",
     "disk": "operator",
     "egress": "operator",
     "git_lock": "operator",

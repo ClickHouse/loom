@@ -63,11 +63,14 @@ as the Python SDK does, and `login()` refuses that profile's placeholder `<name>
 `login()` answers what `whoami()` does, with the `profile` it signed in.
 `login()` takes the server's address alone, an `@` in its path written `%40`,
 and refuses any other before it sends a request: one that holds a
-`user:password@`, a query or a fragment. A session stored under an address that
-holds an `@` is sent nothing: reading its token, renewing it, `whoami()` and a
-client given its `profile` raise an `AuthError` that names the `loom login` to
-run, and `logout()` forgets it here, asks the server nothing and returns
-`false`. A
+`user:password@`, a query or a fragment, or one that holds `%40` and that
+`URL`, the parser a request is sent with, does not read as an http(s) address,
+as it reads none with `%40` in its host part, where it would read as an `@`.
+A session stored under an address that holds an `@`, or one that holds `%40`
+and that `URL` does not read, is sent nothing: reading its token, renewing it,
+`whoami()` and a client given its `profile` raise an `AuthError` that names
+the `loom login` to run, and `logout()` forgets it here, asks the server
+nothing and returns `false`. A
 refresh holds the lock directory `~/.loom/.credentials.lock.d`, which the
 Python SDK takes too. A process takes it by renaming a private directory that
 holds an owner file (its pid and host) onto that path, and touches it every
@@ -229,7 +232,7 @@ if (then.verdict === "value") console.log(then.value, then.since);
 if (!then.coverage?.complete) console.log(then.coverage?.summary);
 ```
 
-An answer to a request with a time field that carries no `coverage` throws
+An answer to a request with a time field whose `coverage` has no `clock` throws
 `PastTimeNotAnswered` (`fields` names the time fields sent, `code` is
 `PAST_TIME_NOT_ANSWERED`): the server that answered did not read the time field and
 served today's state, as an older build does during a rolling upgrade. The error is
@@ -283,13 +286,22 @@ const status = await loom.knowledge.ingestFile({
 Loom assistant through `POST /v1/assistant/chat/completions` as the client's token and
 yields `{ type: "text", text }` for each piece of the answer, then one `{ type: "answer",
 answer }` with its `runId`, usage and the citations the server checked (`{ kind, text,
-verified, reason, ref }`), and its `support` (`AssistantSupport`:
+verified, reason, ref, anchor }`, and for a verified one the display fields of the item it
+matched: `title`, `link`, `date`, `dateKind`, `modifiedAt`, `createdAt`, `syncedAt`,
+`status`, `authority`, `complete`, `origin`, `namespace`, `source`, `sourceKind`, `tags`,
+`snippet` and `sqlDigest` ([citation fields](../architecture/assistant.md#citation-fields);
+empty from an older server)), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
 from an older server, reads as `"unchecked"`), and its `steps`: what it read, one `{ op,
 text, ok }` per tool call ([steps](../architecture/assistant.md#steps); `[]` from an older
 server, and when the server could not read the run (a run that made no call has none
 either)), with `stepsCut` when the run held more than 200 ledger rows, so `steps` lists
-its first ones. The live `loom.step` events and `loom.text_done` are skipped. A refusal
+its first ones, and what its searches covered: `searched`, one entry per distinct set of
+filters such as `"all sources"`, and `coverage`, the union of their coverage blocks with
+the server's keys, or `null` when no search reported one
+([what an answer searched](../architecture/assistant.md#what-an-answer-searched); `[]` and
+`null` from an older server). The live `loom.step` events, `loom.text_done` and any other
+`loom.*` event, such as one a newer server sends, are skipped. A refusal
 throws its typed error before any text; an `error` event after the answer began throws the
 same way. An answer that began is never resent, nor one refused with a 429; a 401 with a
 token provider, which comes before the answer starts, is sent once more with a fresh
@@ -568,8 +580,9 @@ own class answers (`detail` stays what the server sent):
   the call may have run;
 - a code the SDK never retries is `configuration` (a 503 an operator must fix, as the
   [errors reference](./errors.md) classes it), `internal` (`MODEL_CALL_UNATTRIBUTED`) or
-  `dependency` (`PUBLICATION_PENDING`: the write is committed and its rows follow), not
-  retryable;
+  `dependency` (`PUBLICATION_PENDING`: the write is committed and its rows follow;
+  `RETRY_BUDGET_EXHAUSTED`: the server's retries to a model provider are past their share,
+  and a resend adds to that load), not retryable;
 - a 5xx on an op that is not idempotent is not retryable, since the call may have written,
   unless its code proves the handler never ran (`AUTH_UNAVAILABLE`). This is stricter than
   the server, which also keeps a refusal it makes before dispatch retryable
@@ -624,8 +637,8 @@ HTTP date, honoured up to 60 s) for up to `ratelimitMaxWaitS` per call, and
 the `X-RateLimit-*` headers are read so a client at the floor waits for the
 refill instead of taking a 429. A per-call timeout is retried only for
 idempotent ops that are not read-only (`retryTimeouts: "idempotent"`), since
-the server may still be processing it and deduplicates only their
-`Idempotency-Key`. An op of kind `idempotent, no replay` in the
+the server may still be processing it and the SDK sends its own
+`Idempotency-Key` only with those. An op of kind `idempotent, no replay` in the
 [operations reference](./operations.md#reading-the-table) is resent by the same
 rules and runs again, since the server stores no answer of it.
 

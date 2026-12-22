@@ -32,19 +32,33 @@ PG_SITES: dict[tuple[str, str], str] = {
     ("memory/store/pg_memory.py", "redact"): (
         "liveness-neutral: a redaction scrubs a head's text and keeps its tombstoned_at"
     ),
+    ("core/content_keys.py", "_update"): (
+        "liveness-neutral: the boot seal rewrites a head's row in place, sealed"
+    ),
     ("cli/authority_mover.py", "copy_scope"): (
         "covered by the recount: the pre-copy Postgres serves no write, and its "
         "org_usage_counts is empty by design"
     ),
+    ("cli/authority_mover.py", "_scope_insert"): (
+        "the pre-copy's document heads and catalog rows, inserted by copy_scope: covered by "
+        "the recount"
+    ),
+    ("cli/authority_mover.py", "_copy_memory"): (
+        "the pre-copy's memory heads, inserted by copy_scope: covered by the recount"
+    ),
     ("core/authority_copy.py", "_forget"): (
         "covered by the recount: the pre-copy Postgres serves no write"
     ),
+    ("core/authority_copy.py", "forget_summaries"): "the journal floor, no head table",
     ("erasure/store/steps_pg.py", "scrub_pg_document_people"): (
         "liveness-neutral: a user's erasure rewrites the names in a head's people columns"
         " and keeps its deleted flag"
     ),
     ("knowledge/store/pg_documents.py", "_purge_by_uris"): (
         "liveness-neutral: a removed document's purge deletes only deleted heads"
+    ),
+    ("core/authority_copy.py", "_batch_sql"): (
+        "a deleted org's rows of the pre-copy, which serves no write: covered by the recount"
     ),
     ("cli/cell_control.py", "clear_state"): "the cell's own tables, no head table",
     ("memory/app/reembed.py", "delete_off_model"): "ClickHouse tables, not Postgres heads",

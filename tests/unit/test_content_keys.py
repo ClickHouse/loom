@@ -1,23 +1,33 @@
-"""A stored memory row sealed under its content key (`server.memory.domain.content_keys`):
-a reader serves the same row from a sealed and a plain one, refuses a sealed one read
-without its key, and an erasure page deletes the keys in its transaction, after the
-rows."""
+"""A stored memory row sealed under its content key (`server.memory.domain.sealed_memory`):
+a reader opens a sealed row and refuses one read without its key or stored plain, no reader
+asks whether a row is sealed, a redaction stores the cleared values sealed, and an erasure
+page deletes the keys in its transaction, after the rows."""
 
 from __future__ import annotations
 
 import contextlib
 import os
+import re
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import pytest
 from cryptography.exceptions import InvalidTag
 
+from server.core import key_rewrite
+from server.core.seal import SEALED
+from server.erasure.domain.scopes import PERSON_COLUMNS
 from server.erasure.store import consent, steps_pg
-from server.memory.domain import content_keys
-from server.memory.domain.content_keys import SEALED, VALUE_LEN, open_row, seal_row
+from server.knowledge.domain import sealed_documents
+from server.memory.domain import sealed_memory
+from server.memory.domain.sealed_memory import SCRUBBED, VALUE_LEN, open_row, seal_row
 from server.memory.store import pg_memory
+from server.memory.store.reads import _GUIDANCE_COLUMNS
+
+ROOT = Path(__file__).resolve().parents[2]
 
 KEY = os.urandom(32)
 MEMORY_ID = uuid.uuid4()
@@ -61,39 +71,215 @@ def test_a_sealed_row_keeps_its_metadata_and_hides_its_content() -> None:
     assert seal_row(ROW, KEY)[SEALED] != sealed[SEALED]
 
 
-def test_a_reader_returns_the_same_row_sealed_or_plain() -> None:
+def test_sealed_content_is_compressed_before_it_is_encrypted() -> None:
+    """Postgres compresses a large plain value but not ciphertext, so a sealed document
+    would store several times its plain size."""
+    from server.core.seal import seal_content, unseal_content
+
+    text = "## A heading\n\nA paragraph of a document, as markdown. " * 2000
+    sealed = seal_content({"content": text}, KEY)
+    assert len(sealed) < len(text) // 10
+    assert unseal_content(sealed, KEY) == {"content": text}
+
+
+def test_a_reader_opens_a_sealed_row() -> None:
     assert open_row(seal_row(ROW, KEY), KEY) == ROW
-    assert open_row(ROW, None) == open_row(ROW, KEY) == ROW
-    plain = pg_memory.decode_head(_head(ROW))
-    assert pg_memory.decode_head(_head(seal_row(ROW, KEY), KEY)) == plain
-    assert pg_memory.decode_row(seal_row(ROW, KEY), KEY) == pg_memory.decode_row(ROW)
+    assert pg_memory.decode_stored(seal_row(ROW, KEY), KEY) == pg_memory.decode_row(ROW)
+    head = pg_memory.decode_head(_head(seal_row(ROW, KEY), KEY))
+    assert {c: head[c] for c in ROW if c != "updated_at"} == {
+        c: v for c, v in ROW.items() if c != "updated_at"
+    }
+    assert (head["memory_id"], head["version"]) == (str(MEMORY_ID), 7)
 
 
-def test_a_sealed_row_without_its_key_or_under_another_is_refused() -> None:
+def test_a_row_without_its_key_under_another_or_stored_plain_is_refused() -> None:
     sealed = seal_row(ROW, KEY)
     with pytest.raises(RuntimeError, match="without its content key"):
-        pg_memory.decode_row(sealed)
+        pg_memory.decode_stored(sealed, None)
     with pytest.raises(RuntimeError, match="without its content key"):
         pg_memory.decode_head(_head(sealed))
     with pytest.raises(InvalidTag):
         open_row(sealed, os.urandom(32))
+    # The boot seals every row stored plain before anything serves: no reader serves one,
+    # with its key or without.
+    for key in (KEY, None):
+        with pytest.raises(RuntimeError, match="a row stored plain was read; the boot seal"):
+            open_row(ROW, key)
+        # nor a document's list fields, sealed apart from its text
+        with pytest.raises(RuntimeError, match="a row stored plain was read; the boot seal"):
+            sealed_documents.open_listed({"title": "t", sealed_documents.LISTED: None}, key)
 
 
-def test_the_sealed_fields_are_the_fields_a_redaction_clears() -> None:
-    assert set(content_keys.CONTENT_FIELDS) == set(pg_memory._SCRUB_VALUES)
-    # The scrub drops the ciphertext with them, so the cleared values are what is served.
-    assert f"- '{SEALED}' - '{VALUE_LEN}'" in pg_memory._SCRUBBED
+# A test of whether a stored value is sealed: Python's membership test on the ciphertext's
+# field, a lookup that tolerates its absence, or SQL's key test on it, the field named by
+# its constant or spelled out.
+_ENC = r"(?:\bSEALED|['\"]enc['\"])"
+_SEALED_TEST = re.compile(
+    rf"{_ENC}\s+(?:not\s+)?in\b|\.get\(\s*{_ENC}|\.pop\(\s*{_ENC}\s*,|\?\s*'(?:enc|\{{SEALED\}})'"
+)
+# A module that names a table whose writer seals, and so may read it in SQL.
+_SEALED_TABLE = re.compile(
+    r"\b(?:memory_current|memory_journal|shared_current|knowledge_heads|knowledge_deliveries"
+    r"|loom\.idempotency)\b"
+)
+_SEALED_FIELDS = {*sealed_memory.CONTENT_FIELDS, *sealed_documents.CONTENT_FIELDS}
+_FIELD = "|".join(sorted(_SEALED_FIELDS))
+# A read of a sealed field in SQL: from a stored row, a payload's row (`(payload->'row')`,
+# `payload->'row'`) or a path, or into a stored replay answer.
+_SQL_READ = re.compile(
+    rf"(?:\brow'?|\))\s*->>?\s*'(?:{_FIELD})'|#>>?\s*'\{{[^}}']*\b(?:{_FIELD})\b"
+    r"|response_body\s*(?:->|#>)"
+)
+# A read of a stored row's field whose name a Python expression makes, the expression.
+_GENERATED_READ = re.compile(r"(?:\brow'?|\)|\})\s*(?:->>?|#>>?)\s*'\{([^}']+)\}")
+# How many generated reads each module makes with each expression, every one of which names
+# plain fields only: the column constants they iterate are checked below. A new read changes
+# a count; a reformat or a moved line does not.
+_PLAIN_GENERATED_READS = {
+    ("server/erasure/store/steps_pg.py", "k"): 1,
+    ("server/erasure/store/steps_pg.py", "key"): 1,
+    ("server/erasure/store/steps_pg.py", "set_at"): 1,
+    ("server/knowledge/store/pg_documents.py", "CONTENT_BYTES"): 1,
+    ("server/knowledge/store/source_access.py", "col"): 1,
+    ("server/knowledge/store/source_documents.py", "col"): 2,
+    ("server/memory/domain/sealed_memory.py", "f"): 1,
+    ("server/memory/store/pg_memory.py", "VALUE_LEN"): 1,
+    ("server/memory/store/pg_memory.py", "f"): 1,
+}
+
+
+def test_the_ratchet_finds_each_spelling_of_what_it_forbids() -> None:
+    for line in (
+        "if SEALED in row:",
+        'if "enc" in row:',
+        "row.get('enc')",
+        "isinstance(b, dict) and 'enc' not in b",
+        "out.pop(SEALED, None)",
+        "WHERE row ? 'enc'",
+    ):
+        assert _SEALED_TEST.search(line), line
+    for line in (
+        "SELECT row->>'value' FROM loom.memory_current",
+        "(payload->'row')->>'evidence'",
+        "payload->'row'->>'entities'",
+        "h.row #>> '{content}'",
+        "payload #> '{row,concepts}'",
+        "response_body->>'value'",
+    ):
+        assert _SQL_READ.search(line), line
+    assert _GENERATED_READ.findall("""f"'{col}', h.row -> '{col}'\"""") == ["col"]
+
+
+def test_no_reader_asks_whether_a_row_is_sealed() -> None:
+    """Every writer seals and the boot seals the rows stored plain, so readers know one form.
+    The boot's walk (`content_keys._plain_rows`) alone tells a plain row from a sealed one,
+    and `seal.ciphertext`, which takes the field it reads, alone refuses one, for every
+    reader."""
+    found = [
+        str(path.relative_to(ROOT))
+        for path in (ROOT / "server").rglob("*.py")
+        for line in path.read_text().splitlines()
+        if _SEALED_TEST.search(line)
+    ]
+    assert found == ["server/core/content_keys.py"], found
+
+
+def test_no_statement_reads_a_sealed_field() -> None:
+    """No module that names a sealed table reads a sealed field in SQL, from a memory row,
+    a journal payload's row or a document's, or into a replay answer; a read whose field
+    name Python makes names a plain one."""
+    from server import boot
+    from server.knowledge.store import source_access, source_documents
+
+    # A table the boot seals is scanned once it is added there.
+    for table in boot.sealed_tables():
+        assert _SEALED_TABLE.search(f"loom.{table.table}"), table.table
+    modules = [p for p in (ROOT / "server").rglob("*.py") if _SEALED_TABLE.search(p.read_text())]
+    reads, generated = set(), Counter()
+    for path in modules:
+        name = str(path.relative_to(ROOT))
+        for n, line in enumerate(path.read_text().splitlines(), 1):
+            if _SQL_READ.search(line):
+                reads.add(f"{name}:{n}")
+            generated.update((name, expr) for expr in _GENERATED_READ.findall(line))
+    assert not reads, reads
+    assert generated == _PLAIN_GENERATED_READS, generated
+    for columns in (
+        (*PERSON_COLUMNS, *PERSON_COLUMNS.values()),
+        source_access._METADATA,
+        source_documents._TITLE_COLUMNS,
+        pg_memory._HEAD_FIELDS,
+        pg_memory._PAYLOAD_FIELDS,
+        (sealed_memory.VALUE_LEN, sealed_documents.CONTENT_BYTES),
+    ):
+        assert not _SEALED_FIELDS & set(columns), columns
+
+
+def test_a_redaction_stores_the_cleared_values_sealed() -> None:
+    """The sealed fields are those a redaction clears; it lays them over each row sealed
+    under the row's memory's key, read in the statement before, then its tags, time and
+    reason."""
+    assert sealed_memory.CONTENT_FIELDS == tuple(SCRUBBED)
+    assert open_row(seal_row(SCRUBBED, KEY), KEY) == SCRUBBED
+    assert set(seal_row(SCRUBBED, KEY)) == {SEALED, VALUE_LEN}
+    assert pg_memory._SCRUBBED.startswith(
+        "row || (SELECT s.sealed FROM unnest($12::uuid[], $13::jsonb[]) AS s(id, sealed) "
+    )
+    assert pg_memory._SCRUBBED.endswith("'redacted_at', $10::text, 'redaction_reason', $11::text)")
+    for where in (pg_memory._REDACTED_HEADS, pg_memory._REDACTED_PAYLOADS):
+        assert f"WHERE {where}" in pg_memory._SCRUBBED_KEYS
+
+
+def test_the_boot_seals_a_redacted_row_with_its_rejection_reason_cleared() -> None:
+    """An earlier build's redaction left the reason, which SQL cannot find once it is
+    sealed; a reason on a row that is not redacted stays."""
+    redacted = {**ROW, "redacted_at": "2026-01-02T00:00:00", "rejection_reason": "tea, wrong"}
+    for table in (sealed_memory.HEADS, sealed_memory.JOURNAL, sealed_memory.SHARED_HEADS):
+        assert open_row(table.seal(redacted, KEY), KEY)["rejection_reason"] == ""
+        kept = {**ROW, "rejection_reason": "tea, wrong"}
+        assert open_row(table.seal(kept, KEY), KEY)["rejection_reason"] == "tea, wrong"
 
 
 def test_value_len_is_the_longer_of_the_value_and_its_json() -> None:
-    assert content_keys.value_len({"value": "ab", "value_json": "{}"}) == 2
-    assert content_keys.value_len({"value": "", "value_json": '{"a": 1}'}) == 8
-    assert content_keys.value_len({}) == 2  # value_json's default, '{}'
+    assert sealed_memory.value_len({"value": "ab", "value_json": "{}"}) == 2
+    assert sealed_memory.value_len({"value": "", "value_json": '{"a": 1}'}) == 8
+    assert sealed_memory.value_len({}) == 2  # value_json's default, '{}'
+
+
+async def test_a_guidance_read_opens_only_a_procedures_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A guidance read needs a procedure's body alone: another head comes without its
+    ciphertext and its key, as the guidance columns are stored plain, and is not opened."""
+    procedure = {**ROW, "memory_type": "procedural", "value_json": '{"template": "t"}'}
+    other = seal_row({**ROW, "status": "active"}, KEY)
+    del other[SEALED]
+    rows = [
+        {**_head(other), "procedural": None},
+        {**_head(seal_row(procedure, KEY), KEY), "memory_key": "p", "procedural": True},
+    ]
+    sent: list[tuple[Any, ...]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append(args)
+        return rows
+
+    monkeypatch.setattr(pg_memory.pg, "fetch", fetch)
+    keys = [("o", "n", "a", "u", "s", "k"), ("o", "n", "a", "u", "s", "p")]
+    got = await pg_memory.guidance_heads(keys, ("tags", "status"))
+    assert got[keys[0]] == {"tags": ["t"], "status": "active"}
+    assert got[keys[1]]["procedure_fields"] == '{"template": "t"}'
+    assert f"ELSE c.row - '{SEALED}' END AS row" in pg_memory._GUIDANCE_HEADS
+    key = f"CASE WHEN {pg_memory._PROCEDURAL} THEN {sealed_memory.key_sql('c')} END"
+    assert key in pg_memory._GUIDANCE_HEADS
+    assert len(sent) == 1
+    # A sealed column among them could not be answered for such a head.
+    assert not set(_GUIDANCE_COLUMNS) & set(sealed_memory.CONTENT_FIELDS)
 
 
 async def test_a_locked_read_selects_a_missing_key_again() -> None:
-    """A sealed head a row lock returned without its key gets it from a second statement;
-    a plain or keyed head sends none."""
+    """A head a row lock returned without its key gets it from a second statement; a
+    keyed head sends none."""
     sent: list[tuple[Any, ...]] = []
 
     class _Fetch:
@@ -101,20 +287,22 @@ async def test_a_locked_read_selects_a_missing_key_again() -> None:
             sent.append(args)
             return [{"content_key": KEY}]
 
-    plain, keyed = _head(ROW), _head(seal_row(ROW, KEY), KEY)
-    assert await pg_memory._with_keys(_Fetch(), [plain, keyed]) == [plain, keyed]
+    keyed = _head(seal_row(ROW, KEY), KEY)
+    assert await pg_memory._with_keys(_Fetch(), [keyed]) == [keyed]
     assert sent == []
     unkeyed = _head(seal_row(ROW, KEY))
-    heads = await pg_memory._with_keys(_Fetch(), [plain, unkeyed])
+    heads = await pg_memory._with_keys(_Fetch(), [keyed, unkeyed])
     assert sent == [(["o"], ["n"], [MEMORY_ID])]
-    assert [pg_memory.decode_head(h) for h in heads] == [pg_memory.decode_head(plain)] * 2
+    assert [pg_memory.decode_head(h) for h in heads] == [pg_memory.decode_head(keyed)] * 2
 
 
 class _Conn:
-    """Records the page's statements and its transaction's begin and commit."""
+    """Records the page's statements and its transaction's begin and commit; its key
+    delete deletes `keys` rows."""
 
-    def __init__(self) -> None:
+    def __init__(self, keys: int = 1) -> None:
         self.log: list[str] = []
+        self.keys = keys
 
     @contextlib.asynccontextmanager
     async def transaction(self) -> AsyncIterator[None]:
@@ -122,10 +310,12 @@ class _Conn:
         yield
         self.log.append("COMMIT")
 
-    async def execute(self, sql: str, *args: Any) -> None:
+    async def execute(self, sql: str, *args: Any) -> str:
         self.log.append(sql)
         if sql == steps_pg.DELETE_CONTENT_KEYS_SQL:
             assert args == ("o", ["n"], [MEMORY_ID])
+            return f"DELETE {self.keys}"
+        return ""
 
     async def fetchval(self, sql: str, *args: Any) -> int:
         self.log.append(sql)
@@ -133,7 +323,7 @@ class _Conn:
 
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
         self.log.append(sql)
-        return {"n": 1, "live": 1, "old_revisions": 0, "left_s": []}
+        return {"n": 1, "live": 1, "left_s": []}
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.log.append(sql)
@@ -160,20 +350,27 @@ async def test_an_erasure_page_deletes_the_keys_in_its_transaction_after_the_row
     monkeypatch.setattr(steps_pg, "_candidates", candidates)
     monkeypatch.setattr(steps_pg, "_earlier_run", nothing)
     monkeypatch.setattr(steps_pg, "_capture_history", nothing)
-    monkeypatch.setattr(steps_pg.usage_counts, "apply", nothing)
+
+    async def usage(conn: _Conn, *_a: Any, **_k: Any) -> None:
+        conn.log.append("usage_counts.apply")
+
+    monkeypatch.setattr(steps_pg.usage_counts, "apply", usage)
     conn = _Conn()
     await steps_pg._erase_page(conn, "o", ["n"], None, 100)
     log = conn.log
     keys = log.index(steps_pg.DELETE_CONTENT_KEYS_SQL)
     heads = next(i for i, s in enumerate(log) if "DELETE FROM loom.memory_current" in s)
-    revisions = next(i for i, s in enumerate(log) if "DELETE FROM loom.memory_revisions" in s)
     journal = next(i for i, s in enumerate(log) if "DELETE FROM loom.memory_journal" in s)
     shared = next(i for i, s in enumerate(log) if "DELETE FROM loom.shared_current" in s)
     assert log[0] == "BEGIN" and log[-1] == "COMMIT"
-    assert max(heads, revisions, journal, shared) < keys < len(log) - 1
-    # Only a key no head, shared head or revision of the memory, in the journal or an older
-    # build's revisions, still holds.
+    assert max(heads, journal, shared) < keys < len(log) - 1
+    # The key delete is counted on the partition last, after the org's counter row, as a
+    # decision purge counts its own, so the purge's next call rewrites the partition.
+    assert log[-3:] == ["usage_counts.apply", key_rewrite._COUNT_DELETE, "COMMIT"]
+    none = _Conn(keys=0)
+    await steps_pg._erase_page(none, "o", ["n"], None, 100)
+    assert key_rewrite._COUNT_DELETE not in none.log
+    # Only a key no head, shared head or revision of the memory in the journal still holds.
     assert "NOT EXISTS (SELECT 1 FROM loom.memory_current" in steps_pg.DELETE_CONTENT_KEYS_SQL
-    assert f"NOT EXISTS (SELECT 1 FROM ({steps_pg.HISTORY})" in steps_pg.DELETE_CONTENT_KEYS_SQL
-    assert "FROM loom.memory_journal" in steps_pg.HISTORY
+    assert "NOT EXISTS (SELECT 1 FROM loom.memory_journal" in steps_pg.DELETE_CONTENT_KEYS_SQL
     assert "NOT EXISTS (SELECT 1 FROM loom.shared_current" in steps_pg.DELETE_CONTENT_KEYS_SQL

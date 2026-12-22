@@ -8,12 +8,13 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from server.auth import identity_index
+from server.auth import identity_index, namespace_rows
 from server.auth.grant_claims import account_change
-from server.core import grant_cache, org_quota, pg, pg_registry
+from server.core import grant_cache, org_quota, pg, pg_namespace_types, pg_registry
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
+from server.core.principals import is_public
 from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.api.models import (
     NamespaceRestoreInput,
@@ -32,6 +33,7 @@ from server.identity.store import namespaces as namespaces_repo
 from server.memory.app import blacklist_guard
 from server.memory.app import snapshot_rows as memory_snapshot
 from server.memory.app.copy_rule_audit import audit_source
+from server.memory.app.namespace_types import declared_row
 from server.memory.app.provenance import writer_actor
 from server.memory.app.review_routes import refuse_non_person
 from server.observability import audit
@@ -65,15 +67,23 @@ async def handle_namespace_snapshot(
 
     # Live grants only: the payload row has no status, and a restore writes
     # each one active, so a pending join request would come back as a grant.
-    grant_rows = await ch.query_all(
-        """
-        SELECT subject, role, granted_by
-        FROM loom.namespace_grants FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND {live}
-        """.replace("{live}", LIVE_GRANT),
-        params={"org": input.org, "ns": input.namespace},
-    )
+    if pg.enabled():
+        grant_rows = await pg.fetch_rows(
+            "SELECT subject, role, granted_by FROM loom.namespace_grants"
+            f" WHERE org = $1 AND namespace = $2 AND {LIVE_GRANT}",
+            input.org,
+            input.namespace,
+        )
+    else:
+        grant_rows = await ch.query_all(
+            """
+            SELECT subject, role, granted_by
+            FROM loom.namespace_grants FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND {live}
+            """.replace("{live}", LIVE_GRANT),
+            params={"org": input.org, "ns": input.namespace},
+        )
     grants = [
         _SnapshotGrantRow(
             subject=g["subject"],
@@ -219,27 +229,21 @@ async def _write_target_row(
 ) -> None:
     """The restore's namespace row: a soft-deleted target reactivated, a missing one created
     for `caller`."""
-    from server.auth.authz import identity_write
-
     ch = get_client()
     payload = input.payload
     if existing is not None and not bool(existing.get("active", False)):
         # A reactivated account's row of the router's email-to-org index, before it.
+        reactivated = {**existing, "active": True, "updated_at": now}
         async with identity_index.bounded():
             await identity_index.account_reactivated(existing, input.org)
-            if pg.enabled():
-                # The claim cap reads account ties from this row.
-                await pg_registry.change(
-                    input.org,
-                    input.target_namespace,
-                    lambda held: held and {**held, "active": True},
-                    grants=True,
-                )
-            else:
-                with identity_write(input.org):
-                    await ch.insert(
-                        "loom.namespaces", [{**existing, "active": True, "updated_at": now}]
-                    )
+            # The claim cap reads account ties from this row.
+            await namespace_rows.write(
+                input.org,
+                [reactivated],
+                edit=lambda held: held and {**held, "active": True},
+                grants=True,
+                ch=ch,
+            )
         if not pg.enabled():
             # The claim cap reads account ties from this table.
             await grant_cache.changed(input.org)
@@ -260,11 +264,22 @@ async def _write_target_row(
         "created_at": now,
         "updated_at": now,
     }
-    if pg.enabled():
-        await pg_registry.write([created])
+    await namespace_rows.write(input.org, [created], ch=ch)
+
+
+async def _restore_types(ch: Any, input: NamespaceRestoreInput, now: datetime) -> None:
+    """Write the payload's per-type configs on the target, each replacing the type's row."""
+    types = [declared_row(input.org, input.target_namespace, t, now) for t in input.payload.types]
+    if not types:
         return
-    with identity_write(input.org):
-        await ch.insert("loom.namespaces", [created])
+    if pg.enabled():
+        await pg_namespace_types.write(types)
+        return
+    await ch.insert(
+        "loom.namespace_types",
+        types,
+        settings={"async_insert": 0, "wait_for_async_insert": 1},
+    )
 
 
 @pg_registry.landing()
@@ -353,30 +368,13 @@ async def handle_namespace_restore(
     # captures admission after them, so concurrent blacklist changes still refuse.
     pending = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else False
 
-    # Per-type configs.
-    if payload.types:
-        await ch.insert(
-            "loom.namespace_types",
-            [
-                {
-                    "org": input.org,
-                    "namespace": input.target_namespace,
-                    "memory_type": t.memory_type,
-                    "retention_days": t.retention_days,
-                    "dedup_threshold": t.dedup_threshold,
-                    "hot_quota": t.hot_quota,
-                    "conflict_policy": t.conflict_policy or "",
-                    "created_at": now,
-                    "updated_at": now,
-                }
-                for t in payload.types
-            ],
-            settings={"async_insert": 0, "wait_for_async_insert": 1},
-        )
+    await _restore_types(ch, input, now)
 
     # Grants. granted_by = caller so the restore is traceable; the
-    # original granted_by stays in the snapshot payload.
-    if payload.grants:
+    # original granted_by stays in the snapshot payload. None is restored under the
+    # reserved subject `public` (a snapshot an older build took may hold one).
+    grants = [g for g in payload.grants if not is_public(g.subject)]
+    if grants:
         await grants_repo.insert_rows(
             [
                 {
@@ -389,10 +387,18 @@ async def handle_namespace_restore(
                     "revoked_at": None,
                     "version": version_base + i,
                 }
-                for i, g in enumerate(payload.grants)
+                for i, g in enumerate(grants)
             ],
             ch=ch,
         )
+    counts = {
+        "memories": payload.memory_count,
+        "types": payload.type_count,
+        "grants": payload.grant_count,
+        "erased_skipped": erased,
+    }
+    if reserved := len(payload.grants) - len(grants):
+        counts["grants_public_reserved"] = reserved
 
     # The replay check reads this row: written strictly, so a restore that fails here is
     # retried, not taken for done.
@@ -406,12 +412,7 @@ async def handle_namespace_restore(
             "source_org": payload.org,
             "source_namespace": payload.source_namespace,
             "snapshot_created_at": payload.created_at.isoformat(),
-            "counts": {
-                "memories": payload.memory_count,
-                "types": payload.type_count,
-                "grants": payload.grant_count,
-                "erased_skipped": erased,
-            },
+            "counts": counts,
         },
         request_id=payload.snapshot_id,
     )
@@ -421,10 +422,5 @@ async def handle_namespace_restore(
         publication_pending=pending,
         target_namespace=input.target_namespace,
         snapshot_id=payload.snapshot_id,
-        counts={
-            "memories": payload.memory_count,
-            "types": payload.type_count,
-            "grants": payload.grant_count,
-            "erased_skipped": erased,
-        },
+        counts=counts,
     )

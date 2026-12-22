@@ -151,12 +151,12 @@ run shares none.
 
 ### Where things live
 
-| What        | Where                                                                                                                                                                        |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| MCP entry   | the plugin's `.mcp.json`; a `[mcp_servers.loom]` in `~/.codex/config.toml` overrides it whole                                                                                |
-| Bearer      | `LOOM_API_KEY` → `~/.loom/config.json` `token` → `~/.loom/token`                                                                                                             |
-| Hook config | `~/.loom/config.json` `{url, token, namespace?, org?, record_sessions?, user_corrections?, pr_decisions?}`; `LOOM_BASE_URL` overrides; with no `url`, `plugin-defaults.json` |
-| Plugin      | `~/.codex/plugins/cache/loom/loom/<version>/`                                                                                                                                |
+| What        | Where                                                                                                                                                                                     |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MCP entry   | the plugin's `.mcp.json`; a `[mcp_servers.loom]` in `~/.codex/config.toml` overrides it whole                                                                                             |
+| Bearer      | `LOOM_API_KEY` → `~/.loom/config.json` `token` → `~/.loom/token`                                                                                                                          |
+| Hook config | `~/.loom/config.json` `{url, token, namespace?, org?, record_sessions?, user_corrections?, pr_decisions?, vocabulary?}`; `LOOM_BASE_URL` overrides; with no `url`, `plugin-defaults.json` |
+| Plugin      | `~/.codex/plugins/cache/loom/loom/<version>/`                                                                                                                                             |
 
 ## What differs from Claude Code
 
@@ -167,6 +167,7 @@ run shares none.
 | edits go through `apply_patch`                                   | file context reads every target path out of the patch text (`*** Update File:` / `*** Add File:`), up to three, and blast radius reads the first; file context looks up each of those files, and its edit lines rank the symbols of all of them together, at most three lines, each file with its own line naming the sections left out                                                                                                                                                                                                                                                                                    |
 | `transcript_path` may be missing or in Codex's own shape         | the hooks keep a turn journal: `loom-run` records each prompt, `loom-conversation` each reply (`last_assistant_message`) at Stop; the working-memory note, the run close, the conversation plane and session memory read it                                                                                                                                                                                                                                                                                                                                                                                                |
 | no per-turn token counters in the payload                        | `loom-usage` is not wired                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| no transcript in Claude Code's shape for a subagent's task       | not wired: a Codex subagent starts with no recall                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `loom-record`, which reads a shell command's text, is not wired  | no [command conventions](claude-code.md#command-conventions) and no [command cost](claude-code.md#command-cost): no run or call is noted, no row is read and no line is printed                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | no file for the session's shell environment                      | no [test report](claude-code.md#the-test-report): no option is added to `PYTEST_ADDOPTS`, and `loom-test-report`, `loom-prompt-rows` and `loom-test-limit` are not wired; no `LOOM_RUN_ID` in the session's shell, so a commit carries no [Loom-Run trailer](../runs.md#the-loom-run-trailer) unless the shell sets it, and the commits the plugin reports resolve to the run by the other rules                                                                                                                                                                                                                           |
 | `SessionEnd` hooks get about one second                          | only fire-and-forget scripts run there (capture, run close, session memory, session brief); conversation turns are sent at Stop, and the working-memory note is written at Stop and before a compaction only: at SessionEnd it is written for a session that ended inside a turn, read from a transcript in Claude Code's row shape, which a Codex transcript is not                                                                                                                                                                                                                                                       |
@@ -204,8 +205,8 @@ that describe a symbol, and `--changed` those that cover each file the branch ch
 ## Skills
 
 The plugin carries `loom-memory`, `loom-code`, `loom-mentor`, `loom-optimize`,
-`loom-promote`, `loom-session`, `loom-setup`, `loom-status`, `loom-switch`, `loom-runs`
-and `improve-loom-for-my-repo`, described in [claude-code.md](claude-code.md#skills).
+`loom-promote`, `loom-session`, `loom-setup`, `loom-status`, `loom-switch`, `loom-runs`,
+`loom-source-spec` and `improve-loom-for-my-repo`, described in [claude-code.md](claude-code.md#skills).
 Codex loads them from the plugin; invoke one by name (`$loom-status`) or let its
 description trigger it. `loom-switch` and `loom-runs` never load on their own: only
 `$loom-switch <switch>` and `$loom-runs` run them.
@@ -245,7 +246,9 @@ install option, so the variables decide
 when unset, which adds the code index's pointers to each prompt where the Loom the
 session talks to holds the checkout's own repository and sends no prompt text to the code
 index elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall and
-`LOOM_PROMPT_CONTEXT=off` stops both. A prompt that asks about past sessions ("why did
+`LOOM_PROMPT_CONTEXT=off` stops both and the
+[team vocabulary](../team-vocabulary.md#in-a-coding-session), which `LOOM_VOCABULARY=off`,
+or `"vocabulary": false` in `~/.loom/config.json`, stops alone. A prompt that asks about past sessions ("why did
 we", "last time") also gets the past-session turns that hold its words, on at most three
 prompts a session, as
 [under Claude Code](claude-code.md#claude-does-not-call-loom-tools).

@@ -18,6 +18,10 @@ table it carries. A region's name picks its renderer:
 - `schema`: the tables, views and materialized views in `schemas/schema.sql`
 - `status_ops`, `status_switches`: each op group's stable and experimental ops (op
   `maturity`), and every boolean setting in `server/settings/catalog.py` that loads false
+- `journalled_removals`: every delete path on a content table and its class, from
+  `server.core.governance_journal.REMOVAL_PATHS`
+- `journalled_fields`: every governed field of a governance table and setting, its rule and
+  where its record is filed, from `server.core.governance_fields`
 
 It also writes one fully generated page per op group, `docs/reference/operations/<group>.md`,
 with every op's input and output fields (type, default, and the comment written above the
@@ -39,7 +43,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file
@@ -53,6 +57,7 @@ from server.core.errors import (  # noqa: E402
     UNVERIFIED_CODES,
     error_class,
 )
+from server.operations.arguments import PerItemInput  # noqa: E402
 
 if TYPE_CHECKING:
     from server.operations.base import Operation
@@ -130,17 +135,24 @@ def _mcp_address(op: Operation) -> str:
 
 
 NO_REPLAY_KIND = "idempotent, no replay"
+WRITE_NO_REPLAY_KIND = "write, no replay"
 
 
 def _kind(op: Operation) -> str:
     """An op's kind, the same text in the index's Kind cell and on its address line.
-    `idempotent` alone is an op whose answer the replay cache keeps
+    `idempotent` and `write` alone are ops whose answer the replay cache keeps
     (`gates.idempotency_check`)."""
     if op.read_only:
         return "read"
     if not op.idempotent:
-        return "write"
+        return "write" if op.replays else WRITE_NO_REPLAY_KIND
     return "idempotent" if op.replays else NO_REPLAY_KIND
+
+
+def contract_words(contract: int, maturity: str) -> str:
+    """'contract 2 (stable)' once a number is set; the maturity alone ('experimental') while
+    it is 0, which pins no schema. `loom.cli` holds the same function for its offline help."""
+    return f"contract {contract} ({maturity})" if contract >= 1 else maturity
 
 
 def _op_groups() -> dict[str, list[Operation]]:
@@ -166,8 +178,9 @@ def render_operations() -> str:
         "Columns: **Role** is the minimum role (`viewer` < `writer` < `admin` < "
         "`org_admin` < `platform_admin`); **Kind** is `read` (idempotent, viewer, "
         "unaudited, writes nothing — MCP `readOnlyHint`), `idempotent` (safe to retry), "
-        f"`{NO_REPLAY_KIND}` (safe to retry, and the server stores no answer of it) or "
-        "`write`; only an `idempotent` op answers a call repeated with one "
+        f"`{NO_REPLAY_KIND}` (safe to retry, and the server stores no answer of it), "
+        f"`write` or `{WRITE_NO_REPLAY_KIND}` (the server stores no answer of it); an "
+        "`idempotent` or `write` op answers a call repeated with one "
         "[idempotency key](http-api.md#idempotency) from its stored answer, and an op of "
         "any other kind runs again; **Listed under `all`** says whether an MCP "
         "connection on the `all` toolset lists the op in `tools/list` (`code.*` ops only with "
@@ -364,7 +377,12 @@ def _field_rows(model: type, with_default: bool) -> list[str]:
 
     comments = _class_comments(model)
     rows = []
-    for name, info in model.model_fields.items():  # type: ignore[attr-defined]
+    # A field every content read inherits lists after the op's own, as in its schema.
+    fields = sorted(
+        model.model_fields.items(),  # type: ignore[attr-defined]
+        key=lambda item: item[0] in PerItemInput.model_fields,
+    )
+    for name, info in fields:
         meaning = info.description or comments.get(name, "") or _COMMON_FIELDS.get(name, "")
         cells = [f"`{info.alias or name}`", f"`{_cell(_type_name(info.annotation))}`"]
         if with_default:
@@ -395,13 +413,15 @@ def render_group(group: str, ops: list[Operation]) -> str:
         "otherwise, as the MCP tool `loom_<op>`. The identity "
         "fields (`org`, `namespace`, `agent`, `user_id`, `session_id`) are filled from the "
         "token and the MCP session when a transport can; for an HTTP call with no "
-        "token on a single-user server, the install's org on every op but `code.*` and "
-        "`tracker.*` (which keep their plane's), and on [some ops](../http-api.md#request) "
+        "token on a single-user server, the install's org on every op but `code.*` (which "
+        "keep their plane's), and on [some ops](../http-api.md#request) "
         "its namespace and agent; see "
         "[identities and namespaces](../../concepts/identities-and-namespaces.md). The "
         "[operations index](../operations.md) explains role, kind and the MCP `all` "
-        "listing. Unknown input fields are served and named in `ignored_args`, and a "
-        "response served from a fallback or a partial read names it in `degraded` "
+        "listing; an op's line ends with its maturity, written `contract <n> (<maturity>)` "
+        "once the op's schema is pinned under a contract number. Unknown input fields are "
+        "served and named in `ignored_args`, and a response served from a fallback or a "
+        "partial read names it in `degraded` "
         "([degraded answers](../http-api.md#degraded-answers)).\n",
         "<!-- prettier-ignore-start -->\n",
     ]
@@ -417,7 +437,7 @@ def render_group(group: str, ops: list[Operation]) -> str:
         unlisted = "" if listed else " · not listed under the MCP `all` toolset"
         out.append(
             f"`POST /v1/{op.name}` · {_mcp_address(op)} · role `{role}` · "
-            f"{_kind(op)}{audited}{unlisted}\n"
+            f"{_kind(op)}{audited}{unlisted} · {contract_words(op.contract, op.maturity)}\n"
         )
         out.append("| Input field | Type | Default | Meaning |")
         out.append("| --- | --- | --- | --- |")
@@ -536,29 +556,115 @@ def render_cli() -> str:
 # --- errors -------------------------------------------------------------------
 
 _CODE_LITERAL = re.compile(r"^[A-Z][A-Z0-9_]{3,}$")
+_CODE_NAMES = ("code", "error_code")
+
+
+def _module_name(path: Path) -> str:
+    return path.relative_to(ROOT).with_suffix("").as_posix().replace("/", ".")
+
+
+def _code_text(node: ast.expr) -> str | None:
+    """The code a string literal spells, None for any other expression."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value if _CODE_LITERAL.match(node.value) else None
+    return None
+
+
+class _ModuleCodes(NamedTuple):
+    """What one module says about codes, kept once its tree is dropped."""
+
+    path: str  # the module's file, from the repository root
+    positions: dict[str, int]  # its own functions that take the code by position
+    constants: dict[str, str]  # its module-level names bound to a code literal
+    imports: list[tuple[str, str, str]]  # a local name, the module and the name it comes from
+    literals: set[str]  # the codes of a `"code"` dict entry or a `code=` keyword
+    named: set[str]  # the bare names such an entry or keyword takes its code from
+    calls: list[tuple[str, dict[int, str]]]  # a called name: its code-shaped arguments
+
+
+def _module_codes(path: Path) -> _ModuleCodes:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found = _ModuleCodes(
+        path=path.relative_to(ROOT).as_posix(),
+        positions={},
+        constants={},
+        imports=[],
+        literals=set(),
+        named=set(),
+        calls=[],
+    )
+    for stmt in tree.body:
+        if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
+            names = [a.arg for a in (*stmt.args.posonlyargs, *stmt.args.args)]
+            # the first parameter of either name
+            if at := [i for i, name in enumerate(names) if name in _CODE_NAMES]:
+                found.positions[stmt.name] = at[0]
+        elif isinstance(stmt, ast.Assign | ast.AnnAssign) and stmt.value is not None:
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            if code := _code_text(stmt.value):
+                found.constants.update({t.id: code for t in targets if isinstance(t, ast.Name)})
+    for node in ast.walk(tree):
+        pairs: list[tuple[object, ast.expr]] = []  # a dict key or keyword and its value
+        if isinstance(node, ast.ImportFrom):
+            source = node.module or ""
+            found.imports.extend((a.asname or a.name, source, a.name) for a in node.names)
+        elif isinstance(node, ast.Dict):
+            entries = zip(node.keys, node.values, strict=True)
+            pairs = [(k.value, v) for k, v in entries if isinstance(k, ast.Constant)]
+        elif isinstance(node, ast.Call):
+            pairs = [(k.arg, k.value) for k in node.keywords]
+            if isinstance(node.func, ast.Name):
+                args = {i: code for i, a in enumerate(node.args) if (code := _code_text(a))}
+                if args:
+                    found.calls.append((node.func.id, args))
+        for name, value in pairs:
+            if name not in _CODE_NAMES:
+                continue
+            if code := _code_text(value):
+                found.literals.add(code)
+            elif isinstance(value, ast.Name):
+                found.named.add(value.id)
+    return found
+
+
+def _in_scope[T](
+    codes: _ModuleCodes, scans: dict[str, _ModuleCodes], of: Callable[[_ModuleCodes], dict[str, T]]
+) -> dict[str, T]:
+    """What `of` holds under each name the module can use: the names it imports, then
+    its own, which win over an import of the same name. Of two imports of one name, the
+    later one `of` holds counts."""
+    imported = {
+        local: of(scans[source])[name]
+        for local, source, name in codes.imports
+        if source in scans and name in of(scans[source])
+    }
+    return imported | of(codes)
 
 
 def _code_literals() -> dict[str, set[str]]:
-    """Every `"code": "X"` dict entry and `code="X"` keyword under server/."""
+    """Every code a module under server/ names, with the modules naming it: `"code": "X"`,
+    `code="X"`, either of them with a name the module binds to "X" at its top level or
+    imports (`"code": UNKNOWN_OP`), and "X" passed in the code position of a helper such
+    as `_conflict("X", message)`, which the module defines or imports by name. A module
+    is parsed once and only what it says about codes is kept: the helper or the
+    constant a module names may be defined in a module read later. The scan keeps no
+    scopes, so a parameter or local that shares a module constant's name reads as the
+    constant, and it does not follow a constant named through its module
+    (`gates.ROLE_REFUSAL_CODE`). The operator CLI (server/cli) is left out: it prints
+    the codes of its own outcomes and answers no request."""
+    scans = {
+        _module_name(path): _module_codes(path)
+        for path in sorted((ROOT / "server").rglob("*.py"))
+        if path.relative_to(ROOT).parts[1] != "cli"
+    }
     found: dict[str, set[str]] = defaultdict(set)
-    for path in sorted((ROOT / "server").rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        rel = path.relative_to(ROOT).as_posix()
-        for node in ast.walk(tree):
-            pairs: list[tuple[ast.AST, ast.AST]] = []
-            if isinstance(node, ast.Dict):
-                pairs = [(k, v) for k, v in zip(node.keys, node.values, strict=False) if k]
-            elif isinstance(node, ast.Call):
-                pairs = [(ast.Constant(k.arg), k.value) for k in node.keywords if k.arg]
-            for k, v in pairs:
-                if (
-                    isinstance(k, ast.Constant)
-                    and k.value in ("code", "error_code")
-                    and isinstance(v, ast.Constant)
-                    and isinstance(v.value, str)
-                    and _CODE_LITERAL.match(v.value)
-                ):
-                    found[v.value].add(rel)
+    for codes in scans.values():
+        known = _in_scope(codes, scans, lambda m: m.positions)
+        constants = _in_scope(codes, scans, lambda m: m.constants)
+        passed = {args[known[f]] for f, args in codes.calls if known.get(f) in args}
+        by_name = {constants[name] for name in codes.named if name in constants}
+        for code in codes.literals | passed | by_name:
+            found[code].add(codes.path)
     return found
 
 
@@ -569,7 +675,7 @@ def _typed_errors() -> dict[str, tuple[int, str, str]]:
     typed: dict[str, tuple[int, str, str]] = {}
     for path in sorted((ROOT / "server").rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        module = path.relative_to(ROOT).with_suffix("").as_posix().replace("/", ".")
+        module = _module_name(path)
         for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
             attrs: dict[str, object] = {}
             for stmt in cls.body:
@@ -724,6 +830,126 @@ def render_schema() -> str:
     return "\n".join(out) + "\n"
 
 
+# --- journalled removals ------------------------------------------------------
+
+
+def render_journalled_removals() -> str:
+    """Every delete path on a content table, from `governance_journal.REMOVAL_PATHS`: its
+    class, what runs it, the kind its record carries, and why a path that records nothing
+    needs none."""
+    from server.core.governance_journal import ALL, REMOVAL_PATHS, PathRule
+
+    def tables(rule: PathRule) -> str:
+        if ALL in rule.tables:
+            return "every content table"
+        return ", ".join(f"`{t}`" for t in sorted(rule.tables))
+
+    rows = []
+    for path, rule in sorted(REMOVAL_PATHS.items(), key=lambda kv: (kv[1].cls, kv[0])):
+        kind = _code(rule.kind) or (f"through `{rule.through}`" if rule.through else "")
+        rows.append(
+            f"| `{path}` | {rule.cls} | {rule.via} | {kind} | {_cell(tables(rule))} "
+            f"| {_cell(rule.reason)} |"
+        )
+    return "\n".join(
+        [
+            f"{len(REMOVAL_PATHS)} delete paths.\n",
+            "| Path | Class | Run by | Record kind | Tables | Why no record |",
+            "| --- | --- | --- | --- | --- | --- |",
+            *rows,
+        ]
+    )
+
+
+def render_journalled_fields() -> str:
+    """Every governed field, from `governance_fields.GOVERNED_FIELDS`, `OVERRIDE_LIMITS`,
+    `QUOTA_UNIT_RULES` and `GOVERNED_SETTINGS` (less the settings this build does not
+    define, `PENDING_SETTINGS`): the rule that gives a change its effect, where its record
+    is filed, the op or route that makes a widening change again (or why none does), and
+    the migration from which it is journalled."""
+    from server.core.governance_fields import (
+        GOVERNANCE_TABLES,
+        GOVERNED_FIELDS,
+        GOVERNED_SETTINGS,
+        ORDINARY_FIELDS,
+        OVERRIDE_LIMITS,
+        PENDING_SETTINGS,
+        QUOTA_UNIT_RULES,
+        FieldRule,
+    )
+
+    def stored(v: str) -> str:
+        return v or "''"  # the empty string, a column's default
+
+    def rule_text(rule: FieldRule) -> str:
+        notes = []
+        if rule.kind == "per_value" and rule.values:
+            named = ", ".join(
+                f"{stored(v)} {e or 'nothing'}" for v, e in sorted(rule.values.items())
+            )
+            notes.append(f"{named}; another value unclassified")
+        if rule.kind == "rank":
+            notes.append(" < ".join(map(stored, rule.order)))
+        if rule.kind == "limit":
+            notes.append("lower restricts" if rule.lower_restricts else "higher restricts")
+            if 0 in rule.unlimited:
+                notes.append("0 is no limit")
+        if rule.kind == "presence":
+            notes.append("set restricts" if rule.set_restricts else "set widens")
+        if rule.kind == "set_diff":
+            notes.append(
+                "an added item restricts" if rule.added_restricts else "an added item widens"
+            )
+
+        def held(value: Any) -> str:
+            if value is None:
+                return "empty"
+            if isinstance(value, str):
+                return "= " + _code(value)
+            return "one of " + ", ".join(_code(str(v)) for v in value)
+
+        if rule.live_when:
+            notes.append(
+                "while " + ", ".join(f"`{k}` {held(v)}" for k, v in rule.live_when.items())
+            )
+        return f"`{rule.kind}`" + (f" ({'; '.join(notes)})" if notes else "")
+
+    def row(table: str, name: str, rule: FieldRule) -> str:
+        if rule.redo:
+            redo = _code(rule.redo)
+        else:
+            redo = f"none: {rule.no_redo}" if rule.no_redo else "never widens"
+        return (
+            f"| {table} | {name} | {_cell(rule_text(rule))} | {rule.filed_on} "
+            f"| {_cell(redo)} | {rule.since} |"
+        )
+
+    rows = [
+        row(f"`{table}`", "the row" if not field else f"`{field}`", rule)
+        for (table, field), rule in sorted(GOVERNED_FIELDS.items())
+        if table != "loom.runtime_overrides"  # by kind and setting, below
+    ]
+    for kind, (parts, rule) in sorted(OVERRIDE_LIMITS.items()):
+        value = ", ".join(f"`value.{p}`" for p in parts) or "`value`"
+        rows.append(row("`loom.runtime_overrides`", f"{value} of `{kind}`", rule))
+    rows += [
+        row("`loom.runtime_overrides`", f"`value.limit` of `tenant.quota` in `{unit}`", rule)
+        for unit, rule in sorted(QUOTA_UNIT_RULES.items())
+    ]
+    defined = {n: r for n, r in GOVERNED_SETTINGS.items() if n not in PENDING_SETTINGS}
+    rows += [row("setting", f"`{name}`", rule) for name, rule in sorted(defined.items())]
+    return "\n".join(
+        [
+            f"{len(GOVERNANCE_TABLES)} governance tables, {len(GOVERNED_FIELDS)} governed fields, "
+            f"{len(OVERRIDE_LIMITS)} override kinds, {len(defined)} governed settings "
+            f"and {len(ORDINARY_FIELDS)} ordinary columns.\n",
+            "| Table | Field | Rule | Filed on | Made again by | Since migration |",
+            "| --- | --- | --- | --- | --- | --- |",
+            *rows,
+        ]
+    )
+
+
 RENDERERS: dict[str, Callable[[], str]] = {
     "operations": render_operations,
     "workers": render_workers,
@@ -733,6 +959,8 @@ RENDERERS: dict[str, Callable[[], str]] = {
     "status_switches": render_status_switches,
     "schema": render_schema,
     "admin_routes": render_admin_routes_table,
+    "journalled_removals": render_journalled_removals,
+    "journalled_fields": render_journalled_fields,
 }
 
 

@@ -27,6 +27,7 @@ from loom.errors import (
     PreconditionFailed,
     RateLimited,
     SchemaPending,
+    SecretRefused,
     ValidationError,
     WrongCell,
     from_response,
@@ -153,9 +154,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "AS_OF_AMBIGUOUS": ValidationError,  # a 422 a read of the past is refused with
     "DATE_RANGE_EMPTY": ValidationError,  # a 422 a range with `until` before `since` gets
     "PAST_TIME_UNSUPPORTED": ValidationError,  # a 422: the op has no such time field
-    # the 422s a knowledge.search ordered by date is refused with
-    "ORDER_RECENT_NEEDS_LEXICAL": ValidationError,
-    "ORDER_RECENT_NO_RERANK": ValidationError,
+    # the 422 a search with no word to order by is refused with
     "ORDER_RECENT_NEEDS_A_WORD": ValidationError,
     "GLOSSARY_NEEDS_LEXICAL": ValidationError,
     "GLOSSARY_ORDER_RECENT": ValidationError,
@@ -173,6 +172,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "UNKNOWN_BRANCH": NotFound,  # a 404 with no SDK class: mapped by status
     "NAMESPACE_NOT_FOUND": NotFound,  # a 404 with no SDK class: mapped by status
     "PRECONDITION_FAILED": PreconditionFailed,
+    # a keyed memory update resent with another body, refused from the revision it wrote
+    "IDEMPOTENT_CONFLICT": IdempotentConflict,
     "LOCKED": Locked,
     # Document drafts: two 409s the SDK maps by code, told apart by `.code`.
     "DRAFT_LIMIT": PreconditionFailed,
@@ -192,14 +193,18 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "ASSISTANT_SELF_CALL": AuthInsufficient,
     "EMBED_TIMEOUT": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "PROVIDER_UNAVAILABLE": BackendUnavailable,  # a 503 with no SDK class: mapped by status
+    "RETRY_BUDGET_EXHAUSTED": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "REQUEST_DEADLINE": BackendUnavailable,  # a 504 with no SDK class: mapped by status
     "GRANT_BUSY": BackendUnavailable,
     "NO_SIGNING_KEY": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "GATEWAY_REQUIRED": BackendUnavailable,  # a 503 with no SDK class, never retried
+    "MODEL_ENDPOINT_INSECURE": BackendUnavailable,  # a 503 with no SDK class, never retried
+    "EGRESS_REFUSED": BackendUnavailable,  # a 503 with no SDK class, never retried
     "PROVIDER_REFUSED": BackendUnavailable,  # a 503 with no SDK class, never retried
     "OVERRIDE_NOT_STORED": LoomError,  # a 409 refusal by ClickHouse: no precondition, not retried
     "ENTRY_LEASE_NOT_HELD": PreconditionFailed,  # the uploading pass no longer holds its entry
     "SOURCE_REPLACED": PreconditionFailed,  # a 409 with no SDK class: mapped by status
+    "IMPORT_IN_PROGRESS": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     # An assignment and an agent's share refuse each other: 409s mapped by status.
     "SOURCE_WORKER_NAMESPACE_SHARED": PreconditionFailed,
     "NAMESPACE_HOLDS_ASSIGNED_SOURCE": PreconditionFailed,
@@ -226,6 +231,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "DEFINITION_NAME_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "DEFINITION_PROMOTION_REFUSED": ValidationError,  # a 422 with no SDK class
     "SENSITIVE_DEFINITION_REFUSED": ValidationError,  # a 422 with no SDK class
+    "SECRET_REFUSED": SecretRefused,
     "ERASURE_RUNNING": PreconditionFailed,  # a 409 the server names retryable
     "WRONG_CELL": WrongCell,
     "ORG_SUSPENDED": AuthInsufficient,  # a 403 with no SDK class: mapped by status
@@ -291,7 +297,7 @@ def test_every_server_error_maps_to_its_documented_sdk_class() -> None:
 
 
 def test_a_key_still_running_is_retryable_after_its_retry_after() -> None:
-    """The transport's answers, which no server error class raises."""
+    """The transport's answers for a key still running or sent with another body."""
     e = from_response(
         {"detail": {"code": "IDEMPOTENT_IN_PROGRESS", "message": "m", "in_progress": True}},
         503,
@@ -321,7 +327,7 @@ def test_category_and_retryable_without_a_named_class() -> None:
     assert (misuse.category, misuse.retryable) == ("input", False)
 
 
-@pytest.mark.parametrize("code", ["GATEWAY_REQUIRED", "TENANCY_REFUSED"])
+@pytest.mark.parametrize("code", ["GATEWAY_REQUIRED", "MODEL_ENDPOINT_INSECURE", "TENANCY_REFUSED"])
 def test_a_configuration_code_without_the_fields_is_not_retryable(code: str) -> None:
     e = from_response({"detail": {"code": code, "message": "m"}}, 503)
     assert (e.category, e.retryable) == ("configuration", False)

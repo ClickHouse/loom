@@ -443,7 +443,7 @@ class _RecordingCH:
         self.calls.append((sql, params or {}))
         return {"n": 0, "m": []}
 
-    async def query_all(self, sql, params=None):
+    async def query_all(self, sql, params=None, *, external_data=None):
         self.calls.append((sql, params or {}))
         return []
 
@@ -631,9 +631,8 @@ async def test_key_match_statements_pass_the_analyzer(ch_client) -> None:
 
 
 async def test_lexical_union_statement_passes_the_analyzer(ch_client) -> None:
-    """The lexical union leg (`hasAnyTokens` over the three
-    text columns, `ORDER BY lex_score DESC, distance ASC, memory_key`) keeps
-    its vector and its plain WHERE."""
+    """The lexical union leg's ranking (`hasAnyTokens` over the three text columns,
+    `ORDER BY lex_score DESC` then the key) keeps its plain WHERE."""
     from server.memory.app.retrieval.side_legs import _lexical_recall_fallback
 
     ch = StubCH()
@@ -642,7 +641,7 @@ async def test_lexical_union_statement_passes_the_analyzer(ch_client) -> None:
     assert len(ch.query_all_calls) == 1, "one statement: the lexical union read"
     sql, params = ch.query_all_calls[0]
     assert "PREWHERE" not in sql and "hasAnyTokens(" in sql
-    assert "ORDER BY lex_score DESC, distance ASC, e.memory_key ASC" in sql
+    assert "ORDER BY lex_score DESC, e.memory_key ASC" in sql
     try:
         ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
     except Exception as exc:  # pragma: no cover - the assertion message is the point
@@ -952,12 +951,13 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
         from server.core.ch import get_client as _real_get_client
 
         cost_h.get_client = _real_get_client  # type: ignore[assignment]
-    # Both readouts read the rollup's marks, then issue a rollup/live-tail merge
-    # and a cache-totals read, which each read the ordinary/private source union.
+    # Both readouts read the rollup's marks, then issue a rollup/live-tail/unpriced
+    # merge and a cache-totals read, which each read the ordinary/private source union.
     assert len(cost_ch.calls) == 6
-    assert [sql.count("UNION ALL") for sql, _ in cost_ch.calls] == [0, 2, 1, 0, 2, 1]
+    assert [sql.count("UNION ALL") for sql, _ in cost_ch.calls] == [0, 4, 1, 0, 4, 1]
     reads = [sql for sql, _ in cost_ch.calls if "UNION ALL" in sql]
     assert all("FROM loom.agent_events_private)" in sql for sql in reads)
+    assert sum("count() AS unpriced" in sql for sql, _ in cost_ch.calls) == 2
     assert sum(cost_store.CACHE_SELECT in sql for sql, _ in cost_ch.calls) == 2
     statements += cost_ch.calls
     assert len(statements) >= 1 + 3 + 2 + 6
@@ -1051,6 +1051,38 @@ async def test_the_model_scan_passes_the_analyzer(ch_client) -> None:
         except Exception as exc:  # pragma: no cover - the assertion message is the point
             raise AssertionError(
                 f"model scan #{i} rejected by the analyzer: {str(exc)[:300]}\n{sql}"
+            ) from exc
+
+
+async def test_the_budget_unpriced_counts_pass_the_analyzer(ch_client) -> None:
+    """The budget status's count of unpriced ops for a namespace, for a user and org-wide
+    under a member scope, with and without marked requests, passes `EXPLAIN QUERY TREE`
+    with plain WHERE, and runs."""
+    from server.insights.store import cost as cost_store
+
+    ch = _RecordingCH()
+    await cost_store.namespace_unpriced_ops_24h(
+        "analyzer-unpriced", "n", "", include_marked=False, ch=ch
+    )
+    await cost_store.namespace_unpriced_ops_24h(
+        "analyzer-unpriced", "n", "alice", include_marked=True, ch=ch
+    )
+    await cost_store.org_unpriced_ops_24h(
+        "analyzer-unpriced",
+        " AND namespace IN {ns_list:Array(String)}",  # a member's org scope
+        {"ns_list": ["n", "m"]},
+        include_marked=False,
+        ch=ch,
+    )
+    assert len(ch.calls) == 3
+    for i, (sql, params) in enumerate(ch.calls):
+        assert "unpriced_calls > 0" in sql and "PREWHERE" not in sql.upper()
+        try:
+            ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
+            ch_client.query(sql, parameters=params)
+        except Exception as exc:  # pragma: no cover - the assertion message is the point
+            raise AssertionError(
+                f"unpriced count #{i} rejected by the analyzer: {str(exc)[:300]}\n{sql}"
             ) from exc
 
 

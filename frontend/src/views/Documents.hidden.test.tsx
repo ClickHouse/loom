@@ -10,6 +10,7 @@ import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { PHONE_QUERY } from "../lib/useMedia";
 import { axeViolations } from "../test/axe";
+import { filterChoice, inForce } from "../test/libraryFilters";
 import { Documents } from "./Documents";
 
 const api = vi.hoisted(() => ({
@@ -74,12 +75,53 @@ describe("The Library and hidden text", () => {
     await settle();
     expect(screen.getAllByText("Hidden text").length).toBeGreaterThan(0);
 
-    // In the figures line beside the counts; on a phone, in the View menu.
-    fireEvent.click(screen.getByRole("checkbox", { name: "Holds hidden text" }));
+    // In the Filters menu with the other filters; on a phone, in the View menu.
+    await userEvent.click(await filterChoice("Holds hidden text"));
     await settle();
 
     const opts = api.listKnowledge.mock.calls.at(-1)?.[1];
     expect(opts).toMatchObject({ holdsHiddenText: true });
+  });
+
+  it("puts the library-wide filters in one Filters menu, not as separate controls", async () => {
+    history.replaceState(null, "", "/documents");
+    render(<Documents />);
+    await settle();
+    expect(screen.queryByText("Holds hidden text")).toBeNull();
+    for (const name of ["Holds hidden text", "Protected only", "Has draft"]) {
+      expect(await filterChoice(name)).toHaveAttribute("aria-checked", "false");
+      await userEvent.keyboard("{Escape}");
+    }
+    // The menu is the filters: no group inside it repeats its name.
+    await filterChoice("Protected only");
+    expect(within(screen.getByRole("menu", { name: "Filters" })).queryByRole("group")).toBeNull();
+  });
+
+  // Fails if the menu leaves with the documents: a filter that lists none on an empty
+  // namespace, turned off, would take its own trigger with it.
+  it("keeps the Filters menu, counting what is in force, while a filter in force lists nothing", async () => {
+    api.listKnowledge.mockResolvedValue({ rows: [], next_cursor: null });
+    history.replaceState(null, "", "/documents?has_draft=1");
+    render(<Documents />);
+    await settle();
+    expect(screen.getByRole("button", { name: "Filters (1)" })).toBeInTheDocument();
+    await userEvent.click(await filterChoice("Has draft"));
+    await settle();
+    expect(screen.getByRole("button", { name: "Filters" })).toBeInTheDocument();
+  });
+
+  it("the empty list's Clear filters turns Has draft off too", async () => {
+    api.listKnowledge.mockImplementation(async (_id: unknown, opts: { has_open_draft?: boolean }) => ({
+      rows: opts.has_open_draft ? [] : ROWS,
+      next_cursor: null,
+    }));
+    history.replaceState(null, "", "/documents?has_draft=1");
+    render(<Documents />);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await settle();
+    expect(api.listKnowledge.mock.calls.at(-1)?.[1]).not.toHaveProperty("has_open_draft");
+    expect(inForce()).toBe(false);
   });
 
   // A phone's toolbar has no room for a row of toggles: the sort, the filters and Recently
@@ -93,7 +135,7 @@ describe("The Library and hidden text", () => {
     history.replaceState(null, "", "/documents");
     render(<Documents />);
     await settle();
-    expect(screen.queryByRole("checkbox", { name: "Holds hidden text" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Filters/ })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "View" }));
     const menu = await screen.findByRole("menu", { name: "View" });
     for (const name of ["Protected only", "Has draft"])
@@ -125,6 +167,27 @@ describe("The Library and hidden text", () => {
       hidden_visible: [PASSAGE.passage_sha256],
     });
     expect(await axeViolations(banner)).toEqual([]);
+  });
+
+  it("says how many bidirectional controls the text holds, and nothing at none", async () => {
+    api.getKnowledge.mockResolvedValue({ found: true, source_uri: URI, content: TEXT, bidi_controls: 2 });
+    history.replaceState(null, "", "/documents");
+    render(<Documents />);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Preview Guide" }));
+    await settle();
+    expect(
+      within(screen.getByRole("dialog")).getByText(
+        "The text holds 2 bidirectional controls, which can make it read in another order than it displays.",
+      ),
+    ).toBeTruthy();
+    cleanup();
+    api.getKnowledge.mockResolvedValue({ found: true, source_uri: URI, content: TEXT });
+    render(<Documents />);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Preview Guide" }));
+    await settle();
+    expect(within(screen.getByRole("dialog")).queryByText(/bidirectional/)).toBeNull();
   });
 
   it("names no hidden-text field in what it lists, so a server a release behind answers", async () => {
@@ -163,19 +226,18 @@ describe("The Library and hidden text", () => {
     await settle();
     expect(screen.getByRole("button", { name: "Preview Guide" })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "Holds hidden text" }));
+    await userEvent.click(await filterChoice("Holds hidden text"));
     await settle();
 
     expect(api.listKnowledge.mock.calls.at(-1)?.[1]).toMatchObject({ holdsHiddenText: true });
     expect(screen.queryByRole("button", { name: "Preview Guide" })).toBeNull();
-    const filter = screen.getByRole("checkbox", { name: "Holds hidden text" });
-    expect(filter.getAttribute("aria-checked")).toBe("true");
+    expect(inForce()).toBe(true);
 
     // The empty list's Clear filters turns the filter off too.
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     await settle();
     expect(api.listKnowledge.mock.calls.at(-1)?.[1]).not.toMatchObject({ holdsHiddenText: true });
-    expect(screen.getByRole("checkbox", { name: "Holds hidden text" }).getAttribute("aria-checked")).toBe("false");
+    expect(inForce()).toBe(false);
     expect(screen.getByRole("button", { name: "Preview Guide" })).toBeTruthy();
   });
 
@@ -207,12 +269,11 @@ describe("The Library and hidden text", () => {
       </>,
     );
     await settle();
-    const filter = screen.getByRole("checkbox", { name: "Holds hidden text" });
-    fireEvent.click(filter);
+    await userEvent.click(await filterChoice("Holds hidden text"));
     await settle();
 
     expect(await screen.findByText("Holds hidden text is not available on this deployment yet.")).toBeVisible();
-    expect(filter.getAttribute("aria-checked") ?? String((filter as HTMLInputElement).checked)).not.toBe("true");
+    expect(inForce()).toBe(false);
     expect(api.listKnowledge.mock.calls.at(-1)?.[1]).toMatchObject({ holdsHiddenText: false });
   });
 

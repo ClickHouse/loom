@@ -33,6 +33,7 @@ from server.transport import mcp_config, mcp_primer, mcp_tools
 from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
 from server.transport.mcp_runs import caller_session
 from tests.unit._mcp_request import handle_request
+from tests.unit._search_plan import SEARCHED
 
 # ---- Tool annotations (derived from registry metadata) ----
 
@@ -451,23 +452,33 @@ def test_loom_search_output_schema_declares_all_returned_sections() -> None:
     loom_search = next(d for d in descriptors if d["name"] == "loom_search")
     schema = loom_search["outputSchema"]
     sections = {"memory", "knowledge", "profile", "conversations"}
-    # Strict clients must also accept the optional connected-source section.
+    # Strict clients must also accept the optional connected-source section, `applied`,
+    # sent only when a request option was served other than as asked, `abstain_code`,
+    # sent only when a page is no longer served, and `set_changed`, sent only on a later
+    # page of a search ordered by date.
     assert set(schema["properties"]) == sections | {
         "live",
         "tracker",
-        "withheld",
-        "namespaces_skipped",
         "coverage",
+        "applied",
+        "abstain_code",
+        "set_changed",
     }
+    assert "applied" not in schema.get("required", [])
+    assert "abstain_code" not in schema.get("required", [])
+    assert "set_changed" not in schema.get("required", [])
     assert schema["properties"]["live"]["type"] == "object"
     assert "live" not in schema.get("required", [])
+    # Every answer of this build carries its coverage, but a strict client must still
+    # accept a previous build's answer, which has none during a rolling upgrade.
+    assert "coverage" not in schema.get("required", [])
 
-    payload = SearchOutput.model_validate({key: {"results": []} for key in sections}).model_dump(
-        mode="json"
-    )
+    payload = SearchOutput.model_validate(
+        {**{key: {"results": []} for key in sections}, "coverage": SEARCHED}
+    ).model_dump(mode="json")
     assert "live" not in payload
     for arguments in ({"query": "question"}, {"query": "question", "live": False}):
-        answer = mcp_tools.search_answer(payload, arguments, "scope", caller_session(None, ""))
+        answer = mcp_tools.search_answer(payload, arguments, "scope")
         assert set(answer["structuredContent"]) == set(payload)
         assert "live" not in answer["structuredContent"]
 

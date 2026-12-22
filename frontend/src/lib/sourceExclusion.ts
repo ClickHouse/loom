@@ -8,8 +8,18 @@ import { excludeFromSource, setSourceRules, type SetRulesResult } from "../api/k
 import { toast, toastErrorLine } from "../components/Toast";
 import { ApiError, writeWarning } from "./errors";
 import { humanizeError } from "./errorWords";
-import { EXCLUSION_REFUSALS, excludedToast, letInToast, NOTHING_CHANGED, NOTHING_EXCLUDED } from "./knowledgeSources";
+import {
+  EXCLUSION_REFUSALS,
+  excludedToast,
+  isRequesterInvalid,
+  letInToast,
+  NOTHING_CHANGED,
+  NOTHING_EXCLUDED,
+  REMOVAL_WORDS,
+  type RemovalAsk,
+} from "./knowledgeSources";
 import { holdErrorCopy, openHoldAction } from "./legalHolds";
+import { notApplied } from "./notApplied";
 import { isOpAbsentNotMissing } from "./opAbsent";
 import { documentRule, rulesErrorLine } from "./sourceRules";
 
@@ -27,6 +37,7 @@ function refusalCause(err: unknown, source: string, action: ExclusionAction): st
   if (action === "exclude" && (code === "SOURCE_NOT_FOUND" || reason === "not_a_copy"))
     return EXCLUSION_REFUSALS.notACopy(source);
   if (action === "exclude" && reason === "list_full") return EXCLUSION_REFUSALS.listFull;
+  if (isRequesterInvalid(err)) return REMOVAL_WORDS.requesterInvalid;
   if (code === "SOURCE_MANAGED_BY_REGISTRANT") return EXCLUSION_REFUSALS.registrant(source);
   return humanizeError(err);
 }
@@ -49,14 +60,17 @@ export async function sendExclusion(
   source: string,
   doc: { source_uri: string; title: string },
   action: ExclusionAction,
+  asked: RemovalAsk | null = null,
 ): Promise<boolean> {
   try {
-    await excludeFromSource(
+    const out = await excludeFromSource(
       id,
       source,
       action === "exclude" ? { add: [doc.source_uri] } : { remove: [doc.source_uri] },
+      asked,
     );
-    toast(action === "exclude" ? excludedToast(doc.title) : letInToast(source, doc.title), "ok");
+    const unrecorded = notApplied(out, ["reason", "requester"]).length > 0;
+    toast(action === "exclude" ? excludedToast(doc.title, unrecorded) : letInToast(source, doc.title), "ok");
     return true;
   } catch (e) {
     // An excluded copy is deleted: one under legal hold refuses the call, which writes nothing.

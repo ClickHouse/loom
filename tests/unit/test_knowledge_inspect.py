@@ -388,9 +388,11 @@ class Stubs:
         self.answers: dict[str, Any] = {
             "document_groups": GROUPS,
             "retired_versions": 7,
+            # One chunk of the server's model holds a held value's placeholder: no vector
+            # on purpose, so it is live and neither searchable nor unembedded.
             "chunk_models": [
-                {"model": MODEL, "live": 10, "embedded": 9},
-                {"model": "embed-old", "live": 4, "embedded": 4},
+                {"model": MODEL, "live": 11, "embedded": 9, "held": 1},
+                {"model": "embed-old", "live": 4, "embedded": 4, "held": 0},
             ],
             "chunk_health": HEALTH,
             "newest_documents": NEWEST,
@@ -800,7 +802,7 @@ async def test_a_report_of_one_document_reads_the_withheld_copies_once(
     monkeypatch.setattr(ki.copy_freshness, "withheld", counted)
     await ki.handle_knowledge_inspect(_inp(source_uri="docs/b.md"))
     ((*_, kw),) = stubs.calls["run_checks"]
-    assert not await kw["hides"]("docs/b.md")
+    assert await kw["named"](["docs/b.md"]) == ["docs/b.md"]
     assert reads == [["ns"]]
 
 
@@ -831,7 +833,7 @@ async def test_searchable_chunks_are_the_embedded_ones_under_the_servers_model(
     stubs: Stubs,
 ) -> None:
     c = (await ki.handle_knowledge_inspect(_inp())).chunks
-    assert (c.embedder_model, c.live, c.searchable, c.unembedded) == (MODEL, 14, 9, 1)
+    assert (c.embedder_model, c.live, c.searchable, c.unembedded) == (MODEL, 15, 9, 1)
     assert [m.model for m in c.by_model] == [MODEL, "embed-old"]
 
 
@@ -1254,6 +1256,11 @@ async def test_the_jobs_are_counted_by_state_with_the_servers_settings(
     monkeypatch.setattr(ki.settings, "document_extractors_json", "{}")
     i = (await ki.handle_knowledge_inspect(_inp())).ingestions
     assert i.extractor_configured is False
+    # A transcriber's route extracts no document.
+    routes = '{"audio": "http://x:1", "video/mp4": "http://x:1"}'
+    monkeypatch.setattr(ki.settings, "document_extractors_json", routes)
+    i = (await ki.handle_knowledge_inspect(_inp())).ingestions
+    assert i.extractor_configured is False
 
 
 @pytest.mark.asyncio
@@ -1553,6 +1560,7 @@ _PINNED_REFS = {
         "LOOM_DOCUMENT_EXTRACTOR_URL",
         "LOOM_DOCUMENT_EXTRACTORS_JSON",
         "LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S",
+        "settings.set knowledge_stt_price_per_minute_usd",
         "ingestions.extractor_configured",
         "pending",
         "format_unavailable",
@@ -2308,7 +2316,7 @@ async def test_the_document_checks_follow_the_chunk_checks_in_order(
     assert ran[ran.index(CODES[0]) :][: len(CODES)] == list(CODES) and out.coverage.complete
     assert max(ran.index(c) for c in ki._CHECKS) < ran.index(CODES[0])
     ((*_, kw),) = stubs.calls["run_checks"]
-    assert kw.pop("hides").__func__ is ki._Inspect.hides
+    assert kw.pop("named").__func__ is ki._Inspect.named
     shared = kw.pop("mark_namespaces")
     assert isinstance(shared, ki.marks_read.MarkNamespaces) and totals_read == [shared]
     assert kw == {
@@ -2381,7 +2389,7 @@ async def test_one_finding_is_reported_alone_from_its_cursor(stubs: Stubs) -> No
     )
     assert set(stubs.calls) == {"run_checks"}
     ((*_, kw),) = stubs.calls["run_checks"]
-    assert kw.pop("hides").__func__ is ki._Inspect.hides
+    assert kw.pop("named").__func__ is ki._Inspect.named
     assert isinstance(kw.pop("mark_namespaces"), ki.marks_read.MarkNamespaces)
     assert kw == {
         "codes": ["document_link_broken"],

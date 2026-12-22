@@ -6,7 +6,7 @@ import dataclasses
 import json
 import time
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs
@@ -16,11 +16,19 @@ import jwt
 import pytest
 
 from server.clients import gdrive
-from server.knowledge.app import crawl_authority, private_sync, source_sync_crawl
+from server.knowledge.app import (
+    crawl_authority,
+    document_removals,
+    private_sync,
+    source_sync_crawl,
+    writes,
+)
 from server.knowledge.app import source_sync as sync
 from server.knowledge.domain import access_list
+from server.knowledge.domain.removals import Decided, listing_digest
 from server.knowledge.domain.source_crawl import Expansion, File, Person
 from server.knowledge.domain.sources import CUT_TIME, SYNC_WORKER_ACTOR, mirror_uri
+from server.knowledge.store import document_removals as removals_store
 from server.knowledge.store import documents
 from server.memory.domain.provenance import pipeline_actor
 from server.settings import settings
@@ -33,7 +41,7 @@ from tests.unit.test_crawl_composed_flow import key_view as key_view
 from tests.unit.test_crawl_composed_flow import world as world
 from tests.unit.test_crawl_worker_observation import _file
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("draw_scope")]
 
 
 @pytest.fixture(autouse=True)
@@ -130,6 +138,47 @@ async def test_missing_page_file_requires_native_positive_absence(
     assert (
         not checked
     )  # Still reached by the configured docs filter; never considered for deletion.
+
+
+async def test_a_copy_the_listing_lacks_is_retired_as_the_listing_decided(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the crawl's retirement of a copy its complete listing lacks names another
+    mechanism, digests the listing's addresses instead of its file ids, or retires it
+    outside the source's publication guard, which `retire_page` takes per document."""
+    await _register(world)
+    _copies(world, monkeypatch, 1)
+    original = world.handle
+
+    async def provider(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/drive/v3/files/missing-0":
+            return httpx.Response(404, json={"error": "notFound"})
+        return await original(request)  # the listing names one file, `file`
+
+    pages: list[tuple[list[str], str, Decided, Any]] = []
+
+    async def retire_page(
+        src: Any,
+        uris: Any,
+        *,
+        cause: str,
+        decided: Decided,
+        pass_id: str,
+        guard: Any,
+        out_of_time: Any,
+    ) -> set[str]:
+        assert not out_of_time()  # the turn ends well inside its authority's deadline
+        pages.append((list(uris), cause, decided, guard))
+        return set(uris)
+
+    world.handle = provider
+    monkeypatch.setattr(sync, "retire_page", retire_page)
+    result, _ = await _work(world)
+    [(uris, cause, decided, guard)] = pages
+    assert len(uris) == 1 and cause == "store_retired" and result.removed == 1
+    assert decided == Decided("listing", 1, listing_digest(["file"]))
+    assert world.source is not None
+    assert guard.func is sync.publication_guard and guard.args[0].name == world.source.name
 
 
 @pytest.mark.parametrize("left", [0, 1])
@@ -498,6 +547,108 @@ async def test_a_turn_cut_by_time_in_retirement_still_records_its_listing(
     assert world.listings
 
 
+async def test_lookups_that_spend_the_pass_still_retire_the_copies_they_confirmed(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn whose absence lookups ran out the pass's time drops the copies they
+    confirmed gone: the next turn asks about the same copies first and can run out again,
+    so they would never be retired."""
+    await _register(world)
+    assert world.source is not None
+    _copies(world, monkeypatch, 2)
+    now = time.monotonic()
+    run = sync.Pass(sync.PassBudget(now, now + 20), 10)
+    stopped = run.budget.stop_after
+    asked: list[str] = []
+
+    async def gone_then_out_of_time(
+        authority: Any,
+        expansion: Any,
+        observations: Any,
+        file_id: str,
+        result: sync.TurnResult,
+        run_: sync.Pass,
+    ) -> bool:
+        asked.append(file_id)
+        run_.budget = sync.PassBudget(now, time.monotonic())  # spent while it asked
+        monkeypatch.setattr(crawl_authority, "_now", lambda: stopped + 1)
+        return True
+
+    pages: list[list[str]] = []
+
+    async def retire_page(src: Any, uris: Any, **_: Any) -> set[str]:
+        pages.append(list(uris))
+        return set(uris)
+
+    monkeypatch.setattr(source_sync_crawl, "_gone", gone_then_out_of_time)
+    monkeypatch.setattr(sync, "retire_page", retire_page)
+    with acting_as(None), pipeline_actor(SYNC_WORKER_ACTOR), private_sync.scope():
+        result = await source_sync_crawl.turn(world.source, {"detail": "{}"}, run)
+    # The copy asked about is retired; the one after it waits for a later turn.
+    assert asked == ["missing-0"] and result.removed == 1
+    assert pages == [
+        [mirror_uri("https://docs.google.com/document/d/missing-0", world.source.source_id)]
+    ]
+    assert result.pass_bound == CUT_TIME and world.listings
+
+
+@pytest.mark.retirement_records
+async def test_retirements_past_the_budget_leave_the_listing_guard_its_margin(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the retirements a complete listing confirmed run on into the time the
+    listing guard and the closing checks keep before the authority's deadline: a guard
+    past the deadline refuses, and the turn fails with its listing unrecorded. Here the
+    lookups end at the pass's budget and each retirement takes 7 s of the 30 s margin."""
+    await _register(world)
+    assert world.source is not None
+    _copies(world, monkeypatch, 5)
+    now = time.monotonic()
+    run = sync.Pass(sync.PassBudget(now, now + 20), 10)
+    clock = [run.budget.stop_after]  # the authority's, from the end of the lookups
+
+    async def gone(
+        authority: Any,
+        expansion: Any,
+        observations: Any,
+        file_id: str,
+        result: sync.TurnResult,
+        run_: sync.Pass,
+    ) -> bool:
+        monkeypatch.setattr(crawl_authority, "_now", lambda: clock[0])
+        return True
+
+    async def slow_retire(src: Any, uri: str, *, decided: Decided) -> bool:
+        clock[0] += 7
+        return True
+
+    async def no_heads(org: str, ns: str, uris: Any) -> dict[str, Any]:
+        return {}
+
+    inserts: list[dict[str, str]] = []
+
+    async def insert(rows: Any, **_: Any) -> None:
+        inserts.append({r["source_uri"]: r["state"] for r in rows})
+
+    monkeypatch.setattr(source_sync_crawl, "_gone", gone)
+    monkeypatch.setattr(sync, "retire", slow_retire)
+    monkeypatch.setattr(document_removals.document_state, "head_facts", no_heads)
+    monkeypatch.setattr(removals_store, "insert", insert)
+    with acting_as(None), pipeline_actor(SYNC_WORKER_ACTOR), private_sync.scope():
+        result = await source_sync_crawl.turn(world.source, {"detail": "{}"}, run)
+    # Two retirements end 14 s past the budget; a third would start inside the last 20 s.
+    assert result.status == "ok" and result.pass_bound == CUT_TIME and world.listings
+    assert result.removed == 2
+    uris = [
+        mirror_uri(f"https://docs.google.com/document/d/missing-{i}", world.source.source_id)
+        for i in range(5)
+    ]
+    assert inserts == [
+        dict.fromkeys(uris, "candidate"),
+        {u: "removed" if u in uris[:2] else "cancelled" for u in uris},
+    ]
+
+
 async def test_a_publication_owed_when_the_copies_are_read_holds_the_listing(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -718,3 +869,115 @@ async def test_stale_groups_left_record_no_listing(
     assert not world.listings
     # The turn bounds its group write by the configured group bound.
     assert bounds == [settings.knowledge_crawl_max_groups]
+
+
+async def test_a_crawl_turn_derives_a_due_copy_again_and_skips_one_that_is_not(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a crawl source's copy is not derived again within its window, or when
+    the turn's unchanged-file shortcut fetches a copy that is not due: a copy derived at
+    the clock's start is skipped 25 days on and derived again 26 days on (a 28-day window,
+    a 48-hour margin), and the versions below the new head are purged with their vectors."""
+    from server.knowledge.app.document_state import HeadFacts
+
+    start = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
+    now = {"at": start}
+    purges: list[tuple[list[str], dict[str, int], str]] = []
+
+    async def fleet_at(_ch: Any, migration: int) -> bool:
+        return migration <= sync.GDRIVE_ROLLING_MIGRATION  # every replica keeps the window
+
+    async def stored(org: str, mirror: str, tag: str) -> list[dict[str, str]]:
+        """The copies written so far, the latest of each, as the store reads them back."""
+        latest = {row["source_uri"]: row for row in world.document_writes if tag in row["tags"]}
+        return [
+            {
+                "source_uri": uri,
+                "file_id": json.loads(row["metadata"])["ingested_from"],
+                "source_revision": json.loads(row["metadata"])["source_revision"],
+                "derived_at": json.loads(row["metadata"]).get("derived_at", ""),
+                "text_sha256": "",
+                "searchable": "1",
+                "access_json": row["access_json"],
+                "inline_pictures": "",
+                "stored_content_sha256": "",
+            }
+            for uri, row in latest.items()
+        ]
+
+    async def heads(org: str, ns: str, keys: Any) -> dict[str, HeadFacts]:
+        written = [row["source_uri"] for row in world.document_writes]
+        return {u: HeadFacts(1, False, None, "-", "d", written.count(u), {}, ()) for u in keys}
+
+    async def nobody_else(*_a: Any, **_k: Any) -> set[str]:
+        return set()  # every version below the head is this source's
+
+    async def purge(org: str, ns: str, uris: Any, **kw: Any) -> Any:
+        purges.append((list(uris), kw["below_revision"], kw["vectors"]))
+        return sync.document_purge.PurgeResult(done=list(uris), left=[], statements=1)
+
+    async def prior(org: str, namespace: str, uri: str, **kw: Any) -> Any:
+        """The head the turns wrote at `uri`, as the store reads it."""
+        rows = [row for row in world.document_writes if row["source_uri"] == uri]
+        fields = documents.DocumentRow.model_fields
+        return (
+            documents.DocumentRow.model_validate({k: v for k, v in rows[-1].items() if k in fields})
+            if rows
+            else None
+        )
+
+    insert = world.insert_document
+
+    async def insert_again(row: dict[str, Any], **kw: Any) -> None:
+        # The world checks a first write's room and parent; a later one replaces a head.
+        await insert(row, **{**kw, "over": 0, "built_from": ""})
+
+    upsert = writes.handle_knowledge_upsert
+    reuse: list[bool] = []
+
+    async def recorded(inp: Any, *a: Any, **kw: Any) -> Any:
+        reuse.append(kw["reuse_vectors"])
+        return await upsert(inp, *a, **kw)
+
+    monkeypatch.setattr(sync.machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", recorded)
+    monkeypatch.setattr(documents, "get_one", prior)
+    monkeypatch.setattr(documents, "insert_one", insert_again)
+    monkeypatch.setattr(sync, "utc_now", lambda: now["at"])
+    monkeypatch.setattr(sync.store, "every_copy", stored)
+    monkeypatch.setattr(sync.document_state, "head_facts", heads)
+    monkeypatch.setattr(sync.store, "written_by_others", nobody_else)
+    monkeypatch.setattr(sync.document_purge, "purge_documents", purge)
+    await _register(world)
+    assert world.source is not None
+    world.states.append(
+        {
+            "org": "team",
+            "namespace": _MIRROR,
+            "state_key": sync.store.state_key(world.source.source_id),
+            "state_value": "",
+            "detail": json.dumps({"rolling_since": start.isoformat()}),
+        }
+    )
+    first, _ = await _work(world)
+    assert (first.status, first.changed) == ("ok", 1)
+    [written] = world.document_writes
+    assert json.loads(written["metadata"])["derived_at"] == start.isoformat()
+
+    def exports() -> int:
+        return sum(r.url.path.endswith("/export") for r in world.native_requests)
+
+    now["at"] = start + timedelta(days=25)
+    fetched = exports()
+    quiet, _ = await _work(world)
+    assert (quiet.status, quiet.changed) == ("ok", 0)
+    assert len(world.document_writes) == 1 and exports() == fetched and purges == []
+
+    now["at"] = start + timedelta(days=26)
+    again, _ = await _work(world)
+    assert (again.status, again.rederived) == ("ok", 1)
+    assert len(world.document_writes) == 2 and exports() == fetched + 1
+    assert reuse == [False, False]  # embedded again, no stored vector reused
+    uri = written["source_uri"]
+    assert json.loads(world.document_writes[-1]["metadata"])["derived_at"] == now["at"].isoformat()
+    assert purges == [([uri], {uri: 2}, "window")]

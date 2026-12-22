@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { invalidateShared, resetReviewWork, shared } from "./sharedReads";
 import { setPageOwner, setToken } from "../api";
+import { REVIEW_KINDS } from "../api/reviewWork";
 
 afterEach(() => {
   invalidateShared();
@@ -131,44 +132,10 @@ describe("sharedHealth", () => {
   });
 });
 
-describe("sharedTagVocabulary", () => {
-  it("reads the taxonomy's tags, not a 500-row memory.list", async () => {
-    const { sharedTagVocabulary } = await import("./sharedReads");
-    const posts: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-        posts.push(url.replace(/^https?:\/\/[^/]+/, "").split("?")[0] + " " + String(init?.body ?? ""));
-        return new Response(
-          JSON.stringify({
-            tags: [
-              { value: "runbook", count: 3 },
-              { value: "alerts", count: 9 },
-            ],
-            entities: [],
-            memory_types: [],
-            memory_count: 12,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
-      }),
-    );
-    try {
-      const tags = await sharedTagVocabulary({ org: "acme", namespace: "vocab-ns", agent: "loom-ui" });
-      expect(tags).toEqual(["alerts", "runbook"]);
-      expect(posts).toHaveLength(1);
-      expect(posts[0]).toContain("/v1/namespace.taxonomy");
-      expect(posts[0]).toContain('"top_n_tags":500');
-      expect(posts[0]).toContain('"top_n_communities":0');
-      expect(posts.some((p) => p.startsWith("/v1/memory.list"))).toBe(false);
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-});
-
 describe("sharedReviewWork", () => {
+  // A read of the counts is more than one worklist call: its first call names the first kind.
+  const firstCall = (body: { kinds?: string[] }) => body.kinds?.[0] === REVIEW_KINDS[0];
+
   // Fails if the sidebar and the page each read the counts, if a decision leaves the cached
   // answer in place, or if the read after it is not fresh, or every later one is.
   it("shares one count, and reads it again fresh once after a decision", async () => {
@@ -177,7 +144,8 @@ describe("sharedReviewWork", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-        bodies.push(JSON.parse(String(init?.body)));
+        const body = JSON.parse(String(init?.body));
+        if (firstCall(body)) bodies.push(body);
         return new Response(JSON.stringify({ kinds: [] }), { status: 200 });
       }),
     );
@@ -204,7 +172,7 @@ describe("sharedReviewWork", () => {
       "fetch",
       vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
         const body = JSON.parse(String(init?.body));
-        sent.push([body.namespace, body.fresh ?? false]);
+        if (firstCall(body)) sent.push([body.namespace, body.fresh ?? false]);
         if (fail && body.namespace === "team") return new Response("{}", { status: 503 });
         return new Response(JSON.stringify({ kinds: [] }), { status: 200 });
       }),

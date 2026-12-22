@@ -1,12 +1,13 @@
-"""knowledge.search's date range and its every-tag switch: the request's bounds, the
-terms each leg's statement carries, and what those terms keep when the statement runs
-on clickhouse-local against the real `loom.chunks`, whose `dated_at` column the terms
-read.
+"""knowledge.search's date range, its every-tag switch and its excluded tags: the
+request's bounds, the terms each leg's statement carries, and what those terms keep when
+the statement runs on clickhouse-local against the real `loom.chunks`, whose `dated_at`
+column the terms read.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -14,8 +15,11 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 from pydantic import ValidationError
 
+from server.core import errors
+from server.core.ch_params import FIELD_BYTES
 from server.core.errors import DateRangeEmptyError
 from server.knowledge.api.models_knowledge import (
     KnowledgeListInput,
@@ -26,6 +30,7 @@ from server.knowledge.app import knowledge_search, source_search
 from server.knowledge.app.search import (
     HybridSearchQuery,
     _common_where,
+    filtered,
     hybrid_search,
     keys_search,
     lexical_search,
@@ -53,10 +58,12 @@ def _chunk(
     source_date: str | None = None,
     written: str = "now()",
     tags: tuple[str, ...] = (),
+    created: str | None = None,
 ) -> str:
-    """One embedded chunk of `uri`, its document dated `source_date` by its source (an
-    ISO 8601 text, as a write stores it) and written at `written` (SQL)."""
-    metadata = "{}" if source_date is None else f'{{"source_modified_at": "{source_date}"}}'
+    """One embedded chunk of `uri`, its document dated `source_date` and created `created`
+    by its source (ISO 8601 texts, as a write stores them) and written at `written` (SQL)."""
+    fields = {"source_modified_at": source_date, "source_created_at": created}
+    metadata = json.dumps({key: value for key, value in fields.items() if value is not None})
     listed = "[" + ", ".join(f"'{t}'" for t in tags) + "]"
     return (
         "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, context, "
@@ -174,11 +181,48 @@ def test_tags_every_needs_all_and_keeps_exact_case() -> None:
     assert len(_found(_q(tags_every=True), *chunks)) == 4
 
 
+@needs_clickhouse
+def test_an_excluded_tag_leaves_its_chunks_out_as_written() -> None:
+    """A chunk whose document carries an excluded tag is not returned, beside any one or
+    every one of the required tags too, and a tag in another case is not the excluded
+    one. Fails when the exclusion is dropped, folds case, or takes the required tags'
+    place."""
+    chunks = (
+        _chunk("billing-open", tags=("billing", "open")),
+        _chunk("billing-wip", tags=("billing", "open", "wip")),
+        _chunk("other-case", tags=("billing", "WIP")),
+        _chunk("untagged"),
+    )
+    kept = {"billing-open", "other-case", "untagged"}
+    assert _found(_q(exclude_tags=["wip"]), *chunks) == kept
+    assert _found(_q(tags=["billing"], exclude_tags=["wip"]), *chunks) == kept - {"untagged"}
+    every = {"tags": ["billing", "open"], "tags_every": True}
+    assert _found(_q(**every, exclude_tags=["wip"]), *chunks) == {"billing-open"}
+    # Any one of the excluded tags is enough to leave a chunk out.
+    assert _found(_q(exclude_tags=["wip", "open"]), *chunks) == {"other-case", "untagged"}
+
+
+@needs_clickhouse
+def test_a_page_short_of_its_excluded_chunks_fills_from_the_rest() -> None:
+    """The exclusion is a term of the statement, so the page is cut after it: fails when
+    the excluded chunks take places in the page and are dropped after the limit."""
+    chunks = (
+        *(_chunk(f"wip-{i}", tags=("wip",)) for i in range(3)),
+        *(_chunk(f"kept-{i}") for i in range(3)),
+    )
+    assert _found(_q(top_k=3, exclude_tags=["wip"]), *chunks) == {f"kept-{i}" for i in range(3)}
+
+
 class _Recorder:
     def __init__(self) -> None:
         self.statements: list[tuple[str, dict[str, Any]]] = []
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+    async def query_all(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        settings: dict[str, Any] | None = None,
+    ) -> list[Any]:
         self.statements.append((sql, params or {}))
         return []
 
@@ -188,8 +232,13 @@ class _TiedLexicalLeg(_Recorder):
     leg sends its three statements: the ranking, the one that orders the tie group and
     the row read."""
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
-        await super().query_all(sql, params)
+    async def query_all(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        settings: dict[str, Any] | None = None,
+    ) -> list[Any]:
+        await super().query_all(sql, params, settings)
         key = {"namespace": "ns", "source_uri": "kb://a", "doc_version": 1}
         if "lexical_bits" in sql:
             return [
@@ -207,11 +256,12 @@ async def test_the_filters_reach_every_leg_and_the_mirrored_pass(
     """The vector and exact-key statements of the ordinary pass, the three of its
     lexical leg (the ranking, the statement that orders a tie group and the row read),
     and the three the pass over a mirrored source's copies opens, each carry the two
-    date terms and the every-tag term: fails when one statement lacks a term, so that
-    leg would rank or return documents outside the filter."""
+    date terms, the every-tag term and the excluded-tag term: fails when one statement
+    lacks a term, so that leg would rank or return documents outside the filter."""
     q = _q(
         tags=["billing", "open"],
         tags_every=True,
+        exclude_tags=["wip"],
         dated=RANGE,
         tokens=["deploy"],
         idfs=[1.0],
@@ -262,15 +312,233 @@ async def test_the_filters_reach_every_leg_and_the_mirrored_pass(
         assert "dated_at <= {dated_until:DateTime}" in sql
         assert "hasAll(tags, {tags:Array(String)})" in sql
         assert "hasAny(tags, {tags:Array(String)})" not in sql
+        assert "NOT hasAny(tags, {exclude_tags:Array(String)})" in sql
         assert (bound["dated_since"], bound["dated_until"]) == (SINCE, UNTIL)
         assert bound["tags"] == ["billing", "open"]
+        assert bound["exclude_tags"] == ["wip"]
 
 
 def test_a_search_without_the_filters_carries_none_of_their_terms() -> None:
     where, params = _common_where(_q(tags=["billing"]))
     assert "hasAny(tags, {tags:Array(String)})" in where
     assert not any("dated_at" in term or "hasAll" in term for term in where)
-    assert not {"dated_since", "dated_until"} & set(params)
+    assert not any("exclude_tags" in term for term in where)
+    assert not {"dated_since", "dated_until", "exclude_tags"} & set(params)
+    # An exclusion alone is its own term, and requires no tag.
+    where, params = _common_where(_q(exclude_tags=["wip"]))
+    assert "NOT hasAny(tags, {exclude_tags:Array(String)})" in where
+    assert params["exclude_tags"] == ["wip"] and "tags" not in params
+
+
+def test_a_source_filter_and_a_creation_range_are_terms_of_every_leg() -> None:
+    """The sources a filter selected are one term: an any-tag test over their tags, which
+    the bloom index reads, then each tag bound to the namespace it marks documents in,
+    beside the request's own tag term; and each creation bound passes a document with no
+    creation time, which the render counts after the access check: fails when the source
+    term replaces the tag term, or a bound drops an undated document before it is
+    counted."""
+    homes = (("mirror-1", "source-id:s1"), ("team", "source:team-wiki"))
+    where, params = _common_where(_q(tags=["billing"], source_homes=homes, created=RANGE))
+    assert (
+        "hasAny(tags, {src_tags:Array(String)}) AND hasAny(arrayMap(t -> (namespace, t), "
+        "tags), {src_homes:Array(Tuple(String, String))})"
+    ) in where
+    assert "hasAny(tags, {tags:Array(String)})" in where
+    assert params["src_tags"] == ["source-id:s1", "source:team-wiki"]
+    assert params["src_homes"] == list(homes)
+    created = [term for term in where if "created_" in term]
+    assert len(created) == 2
+    assert all(term.startswith("(parseDateTime64BestEffortOrNull(") for term in created)
+    assert all(" IS NULL OR " in term for term in created)
+    assert ">= {created_since:DateTime}" in created[0]
+    assert "<= {created_until:DateTime}" in created[1]
+    assert (params["created_since"], params["created_until"]) == (SINCE, UNTIL)
+    assert filtered(_q(source_homes=(("team", "source:team-wiki"),)))
+    assert filtered(_q(created=DateRange(SINCE, None)))
+    where, params = _common_where(_q(created=DateRange(None, UNTIL)))
+    assert [term for term in where if "created_" in term] == [created[1]]
+    assert "created_since" not in params and "src_homes" not in params
+
+
+def test_a_source_filter_binds_any_number_of_sources_in_parameters_that_each_fit() -> None:
+    """5,000 selected sources, one in each namespace a caller reads, are past the
+    server's default field limit of 128 KiB as one parameter. Fails when the source term
+    binds its tags or homes whole, binds one other than once, or names a parameter it
+    does not bind."""
+    homes = tuple((f"team-{i:05d}-{'x' * 24}", f"source:wiki-{i:05d}") for i in range(5000))
+    assert len(format_bind_value(list(homes)).encode()) > 128 * 1024
+    where, params = _common_where(_q(source_homes=homes))
+    [term] = [w for w in where if "src_homes" in w]
+    for name, column in (("src_tags", "tags"), ("src_homes", "arrayMap(")):
+        bound = {k: v for k, v in params.items() if k == name or k.startswith(f"{name}_")}
+        assert len(bound) > 1
+        assert all(len(format_bind_value(v).encode()) <= FIELD_BYTES for v in bound.values())
+        assert all(f"hasAny({column}" in term and f"{{{k}:Array(" in term for k in bound)
+        values = [v for value in bound.values() for v in value]
+        assert values == (sorted(t for _, t in homes) if name == "src_tags" else list(homes))
+
+
+@needs_clickhouse
+def test_a_creation_range_keeps_the_documents_created_inside_it() -> None:
+    """A document created inside the range is found, one created outside it is not, and
+    one that records no creation time passes the statement: fails when the bound reads
+    the wrong key or drops the document with no creation time before the render."""
+    found = _found(
+        _q(created=RANGE),
+        _chunk("inside", created=_iso(SINCE + timedelta(days=1))),
+        _chunk("outside", created=_iso(SINCE - timedelta(days=1)), source_date=_iso(SINCE)),
+        _chunk("no-creation-time"),
+        _chunk("not-a-time", created="soon"),
+    )
+    assert found == {"inside", "no-creation-time", "not-a-time"}
+
+
+def test_a_cursor_holds_to_the_sources_kinds_and_date_it_was_cut_for() -> None:
+    """A cursor of a search that names sources, kinds or the creation date digests them,
+    and one of a search that sends none digests as a build without the fields: fails when
+    a later page reads past a position cut for another selection, or every cursor of a
+    plain search stops holding."""
+    base = {"org": "o", "namespace": "ns", "query": "deploy", "order": "recent"}
+
+    def digest(**fields: Any) -> str:
+        return knowledge_search._cursor_digest(KnowledgeSearchInput(**base, **fields))
+
+    plain = digest()
+    assert digest(sources=[], kinds=[], date="modified") == plain
+    assert (
+        len(
+            {
+                plain,
+                digest(sources=["team-wiki"]),
+                digest(sources=["runbooks"]),
+                digest(kinds=["web"]),
+                digest(date="created"),
+            }
+        )
+        == 5
+    )
+
+
+def test_a_cursor_holds_to_the_short_words_a_search_by_date_matched() -> None:
+    """A search by date whose words are all shorter than three bytes matches them, so its
+    cursor digests them: fails when `UI`, `QA` and the listing with no word share one
+    digest, so a cursor cut for one reads on the other, or when a query with a longer
+    word stops digesting as the lexical leg's words, which cursors already issued hold."""
+    from server.knowledge.app import bm25 as knowledge_bm25
+
+    base = {"org": "o", "namespace": "ns", "order": "recent", "contains": "x-ab-12"}
+
+    def digest(query: str) -> str:
+        return knowledge_search._cursor_digest(KnowledgeSearchInput(**base, query=query))
+
+    assert len({digest("UI"), digest("QA"), digest("")}) == 3
+    worded = KnowledgeSearchInput(**base, query="UI deploy notes")
+    assert knowledge_search.query_words(worded) == knowledge_bm25.tokenize(worded.query)
+
+
+async def test_the_search_and_a_search_at_a_past_time_pass_the_excluded_tags_to_their_legs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The query the legs read carries the request's tag filter whole, for a search of
+    what is held now and for one at a past record time: fails when either drops
+    `exclude_tags`, so its legs would rank and return the documents the request left
+    out."""
+    from server.knowledge.app import past_time, search_legs
+
+    asked = KnowledgeSearchInput(
+        org="o",
+        namespace="ns",
+        query="deploy window",
+        tags=["billing", "open"],
+        tags_every=True,
+        exclude_tags=["wip"],
+    )
+    seen: list[HybridSearchQuery] = []
+
+    class _Seen(Exception):
+        pass
+
+    async def collect(query: HybridSearchQuery, *_args: Any, **_kwargs: Any) -> Any:
+        seen.append(query)
+        raise _Seen
+
+    monkeypatch.setattr(search_legs, "collect", collect)
+    embedder: Any = SimpleNamespace(model_name=MODEL)
+    run = knowledge_search._namespaces_search(
+        asked, embedder, [0.1] * 3, 0, knowledge_search._Dropped()
+    )
+    with pytest.raises(_Seen):
+        await run(["ns"])
+    then = past_time._Asked.at(datetime.now(UTC) - timedelta(hours=1))
+    at_then = past_time._query_at(asked, then, MODEL, [0.1] * 3, 0)
+    assert len(seen) == 1 and at_then.record_ns == then.k
+    for query in (*seen, at_then):
+        assert (query.tags, query.tags_every, query.exclude_tags) == (
+            ["billing", "open"],
+            True,
+            ["wip"],
+        )
+
+
+def test_an_excluded_tag_holds_a_cursor_to_itself_and_refuses_live_sources() -> None:
+    """A cursor of a search that excludes tags holds only for those tags, and one of a
+    search that excludes none digests as a build without the field digests it; a live
+    source, whose hits carry no tags, is not searched beside the exclusion. Fails when a
+    page reads the position of a search that left out other documents, when every
+    cursor of a search without the field stops holding, or when a live source is asked."""
+    base = {
+        "org": "o",
+        "namespace": "ns",
+        "query": "deploy window",
+        "search_mode": "lexical",
+        "order": "recent",
+    }
+
+    def digest(**fields: Any) -> str:
+        return knowledge_search._cursor_digest(KnowledgeSearchInput(**base, **fields))
+
+    plain = digest()
+    assert len({plain, digest(exclude_tags=["wip"]), digest(exclude_tags=["draft"])}) == 3
+    assert digest(exclude_tags=[]) == plain
+    live = [{"namespace": "ns", "name": "tracker"}]
+    with pytest.raises(errors.ValidationError) as refused:
+        knowledge_search._check_live_request(
+            KnowledgeSearchInput(
+                org="o", namespace="ns", query="q", exclude_tags=["wip"], live_sources=live
+            )
+        )
+    assert "cannot be combined with exclude_tags" in refused.value.message
+
+
+def test_at_most_64_tags_are_excluded() -> None:
+    base = {"org": "o", "namespace": "ns", "query": "q"}
+    assert (
+        len(KnowledgeSearchInput(**base, exclude_tags=[f"t{i}" for i in range(64)]).exclude_tags)
+        == 64
+    )
+    with pytest.raises(ValidationError):
+        KnowledgeSearchInput(**base, exclude_tags=[f"t{i}" for i in range(65)])
+
+
+def test_a_blank_tag_is_dropped_where_the_request_is_read() -> None:
+    """A blank tag filters nothing in the statements, so the request reads without it: it
+    narrows no search, which leaves the gap rule and `live_sources` as for an unfiltered
+    search, and its cursor holds for the same search without it. Fails when `[""]` still
+    counts as a filter the statements do not apply."""
+    base = {
+        "org": "o",
+        "namespace": "ns",
+        "query": "deploy window",
+        "search_mode": "lexical",
+        "order": "recent",
+    }
+    some = KnowledgeSearchInput(**base, tags=["", "runbook", ""], exclude_tags=["", "draft"])
+    assert (some.tags, some.exclude_tags) == (["runbook"], ["draft"])
+    blank = KnowledgeSearchInput(**base, tags=[""], exclude_tags=[""])
+    assert (blank.tags, blank.exclude_tags) == ([], [])
+    assert not any(knowledge_search._narrows(blank, n) for n in knowledge_search._HARD_FILTERS)
+    plain = KnowledgeSearchInput(**base)
+    assert knowledge_search._cursor_digest(blank) == knowledge_search._cursor_digest(plain)
 
 
 def test_the_request_bounds_become_whole_utc_seconds() -> None:
@@ -343,9 +611,9 @@ def test_a_bound_without_an_offset_is_refused(model: Any, field: str) -> None:
 
 
 def test_each_filter_marks_the_search_as_filtered(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A search narrowed by date or by every tag that finds nothing close is no gap, and
-    the every-tag switch with no tag narrows nothing, so its miss is one: fails when a
-    filter's miss is recorded, or the bare switch hides a miss."""
+    """A search narrowed by date, by every tag or by an excluded tag that finds nothing
+    close is no gap, and the every-tag switch with no tag narrows nothing, so its miss is
+    one: fails when a filter's miss is recorded, or the bare switch hides a miss."""
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", True)
     at = datetime(2024, 3, 1, tzinfo=UTC)
     far = _SearchHit(
@@ -360,4 +628,5 @@ def test_each_filter_marks_the_search_as_filtered(monkeypatch: pytest.MonkeyPatc
     assert not missed(since=at)
     assert not missed(until=at)
     assert not missed(tags=["billing", "open"], tags_every=True)
+    assert not missed(exclude_tags=["wip"])
     assert missed(tags_every=True)

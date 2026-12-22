@@ -22,7 +22,11 @@ from files the image carries) and selects the `fake-echo-1` LLM, unless the inst
 set a local model server ([a model server on your
 machine](#a-model-server-on-your-machine-no-api-key)). It boots without provider keys or
 network: storage, the dashboard, structural code indexing and semantic search work,
-though a hosted embedder retrieves better on paraphrase-heavy questions. The fake LLM
+though a hosted embedder retrieves better on paraphrase-heavy questions. Searches can
+rerank with `builtin:local`, a cross-encoder on the server's CPU from files the image
+carries; its other alias, `jina-v1-turbo`, is served once `LOOM_LOCAL_RERANKERS` lists it
+and needs network when first named
+([reranker](../concepts/retrieval-and-ranking.md#the-rank-expression)). The fake LLM
 does not produce meaningful extracted facts, summaries or generated answers. A
 checkout's `.env` selects `fake-ngram-3072` embeddings, which match on character
 overlap. An upgraded installation keeps the embedder its `~/.loom/.env` names; switching
@@ -53,7 +57,7 @@ keyless providers a degraded-health condition.
 | No provider key; a model server on the machine | A local model (`local`)                        | The `local` embedder the image carries.                          |
 
 **One OpenAI API key is enough for both roles; an Anthropic key is not required.**
-In Models & keys, choose one main LLM and leave the displayed per-job overrides blank
+In Models & keys, choose a hosted LLM and leave the displayed per-job overrides blank
 to use it for those jobs, including capture verification and retrieval judging.
 Background settings such as the conflict resolver are configured separately; use the
 [per-job recipe](#keep-every-llm-job-on-your-chosen-provider) to route them explicitly.
@@ -78,13 +82,30 @@ your external agent's choice of provider is independent.
 
 As a platform administrator, open **Settings → Models & keys** (also available during Setup).
 Choose your LLM and embedding provider, enter their model IDs and API keys, then click
-**Test & apply**. Blank per-job overrides apply the main LLM to the displayed jobs;
-the [conflict resolver](#keep-every-llm-job-on-your-chosen-provider) keeps its separate setting.
+**Test & apply**. With a local LLM, a blank list of verification models disables capture
+verification. The [conflict resolver](#keep-every-llm-job-on-your-chosen-provider) keeps its separate setting.
 Saved dashboard settings override the environment and are encrypted in ClickHouse.
 **No Docker restart or Compose command is needed.** Key and LLM updates apply live;
 embedding changes start the rebuild described below. **Use environment
 configuration** removes those overrides and restores this server's startup settings;
 it does not reload an edited `.env` file. Changing the embedding space requires a rebuild.
+
+When the server starts with `LOOM_LLM_PROVIDER=local`, leave **LLM provider** on
+**local (server environment)** to change only the embedder. Loom checks the embedder
+and keeps the startup LLM, its live API root and its per-job settings, including a disabled
+capture verifier. You can select this option again after saving another LLM without
+resetting the embedder.
+
+To set the LLM here, choose **Local model server (no key)**. Enter the model ID and
+the HTTP or HTTPS API root as the Loom server sees it, such as
+`http://localhost:11434/v1`. Leave out credentials, query parameters and fragments.
+**Test & apply** sends a short request to `/chat/completions` under that root.
+For a host outside loopback, list the host with a reason in
+[`LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED`](../architecture/security.md#model-endpoint-posture).
+The deployment's inference gateway rules still apply. A local Ask AI keeps using
+`LOOM_LOCAL_LLM_BASE_URL`. As in the [installer preset](#a-model-server-on-your-machine-no-api-key),
+capture verification stays off unless you name verification models under **Advanced
+models per job**. Choosing a model here leaves the conflict resolver's switch alone.
 
 The dashboard's embedding choices are the hosted providers and the local models
 (`local`, `local:bge-base`, `local:minilm`), which run on the server with no key. The
@@ -95,7 +116,7 @@ local model, `local` included: each new cache volume downloads them on first use
 the chart's default `emptyDir`, every new pod) and needs egress to Hugging Face. To keep
 the released stack's `local` embedder and add a real LLM, change only the LLM: the
 embedding space is unchanged, so nothing is re-embedded. Before running an earlier image
-after saving a local embedder here, reset the model settings to the environment
+after saving a local embedder, local LLM or embedding-only setup, reset the model settings to the environment
 ([rollback](../operations/upgrades.md#rollback)).
 
 For dashboard embedding changes, Loom queues that rebuild automatically and keeps
@@ -177,8 +198,9 @@ LOOM_EMBEDDING_MODEL=local
 ```
 
 The server image carries the local model; a source install needs the `local-embedder`
-extra and downloads missing model files on first use. On the released stack it is
-already the embedder ([keep it](#recommended-use-the-dashboard)).
+extra and downloads missing model files on first use, or reads them from a directory
+copied in ([run with no network](../operations/run-with-no-network.md)). On the released
+stack it is already the embedder ([keep it](#recommended-use-the-dashboard)).
 
 For another service that implements the OpenAI embeddings API, configure its API
 root, model ID and native output width:
@@ -382,10 +404,10 @@ new install or an existing one, and `LOOM_LOCAL_MODELS=off` never offers it. It 
 LOOM_LLM_PROVIDER=local
 LOOM_LLM_MODEL=qwen2.5:3b
 LOOM_LOCAL_LLM_BASE_URL=http://host.docker.internal:11434/v1
+LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED={"host.docker.internal":"the model server on this machine"}
 LOOM_MEMORY_EXTRACT_VERIFY_MODELS=
 LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=false
 LOOM_LLM_REQUEST_TIMEOUT_S=900
-LOOM_LLM_RETRY_ATTEMPTS=1
 LOOM_EXTRACTION_QUEUE_MAX_BATCHES_PER_PASS=1
 LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS=3600
 LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS=2
@@ -407,13 +429,26 @@ lose facts. Writes still flag conflicts for the Review queue; set
 install, a configuration saved in Models & keys wins over `.env`: after the restart,
 choose **Use environment configuration** there for the preset to apply.
 
+The container reaches the server over plain HTTP with no key, so the preset also allows
+`host.docker.internal` to receive restricted content
+([model endpoint posture](../architecture/security.md#model-endpoint-posture)); an
+upgrade adds the same line to a `.env` whose local model is there and that holds no
+allowance, and keeps one it holds.
+
 Pull the model first (`ollama pull qwen2.5:3b`, about 2 GB), and give Ollama a context
 window that holds Loom's prompts: extraction sends about 15,000 tokens, and Ollama cuts a
 longer prompt to its window without an error, so run it with
 `OLLAMA_CONTEXT_LENGTH=32768` (the window `qwen2.5` takes). A CPU can take minutes to
 read a prompt that long, so the preset waits `LOOM_LLM_REQUEST_TIMEOUT_S=900` seconds for
-a reply rather than the hosted default of 300, and tries it once
-(`LOOM_LLM_RETRY_ATTEMPTS=1`): a server that timed out answers no faster a second time.
+a reply rather than the hosted default of 300. A call's retries must start within
+`LOOM_LLM_RETRY_TOTAL_S` (120 s by default), and the budget never cuts an attempt in
+flight, so a call that timed out after 900 s is not tried again: a server that timed out
+answers no faster a second time. Retries to one provider are also held to its retry
+share (`LOOM_UPSTREAM_RETRY_BUDGET_RATIO`), never fewer than 3 a minute, which is what a
+quiet server gets. A fast failure, such as a model server still loading its model, is
+therefore retried up to 3 times within about 4 s, and a server that takes longer to load
+fails the call with 503 `RETRY_BUDGET_EXHAUSTED`, whose `Retry-After` says when to send
+it again.
 
 The worker that replays the captures the coding plugins send gives a pass a deadline, so
 the preset lets a deferred-extraction pass run an hour on one batch
@@ -533,7 +568,8 @@ matches only if it is listed.
   https at the default port of a listed host (422), and one stored before is
   never called: memory.set keeps the caller's type, with a warning in the log.
   `builtin:cohere` is refused as a rerank choice (422), and a namespace that
-  stored it reranks with nothing, with a warning in the log.
+  stored it reranks with nothing, with a warning in the log. `builtin:local`
+  reranks in the server process and is allowed.
 - **Dashboard**: saving a model configuration with an endpoint at another host
   (or the Gemini embedder) answers 422, and the model check answers
   `gateway_required`. A stored one that the check refuses is not applied, its
@@ -726,9 +762,10 @@ curl -s -X POST "$LOOM_BASE_URL/v1/org.set_model_calls" -H "Authorization: Beare
   `tracker.duplicate_check` and `code.bisect_candidates` when they embed, judge
   or rerank, among them. A read by key (`memory.get`) and a delete make no
   model call and answer.
-  The local embedder runs in-process and sends nothing, but it is switched off
-  too. A call that names the org is checked even when Loom makes it for itself;
-  only its own calls that name no org (the startup check, calibration) go on.
+  The local embedder and the local reranker (`builtin:local`) run in-process and
+  send nothing, but they are switched off too. A call that names the org is checked
+  even when Loom makes it for itself; only its own calls that name no org (the
+  startup check, calibration) go on.
 - `"enabled": true` switches it back on, and the waiting work runs.
 - **A platform admin's lock.** A platform admin can add `"locked": true`: the
   org's own admins can then still switch it off, but switching it back on or

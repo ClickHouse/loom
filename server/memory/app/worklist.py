@@ -50,10 +50,12 @@ from server.core.ch import own_write_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now, to_naive_utc, utc_now
 from server.core.errors import LoomServerError, OverloadedError
 from server.core.naming import SENTINEL
+from server.identity.app.ontology_worklist import stale_terms
 from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app.worklist import (
+    channels_waiting,
     corrections_waiting,
     document_drafts_waiting,
     open_reports,
@@ -64,7 +66,7 @@ from server.knowledge.app.worklist import (
 from server.memory.api.models_decision import DecisionReviewQueueInput
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_stewardship import StewardshipItem
-from server.memory.app import capture_review, definition_disputes, stewardship
+from server.memory.app import capture_review, definition_disputes, link_suggestions, stewardship
 from server.memory.app.curator_citing import stale_citing
 from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.provenance import acting_actor
@@ -77,13 +79,16 @@ from server.memory.domain.record_kinds import NON_DECISION_KINDS
 from server.memory.domain.review_state import DISCUSSION_ORIGINS
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
+    CHANNEL_PENDING_NOTICE,
     DISCUSSION_DECISION,
     DOCUMENT_DRAFT,
     EVIDENCE_CHANGED,
     KINDS,
     LEARNING,
+    LINK_SUGGESTION,
     RUNS_EXAMINED,
     STALE_SECTION,
+    STALE_TERM,
     UPSTREAM_CHANGED,
     Caller,
     Counted,
@@ -347,12 +352,14 @@ async def _discussion_decisions(
 # Kind name → the lister of a kind that is not a memory row. A lister of another plane
 # lives in that plane's `app` package and is named here.
 LISTERS: dict[str, Lister] = {
+    CHANNEL_PENDING_NOTICE: channels_waiting,
     "correction": corrections_waiting,
     CURATOR_DRAFT_KIND: _curator_drafts,
     "definition_dispute": _definition_disputes,
     DISCUSSION_DECISION: _discussion_decisions,
     DOCUMENT_DRAFT: document_drafts_waiting,
     LEARNING: _learnings,
+    LINK_SUGGESTION: link_suggestions.waiting_for_worklist,
     "question": open_questions_for,
     "report": open_reports,
     "review": _reviews,
@@ -360,16 +367,19 @@ LISTERS: dict[str, Lister] = {
     "suite_draft": suite_drafts_waiting,
     "user_contradicted": contradicted_by_users,
     STALE_SECTION: stale_sections,
+    STALE_TERM: stale_terms,
     UPSTREAM_CHANGED: list_upstream_changed,
 }
 
 # The kinds whose lister answers every caller of a namespace the same: one read of such
 # a kind answers the calls of them all. The read of a kind not named here is shared by
 # the calls of one caller only, so a lister that reads its caller is left out:
-# `UPSTREAM_CHANGED` counts on each entry the rows the caller did not write, and
-# `LEARNING` shows an admin more seeders than a caller below.
+# `UPSTREAM_CHANGED` counts on each entry the rows the caller did not write, `LEARNING`
+# shows an admin more seeders than a caller below, and `LINK_SUGGESTION` shows a held
+# row's suggestions only to who sees the held row.
 ANY_CALLER: frozenset[str] = frozenset(
     {
+        CHANNEL_PENDING_NOTICE,
         CURATOR_DRAFT_KIND,
         "definition_dispute",
         DISCUSSION_DECISION,
@@ -380,6 +390,7 @@ ANY_CALLER: frozenset[str] = frozenset(
         "suite_draft",
         "user_contradicted",
         STALE_SECTION,
+        STALE_TERM,
     }
 )
 
@@ -721,8 +732,9 @@ async def waiting(
             key=lambda item: order[item.kind],
         ),
         # A lister's answer is shared by the calls it answers: an entry is copied, never
-        # written to. A report names a memory by its key alone, under no agent; an entry
-        # that names its row's whole identity names a user's or a session's row.
+        # written to. A report and a suggestion name a memory by its key alone, under no
+        # agent; an entry that names its row's whole identity names a user's or a session's
+        # row.
         entries=[
             replace(
                 e,
@@ -732,7 +744,7 @@ async def waiting(
                     e.target_key,
                     e.agent,
                     shared=e.user_id in (None, SENTINEL) and e.session_id in (None, SENTINEL),
-                    any_agent=e.kind == "report",
+                    any_agent=e.kind in ("report", LINK_SUGGESTION),
                 ),
             )
             for e in entries

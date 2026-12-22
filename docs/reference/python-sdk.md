@@ -128,6 +128,12 @@ caller's namespaces the search did not read (address one by name to search it), 
 stock stack's fake providers this runs end to end; `memory.ask` synthesizes an answer only
 with a real LLM provider configured.
 
+Where an `agent.memory` method returns the op's answer as a dict, the dict is typed with
+the op's output `TypedDict` from `loom.ops`: `memory.get` returns `MemoryGetOutput`, or
+None for a missing key; `memory.list` returns `MemoryListOutput`; and `memory.set`
+returns `MemorySetResult`, which is `MemorySetOutput` plus `coalesced`. A type checker
+then refuses a key the op never sends, and reading `got["value"]` works as before.
+
 ## Construction
 
 ```python
@@ -265,6 +271,10 @@ process.
   name the sections left out
   ([a pack of reviewed rows only](../features/unified-search.md#a-pack-of-reviewed-rows-only)).
   It raises `LoomError` when the server did not apply the filter.
+  `context.pack`, `memory.list`, `memory.bulk_get` and `briefs.get` take
+  `include_per_item`, which asks for the per-item content these reads leave out unless
+  asked ([which reads serve per-item
+  content](../architecture/access-lists.md#which-reads-serve-per-item-content)).
 - **Any op by name.** `await bot.call("memory.move", {"from_key": "a", "to_key": "b"})`
   fills the identity (`user_id=`, `session_id=`, `run_id=` override it per
   call; a read whose `agent` defaults to every agent's rows, such as
@@ -299,7 +309,7 @@ process.
   `cursor=`. With a time field `get` and `get_by_id`
   return the whole answer, never `None`: read `verdict` and `coverage`
   ([past-time reads](../features/memory/past-time-reads.md)). An answer to such a
-  request that carries no `coverage` raises `PastTimeNotAnswered` (`.fields` names
+  request whose `coverage` has no `clock` raises `PastTimeNotAnswered` (`.fields` names
   the time fields sent): the server that answered did not read the time field and
   served today's state, as an older build does during a rolling upgrade. The error
   is retryable; `Agent.call` and `Transport.post` raise it too. `knowledge.get` takes
@@ -346,7 +356,7 @@ its `agent` reads every agent's rows by default), `OpName` (a
 `Required[...]` on the fields the server requires. A `…Body` type is the input
 with the identity keys optional, which is what you write when `call` stamps the
 identity. The SDK stays dict-in, dict-out; the types are for editors and type
-checkers:
+checkers, and `agent.memory` methods return the output types:
 
 ```python
 from loom.ops import OPS, MemorySearchBody
@@ -363,14 +373,20 @@ through `POST /v1/assistant/chat/completions` as the Agent's token, about the Ag
 namespace unless `namespace` names another. It yields an `AssistantText` for each piece of
 the answer, then one `AssistantAnswer` (`text`, `run_id`, `model`, token usage, and the
 `citations` the server checked, each an `AssistantCitation` with `verified`, `reason` and
-`ref`; `.verified` holds the verified ones), and its `support`
+`ref`, and for a verified one the display fields of the item it matched, such as `title`,
+`link`, `date` and `snippet` ([citation fields](../architecture/assistant.md#citation-fields);
+empty from an older server); `.verified` holds the verified ones), and its `support`
 ([support](../architecture/assistant.md#support): `supported`, `unsupported`, `unchecked`
 or `none`; a value the SDK does not know, or none from an older server, reads as
 `unchecked`), and `steps`: what it read, one `AssistantStep` (`op`, `text`, `ok`) per tool
 call ([steps](../architecture/assistant.md#steps); empty from an older server, and when
 the server could not read the run (a run that made no call has none either)), with
-`steps_cut` when the run held more than 200 ledger rows, so `steps` lists its first ones.
-The live `loom.step` events and `loom.text_done` are skipped. `ask` returns the
+`steps_cut` when the run held more than 200 ledger rows, so `steps` lists its first ones,
+and what its searches covered: `searched`, one entry per distinct set of filters such as
+`"all sources"`, and `coverage`, the union of their coverage blocks as a mapping, or None
+when no search reported one ([what an answer searched](../architecture/assistant.md#what-an-answer-searched);
+`()` and None from an older server). The live `loom.step` events, `loom.text_done` and any
+other `loom.*` event, such as one a newer server sends, are skipped. `ask` returns the
 `AssistantAnswer` whole. The generated `client.assistant_ask` op method returns the
 server's output as it is. A refusal raises its typed error before any text, and an `error`
 event after the answer began raises the same way. An answer that began is never resent,
@@ -479,6 +495,11 @@ What an agent framework holds between turns:
   a scope it sends none. The done items and dead ends the save adds join that run's
   change summary, unless `run.complete` sent one
   ([a summary from a session brief](../features/runs.md#change-summary-and-requirements)).
+  `await bot.briefs.list(key_prefixes=["work/"], state="open")` lists the open
+  workstreams, most recently saved first; `project`, `from_session`, `repo`, `branch` and
+  `saved_within_days` narrow it as they narrow
+  [`session.brief_list`](operations/session.md#sessionbrief_list) and are sent only when
+  set, and `mine_only=True` keeps the calling agent's briefs.
 - `await bot.run.active(states=["waiting_on_person", "stuck"])` lists the active runs
   of the agent's namespace and of the `namespaces` named, each with its `state`,
   `reason` and checks, the caller's own first; `mine`, `repos`, `actors`, `clients`,
@@ -755,13 +776,16 @@ whose body has neither, or one the SDK raised itself:
   `capacity`), `auth` when the caller is not signed in, else `input`;
 - a code the SDK never retries is `configuration` (a 503 an operator must fix, as the
   [errors reference](./errors.md) classes it), `internal` (`MODEL_CALL_UNATTRIBUTED`) or
-  `dependency` (`PUBLICATION_PENDING`: the write is committed and its rows follow), not
-  retryable;
+  `dependency` (`PUBLICATION_PENDING`: the write is committed and its rows follow;
+  `RETRY_BUDGET_EXHAUSTED`: the server's retries to a model provider are past their share,
+  and a resend adds to that load), not retryable;
 - a 5xx on an op that is not idempotent is not retryable, since the call may have written,
-  unless its code proves the handler never ran (`AUTH_UNAVAILABLE`). This is stricter than
-  the server, which also keeps a refusal it makes before dispatch retryable
-  (`CONFIG_DRIFT`, `MODEL_CHANGE_IN_PROGRESS`, an `OVERLOADED` from the auth gate): a body
-  without the fields does not say where it came from;
+  unless its code proves the handler never ran (`AUTH_UNAVAILABLE`, or `BACKEND_UNAVAILABLE`
+  with `reason: "idempotency_unavailable"`, the refusal of a keyed call whose idempotency
+  store did not answer). This is stricter than the server, which also keeps a refusal it
+  makes before dispatch retryable (`CONFIG_DRIFT`, `MODEL_CHANGE_IN_PROGRESS`, an
+  `OVERLOADED` from the auth gate): a body without the fields does not say where it came
+  from;
 - any other code is classed by its HTTP status alone, so one the server lists with its own
   class (the [error codes](./errors.md#error-codes) say which) can read differently there.
 
@@ -824,14 +848,15 @@ The retry policy is one frozen dataclass, `RetryPolicy`, set on the Agent and
 overridable per call with a `RetryPolicy` or a dict of its fields; every field
 is validated and named when wrong. Defaults: 3 attempts; 0.1 s backoff doubling
 to 5 s with jitter; 408 and 5xx retried for registry-idempotent ops (any other
-op only on a 408 or a 503 `AUTH_UNAVAILABLE`, which the server answers before
-running it), except an answer the server classes `configuration`, which only an
-operator's fix ends; connection errors retried; a call that may have run (timed
-out, cut off or broken off) retried only for idempotent ops that are not
-read-only (`retry_timeouts="idempotent"`), since the server deduplicates their
-`Idempotency-Key` (a timed-out `memory.ask` is not run twice); a `Retry-After`
-on a retried status honoured up to 60 s. A 429 is paced, not retried. An op of
-kind `idempotent, no replay` in the
+op only on a 408, a 503 `AUTH_UNAVAILABLE` or a 503 `BACKEND_UNAVAILABLE` with
+reason `idempotency_unavailable`, which the server answers before running it; the
+resend carries the same `Idempotency-Key`), except an answer the server classes
+`configuration`, which only an operator's fix ends; connection errors retried; a
+call that may have run (timed out, cut off or broken off) retried only for
+idempotent ops that are not read-only (`retry_timeouts="idempotent"`), since the
+server deduplicates their `Idempotency-Key` (a timed-out `memory.ask` is not run
+twice); a `Retry-After` on a retried status honoured up to 60 s. A 429 is paced,
+not retried. An op of kind `idempotent, no replay` in the
 [operations reference](./operations.md#reading-the-table) is resent by the same
 rules and runs again, since the server stores no answer of it.
 

@@ -10,10 +10,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, cast
+
+import pydantic
 
 from server.auth import authz, machines, pg_service_accounts, sharing
 from server.auth import context as auth_context
@@ -35,9 +38,10 @@ from server.core.errors import (
 )
 from server.core.hashing import valid_unicode
 from server.core.listed_names import quoted_name
-from server.core.naming import RESERVED_REFUSED
+from server.core.naming import RESERVED_REFUSED, sent_name_refusal
 from server.core.principals import COLLECTION_PREFIX, personal_name
 from server.erasure.api.erasure import (
+    CopyReachedOut,
     ErasureExportInput,
     ErasureExportOutput,
     ErasureExportSection,
@@ -51,6 +55,8 @@ from server.erasure.api.erasure import (
     ErasureStatusOutput,
     MemoriesWrittenLeft,
     SourceWithoutReader,
+    SpeakerReceiptId,
+    SpeakerReceiptMirror,
     WaitingOnHold,
 )
 from server.erasure.app import hold_waits, speaker_saga
@@ -65,19 +71,34 @@ from server.erasure.app.saga_steps import folded_spellings
 from server.erasure.app.speaker_authz import saga_visible
 from server.erasure.domain.failure_reason import caller_audit_subject, shown_reason
 from server.erasure.domain.person_hash import person_hash
-from server.erasure.domain.receipts import codes_only
+from server.erasure.domain.receipts import (
+    COPIES_REACHED,
+    HELD_OUTSIDE,
+    REACHED_AT,
+    codes_only,
+    reached_stamp,
+)
+from server.erasure.domain.scope_sentences import (
+    SCOPE_SENTENCES,
+    UNATTRIBUTED_CLAUSE,
+    requester_view,
+)
 from server.erasure.domain.scopes import (
     SESSION_ERASURE_MIGRATION,
     SPEAKER_ERASURE_MIGRATION,
+    SpeakerScope,
+    names_ignored_keys,
     names_purge,
     names_reserved,
     only_reserved,
     parse_namespace_list,
     parse_session_scope,
     parse_speaker_scope,
+    read_speaker_scope,
     scope_namespaces,
     shown_scope,
     speaker_summary_of,
+    summary_of_scope,
 )
 from server.erasure.store import exports as erasure_exports
 from server.erasure.store import ledger as erasure_ledger
@@ -87,6 +108,7 @@ from server.erasure.store.stamped import may_have_tombstoned
 from server.identity.app.policy_gate import gate_row
 from server.knowledge.app import removal_requests
 from server.knowledge.app.sources_unread import sources_without_reader
+from server.memory.app import read_receipts
 from server.memory.app.copy_rule_audit import readable_sources, scoped_ledger_row
 from server.memory.app.provenance import session_owner, writer_actor
 from server.memory.domain.sensitivity import reads_high
@@ -181,13 +203,12 @@ async def require_session_rollout() -> None:
 async def require_speaker_rollout() -> None:
     """A `speaker` scope is written only once every live replica runs the migration that
     knows it (rolling-upgrade rule): a build before it reads no speaker scope and would
-    rewrite the row without its counts. Until then a retryable 503."""
-    if not await machines.fleet_at(ch.get_client(), SPEAKER_ERASURE_MIGRATION):
-        raise OverloadedError(
-            "Speaker erasure is not available until every Loom replica runs the same "
-            "version; retry in a minute.",
-            retry_after_s=30,
-        )
+    rewrite the row without its counts. It also waits for the migration of the read
+    receipts' person columns and private store: a build before it would resume the saga
+    without `speaker.receipts`, and its census would pass with the receipts left. Until
+    then a retryable 503."""
+    gate = max(SPEAKER_ERASURE_MIGRATION, read_receipts.MIGRATION_V2)
+    await machines.require_fleet(ch.get_client(), gate)
 
 
 async def require_reference_rollout() -> None:
@@ -213,9 +234,16 @@ def _require_encodable_names(input: ErasureRequestInput) -> None:
         names = parse_namespace_list(input.scope_value)
     elif input.scope_type == "speaker":
         scope = parse_speaker_scope(input.scope_value)
-        names = [*scope.namespaces, *scope.emails, *scope.slack_user_ids, *scope.speaker_names]
+        names = [
+            *scope.namespaces,
+            *scope.emails,
+            *scope.slack_user_ids,
+            *scope.speaker_names,
+            *scope.upstream_ids,
+            *scope.mirrors,
+        ]
         # Every address the scope names: the saga hashes each one before it writes.
-        for by_uri in (scope.selection, scope.preview_turns, scope.titles):
+        for by_uri in (scope.selection, scope.titles):
             names += [u for docs in by_uri.values() for u in docs]
         names += [
             x for docs in scope.selection.values() for labels in docs.values() for x in labels
@@ -303,9 +331,13 @@ async def _request_speaker(
     """A speaker erasure: authorized and checked against its preview before anything is
     written, then registered and run detached (it outlives any call); the answer is the
     saga's id, `in_progress`."""
-    ignored = _removed_purge(input)  # before prepare, which loses model_fields_set
+    # Before prepare, which loses model_fields_set and stores the scope without the keys.
+    ignored = [*_removed_purge(input), *names_ignored_keys(input.scope_value)]
     reach = await speaker_saga.authorize(input, auth)
+    detail = speaker_saga.registered_detail(auth, reach)
     await require_speaker_rollout()
+    # Before the request's read: a failed registration hands back what that read found.
+    started_s = int(time.time())
     report = None
     if input.report_id:
         namespaces = parse_speaker_scope(input.scope_value).namespaces
@@ -315,7 +347,7 @@ async def _request_speaker(
         decisions_reach=reach,
         report=("", "") if report is None else (report["namespace"], report["report_id"]),
     )
-    erasure_id = await _run_for_report(input, report)
+    erasure_id = await _run_for_report(input, report, started_s, detail)
     with ch.sequential_reads():
         row = await erasure_ledger.fetch_request_status(erasure_id)
     return ErasureRequestOutput(
@@ -327,17 +359,20 @@ async def _request_speaker(
     )
 
 
-async def _run_for_report(input: ErasureRequestInput, report: dict[str, Any] | None) -> str:
-    """Register and start the saga; a removal request it answers is taken for it first,
-    under the saga's id, and handed back as it was when the registration fails."""
+async def _run_for_report(
+    input: ErasureRequestInput, report: dict[str, Any] | None, started_s: int, detail: str
+) -> str:
+    """Register and start the saga with its first `detail`; a removal request it answers
+    is taken for it first, under the saga's id, and handed back as it was read after
+    `started_s` when the registration fails."""
     if report is None:
-        return await run_erasure_detached(input)
+        return await run_erasure_detached(input, detail=detail)
     erasure_id = str(uuid.uuid4())
     await removal_requests.take_for_erasure(report, erasure_id)
     try:
-        return await run_erasure_detached(input, erasure_id=erasure_id)
+        return await run_erasure_detached(input, erasure_id=erasure_id, detail=detail)
     except Exception:
-        await removal_requests.release_for_erasure(report, erasure_id)
+        await removal_requests.release_for_erasure(report, erasure_id, started_s)
         raise
 
 
@@ -718,6 +753,28 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     )
 
 
+async def _reads_unnamed(auth: AuthInfo | None, row_org: str, namespace: str) -> bool | None:
+    """Who reads the status of an erasure of a namespace no call may name, one past the
+    bound a call may send (`sent_name_refusal`), which the row check opens to nobody:
+    every caller with auth off, a platform admin, whose role alone requests that erasure,
+    and an org-wide admin of the saga's org from whom an org-wide read does not hide the
+    namespace (`auth_context.org_wide_read_shows`, the one name decided as a namespace
+    list's status and `erasure.request` decide each of theirs). One it hides from that
+    admin is an erasure `erasure.request` refuses. Where a grant or the restricted set
+    could not be read the refusal is the server's, as the list's is. None for a namespace
+    within the bound."""
+    if not sent_name_refusal("namespace", namespace):
+        return None
+    if auth is None or authz.is_platform_admin(auth):
+        return True
+    if not authz.org_wide_admin(auth, row_org):
+        return False
+    shown = await auth_context.org_wide_read_shows(authz.CachedGate(auth, row_org), namespace)
+    if shown is None:
+        note_answered_unverified()
+    return bool(shown)
+
+
 async def _authorize_status_read(row: RequestStatusRow) -> bool:
     """Whether the current principal may read this saga's status.
 
@@ -737,7 +794,9 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     namespace or a session saga goes through the same row check, which admits a call with no
     principal and notes the saga's namespace, so that namespace's history rules judge the
     read; any other saga is True, but one whose scope names mirrors and code stores only,
-    which only a platform admin's token reads.
+    which only a platform admin's token reads. A namespace or a session saga of a namespace
+    past the bound a call may send is read with auth off, by a platform admin, and by an
+    org-wide admin from whom an org-wide read does not hide the namespace (`_reads_unnamed`).
     """
     auth = auth_context.current_auth()
     scope_type = str(row["scope_type"])
@@ -747,20 +806,23 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     if scope_type in ("namespace", "session"):
         if scope_type == "namespace":
             namespace, role = str(row["scope_value"]), Role.VIEWER
-            # An org admin may erase a collection its grants do not open (a deleted
-            # one's documents go no other way), so it sees that erasure's status.
-            if (
-                auth is not None
-                and sharing.is_collection(namespace)
-                and authz.org_wide_admin(auth, row_org)
-            ):
-                return True
         else:
             namespace = parse_session_scope(str(row["scope_value"])).namespace
             # With no principal the row check admits at either role: the viewer's is asked.
             own = auth is None or str(row["requester"]) == session_owner()
             role = Role.VIEWER if own else Role.ADMIN
         try:
+            if (verdict := await _reads_unnamed(auth, row_org, namespace)) is not None:
+                return verdict
+            # An org admin may erase a collection its grants do not open (a deleted
+            # one's documents go no other way), so it sees that erasure's status.
+            if (
+                scope_type == "namespace"
+                and auth is not None
+                and sharing.is_collection(namespace)
+                and authz.org_wide_admin(auth, row_org)
+            ):
+                return True
             return await authz.row_in_scope(row_org, namespace, role, files_row=True)
         except (ClassificationUnavailable, *BACKEND_NOT_NOW):  # the registry, SCIM, a grant map
             # Refused as the server's, never a 503 or 504 that would tell the id exists.
@@ -826,12 +888,20 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         return ErasureStatusOutput(found=False, erasure_id=input.erasure_id)
     await gate_row("erasure.status")
     auth = auth_context.current_auth()
+    scope_type, scope_value = str(row["scope_type"]), str(row["scope_value"])
+    # Each read once for the whole answer: a speaker scope can name many addresses.
+    speaker = read_speaker_scope(scope_value) if scope_type == "speaker" else None
+    detail = _detail_of(row)
     out = ErasureStatusOutput(
         found=True,
         erasure_id=str(row["id"]),
         org=row["org"],
-        scope_type=row["scope_type"],
-        scope_value=_scope_for_reader(auth, str(row["scope_type"]), str(row["scope_value"])),
+        scope_type=scope_type,
+        scope_value=(
+            summary_of_scope(speaker)
+            if scope_type == "speaker"
+            else _scope_for_reader(auth, scope_type, scope_value)
+        ),
         requester=row["requester"],
         status=cast("ErasureStatus", row["status"]),
         current_step=int(row["current_step"]),
@@ -847,14 +917,16 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         purge=not may_have_tombstoned(row, completed=row["status"] == "completed"),
         reference=str(row.get("reference") or ""),
     )
-    if str(row["scope_type"]) == "speaker":
-        _set_speaker_counts(out, _detail_counts(str(row.get("detail") or "")))
-    if str(row["scope_type"]) == "user_id":
+    out.copies_reached = _detail_copies(out.erasure_id, detail, row.get("completed_at"))
+    if scope_type == "speaker":
+        _set_speaker_counts(out, _detail_counts(detail))
+        _set_speaker_receipt(out, speaker, detail, auth)
+    if scope_type == "user_id":
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
             str(row["org"])
         )
         out.memories_written_left, out.memories_written_left_truncated = await _written_left(
-            "erasure.status", str(row["org"]), str(row["scope_value"])
+            "erasure.status", str(row["org"]), scope_value
         )
     # `codes_only` keeps the sources: they are the organization's present collections,
     # name no mirror or code store, and are no part of the receipt.
@@ -864,7 +936,7 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         await _hold_fields(
             "erasure.status",
             str(row["org"]),
-            [(out.erasure_id, str(row["scope_type"]), str(row["scope_value"]))],
+            [(out.erasure_id, scope_type, scope_value)],
         )
     ).get(out.erasure_id)
     if fields is not None:
@@ -961,16 +1033,81 @@ _SPEAKER_COUNTS = (
     "found_after_preview",
     "name_only_not_erased",
     "deleted_documents_purged",
+    "copies_purged",
+    "already_removed",
+    "code_rows_stripped",
 )
 
 
-def _detail_counts(detail: str) -> dict[str, int]:
-    """The counts a speaker saga's `detail` holds; {} for none."""
+def _detail_of(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A saga's `detail`, decoded once for the whole answer; {} for none, and for one that
+    does not decode to an object."""
+    raw = str(row.get("detail") or "")
     try:
-        counts = json.loads(detail).get("counts") if detail else None
-    except (ValueError, AttributeError):
+        detail = json.loads(raw) if raw else {}
+    except ValueError:
         return {}
+    return detail if isinstance(detail, dict) else {}
+
+
+def _detail_counts(detail: Mapping[str, Any]) -> dict[str, int]:
+    """The counts a speaker saga's `detail` holds; {} for none."""
+    counts = detail.get("counts")
     return {str(k): int(v) for k, v in counts.items()} if isinstance(counts, dict) else {}
+
+
+def _detail_copies(
+    erasure_id: str, detail: Mapping[str, Any], completed_at: datetime | None
+) -> list[CopyReachedOut] | None:
+    """The stores a receipt's `detail` names as reached, each labelled, when the run that
+    wrote them ended the saga (their stamp is the row's `completed_at`); None when it names
+    none (a receipt written without them, a replayed one with no detail), while the saga
+    runs, when another run ended it since (an older build's, which keeps the record as it
+    was), and when any entry does not read, never a partial list."""
+    entries, stamp = detail.get(COPIES_REACHED), detail.get(REACHED_AT)
+    if entries is None or completed_at is None or stamp != reached_stamp(completed_at):
+        return None
+    try:
+        return [CopyReachedOut.of(e) for e in entries]
+    except (TypeError, AttributeError, pydantic.ValidationError):
+        log.warning("erasure.status: unreadable copies_reached on %s", erasure_id)
+        return None
+
+
+def _set_speaker_receipt(
+    out: ErasureStatusOutput,
+    scope: SpeakerScope | None,
+    detail: Mapping[str, Any],
+    auth: AuthInfo | None,
+) -> None:
+    """A speaker erasure's receipt fields, from its stored scope (None: unreadable) and its
+    saga's detail: the upstream ids matched, the listed documents the request left out,
+    its mirror lines (a count for a platform admin only), the source kinds whose upstream
+    keeps an original, the copies no erasure reaches, and the fixed words for what it
+    leaves inside a unit another author is credited with and for what it covered, worded
+    for the kind of view its requester confirmed it from
+    (`scope_sentences.requester_view`), whoever reads it."""
+    chosen = scope.mirrors if scope else {}
+    if scope:
+        out.left_out = sum(
+            not labels for docs in scope.narrowed.values() for labels in docs.values()
+        )
+    platform = auth is None or authz.is_platform_admin(auth)
+    erased = detail.get("mirror_lines") or {}
+    out.matched_ids = [SpeakerReceiptId.model_validate(i) for i in detail.get("matched_ids") or ()]
+    out.mirror_lines = [
+        SpeakerReceiptMirror(
+            code=code,
+            choice=choice,
+            count=int(erased.get(code, 0)) if platform and choice == "include" else None,
+        )
+        for code, choice in sorted(chosen.items())
+    ]
+    out.upstream_holders = [str(k) for k in detail.get("upstream_holders") or ()]
+    out.held_outside = list(HELD_OUTSIDE)
+    out.unattributed = UNATTRIBUTED_CLAUSE
+    reach = scope.decisions_reach if scope else "scope"
+    out.scope_sentence = SCOPE_SENTENCES[requester_view(reach, detail.get("view"))]
 
 
 def _set_speaker_counts(
@@ -1158,6 +1295,7 @@ def _shown_scope_of_row(auth: AuthInfo | None, r: Mapping[str, Any]) -> str:
             int(r.get("n_emails") or 0),
             int(r.get("n_slack") or 0),
             int(r.get("n_names") or 0),
+            int(r.get("n_upstream") or 0),
         )
     return _scope_for_reader(auth, str(r["scope_type"]), str(r["scope_value"]))
 

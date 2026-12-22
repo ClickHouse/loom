@@ -55,12 +55,16 @@ from server.erasure.store.predicates import (
     PARENT_KEYS_IN,
     PROMOTED_FROM_USER,
     SHARED_VERSION_BEFORE,
+    SPEAKER_EVENT_SQL,
+    SPEAKER_NAMES,
     SUGGESTION_ERASED,
     SUGGESTION_FPS,
     SUGGESTION_PERSON,
     SUMMARY_CHUNKS_IN,
     UID,
     USER_SUMMARY_IDS,
+    VERIFIED_BY_USER,
+    VERIFIED_BY_USER_BEFORE,
     session_pred,
 )
 from server.erasure.store.scope_reads import (
@@ -78,6 +82,7 @@ from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY, res
 from server.memory.domain.entity_identity import PERSON_KINDS
 from server.memory.domain.link_suggestions import JOBS_TABLE, REJECTIONS_TABLE
 from server.memory.domain.link_suggestions import TABLE as SUGGESTIONS_TABLE
+from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -226,6 +231,11 @@ _USER_EVENTS_SCRUB = (
 )
 
 
+# Both physical streams of the ledger: a request that touched a mirror writes its row to
+# the private one only.
+EVENT_TABLES = ("loom.agent_events", "loom.agent_events_private")
+
+
 async def scrub_events_by_user(
     org: str,
     user_id: str,
@@ -239,7 +249,7 @@ async def scrub_events_by_user(
     loses the `audience` that names them and what it pointed at, since what it read was
     read for them, and keeps its caller's `user_id` and `subject`. Preserves aggregate
     cost rollups; removes the identity and what it pointed at. Then the user's rows of
-    the hourly spend rollup (`_delete_user_spend`), which hold the user_id in their sort
+    the hourly spend rollup (`_delete_spend`), which hold the user_id in their sort
     key."""
     ch = ch or _default_client()
     where = (
@@ -247,7 +257,7 @@ async def scrub_events_by_user(
         "OR audience = {p:String})"
     )
     total = 0
-    for table in ("loom.agent_events", "loom.agent_events_private"):
+    for table in EVENT_TABLES:
         total += await count_then_mutate(
             table,
             count_where=where,
@@ -257,7 +267,58 @@ async def scrub_events_by_user(
             final=False,
             ch=ch,
         )
-    return total + await _delete_user_spend(org, user_id, ch)
+    return total + await _delete_spend(ch, _USER_SPEND, {"org": org, "uid": user_id})
+
+
+# A person erasure's ledger rows (`speaker.receipts`): those that name the person by an
+# identifier that is no Loom user id, under `sp` (lower-cased), as the end user, the
+# person a trusted caller acted for or the audience, in the scope's namespaces and their
+# mirrors, and name no other Loom user (`SPEAKER_EVENT_SQL`). The rows stay for cost, as
+# a user's do.
+SPEAKER_EVENTS = f"org = {{org:String}} AND {NS_IN} AND {SPEAKER_EVENT_SQL}"
+# The person's rows of the hourly spend rollup in those namespaces.
+SPEAKER_SPEND = (
+    f"org = {{org:String}} AND {NS_IN} AND scope = 'u'"
+    " AND lowerUTF8(user_id) IN {sp:Array(String)}"
+)
+# Each identity column that names the person, and what the row pointed at. A column that
+# names someone else keeps its value: a matched row names no Loom user, but it may name a
+# bot or the trusted caller.
+_SPEAKER_EVENTS_SCRUB = (
+    f"UPDATE user_id = if(lowerUTF8(user_id) IN {{sp:Array(String)}}, '{ERASED}', user_id), "
+    f"{_EVENT_REFS_SCRUB}, "
+    f"subject = if(lowerUTF8(subject) IN {{sp:Array(String)}}, '{ERASED}', subject), "
+    f"audience = if(has({SPEAKER_NAMES}, lowerUTF8(audience)), '{ERASED}', audience)"
+)
+
+
+async def scrub_speaker_events(
+    org: str,
+    namespaces: Sequence[str],
+    spellings: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """`scrub_events_by_user`'s scrub over the rows `SPEAKER_EVENTS` takes: the `user_id`,
+    `subject` and `audience` that name the person and what each row pointed at, then the
+    person's rows of the hourly spend rollup in `namespaces`. No spelling or no namespace:
+    no statement."""
+    if not spellings or not namespaces:
+        return 0
+    ch = ch or _default_client()
+    params = {"org": org, "ns": list(namespaces), "sp": list(spellings)}
+    total = 0
+    for table in EVENT_TABLES:
+        total += await count_then_mutate(
+            table,
+            count_where=SPEAKER_EVENTS,
+            mutation=_SPEAKER_EVENTS_SCRUB,
+            mutation_where=SPEAKER_EVENTS,
+            params=params,
+            final=False,
+            ch=ch,
+        )
+    return total + await _delete_spend(ch, SPEAKER_SPEND, params)
 
 
 # A named user's rows of the hourly spend rollup.
@@ -285,8 +346,8 @@ async def _wait_refresh(ch: _CHClient, view: str) -> None:
             raise
 
 
-async def _delete_user_spend(org: str, user_id: str, ch: _CHClient) -> int:
-    """Delete the user's spend rollup rows once every refresh that read the user's events
+async def _delete_spend(ch: _CHClient, where: str, params: dict[str, Any]) -> int:
+    """Delete the spend rollup rows `where` takes once every refresh that read their events
     before the scrub has finished (docs/architecture/cost-budgets.md, "Erasure")."""
     await _wait_refresh(ch, "loom.agent_spend_hourly_refresh")
     # The refresh may have committed on another replica: count with sequential
@@ -294,10 +355,10 @@ async def _delete_user_spend(org: str, user_id: str, ch: _CHClient) -> int:
     with sequential_reads():
         return await count_then_mutate(
             "loom.agent_spend_hourly",
-            count_where=_USER_SPEND,
+            count_where=where,
             mutation="DELETE",
-            mutation_where=_USER_SPEND,
-            params={"org": org, "uid": user_id},
+            mutation_where=where,
+            params=params,
             final=False,
             ch=ch,
         )
@@ -618,6 +679,19 @@ async def delete_entity_decisions_by_namespace(
     too."""
     return await delete_scoped(
         _DECISIONS, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_entity_records_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Every entity record of the namespace, every version. The aliases a record owns are
+    `item_links.delete`'s."""
+    return await delete_scoped(
+        "loom.entity_records", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
 
 
@@ -1494,6 +1568,84 @@ async def delete_memory_chunks_by_namespace(
     )
 
 
+# The memory tables whose rows carry an attestation: the rows and their history.
+VERIFIER_TABLES = ("loom.memory", "loom.memory_versions")
+# `<erased>` in place of the user as the verifier, of the kind of principal the attestation
+# named: the attestation stays, with its time and the hash it covers, as a decision's review
+# records stay after `decision_reviews.scrub` and project `<erased>` there.
+VERIFIER_SCRUB = (
+    f"UPDATE verified_by = if(startsWith(verified_by, '{PROCESS_PREFIX}'), "
+    f"'{PROCESS_PREFIX}{ERASED}', '{HUMAN_PREFIX}{ERASED}')"
+)
+
+
+def _names_verifier(
+    org: str, spellings: Sequence[str], before: datetime | None
+) -> tuple[str, dict[str, Any]]:
+    """The memory versions of org `org` that name the user (`spellings`, lower-cased) as
+    their verifier, with `before` only in an attestation made before that time, and the
+    parameters that condition binds. The spellings are sorted, as the label scrub's: a
+    rerun's mutation tag then matches its own pending mutation."""
+    params: dict[str, Any] = {"org": org, "spellings": sorted(set(spellings))}
+    if before is None:
+        return f"org = {{org:String}} AND {VERIFIED_BY_USER}", params
+    params["cut"] = before
+    return f"org = {{org:String}} AND {VERIFIED_BY_USER_BEFORE}", params
+
+
+async def scrub_verifier_by_user(
+    org: str,
+    spellings: Sequence[str],
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """`<erased>` in place of the user wherever a memory of any writer, in any namespace
+    of the org, names them as its verifier (`spellings`, lower-cased), on every version
+    of the rows and of their history; with `before`, only an attestation made before that
+    time. The versions rewritten."""
+    where, params = _names_verifier(org, spellings, before)
+    total = 0
+    for table in VERIFIER_TABLES:
+        total += await count_then_mutate(
+            table,
+            count_where=where,
+            mutation=VERIFIER_SCRUB,
+            mutation_where=where,
+            params=params,
+            final=False,  # every version, so no read of the history names the user
+            ch=ch,
+        )
+    return total
+
+
+async def count_verifier(
+    org: str,
+    spellings: Sequence[str],
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """The memory versions, current and past, of any writer that name the user as their
+    verifier (`spellings`, lower-cased), per table of `VERIFIER_TABLES`, as
+    `scrub_verifier_by_user` finds them: a user census's residue, or with `before` (a
+    completed user erasure's census) what an erasure run by a build with no
+    `verified_by.scrub` left. Read as the census reads the user's own rows of these
+    tables, with no sequential consistency, under the DDL class's deadline as a user
+    census count: no sort key orders the rows by verifier, so each count reads the org's
+    whole table."""
+    ch = ch or _default_client()
+    where, params = _names_verifier(org, spellings, before)
+    out: dict[str, int] = {}
+    with statement_timeout(class_timeout_s("ddl")):
+        for table in VERIFIER_TABLES:
+            row = await ch.query_one(
+                f"SELECT count() AS n FROM {table} WHERE {where}", params=params
+            )
+            out[table] = int((row or {}).get("n") or 0)
+    return out
+
+
 async def delete_memory_versions_by_namespace(
     org: str,
     namespace: str | Sequence[str],
@@ -1738,6 +1890,24 @@ async def delete_code_links_by_namespace(
         await _delete_namespace_cursors(org, names, ch or _default_client())
     await _scrub_link_cursors(org, names, "", ch)
     return n
+
+
+async def delete_ontology_code_refs_by_namespace(
+    org: str, code_namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Hard-delete the vocabulary refs anchored in the code namespaces, every version: they
+    copy the code's declaration heads and member lines. The caller holds their refs
+    leases (`ontology_refs.purge_leases`)."""
+    where = "org = {org:String} AND code_namespace = {ns:String}"
+    return await count_then_mutate(
+        "loom.ontology_code_refs",
+        count_where=where,
+        mutation="DELETE",
+        mutation_where=where,
+        params={"org": org, "ns": list(code_namespaces)},
+        final=False,
+        ch=ch,
+    )
 
 
 async def delete_code_links_by_user(
@@ -2387,15 +2557,17 @@ async def stamp_blobs_erased(
 
 # The ingestion tables (`loom.knowledge_uploads`, `loom.knowledge_ingestions`,
 # `loom.knowledge_ingest_cancels`): a file name, a title, a description and
-# metadata, and who asked, so they go with the documents of the scope; and the
+# metadata, and who asked, so they go with the documents of the scope; the
 # datasets an ingest typed from the file's tables (`loom.datasets`,
-# `loom.dataset_rows`), the file's cell values.
+# `loom.dataset_rows`), the file's cell values; and the values the secret screen held
+# out of the scope's documents (`loom.knowledge_held_items`), sealed, with previews.
 _INGESTION_TABLES = (
     "loom.knowledge_uploads",
     "loom.knowledge_ingestions",
     "loom.knowledge_ingest_cancels",
     "loom.datasets",
     "loom.dataset_rows",
+    "loom.knowledge_held_items",
 )
 
 

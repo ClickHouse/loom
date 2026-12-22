@@ -21,7 +21,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from server.core.ch import get_client
-from server.core.ch_writes import batched_insert_settings, encodable_row
+from server.core.ch_writes import batched_insert_settings, dedup_settings, encodable_row
 from server.observability.instance import stamp_row
 
 if TYPE_CHECKING:
@@ -110,9 +110,9 @@ class AgentEvent:
     # The LLM columns above are what the server spent; this
     # is what the agent has to read.
     response_tokens: int = 0
-    # The traffic class the request ran under — production |
-    # interactive | bench — resolved from the token claim, the namespace row
-    # or the request's hint.
+    # The traffic class the request ran under (production, interactive, bench or
+    # background), from the token claim, the namespace row or the request's hint;
+    # '' on a worker row, which is no request.
     traffic_class: str = ""
     # The verified token subject that made the call
     # (`sa:<client>-<hash>` for a service account, the login subject for a
@@ -137,7 +137,7 @@ class AgentEvent:
     # The bot the call ran as and the principal its answer reached; '' when unrecorded.
     bot: str = ""
     audience: str = ""
-    # Model calls of a model the price table has no entry for.
+    # Model calls with no price for the call's kind (`cost_accumulator.is_priced_for`).
     unpriced_calls: int = 0
     # Each model's share of the spend (`_Accumulator.breakdown`); [] for no model call.
     cost_by_model: list[ModelCost] = field(default_factory=list)
@@ -303,6 +303,22 @@ class EventEmitter:
                     event.operation,
                 )
 
+    def emit_threadsafe(self, event: AgentEvent) -> None:
+        """`emit` from any thread (a botocore send, a credential refresh): the queue is the
+        event loop's, so off the loop the event is handed to the drain task's loop, and
+        dropped while no drain runs. Never raises."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            task = self._task
+            if task is not None and not task.done():
+                try:
+                    task.get_loop().call_soon_threadsafe(self.emit, event)
+                except RuntimeError:  # the loop closed meanwhile
+                    pass
+            return
+        self.emit(event)
+
     def stats(self) -> dict[str, int]:
         return {
             "queued": self.queue.qsize(),
@@ -400,8 +416,26 @@ def get_emitter() -> EventEmitter:
     return _emitter
 
 
-async def write_private_event(event: AgentEvent) -> None:
-    """Write a mirror's event inside its private scope, without shared queue statistics."""
+async def write_event(event: AgentEvent, *, token: str = "") -> None:
+    """Commit one event outside the queue, awaited and visible on return: for a row that
+    must neither be dropped nor land late (a booking a quota reads). An insert naming the
+    `token` of one that landed is dropped, so a retry of an insert whose answer was lost
+    lands nothing twice. A mirror-marked event or one of a reserved namespace is refused
+    (ValueError), as the queue drops them; raises what the insert raises."""
+    from server.core.naming import is_reserved_name
+
+    if event.mirror_marked or is_reserved_name(event.namespace):
+        raise ValueError("a mirror's or a reserved namespace's event is not written here")
+    await get_client().insert(
+        "loom.agent_events",
+        [for_this_cell(event).to_row()],
+        settings=dedup_settings(token, batched_insert_settings()),
+    )
+
+
+async def write_private_event(event: AgentEvent, *, token: str = "") -> None:
+    """Write a mirror's event inside its private scope, without shared queue statistics;
+    `token` as `write_event` takes it."""
     from server.core.diagnostics import codes_only
     from server.core.naming import is_mirror_name
 
@@ -410,7 +444,7 @@ async def write_private_event(event: AgentEvent) -> None:
     await get_client().insert(
         "loom.agent_events_private",
         [for_this_cell(event).to_row()],
-        settings=batched_insert_settings(),
+        settings=dedup_settings(token, batched_insert_settings()),
         required_columns=frozenset({"mirror_marked"}),
     )
 

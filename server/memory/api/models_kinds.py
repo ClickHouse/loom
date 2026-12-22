@@ -26,19 +26,21 @@ from pydantic import (
     model_serializer,
 )
 
+from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
 from server.memory.api.models_common import IdentityName
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.memory.domain import record_kinds
 from server.memory.domain.record_kinds import Kind, Outcome, SetAsideReason
 from server.memory.domain.sensitivity import Sensitivity
+from server.operations.arguments import PerItemInput
 
 
 class SetAside(BaseModel):
     # Why the row was set aside: priority, constraint, scope, premise or other.
     reason: SetAsideReason
     # The note given when it was set aside, one line of at most 300 characters; '' for none.
-    note: str = ""
+    note: Annotated[str, CONTENT] = ""
     # The UTC day it was set aside, YYYY-MM-DD; '' when none was recorded.
     on: str
 
@@ -166,7 +168,7 @@ class KindRecordInput(BaseModel):
     sensitivity: Sensitivity | None = None
 
 
-class HypothesisRecordInput(KindRecordInput):
+class HypothesisRecordInput(KindRecordInput, PerItemInput):
     # The claim, as one or two sentences.
     claim: _Sentences
     # What result would show the claim wrong.
@@ -179,7 +181,7 @@ class HypothesisRecordInput(KindRecordInput):
     status: Literal["open", "supported", "refuted"] | None = None
 
 
-class RequirementRecordInput(KindRecordInput):
+class RequirementRecordInput(KindRecordInput, PerItemInput):
     # What is required, as one or two sentences.
     statement: _Sentences
     # Why it is required.
@@ -199,7 +201,7 @@ class TestedHypothesis(BaseModel):
     outcome: Outcome
 
 
-class ExperimentRecordInput(KindRecordInput):
+class ExperimentRecordInput(KindRecordInput, PerItemInput):
     # What was tried.
     tried: _Sentences
     # The conditions it ran under: data, load, versions.
@@ -269,7 +271,7 @@ class ExperimentRecordOutput(KindRecordOutput):
     tests_missing: list[str] = Field(default_factory=list)
 
 
-class MemorySetAsideInput(BaseModel):
+class MemorySetAsideInput(PerItemInput):
     org: str
     namespace: str
     # The caller's identity, for which rows it may change: team rows and its own.
@@ -307,6 +309,6 @@ class MemorySetAsideOutput(BaseModel):
     # The state of the caller's own row at the key as this call left it, else the first
     # team row's.
     kind_state: KindState
-    # Upstream notes on these rows that setting them aside cleared; a restore clears none,
-    # and the notes the set-aside cleared show again.
+    # Upstream notes on these rows that setting them aside cleared; a restore clears only
+    # their reinstated notes, and the notes the set-aside cleared show again.
     notes_settled: list[SettledNote] = Field(default_factory=list)

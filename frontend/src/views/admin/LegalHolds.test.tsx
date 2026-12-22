@@ -276,6 +276,33 @@ describe("a hold", () => {
     expect(screen.getByText("docs://acme-msa.pdf")).toBeInTheDocument();
   });
 
+  // Fails when a repository target reads as a document, or when a mirrored source's
+  // uncounted copies are not said.
+  it("names a repository target and says a mirrored source's copies are kept uncounted", async () => {
+    vi.mocked(getLegalHold).mockResolvedValue({
+      hold: {
+        ...HOLD,
+        targets: [
+          { kind: "source", value: "drive", source_state: "live", title: "" },
+          { kind: "repository", value: "9dc8f06881", title: "" },
+        ],
+        coverage: [
+          { target: "source:drive", documents: 0, mirrored: true },
+          { target: "repository:9dc8f06881", documents: 12, mirrored: false },
+        ],
+        documents: 12,
+      },
+      documents: [],
+      next_cursor: null,
+    });
+    seed();
+    page();
+    expect(await screen.findByText("Repository documents")).toBeInTheDocument();
+    expect(screen.getByText("9dc8f06881")).toBeInTheDocument();
+    expect(screen.getByText("0 documents · Copies in the mirror are kept (not counted)")).toBeInTheDocument();
+    expect(screen.getByText("12 documents")).toBeInTheDocument();
+  });
+
   it.each([
     ["open", true],
     ["not_in_release", false],
@@ -316,7 +343,7 @@ describe("a hold", () => {
   it("says a hold that is not there", async () => {
     seed();
     vi.mocked(getLegalHold).mockRejectedValue(
-      new ApiError({ status: 404, code: "RESOURCE_NOT_FOUND", message: "no legal hold H-7 in eng" }),
+      new ApiError({ status: 404, code: "RESOURCE_NOT_FOUND", message: "no legal hold H-7 in 'eng'" }),
     );
     page();
     expect(await screen.findByText("This legal hold doesn't exist in eng.")).toBeInTheDocument();
@@ -330,7 +357,7 @@ describe("a hold", () => {
       next_cursor: null,
     });
     vi.mocked(getLegalHold).mockRejectedValue(
-      new ApiError({ status: 404, code: "RESOURCE_NOT_FOUND", message: "no legal hold H-7 in col-handbook" }),
+      new ApiError({ status: 404, code: "RESOURCE_NOT_FOUND", message: "no legal hold H-7 in 'col-handbook'" }),
     );
     page();
     expect(await screen.findByText("This legal hold doesn't exist in Handbook.")).toBeInTheDocument();

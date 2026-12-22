@@ -31,7 +31,7 @@ def _hit(key: str, score: float, session: str = "s1") -> _MemorySearchHit:
 def _ctx(hits: list[_MemorySearchHit]) -> Any:
     return SimpleNamespace(
         input=SimpleNamespace(
-            query="where does the user live now?", namespace="n", search_mode="semantic"
+            org="o", query="where does the user live now?", namespace="n", search_mode="semantic"
         ),
         endpoint="builtin:openai",
         prompt_template="",
@@ -65,6 +65,25 @@ async def test_the_block_keeps_the_rerankers_order(monkeypatch: pytest.MonkeyPat
     # The scores are the pool's own, handed out in the reranker's order.
     assert [h.rank_score for h in ctx.all_hits] == [0.40, 0.37, 0.20]
     assert ctx.all_hits[0].score_components["rank_score_pre_rerank"] == 0.37
+
+
+@pytest.mark.asyncio
+async def test_the_reranker_gets_the_org_the_search_addresses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The org the request addresses reaches the reranker: builtin:local takes its turn at
+    the process's one inference under it."""
+    ctx = _ctx([_hit("user_name", 0.40), _hit("user_editor", 0.37)])
+    ctx.input.org = "acme"
+    orgs: list[str] = []
+
+    async def _rerank(*, candidates: list[Any], org: str, **_k: Any) -> list[Any]:
+        orgs.append(org)
+        return candidates
+
+    monkeypatch.setattr("server.memory.app.rerank.rerank", _rerank)
+    await ranking._run_external_rerank(ctx)
+    assert orgs == ["acme"]
 
 
 @pytest.mark.asyncio
@@ -166,7 +185,7 @@ async def test_the_retry_gate_reads_the_fused_rank_one(monkeypatch: pytest.Monke
         note_llm_call=lambda _n: None,
     )
     ctx = SimpleNamespace(
-        input=SimpleNamespace(query="q", recipe="quality", _pass_depth=0),
+        input=SimpleNamespace(org="o", namespace="n", query="q", recipe="quality", _pass_depth=0),
         final_hits=[pick, fused_top],
         chronological_intent=None,
         llm_free=False,

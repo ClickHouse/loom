@@ -315,31 +315,33 @@ def test_a_star_tokens_code_call_names_no_org_and_the_server_takes_its_code_org(
     """Fails when a `*` or org-less token's code call is sent in org `*` (which reads
     nothing and exits 0), in `dev`, or in the org the default route answers: a code op
     acts in the code plane's org, which the server takes when the call names none, as
-    over MCP and in `loom repo-group`. `loom pointers` and a tracker op whose org is
-    optional do the same; a tracker op that requires its org does not."""
+    over MCP and in `loom repo-group`. `loom pointers` does the same. A tracker op acts
+    in the org the default route answers, as other ops do."""
     claims: dict[str, Any] = {"sub": "ada@example.test", "namespaces": ["*"], "roles": ["admin"]}
     _signed_in(monkeypatch, **claims, **({"org": org} if org else {}))
     monkeypatch.setattr("sys.stdin", io.StringIO("where is the retry loop in the uploader?"))
     cli.main(["call", "code.search", "query=x"])
-    cli.main(["call", "tracker.flaky", "namespace=t", "test_name=x"])
     cli.main(["pointers", "--namespace", "code-x"])
     assert [(path, body["org"]) for _, path, body in wire.seen] == [
         ("/v1/code.search", ""),
-        ("/v1/tracker.flaky", ""),
         ("/v1/code.search", ""),
     ]
     assert capsys.readouterr().err == ""
-    wire.seen.clear()
-    wire.queue = [_SIGNUPS]
-    cli.main(["call", "tracker.source.list"])
-    assert [path for _, path, _ in wire.seen] == [DEFAULT_ROUTE, "/v1/tracker.source.list"]
-    assert wire.seen[1][2]["org"] == "signups"
+    for op, fields in (
+        ("tracker.flaky", ["namespace=t", "test_name=x"]),
+        ("tracker.source.list", []),
+    ):
+        wire.seen.clear()
+        wire.queue = [_SIGNUPS]
+        cli.main(["call", op, *fields])
+        assert [path for _, path, _ in wire.seen] == [DEFAULT_ROUTE, f"/v1/{op}"]
+        assert wire.seen[1][2]["org"] == "signups"
 
 
 def test_a_code_call_with_no_token_is_sent_in_dev(wire, capsys, monkeypatch) -> None:
-    """Fails when a code call, `loom pointers` or a tracker op whose org is optional names
-    no org when run with no token: a single-user server that sets no LOOM_CODE_ORG refuses
-    it ("no code org given"), where the stock single-user org `dev` is read."""
+    """Fails when a code call, `loom pointers` or a tracker op names no org when run with
+    no token: a single-user server that sets no LOOM_CODE_ORG refuses a code call ("no
+    code org given"), where the stock single-user org `dev` is read."""
     monkeypatch.setattr("sys.stdin", io.StringIO("where is the retry loop in the uploader?"))
     cli.main(["call", "code.search", "query=x"])
     cli.main(["call", "tracker.flaky", "namespace=t", "test_name=x"])
@@ -924,7 +926,7 @@ def test_one_reader_of_standard_input(wire, capsys, monkeypatch) -> None:
     monkeypatch.setattr("sys.stdin", io.StringIO("a note\n"))
     assert _sent(wire, "memory.set", "memory_key=k", "value=@-")["value"] == "a note"
     wire.seen.clear()
-    once = "standard input can be read once: by --data - or by one field"
+    once = "standard input can be read once: by one option given - or by one field"
     monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
     assert once in _refused(wire, capsys, "memory.set", "--data", "-", "value=@-")
     monkeypatch.setattr("sys.stdin", io.StringIO("k"))
@@ -1062,8 +1064,9 @@ def test_call_names_the_fields_the_server_did_not_apply_on_stderr(wire, capsys) 
     get = ["call", "knowledge.get", "source_uri=a", "lines.start=1", "lines.end=2"]
     assert cli.main(get) == 1
     refused = capsys.readouterr()
-    assert refused.out == "" and "does not support lines" in refused.err
-    assert "not applied by the server" not in refused.err
+    assert refused.out == "" and refused.err == (
+        "loom call: not applied by this server: lines; try again after the upgrade\n"
+    )
 
 
 def test_notes_lists_ignored_fields_then_degraded_entries() -> None:
@@ -1426,7 +1429,7 @@ def test_op_help_falls_back_to_the_installed_table(
     printed = capsys.readouterr()
     assert len(wire.seen) == len(answers) and "PARTIAL" not in printed.out
     lines = printed.out.splitlines()
-    assert lines[:3] == ["memory.set", "POST /v1/memory.set (role writer, idempotent)", ""]
+    assert lines[:3] == ["memory.set", "POST /v1/memory.set (role writer, idempotent, stable)", ""]
     fields = {line.split()[0]: line for line in lines[3:]}
     assert list(fields) == list(ops.MemorySetBody.__annotations__)
     assert "required" in fields["memory_key"].split() and "required" in fields["value"].split()
@@ -1450,13 +1453,15 @@ def test_op_help_names_role_and_audit_and_escapes_a_refusals_text(
     assert cli.main(["call", "grants.approve", "--help"]) == 0
     printed = capsys.readouterr()
     assert printed.out.splitlines()[1] == (
-        "POST /v1/grants.approve (role admin, idempotent, audited)"
+        "POST /v1/grants.approve (role admin, idempotent, audited, experimental)"
     )
     assert printed.err == _unread("grants.approve", "[AUTH_INSUFFICIENT] no \\x1b[31mred")
     monkeypatch.setattr(ops, "FreeKeysBody", dict[str, int], raising=False)
     spec = dataclasses.replace(ops.OPS["memory.get"], name="free.keys", body="FreeKeysBody")
     monkeypatch.setitem(ops.OPS, "free.keys", spec)
-    assert cli._offline_help("free.keys") == "free.keys\nPOST /v1/free.keys (role viewer, read)"
+    assert cli._offline_help("free.keys") == (
+        "free.keys\nPOST /v1/free.keys (role viewer, read, stable)"
+    )
 
 
 def test_op_help_for_a_name_no_table_knows(wire, capsys) -> None:

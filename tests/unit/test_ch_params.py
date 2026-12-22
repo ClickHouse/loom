@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
+from server.core.ch import driver_params
 from server.core.ch_params import (
     FIELD_BYTES,
     chunks,
@@ -20,7 +21,9 @@ from server.core.ch_params import (
     has_one_of,
     none_of,
     one_of,
+    text,
 )
+from server.core.errors import ValidationError
 from tests.unit import clickhouse_local
 
 _binary = pytest.mark.skipif(
@@ -92,6 +95,27 @@ def test_fits_measures_the_whole_parameter_as_rendered() -> None:
     assert not fits(keys) and fits(fitting(keys))
 
 
+def test_a_short_text_is_one_parameter() -> None:
+    assert text("plan", "p") == ("{p:String}", {"p": "plan"})
+    assert text("", "p") == ("{p:String}", {"p": ""})
+
+
+@pytest.mark.parametrize(
+    "piece",
+    ["plain words ", "quotes ' and \\ backslashes\n\t", "記憶 and \U0001f600 "],
+    ids=["ascii", "escaped", "multi-byte"],
+)
+def test_a_long_text_is_bound_in_parts_that_each_fit_and_join_to_it(piece: str) -> None:
+    """Fails when a part renders past the bound, the parts lose or reorder a character,
+    or the SQL is not one concat over every part in order."""
+    value = piece * (3 * FIELD_BYTES // len(piece))
+    sql, params = text(value, "p")
+    assert len(params) > 2 and "".join(params.values()) == value
+    assert all(len(format_bind_value(part).encode()) <= FIELD_BYTES for part in params.values())
+    assert sql == f"concat({', '.join(f'{{p_{i}:String}}' for i in range(len(params)))})"
+    assert list(params) == [f"p_{i}" for i in range(len(params))]
+
+
 @pytest.mark.parametrize(
     "value",
     [
@@ -120,6 +144,26 @@ def test_a_parameter_utf8_can_carry_encodes(value: object) -> None:
 
 # 1,100 names of 64 characters: 74,800 bytes rendered, more than one field carries.
 _LONG = [f"{i:04d}".ljust(64, "n") for i in range(1100)]
+
+
+@pytest.mark.parametrize(
+    "bind",
+    [
+        lambda: one_of("namespace", ["a", "gone\ud800"], "ns")[1],
+        lambda: none_of("namespace", [*_LONG, "gone\ud800"], "ns")[1],
+        lambda: has_one_of("tags", ["gone\ud800"], "tags")[1],
+        lambda: {"keys": next(chunks(["gone\ud800"]))},
+        lambda: text("gone\ud800" * 20_000, "body")[1],
+    ],
+    ids=["one of", "none of, cut", "has one of", "chunks", "text, in parts"],
+)
+def test_a_value_holding_a_lone_surrogate_is_bound_for_the_client_to_refuse(
+    bind: Callable[[], dict[str, Any]],
+) -> None:
+    """Fails when measuring a value that holds a lone surrogate raises (an internal
+    error) instead of binding it, so the client refuses it with 422."""
+    with pytest.raises(ValidationError, match="lone surrogate"):
+        driver_params(bind())
 
 
 def test_a_list_that_fits_one_field_is_one_term_under_the_name_given() -> None:

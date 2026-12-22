@@ -2,8 +2,12 @@
 the "-" sentinel the SDKs stamp.
 
 One rule set for every place that accepts a namespace name — the
-`LOOM_DEFAULT_NAMESPACE` setting, `namespace.register`, and the SPA's
-create dialog — so they cannot drift apart.
+`LOOM_DEFAULT_NAMESPACE` setting, a registry row for a new name
+(`namespace_autoregister.refuse_new_name`), and the SPA's create dialog — so
+they cannot drift apart. A name of another alphabet that already holds rows stays
+readable, writable and erasable. Of the rule, every call that names a namespace
+keeps the length, for a new name and for one in use, before anything is read
+of it (`sent_name_refusal`, which bounds an org too).
 
 The shape: 1–128 chars of lowercase `[a-z0-9-]`, starting with a letter
 or digit (a trailing hyphen is legal). Callers with *extra* rules (e.g.
@@ -16,9 +20,28 @@ from __future__ import annotations
 
 import re
 import secrets
-from typing import Any
+from typing import Any, Literal
 
 NAMESPACE_MAX_LEN = 128
+
+
+def sent_name_refusal(kind: Literal["org", "namespace"], value: str) -> str:
+    """Why a call may not send `value` as an org or as a namespace ('' when it fits): a
+    namespace name is at most `NAMESPACE_MAX_LEN` characters and an org name at most
+    `cell.ORG_MAX_BYTES` UTF-8 bytes, each measured as sent. It judges no alphabet, names
+    two sizes and nothing of the value, and never raises: a lone surrogate counts the
+    bytes of its code point."""
+    if kind == "org":
+        from server.core.cell import ORG_MAX_BYTES, org_size_refusal
+
+        # A character is four bytes at most, so a name this short is not encoded.
+        if len(value) * 4 <= ORG_MAX_BYTES:
+            return ""
+        return org_size_refusal(len(value.encode(errors="surrogatepass")))
+    if len(value) <= NAMESPACE_MAX_LEN:
+        return ""
+    return f"namespace name is {len(value)} characters; the maximum is {NAMESPACE_MAX_LEN}"
+
 
 # The value of an absent optional identity field (user_id, session_id, run_id)
 # on the wire and in every row.
@@ -66,14 +89,15 @@ def reserved_for_sso(namespace: str) -> bool:
 # A namespace's mirror: where its mirrored sources' documents live, each shown only to
 # a reader its store's permission list admits (docs/architecture/document-sources.md).
 # No token is admitted to a name of this form, and no org-wide scope reaches one.
-_MIRROR_FORM = "acl-[0-9a-f]{24}"
+MIRROR_PREFIX = "acl-"
+_MIRROR_FORM = MIRROR_PREFIX + "[0-9a-f]{24}"
 _MIRROR_NAME = re.compile(_MIRROR_FORM)
 MIRROR_REFUSED = "names of the form acl-<24 hex> are reserved for mirrors"
 
 
 def new_mirror_name() -> str:
     """A fresh mirror name, of the form `is_mirror_name` reads."""
-    return "acl-" + secrets.token_hex(12)
+    return MIRROR_PREFIX + secrets.token_hex(12)
 
 
 def is_mirror_name(namespace: str) -> bool:
@@ -99,6 +123,11 @@ _RESERVED_NAME = re.compile(_RESERVED_FORM)
 STORE_REFUSED = "names of the form crs-<24 hex> are reserved for code stores"
 RESERVED_REFUSED = (
     "names of the form acl-<24 hex> and crs-<24 hex> are reserved for mirrors and code stores"
+)
+# A token's `*` claim reaches every namespace; no write, registration or saved default
+# names a namespace `*`.
+WILDCARD_REFUSED = (
+    "`*` names every namespace a token reaches, not one namespace: name the namespace to write to"
 )
 
 
@@ -192,6 +221,24 @@ def names_no_namespace(entry: str) -> bool:
 
 
 _NAMESPACE_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
+# Why a registry row is refused for a new name of another alphabet (`fits_rule`).
+NEW_NAME_REFUSED = (
+    "a new namespace takes a name of lowercase letters, digits and hyphens, starting with "
+    "a letter or digit (e.g. team-alpha): name an existing namespace or one of that form"
+)
+
+
+def fits_rule(name: str) -> bool:
+    """Whether `name`, as given, is of the rule's alphabet: lowercase letters, digits and
+    hyphens, starting with a letter or digit. Its length is judged apart
+    (`NAMESPACE_MAX_LEN`)."""
+    return _NAMESPACE_RE.fullmatch(name) is not None
+
+
+def fits_namespace(name: str) -> bool:
+    """Whether `name` is in the shape the server gives a namespace: of the rule's
+    alphabet (`fits_rule`) and no longer than `NAMESPACE_MAX_LEN`."""
+    return fits_rule(name) and len(name) <= NAMESPACE_MAX_LEN
 
 
 def validate_namespace_name(value: str) -> str:
@@ -200,10 +247,8 @@ def validate_namespace_name(value: str) -> str:
     v = (value or "").strip()
     if not v:
         raise ValueError("namespace name is empty")
-    if len(v) > NAMESPACE_MAX_LEN:
-        raise ValueError(
-            f"namespace name is {len(v)} characters; the maximum is {NAMESPACE_MAX_LEN}"
-        )
+    if reason := sent_name_refusal("namespace", v):
+        raise ValueError(reason)
     if not _NAMESPACE_RE.fullmatch(v):
         raise ValueError(
             f"{v!r} is not a valid namespace name. Use lowercase letters, "

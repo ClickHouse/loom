@@ -40,6 +40,11 @@ const (
 // CodeInvalidResponse is the Code of an Error for a 2xx answer whose body is not JSON.
 const CodeInvalidResponse = "INVALID_RESPONSE"
 
+// CodeSecretRefused is the Code of a 422 Error for a document write whose text holds a
+// credential-shaped value under a secret policy of refuse; nothing was stored. Its detail
+// names the detector kinds, never the values.
+const CodeSecretRefused = "SECRET_REFUSED"
+
 // Error is a server refusal, an invalid response, or a network failure (Status 0).
 // Match on Code, never on Message: the code is the contract.
 // For a request that got no answer, Message and the *url.Error under the Error name
@@ -249,15 +254,15 @@ func errorFromResponse(op string, status int, body []byte, requestID, retryAfter
 
 func permanentErrorCategory(code string) (Category, bool) {
 	switch code {
-	case "ANALYSIS_UNAVAILABLE", "ASSISTANT_UNAVAILABLE", "CODED_WIDTH_MISMATCH",
+	case "ANALYSIS_UNAVAILABLE", "ASSISTANT_UNAVAILABLE", "CODED_WIDTH_MISMATCH", "EGRESS_REFUSED",
 		"GATEWAY_REQUIRED", "TENANCY_REFUSED", "SCHEMA_PENDING", "SESSION_PROTECTION_REQUIRED",
 		"OVERRIDE_NOT_STORED", "INTEGRATION_NOT_CONFIGURED", "MODEL_CALLS_DISABLED",
 		"NO_SIGNING_KEY", "NO_CELL", "NO_OPERATOR_CREDENTIAL", "ADMINISTRATION_UNPROVISIONED",
-		"CELL_NOT_READY":
+		"CELL_NOT_READY", "MODEL_ENDPOINT_INSECURE":
 		return CategoryConfiguration, true
 	case "MODEL_CALL_UNATTRIBUTED":
 		return CategoryInternal, true
-	case "PUBLICATION_PENDING":
+	case "PUBLICATION_PENDING", "RETRY_BUDGET_EXHAUSTED":
 		return CategoryDependency, true
 	}
 	return "", false

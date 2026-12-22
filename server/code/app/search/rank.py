@@ -145,12 +145,12 @@ async def _rank_units(
         ranked, tiebreak_applied = _user_tiebreak(ranked, user_recent_dirs)
 
     # ---- rerank seam: optional cross-encoder pass over the fused head (the
-    # request's endpoint: the top 50; the deployment's kind-gated default: its
-    # own top) via the rerank service (builtin:openai / builtin:cohere /
-    # operator endpoint). Fail-open: any error keeps the fused order. Under a
-    # request budget it is skipped or cut at what is left (rerank.py). The named
-    # definitions take their place with it.
-    ranked = await _rerank_and_place(rerank_plan, rerank_query, ranked, held, st)
+    # request's endpoint: the top 50; the deployment's kind-gated default: its own top;
+    # builtin:local scores at most the first 30 of what it is handed) via the rerank
+    # service (builtin:openai / builtin:cohere / builtin:local / operator endpoint).
+    # Fail-open: any error keeps the fused order. Under a request budget it is skipped or
+    # cut at what is left (rerank.py). The named definitions take their place with it.
+    ranked = await _rerank_and_place(rerank_plan, rerank_query, ranked, held, st, org=org)
 
     st.fan_in_explain, st.fusion_signals = fan_in_explain, fusion_signals
     st.kind_explain, st.tiebreak_applied = kind_explain, tiebreak_applied
@@ -163,6 +163,8 @@ async def _rerank_and_place(
     ranked: list[CodeUnit],
     held: list[CodeUnit],
     st: _SearchState,
+    *,
+    org: str,
 ) -> list[CodeUnit]:
     """The rerank stage and the named definitions' place. The definitions go in after
     every stage that orders the ranking: the priors and the tie-break decide on a score
@@ -173,6 +175,6 @@ async def _rerank_and_place(
     pick = plan[0] == BUILTIN_PICK
     if pick:
         ranked = _place_definitions(ranked, held, st.definition_rows)
-    ranked, st.reranked = await _rerank_stage(plan, query, ranked, st.work, st.result)
+    ranked, st.reranked = await _rerank_stage(plan, query, ranked, st.work, st.result, org=org)
     st.picker = plan[3]
     return ranked if pick else _place_definitions(ranked, held, st.definition_rows)

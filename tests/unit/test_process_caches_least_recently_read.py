@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from server.code.app import index_status
 from server.code.app.index import bootstrap, gitrepo
-from server.core import ttl_cache
+from server.core import registry_snapshots, ttl_cache
 from server.memory.app import coverage_sweep_gate
 from server.memory.app import namespace_retrieval_defaults as retrieval_defaults
 from server.observability import capture_consent
@@ -33,7 +33,7 @@ class _Cfg:
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     """One manual clock for the caches and the modules that stamp a read's start."""
     c = ManualClock(t=10_000.0)
-    for mod in (ttl_cache, bootstrap, coverage_sweep_gate, capture_consent):
+    for mod in (ttl_cache, bootstrap, registry_snapshots):
         monkeypatch.setattr(mod, "time", c)
     return c
 
@@ -129,7 +129,7 @@ async def test_a_lag_pair_read_again_stays_and_the_least_recent_is_counted_again
 # Each module, the TtlCache under its override cache, and its read.
 _OVERRIDE_CACHES = [
     (coverage_sweep_gate, coverage_sweep_gate._cache._cache, coverage_sweep_gate.resolve),
-    (capture_consent, capture_consent._cache, capture_consent.resolve),
+    (capture_consent, capture_consent._cache._cache, capture_consent.resolve),
 ]
 
 

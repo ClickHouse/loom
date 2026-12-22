@@ -189,10 +189,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         dev_secret=settings.jwt_secret_is_dev_default(),
     )
     from server.auth.keyring import weak_keys
-
-    boot.require_identity_settings()
     from server.core import ttl_cache
 
+    boot.require_identity_settings()
+    boot.require_local_rerank_package()
     ttl_cache.warn_unknown_names()
     boot.warn_body_pools()
     boot.require_safe_bind(
@@ -241,6 +241,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     boot.require_migrated(rc, _migrate_mod.FAILED_MIGRATION)
     await boot.require_keeper(ch)
     await boot.require_storage_authority(ch)
+    await boot.point_sql_surface(ch)
     await boot.carry_clickhouse_only_rows(ch)
     await boot.require_session_protection(ch)
     # The deployment's cell state, before the first heartbeat reports this process
@@ -252,6 +253,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         track(task)
     await boot.warn_newer_schema()
     await boot.warn_collection_named_namespaces()
+    await boot.load_entity_key()
     # Nothing here writes a column a migration just added while another process
     # still carries its version writes by the older column lists.
     from server.core import rmt_carry
@@ -325,6 +327,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from server.code.app.index import repo_registry as _repo_registry
 
     track(await _repo_registry.start_refresher(ch))
+    from server.live.app import egress_hosts as _live_egress_hosts
+
+    # The outbound host check lists each org's approved live source hosts for its live calls.
+    track(await _live_egress_hosts.start_refresher(ch))
     for loop in boot.start_mirror_loops():
         track(loop)
     boot.publish_frontend_assets(ch)

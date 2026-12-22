@@ -137,11 +137,11 @@ async def test_extract_auth_trusted_caller_without_obo_header_is_noop() -> None:
     assert out.impersonated_by == ""
 
 
-@pytest.mark.parametrize("header", ["-", " - ", "user:u-1"])
+@pytest.mark.parametrize("header", ["-", " - ", "user:u-1", "unmapped:U1"])
 async def test_extract_auth_refuses_a_header_that_names_no_loom_subject(header: str) -> None:
-    """Fails when a trusted caller that names `-` or a grant principal is acted for, or
-    served as itself: the request answers 403 AUTH_INSUFFICIENT with the subject rule's
-    reason."""
+    """Fails when a trusted caller that names `-`, a grant principal or an unmapped person
+    is acted for, or served as itself: the request answers 403 AUTH_INSUFFICIENT with the
+    subject rule's reason."""
     from fastapi import HTTPException
 
     from server.core import principals
@@ -160,6 +160,57 @@ async def test_extract_auth_refuses_a_header_that_names_no_loom_subject(header: 
         "code": "AUTH_INSUFFICIENT",
         "message": f"a trusted caller acts for a Loom subject: {reason}",
     }
+
+
+def _strict(**kw: Any) -> AuthInfo:
+    from dataclasses import replace
+
+    from server.auth.bot_flags import BotFlags
+
+    return replace(_auth(), bot_flags=BotFlags(acting_for="strict"), **kw)
+
+
+def test_a_strict_caller_acts_for_a_person_within_its_own_roles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a strict bot acting for a person reads past that person's grants (no
+    `creator`: the gate would admit by the bot's own claim) or past its own roles."""
+    from server.auth import gateway
+    from server.transport import http as http_mod
+
+    monkeypatch.setattr(http_mod.settings, "trusted_callers", "sa:gateway")
+    bot = _strict()
+    acting = gateway.effective_auth(bot, " alice@example.com ")
+    assert (acting.subject, acting.impersonated_by) == ("alice@example.com", "sa:gateway")
+    assert (acting.creator, acting.ceiling_bound) == ("alice@example.com", True)
+    assert (acting.namespaces, acting.roles, acting.ns_roles) == (
+        bot.namespaces,
+        bot.roles,
+        bot.ns_roles,
+    )
+
+
+def test_an_attribution_caller_acts_for_a_person_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.auth import gateway
+    from server.transport import http as http_mod
+
+    monkeypatch.setattr(http_mod.settings, "trusted_callers", "sa:gateway")
+    acting = gateway.effective_auth(_auth(), "alice@example.com")
+    assert (acting.subject, acting.impersonated_by) == ("alice@example.com", "sa:gateway")
+    assert (acting.creator, acting.ceiling_bound) == ("", False)
+
+
+def test_a_strict_caller_acts_for_nobody_with_a_delegated_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import gateway
+    from server.transport import http as http_mod
+
+    monkeypatch.setattr(http_mod.settings, "trusted_callers", "sa:gateway")
+    with pytest.raises(PermissionError, match="with its own token, not a delegated one"):
+        gateway.effective_auth(_strict(creator="bob"), "alice@example.com")
+    # Without the header a strict caller is itself.
+    assert gateway.effective_auth(_strict(creator="bob"), "").subject == "sa:gateway"
 
 
 def test_agent_event_carries_impersonated_by() -> None:
@@ -390,7 +441,7 @@ def test_a_cutoff_on_a_revoked_key_refolds_the_snapshot(
     monkeypatch.setattr(revocation, "_revoked_before", {})
     monkeypatch.setattr(revocation, "_recent", [])
     revocation._apply_locally(cutoff_on, 2_000_000_000)
-    assert revocation.revoked_outright_any_case("bob") is refused
+    assert revocation.revoked_outright_any_case("bob", "") is refused
 
 
 @pytest.fixture
@@ -400,7 +451,7 @@ def _scim(monkeypatch: pytest.MonkeyPatch) -> set[str]:
 
     gone: set[str] = set()
 
-    async def deactivated(email: str) -> bool:
+    async def deactivated(email: str, *, org: str = "") -> bool:
         return email in gone
 
     monkeypatch.setattr(scim, "deactivated", deactivated)
@@ -441,7 +492,7 @@ def test_an_unread_scim_deactivation_refuses(
     async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
         return grant_cache.GrantMap(ranks={}, held=(subject,))
 
-    async def unreadable(email: str) -> bool:
+    async def unreadable(email: str, *, org: str = "") -> bool:
         raise login.SignInUnavailable from cause
 
     monkeypatch.setattr(grant_cache, "grant_map", grant_map)
@@ -467,8 +518,8 @@ def test_a_refreshed_snapshot_folds_a_revocation_written_in_another_case(
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
     asyncio.run(revocation.refresh())
-    assert revocation.revoked_outright_any_case("bob")
-    assert not revocation.revoked_outright_any_case("carol")
+    assert revocation.revoked_outright_any_case("bob", "")
+    assert not revocation.revoked_outright_any_case("carol", "")
 
 
 def _bots(active: Callable[[str], Awaitable[bool]]) -> Callable[..., Awaitable[Any]]:
@@ -803,7 +854,7 @@ def test_the_memo_drops_its_least_recent_entry_past_its_bound(
 
     monkeypatch.setattr(authz._ENDED, "_maxsize", 2)
     for name in ("a", "b", "a", "c"):
-        asyncio.run(authz._remembered(("bot", name), ended))
+        asyncio.run(authz.remembered(("bot", name), ended))
     assert reads == ["a", "b", "c"]  # the second check of a is a hit
     assert ("bot", "a") in authz._ENDED and ("bot", "c") in authz._ENDED
     assert ("bot", "b") not in authz._ENDED
@@ -826,12 +877,12 @@ def test_a_memo_lives_its_ttl_from_its_reads_start(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
     monkeypatch.setattr(settings, "grant_cache_ttl_seconds", 10.0)
-    asyncio.run(authz._remembered(("bot", "a"), reading(4.0)))
+    asyncio.run(authz.remembered(("bot", "a"), reading(4.0)))
     now[0] += 5.9
     assert ("bot", "a") in authz._ENDED
     now[0] += 0.2
     assert ("bot", "a") not in authz._ENDED
-    asyncio.run(authz._remembered(("bot", "b"), reading(11.0)))
+    asyncio.run(authz.remembered(("bot", "b"), reading(11.0)))
     assert ("bot", "b") not in authz._ENDED
 
 
@@ -901,7 +952,7 @@ def test_a_scim_deactivation_on_this_process_refuses_at_once(
     async def nothing(*_: Any) -> None:
         return None
 
-    async def deactivated(email: str) -> bool:
+    async def deactivated(email: str, *, org: str = "") -> bool:
         return email in gone
 
     async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
@@ -933,7 +984,7 @@ def test_a_read_that_started_before_a_forget_is_not_remembered(
         return False
 
     authz._ENDED.clear()
-    assert asyncio.run(authz._remembered(("bot", "ci"), read_across_a_disable)) is False
+    assert asyncio.run(authz.remembered(("bot", "ci"), read_across_a_disable)) is False
     assert ("bot", "ci") not in authz._ENDED
 
 
@@ -956,13 +1007,13 @@ def test_a_check_joins_a_read_in_flight_but_not_one_from_before_a_forget(
         return disabled
 
     async def checks() -> tuple[bool, bool, bool]:
-        first = asyncio.create_task(authz._remembered(("bot", "ci"), read))
+        first = asyncio.create_task(authz.remembered(("bot", "ci"), read))
         await out.wait()
-        joined = asyncio.create_task(authz._remembered(("bot", "ci"), read))
+        joined = asyncio.create_task(authz.remembered(("bot", "ci"), read))
         await asyncio.sleep(0)
         first.cancel()
         authz.forget_ended("bot", "ci")
-        after = await authz._remembered(("bot", "ci"), read)
+        after = await authz.remembered(("bot", "ci"), read)
         with pytest.raises(asyncio.CancelledError):
             await first
         return await joined, after, ("bot", "ci") in authz._ENDED
@@ -991,7 +1042,7 @@ def test_a_check_that_joins_a_failed_scim_read_raises_its_own_error(
 
     reads: list[str] = []
 
-    async def deactivated(email: str) -> bool:
+    async def deactivated(email: str, *, org: str = "") -> bool:
         reads.append(email)
         await asyncio.sleep(0)
         raise login.SignInUnavailable("SCIM cannot be read") from cause

@@ -1,10 +1,28 @@
 # Provider reconfiguration
 
 Loom stores dashboard model configuration as encrypted, versioned rows in
-`loom.provider_configuration`. A configuration has one committed predecessor;
-stale saves are rejected. Dashboard overrides take precedence over the server's
-startup environment. Resetting to the environment restores that startup snapshot,
-not a newly edited dotenv file.
+`loom.provider_configuration`, a Postgres table under the Postgres authority. A
+configuration has one committed predecessor; stale saves are rejected. Dashboard overrides
+take precedence over the server's startup environment. Resetting to the environment restores
+that startup snapshot, not a newly edited dotenv file.
+
+Omitting `llm` from `POST /v1/admin/models` saves the embedder and keeps the LLM at
+each process's startup settings. Applying the row restores those settings even if a
+prior dashboard save selected another LLM. The connection check skips the inherited
+LLM. Its local API root follows live changes to `LOOM_LOCAL_LLM_BASE_URL`.
+Status reports `llm_source` separately from the configuration's `source`.
+An explicit `local` LLM stores its model and API root. The probe uses that root on
+its own client. Save and load both check the proposed root against the deployment's
+allowed hosts and inference gateway.
+
+Every process refreshes the rows every 3 s. Under the Postgres authority a write applies
+only above the stored row's version and bumps the `providers` generation in its transaction,
+and a refresh reads that one row and reads the configurations again only when it moved; the
+rows it holds are applied and coordinated every pass all the same ([cache
+generations](storage-layout.md#cache-generations)). The first boot under that authority, or
+a `loom migrate` before it that the migration fence admits, copies the ClickHouse rows once,
+in the one-time step `table_copied:provider_configuration`, and the ClickHouse table stays
+as it was.
 
 ## Activation and admission
 
@@ -356,18 +374,21 @@ verification, replacement preparation, publication and cleanup to the durable
 step runner. It receives an explicit embedder, frozen policy and barrier callback;
 it does not create the coordinator lease or prove distributed quiescence itself.
 
-Boot migrations and `loom migrate` share the provider configuration fence once its
-table exists (`server.boot.migrations_fence`), and every way of running the files goes
-through one of them. Same-schema restarts skip migration DDL while a transition is
-pending; upgrades with pending migrations must wait for that transition to finish, a
-failed one included, so no migration writes rows into a table after its snapshot.
+Boot migrations and `loom migrate` share the provider configuration fence once its table
+exists (`server.boot.migrations_fence`), and every way of running the files goes through one
+of them. Under the Postgres authority, until the one-time copy has passed, the fence reads
+the ClickHouse rows and copies them only once it admits the files: a refused change stays in
+ClickHouse for the build that started it to settle, and `--discard-failed-model-change` then
+finds the failed change in Postgres. Same-schema restarts skip migration DDL while a
+transition is pending; upgrades with pending migrations must wait for that transition to
+finish, a failed one included, so no migration writes rows into a table after its snapshot.
 `loom migrate --discard-failed-model-change` lets a transition that failed before
-publication through and discards it once the files applied, under the same lock: its
-copies, which predate the files, are dropped and never published. It runs the CLI write
-gate ([cells](cells.md)) before it takes the lock. Retention DDL is admitted through the
-model-work gate and is skipped on a maintenance restart.
-Apply a changed retention environment after the rebuild by restarting again.
-MCP idle-run sweeps do not start new summarization work during maintenance.
+publication through and discards it once the files applied, under the same lock: its copies,
+which predate the files, are dropped and never published. It runs the CLI write gate
+([cells](cells.md)) before it takes the lock. Retention DDL is admitted through the
+model-work gate and is skipped on a maintenance restart. Apply a changed retention
+environment after the rebuild by restarting again. MCP idle-run sweeps do not start new
+summarization work during maintenance.
 
 ### Discarding a failed transition
 

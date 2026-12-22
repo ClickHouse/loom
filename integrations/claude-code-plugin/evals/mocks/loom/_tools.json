@@ -521,9 +521,9 @@
           "query": {
             "type": "string"
           },
-          "phrase": {
+          "contains": {
             "type": "string",
-            "description": "Exact phrase past-session turns must hold (an error string, a flag)."
+            "description": "Exact text every hit must hold (an error string, a flag); sections that cannot match text are skipped."
           },
           "top_k": {
             "anyOf": [
@@ -535,8 +535,7 @@
               }
             ],
             "default": 5,
-            "minimum": 1,
-            "maximum": 100
+            "minimum": 1
           },
           "tags": {
             "type": "array",
@@ -561,7 +560,7 @@
           },
           "page": {
             "type": "string",
-            "description": "`memory.next_page` of a previous response."
+            "description": "The `page` of a previous response's `next`."
           },
           "explain": {
             "type": "boolean",

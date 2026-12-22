@@ -117,6 +117,7 @@ async def test_search_outside_prefixes_abstains_not_covered(
         return {"commit": "a" * 40, "lag_commits": 0, "stale": False}
 
     monkeypatch.setattr(search_mod, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     out = await search_mod.handle_code_search(
         CodeSearchInput(query="anything", path_prefix="docs/en/sql-reference")
     )
@@ -135,6 +136,7 @@ async def test_grep_outside_prefixes_flags_not_covered(monkeypatch: pytest.Monke
         return {}
 
     monkeypatch.setattr(grep, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     out = await grep.handle_code_grep(CodeGrepInput(pattern="foo", path_prefix="docs/"))
     assert out.not_covered is True and out.matches == [] and out.chunks_matched == 0
     assert "docs/" in out.note
@@ -212,7 +214,7 @@ async def test_pr_history_syncs_anonymously_without_token(monkeypatch: pytest.Mo
             return ""
 
     res = w.CodePrHistoryResult()
-    await w._sync_repo(CFG, _R(), res)
+    await w._sync_repo(CFG, _R(), res, w.KeepOut(CFG, w.WORKER_ACTOR))
     assert seen["token"] == ""  # went to GitHub anonymously instead of no-op
     assert res.note != "no token"
 

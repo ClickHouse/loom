@@ -1,14 +1,17 @@
-"""Crawl source handlers: remove and sync_now ask the operator check, a removed or retired
-crawl row keeps no selection, approval or registrant, a listing shows crawl options only
-to an operator, a provider outage answers retryably, an update proves the operator before
-it compares items, a malformed add, or an operator's malformed update, is a bad config,
-and the mining switch named alone registers nothing again."""
+"""Crawl source handlers: remove and sync_now ask the operator check before and under the
+sources lease, a removed or retired crawl row keeps no selection, approval or registrant,
+a listing shows crawl options only to an operator, a provider outage answers retryably,
+an update proves the operator before it compares items, an add stores
+`discover_org_wide` beside its selectors, a malformed add, or an operator's malformed
+update, is a bad config, and the mining switch named alone registers nothing again."""
 
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -23,8 +26,9 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceUpdateInput,
 )
-from server.knowledge.app import crawl_sources, source_push, sources
+from server.knowledge.app import crawl_sources, item_links_write, source_push, sources
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import sources as source_store
 from server.knowledge.store.source_retirements import Retirement
 
 _SOURCE = KnowledgeSource(
@@ -72,7 +76,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     async def nothing(*_a: Any, **_k: Any) -> None:
         return None
 
-    async def queued(src: KnowledgeSource) -> Retirement:
+    async def queued(src: KnowledgeSource, **_: Any) -> Retirement:
         return Retirement(src.org, src.namespace, src.name, src.source_id, src.kind, "mirror")
 
     async def state(_src: KnowledgeSource) -> dict[str, str]:
@@ -96,20 +100,81 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     return seen
 
 
+_REMOVE = KnowledgeSourceRemoveInput(
+    org="org", namespace="team", name="workspace", confirm="workspace"
+)
+
+
+@pytest.fixture
+def removal(world: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A removal's steps, each tagged with the `version` of the row it acted on: the
+    source reads as `_SOURCE` (0) before the lease and as a fresh row (1) after it, and
+    the operator check, both link retractions and the lease record themselves."""
+    fresh = dataclasses.replace(_SOURCE, version=1)
+    reads = iter([_SOURCE])
+    steps: list[str] = []
+
+    async def source(*_a: Any) -> KnowledgeSource:
+        return next(reads, fresh)
+
+    async def operator(src: KnowledgeSource) -> None:
+        steps.append(f"operator {src.version}")
+
+    async def retract(src: KnowledgeSource) -> int:
+        steps.append(f"retract {src.version}")
+        return 0
+
+    async def late(src: KnowledgeSource, *, share: float) -> int:
+        steps.append(f"late {src.version}")
+        return 0
+
+    @contextlib.asynccontextmanager
+    async def lease(*_a: Any, **_k: Any) -> AsyncIterator[None]:
+        steps.append("lease")
+        yield
+
+    monkeypatch.setattr(sources.store, "get_source", source)
+    monkeypatch.setattr(crawl_sources, "require_operator", operator)
+    monkeypatch.setattr(item_links_write, "retract_source", retract)
+    monkeypatch.setattr(item_links_write, "retract_late", late)
+    monkeypatch.setattr(sources, "sources_lease", lease)
+    return steps
+
+
 @pytest.mark.asyncio
-async def test_remove_checks_the_operator_and_clears_the_crawl_selection(
-    world: dict[str, list[Any]],
+async def test_remove_checks_the_operator_before_and_under_the_lease_and_clears_the_crawl_selection(
+    world: dict[str, list[Any]], removal: list[str]
 ) -> None:
-    await sources.handle_knowledge_source_remove(
-        KnowledgeSourceRemoveInput(
-            org="org", namespace="team", name="workspace", confirm="workspace"
-        )
-    )
-    assert world["operator"] == ["workspace"]
+    """The operator check passes on the row read before the links are retracted, and again
+    on the row read under the lease, which is the row the removal retires."""
+    await sources.handle_knowledge_source_remove(_REMOVE)
+    assert removal == ["operator 0", "retract 0", "lease", "operator 1", "late 1"]
     (retired,) = world["inserted"]
+    assert retired.version == 1
     assert not retired.active and retired.pending_delete
     assert (retired.crawl_options, retired.approval_enc, retired.registrant_subject) == ({}, "", "")
     assert (retired.credential_enc, retired.secret_enc) == ("", "")
+
+
+@pytest.mark.asyncio
+async def test_remove_refused_on_the_row_read_under_the_lease_retires_nothing(
+    world: dict[str, list[Any]], removal: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An operator check that passes on the row read before the lease and refuses the row
+    read under it refuses the removal, after the links are retracted and before anything
+    is retired."""
+
+    async def operator(src: KnowledgeSource) -> None:
+        removal.append(f"operator {src.version}")
+        if src.version == 1:
+            raise crawl_sources.unavailable()
+
+    monkeypatch.setattr(crawl_sources, "require_operator", operator)
+    with pytest.raises(ValidationError) as caught:
+        await sources.handle_knowledge_source_remove(_REMOVE)
+    assert caught.value.to_detail()["code"] == "CREDENTIAL_REFUSED"
+    assert world["inserted"] == []
+    assert removal == ["operator 0", "retract 0", "lease", "operator 1"]
 
 
 @pytest.mark.asyncio
@@ -177,7 +242,7 @@ async def test_a_listing_shows_crawl_options_only_to_an_operator_from_cached_gra
     monkeypatch.setattr(crawl_sources, "require_operator", checked)
     monkeypatch.setattr(sources.store, "list_sources", listed)
     monkeypatch.setattr(sources.store, "read_states", states)
-    monkeypatch.setattr(sources, "_source_refusal", nothing_refused)
+    monkeypatch.setattr(sources, "place_refusal", nothing_refused)
     out = await sources.handle_knowledge_source_list(
         KnowledgeSourceListInput(org="org", namespace="team")
     )
@@ -330,7 +395,7 @@ async def test_every_source_answer_states_its_access_rule(
     monkeypatch.setattr(crawl_sources, "require_operator", checked)
     monkeypatch.setattr(sources.store, "list_sources", listed)
     monkeypatch.setattr(sources.store, "read_states", nothing)
-    monkeypatch.setattr(sources, "_source_refusal", nothing)
+    monkeypatch.setattr(sources, "place_refusal", nothing)
     monkeypatch.setattr(sources.source_access, "prepare", plan)
     monkeypatch.setattr(sources.source_titles, "collect", nothing)
     request = KnowledgeSourceAddInput(
@@ -353,6 +418,8 @@ async def test_every_source_answer_states_its_access_rule(
         "stores_copy": True,
         "later_matches": True,  # a folder lists what is in it on each pass
         "limits": ["selected_groups_only", "link_shares_not_read"],
+        "permission_lag_bound_s": None,
+        "capped": False,
     }
     assert added.access_rule is not None and added.access_rule.model_dump() == rule
     for operator in (True, False):
@@ -384,6 +451,79 @@ async def test_every_source_answer_states_its_access_rule(
         "reason": "mirrored_sources_off",
         "stores_copy": True,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", [True, False])
+async def test_an_add_stores_discover_org_wide_beside_the_selectors(
+    in_request: None, monkeypatch: pytest.MonkeyPatch, on: bool
+) -> None:
+    """Fails when a crawl add drops `discover_org_wide`, or when the switch changes the
+    selectors its approval covers, as the stored row reads back."""
+    committed: list[KnowledgeSource] = []
+
+    async def approve(source: KnowledgeSource, _credential: str, *, expected: Any) -> Any:
+        return source, crawl_sources._Draft(source, None, None, deadline=0.0)
+
+    async def commit(source: KnowledgeSource, _draft: Any) -> None:
+        committed.append(source)
+
+    monkeypatch.setattr(crawl_sources, "_approve", approve)
+    monkeypatch.setattr(crawl_sources, "_commit", commit)
+    monkeypatch.setattr(crawl_sources.source_gates, "require_fleet", AsyncMock())
+    request = KnowledgeSourceAddInput(
+        org="org",
+        namespace="team",
+        name="workspace",
+        kind="gdrive",
+        credential_mode="crawl",
+        credential="key",
+        crawl_options=_crawl_options("one@example.com"),
+        discover_org_wide=on,
+    )
+    await crawl_sources.add(request, name="workspace", kind="gdrive", config={}, items=[])
+    [saved] = committed
+    stored = source_store._source(source_store._row(saved, source_store._raw_columns(saved)))
+    assert stored.discover_org_wide is on
+    assert stored.crawl_options == {
+        "directory_subject": "directory@example.com",
+        "subjects": [{"type": "person", "email": "one@example.com"}],
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_an_add_refreshes_the_catalogue_index_of_its_namespace(
+    in_request: None, monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    """Fails when a crawl add leaves its card out of `loom_search` until the governance
+    worker's next pass, or when a dry run, which registers nothing, starts a refresh."""
+    committed: list[KnowledgeSource] = []
+    started: list[KnowledgeSource] = []
+
+    async def approve(source: KnowledgeSource, _credential: str, *, expected: Any) -> Any:
+        return source, crawl_sources._Draft(source, None, None, deadline=0.0)
+
+    async def commit(source: KnowledgeSource, _draft: Any) -> None:
+        committed.append(source)
+
+    monkeypatch.setattr(crawl_sources, "_approve", approve)
+    monkeypatch.setattr(crawl_sources, "_commit", commit)
+    monkeypatch.setattr(crawl_sources.source_gates, "require_fleet", AsyncMock())
+    monkeypatch.setattr(crawl_sources.catalog_admin, "start_index", started.append)
+    request = KnowledgeSourceAddInput(
+        org="org",
+        namespace="team",
+        name="workspace",
+        kind="gdrive",
+        credential_mode="crawl",
+        credential="key",
+        crawl_options=_crawl_options("one@example.com"),
+        dry_run=dry_run,
+    )
+    await crawl_sources.add(request, name="workspace", kind="gdrive", config={}, items=[])
+    assert started == committed
+    assert len(committed) == (0 if dry_run else 1)
 
 
 @pytest.mark.asyncio
@@ -504,6 +644,7 @@ async def test_the_local_single_user_is_the_crawl_sources_creator(
     set_current_auth(None)
     monkeypatch.setattr(crawl_sources, "_approve", approve)
     monkeypatch.setattr(crawl_sources, "_commit", commit)
+    monkeypatch.setattr(crawl_sources.source_gates, "require_fleet", AsyncMock())
     request = KnowledgeSourceAddInput(
         org="org",
         namespace="team",

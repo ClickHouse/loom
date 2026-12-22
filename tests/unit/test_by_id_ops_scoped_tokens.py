@@ -57,6 +57,7 @@ _ROW_SCOPED = [
     "erasure.status",
     "extraction_policy.get",
     "knowledge.source.worker.claim",
+    "live.query",
     "memory.apply_everywhere",
     "memory.get_by_id",
     "memory.instructions_plan",
@@ -214,6 +215,8 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # `requested_repository` answers the repository a request names by `repo` or code
     # `namespace` only when `row_in_scope` admits its code namespace at viewer, as
     # `readable_repository` does for the `repo` a draft names.
+    # A live query's calls name their namespaces in their addresses; `resolve` runs a call
+    # only when `reach.admits` (`row_reach`) admits its namespace at viewer.
     gates = (
         "row_in_scope",
         "_authorize_status_read",
@@ -224,11 +227,16 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "_list_scope",
         "requested_repository",
         "readable_repository",
+        "reach.admits",
     )
     # memory.apply_everywhere authorizes where it resolves the head it revises,
-    # decision.review where it finds the decision its id names, and erasure.list and
-    # erasure.status in the function their handler runs inside `repositories_read_once`.
+    # decision.review where it finds the decision its id names, erasure.list and
+    # erasure.status in the function their handler runs inside `repositories_read_once`,
+    # and a worker claim in the function its handler runs before it lists the server's
+    # protocol words.
     from server.erasure.app import handlers as erasure_handlers
+    from server.knowledge.app import source_worker_turns
+    from server.live.app import query as live_query
     from server.memory.app import apply_everywhere, decision_review
 
     gated_in = {
@@ -236,6 +244,8 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "decision.review": decision_review._reviewed_row,
         "erasure.list": erasure_handlers._erasure_list,
         "erasure.status": erasure_handlers._erasure_status,
+        "knowledge.source.worker.claim": source_worker_turns._claim,
+        "live.query": live_query.resolve,
     }
     for name in _ROW_SCOPED:
         src = inspect.getsource(gated_in.get(name, _op(name).handler))
@@ -535,7 +545,7 @@ def test_the_gate_admits_a_delegated_scoped_token_only_while_its_creator_is_acti
     op = _op(name)
     asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **scope_flags(op)))
     creator["active"] = False
-    with pytest.raises(PermissionError, match="is not active in dev$"):
+    with pytest.raises(PermissionError, match="is not active in 'dev'$"):
         asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **scope_flags(op)))
 
 

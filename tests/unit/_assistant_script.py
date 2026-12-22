@@ -1,14 +1,17 @@
 """One assistant answer played offline: a model whose turns are listed (`ScriptedModel`),
 and `run_answer`, which streams an answer through the runtime as the chat route does and
-returns the events its client reads."""
+returns the events its client reads; `whole_response` is the chat route's whole response
+for such an answer. A turn can replay a provider stream with citations through the
+route's own parser, against the search results the answer's request sent."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import json
-from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,9 +20,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from server.assistant.app import runtime, tools
+from server.assistant.app import routes, runtime, tools
 from server.core.errors import LoomServerError
 from server.llm import agent as model
+from server.llm import agent_http
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock, idle_time
 
@@ -29,14 +33,16 @@ ToolAnswer = Callable[[str, dict[str, Any]], "dict[str, Any] | Response"]
 
 @dataclass
 class Turn:
-    """One model turn: answer text, or tool calls as `(tool, arguments)`, after `stall`
-    seconds; `raise_` is raised before anything streams."""
+    """One model turn: answer text, or tool calls as `(tool, arguments)`, or `frames`, a
+    provider stream with citations, after `stall` seconds; `raise_` is raised before
+    anything streams."""
 
     text: str = ""
     calls: Sequence[tuple[str, Mapping[str, Any]]] = ()
     raise_: BaseException | None = None
     usage: model.Usage = field(default_factory=lambda: model.Usage(100, 10))
     stall: float = 0.0
+    frames: Sequence[Mapping[str, Any]] = ()
 
 
 class ScriptedModel:
@@ -60,6 +66,18 @@ class ScriptedModel:
             await asyncio.sleep(step.stall)
         if step.raise_ is not None:
             raise step.raise_
+        if step.frames:
+            # The route's parser, against the results the request's rendering sends.
+            results: list[model.SearchResult] = []
+            agent_http.anthropic_messages(messages, results)
+            parser = agent_http.AnthropicStream(turn, results)
+            turn.sent = True
+            for frame in step.frames:
+                if text := parser.feed(dict(frame)):
+                    turn.text += text
+                    yield text
+            parser.finish()
+            return
         turn.sent = turn.usage_complete = True
         turn.usage = step.usage
         if step.calls:
@@ -106,14 +124,16 @@ def run_answer(
     tools_answer: ToolAnswer = _no_results,
     live: bool = False,
     clock: ManualClock | None = None,
+    search_results: bool = False,
     **overrides: Any,
 ) -> tuple[runtime.Answer, list[Any]]:
     """Stream one answer to `question` through the runtime: the model plays `turns`, each
     tool call is answered by `tools_answer` behind the MCP transport's own bounds, and
     `overrides` are settings. The spend gate admits every call. With `clock`, the answer's
     loop runs on it (`idle_time`): a turn's stall and the answer's deadline move that
-    clock alone. Returns the answer and the events a client reads, decoded, a failure
-    ending them as the route's error event."""
+    clock alone. With `search_results`, the scripted route sends document reads as search
+    results, as a route of `SEARCH_RESULT_PROVIDERS` does. Returns the answer and the
+    events a client reads, decoded, a failure ending them as the route's error event."""
     for name, value in {
         "assistant_enabled": True,
         "assistant_provider": "fake",
@@ -125,6 +145,9 @@ def run_answer(
     }.items():
         monkeypatch.setattr(settings, name, value)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: True)
+    if search_results:
+        providers = frozenset({settings.assistant_provider})
+        monkeypatch.setattr(model, "SEARCH_RESULT_PROVIDERS", providers)
 
     async def affordable(*_: Any) -> None:
         return None
@@ -150,3 +173,17 @@ def run_answer(
         return answered, events
 
     return asyncio.run(answer())
+
+
+def whole_response(answer: runtime.Answer, request_id: str = "<request_id>") -> JSONResponse:
+    """The chat route's whole response for `answer`, one `run_answer` ran without `live`,
+    under `request_id`."""
+
+    async def ended() -> AsyncIterator[bytes]:
+        for chunk in ():
+            yield chunk
+
+    held = SimpleNamespace(
+        answer=answer, close=lambda _error: None, row=SimpleNamespace(request_id=request_id)
+    )
+    return asyncio.run(routes._whole(ended(), held))  # type: ignore[arg-type]

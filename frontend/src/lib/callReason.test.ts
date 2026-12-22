@@ -219,6 +219,7 @@ describe("PAGE_OP_MIN_ROLE", () => {
       "namespace.get",
       "namespace.taxonomy",
       "knowledge.list",
+      "knowledge.catalog",
       "facts.list",
       "run.list",
       "run.get",
@@ -237,6 +238,11 @@ describe("PAGE_OP_MIN_ROLE", () => {
   it("carries the Served revisions section's two reads", () => {
     expect(PAGE_OP_MIN_ROLE["run.revision_runs"]).toBe("viewer");
     expect(PAGE_OP_MIN_ROLE["run.compare_revisions"]).toBe("viewer");
+  });
+
+  // Fails when a source's Explain access offers its call to a role below the registry's.
+  it("carries Explain access's call at namespace admin", () => {
+    expect(PAGE_OP_MIN_ROLE["knowledge.access.explain"]).toBe("admin");
   });
 
   // An op in both maps would have two roles to keep in step, and `callReason` reads this one.

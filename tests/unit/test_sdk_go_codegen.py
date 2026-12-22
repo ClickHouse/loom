@@ -151,8 +151,11 @@ def test_added_field_changes_only_the_declaration_of_its_model(
         "// TrackerSimilarInput is the request to tracker.similar."
     ]
     [(before, after)] = changed
-    lines = before.splitlines()
-    assert after.splitlines() == [*lines[:-1], 'Probe *string `json:"probe,omitempty"`', "}"]
+    *lines, shared, end = before.splitlines()
+    # The field every content read inherits stays after the op's own.
+    assert shared == 'IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`'
+    probe_line = 'Probe *string `json:"probe,omitempty"`'
+    assert after.splitlines() == [*lines, probe_line, shared, end]
 
 
 def test_generated_client_binds_each_registered_operation_once() -> None:
@@ -175,13 +178,15 @@ def test_a_write_addressed_by_key_does_not_take_the_clients_agent(op: str) -> No
 def test_retry_metadata_matches_every_registered_operation() -> None:
     _, client = build_sources()
     policies = {
-        name: (idempotent == "true", read_only == "true")
-        for name, idempotent, read_only in re.findall(
-            r'"([^"]+)":\s*\{idempotent: (true|false), readOnly: (true|false)\}', client
+        name: (idempotent == "true", read_only == "true", replays == "true")
+        for name, idempotent, read_only, replays in re.findall(
+            r'"([^"]+)":\s*\{idempotent: (true|false), readOnly: (true|false), '
+            r"replays: (true|false)\}",
+            client,
         )
     }
     assert policies == {
-        name: (op.idempotent, op.read_only) for name, op in OPERATIONS_BY_NAME.items()
+        name: (op.idempotent, op.read_only, op.replays) for name, op in OPERATIONS_BY_NAME.items()
     }
 
 

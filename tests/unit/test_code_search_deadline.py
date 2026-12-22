@@ -329,7 +329,7 @@ def test_rerank_is_skipped_on_a_short_budget_and_cut_at_what_is_left(monkeypatch
     async def slow_rerank(endpoint, query, units, **kw):
         calls.append(1)
         await asyncio.sleep(5)
-        return list(reversed(units)), True
+        return list(reversed(units)), len(units)
 
     monkeypatch.setattr(cs_rerank, "_rerank_units", slow_rerank)
     units = [
@@ -340,7 +340,7 @@ def test_rerank_is_skipped_on_a_short_budget_and_cut_at_what_is_left(monkeypatch
     def stage(ms: int | None) -> tuple[list[Any], Any]:
         res = cs.CodeSearchResult(budget=code_deadline.start(ms))
         out, reranked = asyncio.run(
-            _rerank_stage(("builtin:openai", 50, 300, None), "q", list(units), {}, res)
+            _rerank_stage(("builtin:openai", 50, 300, None), "q", list(units), {}, res, org="o")
         )
         assert reranked == frozenset(), "no unit is named as reranked when the call did not finish"
         return out, res
@@ -407,8 +407,8 @@ def test_one_provider_embed_across_vector_prefix_twin_and_cards_and_a_cache_hit(
     from server.observability import genai
 
     # One org's request: the embedding cache is scoped by it.
-    monkeypatch.setattr(genai, "request_org", lambda: "acme")
-    monkeypatch.setattr(_cache, "request_org", lambda: "acme")
+    monkeypatch.setattr(genai, "cache_org", lambda: "acme")
+    monkeypatch.setattr(_cache, "cache_org", lambda: "acme")
     fetches: list[str] = []
 
     async def fetch(text: str) -> list[float]:
@@ -605,6 +605,7 @@ def _handle(monkeypatch, repo: _HandlerRepo, **kw: Any) -> tuple[dict[str, Any],
         return 0.30, 0.22, 0.62
 
     monkeypatch.setattr(h, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     monkeypatch.setattr(h, "resolve_code_thresholds", _thresholds)
     monkeypatch.setattr(emb, "get_embedder", lambda: _Embedder())
     t0 = time.perf_counter()

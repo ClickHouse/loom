@@ -10,8 +10,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field
 
+from server.core.content_tag import CONTENT
+from server.core.datetimes import fits_datetime_column
 from server.core.naming import SENTINEL, named
 from server.memory.domain.files import MAX_FILE_CHARS, MAX_FILES
 from server.memory.domain.past_time import StartBasis, Verdict
@@ -50,6 +52,17 @@ def _absent_when_empty(value: Any) -> Any:
 IdentityName = Annotated[str, BeforeValidator(_absent_when_empty)]
 
 
+def _fits_the_record_columns(value: datetime) -> datetime:
+    if not fits_datetime_column(value):
+        raise ValueError("must fall between 1970 and 2106")
+    return value
+
+
+# A time a record stores. Its DateTime columns hold 1970 to 2106 in both modes, so a time
+# outside them is refused at the wire, before any write of the op.
+RecordTime = Annotated[datetime, AfterValidator(_fits_the_record_columns)]
+
+
 class _Identity(BaseModel):
     """The identity tuple every memory op carries.
 
@@ -76,10 +89,13 @@ class ChecksHeld(BaseModel):
     # The state of the entry's text under that revision; '' for a token narrowed below
     # the namespace, which also reads no counts (null).
     state: str = ""
-    # The deciding result set's cases by outcome.
+    # The deciding result set's cases by outcome, and the revision's cases whose pinned
+    # evidence changed or is gone, left out of those counts: only a publish that pins
+    # the current evidence clears them.
     passed: int | None = None
     failed: int | None = None
     unavailable: int | None = None
+    drifted: int | None = None
     # The hash to record results under with knowledge.suites.submit_results; the same
     # entry is then written.
     content_sha256: str = ""
@@ -250,7 +266,7 @@ class PastTimeItem(BaseModel):
     # When the version's content was removed; set with `verdict: "redacted"`.
     redacted_at: datetime | None = None
     # Why the version's content was removed; set with `verdict: "redacted"`.
-    redaction_reason: str | None = None
+    redaction_reason: Annotated[str | None, CONTENT] = None
     # `refused` when the version's text matches a deletion and is not served.
     withheld: Literal["refused"] | None = None
 

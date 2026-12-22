@@ -1,7 +1,8 @@
 """The document-set filter of a search over `loom.chunks`: which chunks a request keeps by
 their text, and the terms a statement filters them by. Its text is a literal string
-(`contains`), matched anywhere or only as a whole identifier (`contains_whole`). Pure:
-no I/O.
+(`contains`), matched anywhere or only as a whole identifier (`contains_whole`). The
+literal leg of a fused search matches the query's identifiers the same way
+(`literal_any`). Pure: no I/O.
 
 An identifier character is an ASCII letter, a digit, `_` or `-`, and also `.` or `:`
 when a letter or digit follows it. A literal matched as a whole identifier does not
@@ -12,23 +13,37 @@ continue into one on either side: `x-ab-12` is whole in `see (x-ab-12).` and not
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from server.core import bm25
 from server.knowledge.domain.search_match import inner_tokens
 
-# A chunk holds the needle when its lower-case text does, so the match ignores case and
-# ClickHouse folds both sides. The needle is a bound parameter.
-HOLDS_NEEDLE = "position(content_lc, lowerUTF8({needle:String})) > 0"
-# The needle's whole inner tokens: a text that holds the needle holds each, so a part
-# that has the text index is pruned by them.
-_HOLDS_INNER = "hasAllTokens(content_lc, {inner:Array(String)})"
-# The needle as a whole identifier, between the bounds `whole_identifier_bounds` gives.
-# ClickHouse lowers and escapes the needle, so its letters fold as in HOLDS_NEEDLE.
-WHOLE_MATCH = (
-    "match(content_lc, concat({whole_l:String}, "
-    "regexpQuoteMeta(lowerUTF8({needle:String})), {whole_r:String}))"
-)
+
+def _holds(p: str = "") -> str:
+    # A chunk holds the needle when its lower-case text does, so the match ignores case
+    # and ClickHouse folds both sides. The needle is a bound parameter.
+    return f"position(content_lc, lowerUTF8({{{p}needle:String}})) > 0"
+
+
+def _holds_tokens(p: str = "") -> str:
+    # Tokens a text that holds the needle holds too, so a part that has the text index is
+    # pruned by them.
+    return f"hasAllTokens(content_lc, {{{p}inner:Array(String)}})"
+
+
+def _whole_match(p: str = "") -> str:
+    # The needle as a whole identifier, between the bounds `whole_identifier_bounds`
+    # gives. ClickHouse lowers and escapes the needle, so its letters fold as in `_holds`.
+    return (
+        f"match(content_lc, concat({{{p}whole_l:String}}, "
+        f"regexpQuoteMeta(lowerUTF8({{{p}needle:String}})), {{{p}whole_r:String}}))"
+    )
+
+
+HOLDS_NEEDLE = _holds()
+WHOLE_MATCH = _whole_match()
 
 # RE2 has no lookbehind, so a left bound consumes the character before the needle. The
 # text is lower case, so the classes are too.
@@ -52,6 +67,20 @@ class DocSetFilter:
     # With `contains`: only where the string does not continue into an identifier
     # character on either side. Without it, no effect.
     contains_whole: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class DocSetRow:
+    """One document of a named set as a statement reads it: its address and what it is
+    known by, never its text. Times are UTC epoch seconds, None when unknown."""
+
+    # The address it is served at: a mirrored copy's original address.
+    source_uri: str
+    title: str
+    tags: tuple[str, ...]
+    source_link: str
+    dated_at: int | None
+    created_at: int | None
 
 
 def _alnum(ch: str) -> bool:
@@ -101,14 +130,50 @@ def docset_sql(f: DocSetFilter) -> tuple[list[str], dict[str, Any]]:
     continue, where it keeps what the position term keeps."""
     if f.contains is None:
         return [], {}
-    inner = inner_tokens(f.contains)
-    where = [_HOLDS_INNER, HOLDS_NEEDLE] if inner else [HOLDS_NEEDLE]
-    params: dict[str, Any] = {"needle": f.contains}
-    if inner:
-        params["inner"] = inner
-    if f.contains_whole:
-        left, right = whole_identifier_bounds(f.contains)
+    return _needle_terms(f.contains, inner_tokens(f.contains), whole=f.contains_whole)
+
+
+def _needle_terms(
+    needle: str, tokens: list[str], *, whole: bool, p: str = ""
+) -> tuple[list[str], dict[str, Any]]:
+    """The terms of `needle`: the guard on `tokens` (none without one), the position term
+    and, when `whole`, the bounded match; each parameter named `{p}<name>`."""
+    where = [_holds_tokens(p), _holds(p)] if tokens else [_holds(p)]
+    params: dict[str, Any] = {f"{p}needle": needle}
+    if tokens:
+        params[f"{p}inner"] = tokens
+    if whole:
+        left, right = whole_identifier_bounds(needle)
         if left or right:
-            where.append(WHOLE_MATCH)
-            params |= {"whole_l": left, "whole_r": right}
+            where.append(_whole_match(p))
+            params |= {f"{p}whole_l": left, f"{p}whole_r": right}
     return where, params
+
+
+def literal_tokens(term: str) -> list[str]:
+    """The tokens of the text index that every text holding `term` as a whole identifier
+    holds: its inner tokens, or with none its first and last runs of ASCII letters and
+    digits that reach the term's edges. A whole match puts no identifier character
+    beside such a run, so `splitByNonAlpha` ends the text's token there too, unless the
+    text puts `~` or a non-ASCII character against the term: the literal leg then
+    misses that chunk, which the other legs still rank. [] for a term with neither."""
+    if inner := inner_tokens(term):
+        return inner
+    cuts = [at for at, ch in enumerate(term) if bm25.is_separator(ch)]
+    # A term that starts or ends with a separator has no run at that edge.
+    head, tail = (term[: cuts[0]], term[cuts[-1] + 1 :]) if cuts else (term, term)
+    edges = (run.lower() for run in (head, tail) if run.isascii() and run.isalnum())
+    return list(dict.fromkeys(edges))
+
+
+def literal_any(terms: Sequence[str]) -> tuple[str, dict[str, Any]]:
+    """One OR of whole-identifier matches, one arm per term of `terms`, each guarded by
+    its `literal_tokens`, with its parameters named `lit<i>_*`. Every term is a bound
+    parameter."""
+    arms: list[str] = []
+    params: dict[str, Any] = {}
+    for i, term in enumerate(terms):
+        where, bound = _needle_terms(term, literal_tokens(term), whole=True, p=f"lit{i}_")
+        arms.append("(" + " AND ".join(where) + ")")
+        params |= bound
+    return "(" + " OR ".join(arms) + ")", params

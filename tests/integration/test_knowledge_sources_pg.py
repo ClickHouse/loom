@@ -3,7 +3,8 @@ authority, against Postgres on a database of the test's own (LOOM_PG_DSN) and th
 ClickHouse the run names: a source written reads back field for field from Postgres and
 lands nothing in ClickHouse; an add over an active source answers SOURCE_EXISTS from its
 upsert, also when two race; text Postgres cannot store is refused; every store function
-runs its Postgres statement; the first boot's steps copy each key's newest row in pages,
+runs its Postgres statement; the org-wide page reads in key order within a caller's scope;
+the first boot's steps copy each key's newest row in pages,
 leaving what Postgres cannot store and every ClickHouse row in place; and the erasure's
 Postgres steps retire, delete and forget the rows while its ClickHouse leg retires the
 frozen ones (server/knowledge/store/pg_sources.py, server/knowledge/app/sources_boot.py)."""
@@ -19,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server.auth.context import OrgScopeFilter, every_namespace_scope
 from server.core import boot_copies, mode_steps, pg, pg_code_repos
 from server.core.errors import ValidationError
 from server.erasure.store import org_deletions, steps_pg
@@ -31,6 +33,7 @@ from tests.analyzer.cases.workers import SOURCES_SCOPE, SOURCES_SCOPE_PARAMS
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 from tests.unit import test_knowledge_sources_ch_path as ch_path
+from tests.unit import test_source_access_bound as bound
 
 pytestmark = pytest.mark.asyncio
 
@@ -146,6 +149,21 @@ async def test_text_postgres_cannot_store_is_refused(ch: Any) -> None:
     assert await sources.list_sources(org, "a\ud800", ch=ch) == []
 
 
+async def test_names_by_id_read_each_known_source_from_postgres(ch: Any) -> None:
+    """cost.summary's source names: each id the registry holds, active or not, with its
+    namespace and name; an id it does not hold, or one Postgres cannot store, has none."""
+    org = unique_org("sources-pg")
+    await sources.insert_source(_source(org), ch=ch)
+    await sources.insert_source(
+        _source(org, namespace="ops", name="runbooks", source_id=OTHER_ID, active=False), ch=ch
+    )
+    unknown = "00000000-0000-4000-8000-0000000000ff"
+    got = await sources.names_by_id(org, [SOURCE_ID, OTHER_ID, unknown, "a\x00b"], ch=ch)
+    assert sorted(got) == [(SOURCE_ID, NS, "docs"), (OTHER_ID, "ops", "runbooks")]
+    assert await sources.names_by_id(unique_org("sources-pg"), [SOURCE_ID], ch=ch) == []
+    assert await _ch_count(ch, "loom.knowledge_sources", org) == 0
+
+
 async def test_push_setup_and_mirrors_round_trip(ch: Any) -> None:
     org = unique_org("sources-pg")
     reg = PushRegistration(org, NS, "docs", SOURCE_ID, "gdrive", "g1", "fp", secret_enc="s")
@@ -162,6 +180,9 @@ async def test_push_setup_and_mirrors_round_trip(ch: Any) -> None:
     await mirrors.forget_mirrors(org, {mirror: NS}, ch=ch)
     assert await mirrors.mirrors_of(org, [NS], live_only=True, ch=ch) == {}
     assert await mirrors.mirrors_of(org, [NS], ch=ch) == {mirror: NS}
+    # A mirror written deleted still names its namespace, whose holds keep its copies.
+    unknown = "acl-" + "2" * 24
+    assert await mirrors.owners_of([(org, mirror), (org, unknown)], ch=ch) == {(org, mirror): NS}
     for table in TABLES:
         assert await _ch_count(ch, table, org) == 0
 
@@ -464,6 +485,155 @@ async def test_the_failing_sources_leave_out_an_inactive_namespace(ch: Any) -> N
     assert [r["namespace"] for r in found] == ["col-board", "unheaded", "team"]
 
 
+async def test_the_org_page_reads_in_order_within_the_scope(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`knowledge.source.list_org`'s page: the org's active sources past a (namespace, name)
+    key, in that order, never a mirror's, an inactive namespace's or one the caller's scope
+    leaves out, whether the scope hides it by name or lists the namespaces it admits."""
+    org = unique_org("sources-pg")
+    mirror = "acl-" + "6" * 24
+    keys = [
+        ("team-a", "beta"),
+        ("team-a", "alpha"),
+        ("team-b", "gamma"),
+        ("priv", "secret"),
+        ("gone", "old"),
+        (mirror, "mirrored"),
+    ]
+    for n, (ns, name) in enumerate(keys, start=1):
+        await sources.insert_source(_source(org, namespace=ns, name=name, source_id=_id(n)), ch=ch)
+    removed = _source(org, namespace="team-b", name="removed", source_id=_id(9), active=False)
+    await sources.insert_source(dataclasses.replace(removed, credential_enc=""), ch=ch)
+    await pg.execute(
+        "INSERT INTO loom.namespaces (org, namespace, active) "
+        "VALUES ($1, 'team-a', true), ($1, 'gone', false)",
+        org,
+    )
+
+    async def hides(org: str) -> list[str]:
+        return ["priv"]
+
+    monkeypatch.setattr("server.auth.context.restricted_namespaces_hidden_from", hides)
+    every = await every_namespace_scope(org)
+    # As `resolve_org_scope` builds a member's: a mirror never reaches its list.
+    named = OrgScopeFilter(
+        accessible=True,
+        where=" AND namespace IN {ns_list:Array(String)}",
+        params={"ns_list": ["priv", "team-b"]},
+    )
+
+    async def page(scope: Any, after: tuple[str, str] = ("", ""), limit: int = 10) -> Any:
+        found = await sources.org_sources_page(org, scope, after, limit=limit, ch=ch)
+        return [(s.namespace, s.name) for s in found]
+
+    assert await page(every) == [("team-a", "alpha"), ("team-a", "beta"), ("team-b", "gamma")]
+    assert await page(every, limit=2) == [("team-a", "alpha"), ("team-a", "beta")]
+    assert await page(every, ("team-a", "beta")) == [("team-b", "gamma")]
+    assert await page(named) == [("priv", "secret"), ("team-b", "gamma")]
+    assert await page(named, ("priv", "secret")) == [("team-b", "gamma")]
+    assert await _ch_count(ch, "loom.knowledge_sources", org) == 0
+
+
+async def test_the_waiting_read_takes_each_served_source_s_oldest_wait_past_the_cutoff(
+    ch: Any,
+) -> None:
+    """A source counts when its oldest followed channel began to wait at the cutoff or
+    before, the longest waiting first, as the ClickHouse statement answers; a head whose
+    detail holds text jsonb refuses (a NUL escape) still reads, and a caller's collection
+    scope leaves out the collections it cannot read."""
+    org = unique_org("sources-pg")
+    waits = {
+        (NS, "past"): "2026-03-01T08:00:00+00:00",
+        (NS, "inside"): "2026-03-05T00:00:00+00:00",
+        (NS, "settled"): "",
+        (NS, "older"): "2026-02-27T00:00:00+00:00",
+        ("col-hidden", "minutes"): "2026-02-28T00:00:00+00:00",
+    }
+    follow = [{"type": "follow", "include": [], "exclude": []}]
+    for n, (namespace, name) in enumerate(waits, start=1):
+        src = _source(org, namespace=namespace, name=name, kind="slack", source_id=_id(n))
+        await sources.insert_source(dataclasses.replace(src, items=follow), ch=ch)
+    await _copied_sync_rows()
+    for n, ((namespace, name), since) in enumerate(waits.items(), start=1):
+        oldest = {"id": f"C0{n}", "name": f"eng-{name}", "since": since} if since else {}
+        detail = {"status": "ok", "error": "a\x00b", "follow_pending_oldest": oldest}
+        await sources.write_state(
+            org, namespace, name, source_id=_id(n), state_value="", detail=detail, ch=ch
+        )
+
+    def waiting(cutoff: str, **scope: Any) -> Any:
+        return sources.notice_waiting_sources(
+            org,
+            sample=5,
+            cutoff=cutoff,
+            scope=scope.get("scope", ""),
+            scope_params=scope.get("params", {}),
+            ch=ch,
+        )
+
+    count, found = await waiting("2026-03-02T00:00:00+00:00")
+    assert count == 3
+    assert found[0] == {
+        "namespace": NS,
+        "name": "older",
+        "channel_id": "C04",
+        "channel_name": "eng-older",
+        "waiting_since": "2026-02-27T00:00:00+00:00",
+    }
+    assert [r["name"] for r in found] == ["older", "minutes", "past"]
+    count, found = await waiting(
+        "2026-03-02T00:00:00+00:00", scope=SOURCES_SCOPE, params=SOURCES_SCOPE_PARAMS
+    )
+    assert (count, [r["name"] for r in found]) == (2, ["older", "past"])
+    assert await waiting("2026-02-26T00:00:00+00:00") == (0, [])
+
+
+async def test_the_slack_follow_read_takes_each_active_slack_source_s_own_head(
+    ch: Any,
+) -> None:
+    """A head counts when its source is active and a Slack source and its source id is the
+    registry row's: a removed source, another kind's source and a head written for an
+    earlier registration of the name are left out."""
+    org = unique_org("sources-pg")
+    registered = {
+        "live": ("slack", True),
+        "gone": ("slack", False),
+        "drive": ("gdrive", True),
+        "again": ("slack", True),
+    }
+    for n, (name, (kind, active)) in enumerate(registered.items(), start=1):
+        src = _source(org, name=name, kind=kind, source_id=_id(n))
+        await pg_sources.upsert(sources._row(src, sources._raw_columns(src)))
+        if not active:
+            await pg.execute(
+                "UPDATE loom.knowledge_sources SET active = false "
+                "WHERE org = $1 AND namespace = $2 AND name = $3",
+                org,
+                NS,
+                name,
+            )
+    await _copied_sync_rows()
+    for n, name in enumerate(registered, start=1):
+        await pg.execute(
+            "INSERT INTO loom.cursors (org, consumer, namespace, scope, source_id, detail) "
+            "VALUES ($1, $2, $3, $4, $5, $6)",
+            org,
+            SYNC_STATE_CONSUMER,
+            NS,
+            name,
+            _id(99) if name == "again" else _id(n),
+            json.dumps({"slack_changes_reflected_at": f"{org}/{name}"}),
+        )
+
+    found = [
+        json.loads(detail)["slack_changes_reflected_at"]
+        for detail in await pg_sources.slack_follow_details(SYNC_STATE_CONSUMER, limit=100_000)
+        if org in detail
+    ]
+    assert found == [f"{org}/live"]
+
+
 async def test_the_gap_sweep_counts_the_live_assignments_above_the_bound(ch: Any) -> None:
     """A head counts when its gap is above the bound and its source id is the active
     assignment's; the rows come in org, namespace and name order, `limit` of them."""
@@ -493,3 +663,40 @@ async def test_the_gap_sweep_counts_the_live_assignments_above_the_bound(ch: Any
     assert found == 2 and [row.name for row in rows] == ["a", "d"]
     found, rows = await sources.sources_with_gap_above(70, limit=5, ch=ch)
     assert found == 0 and rows == []
+
+
+async def test_the_capped_count_takes_each_stored_bound_as_clickhouse_does(ch: Any) -> None:
+    """The count `loom doctor` reports, over the cases its ClickHouse statement is run on
+    (`test_source_access_bound.BOUND_CASES`), each added in turn, then over the rows it
+    leaves out: another org's assignment counts, and no other source does."""
+    org = unique_org("sources-pg")
+
+    async def assigned(n: int, config_json: str, *, in_org: str = org, **columns: Any) -> None:
+        src = _source(in_org, name=f"s{n}", source_id=_id(n), credential_enc="")
+        row = sources._row(src, sources._raw_columns(src)) | {
+            "config_json": config_json,
+            "access": "mirrored",
+            "credential_mode": "worker",
+            "worker_subject": "w",
+        }
+        await pg_sources.upsert(row | columns)
+
+    counted = 0
+    for n, (config_json, above) in enumerate(bound.BOUND_CASES, start=1):
+        await assigned(n, config_json)
+        counted += above
+        assert await sources.count_bound_above(21_600, ch=ch) == counted, config_json
+    above_cap = bound.BOUND_CASES[0][0]
+    await assigned(90, above_cap, in_org=unique_org("sources-pg"))
+    for n, changes in enumerate(
+        (
+            {"access": "namespace"},
+            {"active": False},
+            {"credential_mode": "shared"},
+            {"worker_subject": ""},
+        ),
+        start=91,
+    ):
+        await assigned(n, above_cap, **changes)
+    assert await sources.count_bound_above(21_600, ch=ch) == counted + 1
+    assert await sources.count_bound_above(43_200, ch=ch) == 0

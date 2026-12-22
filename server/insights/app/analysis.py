@@ -12,20 +12,21 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import secrets
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import date, datetime
 from decimal import Decimal
 from ipaddress import IPv4Address, IPv6Address
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from server.core import leases
-from server.core.ch import query_tag_var, statement_timeout
+from server.core.ch import get_client, query_tag_var, statement_timeout
 from server.core.ch_errors import (
     error_code,
     error_line,
@@ -53,7 +54,9 @@ from server.insights.api.models_analysis import (
     InsightsQueryInput,
     InsightsQueryOutput,
 )
+from server.insights.app import doc_sets
 from server.insights.domain import analysis as boundary
+from server.insights.domain.doc_sets import DocSetForm
 from server.insights.store import analysis as store
 from server.observability.event_args import text_digest
 from server.observability.store.event_reads import MASKED_EVENT_COLUMNS
@@ -125,13 +128,31 @@ _problem = ""
 _fix = ""  # the finding's own fix, or '' for health's default
 
 # Statements each org is running on this replica, so one org's slow
-# statements cannot take the analyst user's whole share of ClickHouse.
+# statements cannot take the analyst user's whole share of ClickHouse. Their sum
+# stays within the user's cap, and one under it while the probe waits for a slot
+# of that cap in ClickHouse (`_past_the_cap`).
 _running: dict[str, int] = {}
+# Whether the probe loop's one task waits for ClickHouse to free one of the analyst
+# user's statement slots.
+_probe_waiting = False
+# How this replica's analyst user reads document sets, from the last clean probe: None
+# before one answered, "none" when it reads neither form.
+_doc_set_form: DocSetForm | Literal["none"] | None = None
+# not a setting: how soon a probe step ClickHouse refused for the user's cap is sent again
+_CAP_PAUSE_S = 0.25
+# A call past the user's cap, counted on this replica or by ClickHouse.
+_ANALYST_BUSY = "the analyst user already runs as many statements as it may at once; retry"
 
 
 def analysis_state() -> tuple[bool | None, str, str]:
     """(ready, why not, its own fix or '' for health's default) for health."""
     return _ready, _problem, _fix
+
+
+def doc_set_form() -> str:
+    """How document sets reach a statement on this replica, for health: `external`,
+    `parameter`, `none` (neither form works), or '' before a probe answered."""
+    return _doc_set_form or ""
 
 
 def _password() -> str:
@@ -193,7 +214,7 @@ async def _secrets_refusal(*, may_draw: bool) -> str:
         drawn = json.dumps({"key": secrets.token_hex(32), "password": _drawn_password()})
         await store.store_secrets(seal(_SECRETS_PURPOSE, drawn))
         sealed = await store.sealed_secrets()
-    opened = _opened(sealed)
+    opened = opened_secrets(sealed)
     if opened is None:
         return (
             "loom.analysis_secrets does not open with LOOM_JWT_SECRET (set "
@@ -204,7 +225,10 @@ async def _secrets_refusal(*, may_draw: bool) -> str:
     return ""
 
 
-def _opened(sealed: str | None) -> tuple[bytes, str] | None:
+def opened_secrets(sealed: str | None) -> tuple[bytes, str] | None:
+    """The scope key and the analyst password a `loom.analysis_secrets` row
+    holds, or None when there is none or it does not open with this process's
+    JWT secrets."""
     plain = unseal(_SECRETS_PURPOSE, sealed or "")
     if not plain:
         return None
@@ -238,6 +262,7 @@ def entity_statements(
         granted,
         roles,
         event_columns=MASKED_EVENT_COLUMNS,
+        inherit=settings.ch_profile_analyst,
     )
 
 
@@ -401,12 +426,12 @@ async def reprobe() -> None:
     no path serves on a check that did not pass."""
     global _loaded
     try:
-        stored = _opened(await store.sealed_secrets())
+        stored = opened_secrets(await store.sealed_secrets())
         if stored is not None and stored != _loaded:
-            refused, _ = await _canary_refusal(stored)
+            refused, _, _ = await _past_the_cap(functools.partial(_canary_refusal, stored))
             if not refused:
                 _loaded = stored
-        problem, repairable, detail = await _probe()
+        problem, repairable, detail = await _past_the_cap(_probe)
         manages = await store.can_manage_access()
     except Exception as e:  # noqa: BLE001 — a failed probe is a reported problem
         _probe_failed(f"probing {boundary.ANALYST_USER} failed", e)
@@ -417,7 +442,7 @@ async def reprobe() -> None:
             if blocked:
                 problem, detail = blocked, blocked_detail
             else:
-                problem, _, detail = await _probe()
+                problem, _, detail = await _past_the_cap(_probe)
         elif not problem and manages:
             # A policy added since the last write widens other users, not the
             # analyst, so only this check sees it.
@@ -432,6 +457,66 @@ async def reprobe() -> None:
         # The write that repairs it never comes from this server.
         problem, fix = f"{problem}; {_CANNOT_WRITE}", _ADMIN_WRITES
     _set_problem(problem, detail.lstrip("; "), fix)
+    if _ready:
+        await _probe_doc_set_form()
+
+
+async def _probe_doc_set_form() -> None:
+    """Find how the analyst user reads document sets: an external table, else a
+    parameter, else neither (`none`), and log a change once. A probe with no answer from
+    ClickHouse leaves the form as it was."""
+    global _doc_set_form
+    try:
+        form = await _past_the_cap(_doc_set_form_answer)
+    except Exception as e:  # noqa: BLE001 — statements without sets keep serving whatever this probe meets
+        if not _no_answer(e):
+            log.warning("the probe of insights.query document sets failed: %s", error_kind(e))
+        return
+    if form != _doc_set_form:
+        # Only `none` needs an operator, and health reports it as a finding.
+        level = logging.WARNING if form == "none" else logging.INFO
+        log.log(level, "insights.query document sets travel as %s on this replica", form)
+    _doc_set_form = form
+
+
+async def _doc_set_form_answer() -> DocSetForm | Literal["none"]:
+    """The first form whose probe set the analyst counts; `none` when ClickHouse refuses
+    both. No answer from ClickHouse is raised."""
+    extra = _scope_extra(boundary.CANARY_ORG, [boundary.CANARY_NAMESPACE])
+    forms: tuple[DocSetForm, ...] = ("external", "parameter")
+    for form in forms:
+        try:
+            if await store.count_doc_set_probe(form, password=_password(), extra=extra) == 1:
+                return form
+        except Exception as e:  # a form ClickHouse refuses leaves the next to try
+            if _no_answer(e):
+                raise
+    return "none"
+
+
+async def _past_the_cap[T](step: Callable[[], Awaitable[T]]) -> T:
+    """`step`, sent again while ClickHouse refuses it as past the analyst user's statement
+    cap (202). The probe runs as the analyst, and ClickHouse counts the cap per node across
+    every process, so a full load of insights.query statements refuses it. While it waits,
+    this replica admits one statement fewer, so the next of its own to finish leaves the
+    probe that slot. A refusal that lasts a probe interval is raised: no answer."""
+    global _probe_waiting
+    deadline = 0.0
+    try:
+        while True:
+            try:
+                return await step()
+            except Exception as e:
+                if error_code(e) != _TOO_MANY_SIMULTANEOUS_QUERIES:
+                    raise
+                now = time.monotonic()
+                deadline = deadline or now + _probe_interval_s()
+                if now + _CAP_PAUSE_S > deadline:
+                    raise
+            _probe_waiting = True
+            await asyncio.sleep(_CAP_PAUSE_S)
+    finally:
+        _probe_waiting = False
 
 
 _LOOM_DID_NOT_WRITE = "Loom did not write"
@@ -530,29 +615,63 @@ def start_probe_loop() -> asyncio.Task[None]:
     return asyncio.get_running_loop().create_task(_run(), name="loom-analysis-probe")
 
 
-async def _canary_refusal(secrets_: tuple[bytes, str]) -> tuple[str, str]:
-    """('', '') when a scope signed with this key reads the canary's one row,
-    else why not, for `/v1/health`, and ClickHouse's error line, for the log
-    only. Each cause has its own fix, so none is reported as another."""
+# The canary's login refused on LOOM_CH_ANALYST_HOST while the serving ClickHouse accepts it.
+# No write repairs it: the entities are written on the serving ClickHouse, which a host
+# without its access entities never sees.
+_ANALYST_HOST_LOGIN = (
+    f"ClickHouse at LOOM_CH_ANALYST_HOST refused {boundary.ANALYST_USER}'s login: that host "
+    "must share the serving ClickHouse's access entities, as a second compute group of the "
+    "same service does; with LOOM_CH_ANALYST_HOST empty, the probe reads the serving "
+    "ClickHouse and names any other cause"
+)
+
+
+async def _canary_refusal(secrets_: tuple[bytes, str]) -> tuple[str, bool, str]:
+    """('', False, '') when a scope signed with this key reads the canary's one
+    row, else why not, for `/v1/health`, whether a write of the entities
+    repairs it, and ClickHouse's error line, for the log only. Each cause has
+    its own fix, so none is reported as another."""
     key, password = secrets_
     extra = _scope_extra(boundary.CANARY_ORG, [boundary.CANARY_NAMESPACE], key)
     try:
         if await store.count_rows(boundary.CANARY_TABLE, password=password, extra=extra) == 1:
-            return "", ""
+            return "", False, ""
     except Exception as e:
         if _no_answer(e):
             raise  # no answer about the key
         if error_code(e) == _AUTHENTICATION_FAILED:
+            if settings.ch_analyst_host and await _serving_accepts_login(password, extra):
+                return _ANALYST_HOST_LOGIN, False, error_line(e)
             return (
                 f"ClickHouse refused {boundary.ANALYST_USER}'s login: the user does not exist, "
                 "or its password is not the one this replica holds; a write never changes "
                 "an existing user's password, so drop the user "
                 f"(`DROP USER IF EXISTS {boundary.ANALYST_USER}`) and the next write creates it",
+                True,
                 error_line(e),
             )
         cause, _ = shown_cause(e)
-        return f"the canary read as {boundary.ANALYST_USER} failed with {cause}", error_line(e)
-    return "the analyst's policies do not accept this replica's key", ""
+        return (
+            f"the canary read as {boundary.ANALYST_USER} failed with {cause}",
+            True,
+            error_line(e),
+        )
+    return "the analyst's policies do not accept this replica's key", True, ""
+
+
+async def _serving_accepts_login(password: str, extra: dict[str, Any]) -> bool:
+    """Whether the serving ClickHouse accepts the analyst's login that LOOM_CH_ANALYST_HOST
+    refused. A compute that shares the access entities refuses it too, for the same cause,
+    which the write on the serving ClickHouse repairs on both."""
+    try:
+        await store.count_rows(
+            boundary.CANARY_TABLE, password=password, extra=extra, ch=get_client()
+        )
+    except Exception as e:
+        if _no_answer(e):
+            raise  # no answer about the login
+        return error_code(e) != _AUTHENTICATION_FAILED
+    return True
 
 
 def shown_cause(e: BaseException) -> tuple[str, str]:
@@ -561,7 +680,7 @@ def shown_cause(e: BaseException) -> tuple[str, str]:
     code = error_code(e)
     if code is None:
         return error_kind(e), ""
-    return boundary.error_cause(code, error_name(e), str(e))
+    return boundary.error_cause(code, error_name(e), str(e), profile=settings.ch_profile_analyst)
 
 
 def _set_problem(problem: str, detail: str = "", fix: str = "") -> None:
@@ -602,34 +721,40 @@ async def _probe() -> tuple[str, bool, str]:
             True,
             "",
         )
-    canary, detail = await _canary_refusal(_loaded)
+    canary, repairable, detail = await _canary_refusal(_loaded)
     if canary:
-        return canary, True, detail
+        return canary, repairable, detail
     if await store.own_version(_names(), password=_password(), extra={}) > boundary.ENTITY_VERSION:
         # The key canary stays mandatory; the newer build owns its changed catalog and grants.
         return "", False, ""
+    wanted = settings.ch_profile_analyst
+    if wanted and wanted not in await store.own_profiles(password=_password(), extra={}):
+        # Written without it: by a replica with another value, or by `loom ch-setup` run
+        # where it is unset. A write repairs it.
+        return "insights.query does not run under LOOM_CH_PROFILE_ANALYST", True, ""
 
-    def reserved() -> dict[str, Any]:
+    def probe_scope() -> dict[str, Any]:
         # One query id per statement: a statement still running past its
         # client deadline must not hold the id the next one is sent with.
-        return _scope_extra(boundary.CANARY_ORG, [boundary.CANARY_NAMESPACE])
+        return _scope_extra(boundary.CANARY_ORG, [boundary.PROBE_NAMESPACE])
 
     for t in boundary.TABLES:
-        # Every allowlisted table's sort key leads with (org, namespace), so
-        # this count reads a granule or so, however large the table.
-        # No row of a real table sits in the reserved scope: a row here means
-        # a policy Loom did not write widens what the analyst reads.
+        # Every allowlisted table's sort key leads with (org, namespace), which its
+        # policy, or an event view's signed predicate, reads, so this count reads
+        # a granule or so, however large the table.
+        # The probe's scope holds no row: a row counted here means a policy Loom
+        # did not write widens what the analyst reads.
         try:
-            admitted = await store.count_rows(t.name, password=_password(), extra=reserved())
+            admitted = await store.count_rows(t.name, password=_password(), extra=probe_scope())
         except Exception as e:
             if error_code(e) == boundary.ACCESS_DENIED:
                 return f"{boundary.ANALYST_USER} lacks its grants on {t.name}", True, ""
             if _no_answer(e):
                 raise
-            # A cap the count hit: no policy narrows the reserved scope to nothing.
+            # A cap the count hit: no policy narrows the table to the empty scope.
             cause, _ = shown_cause(e)
             return (
-                f"{t.name}'s count in the reserved scope failed with {cause}: "
+                f"{t.name}'s count in the probe's empty scope failed with {cause}: "
                 f"{boundary.ANALYST_USER} may have no scope policy on it",
                 True,
                 error_line(e),
@@ -639,14 +764,14 @@ async def _probe() -> tuple[str, bool, str]:
             # user with none reads every row) and a widening one look alike, so
             # a write is tried; what it leaves is a policy for an admin to drop.
             return (
-                f"{t.name} admits rows in the reserved scope: {boundary.ANALYST_USER} has no "
+                f"{t.name} admits rows in the probe's empty scope: {boundary.ANALYST_USER} has no "
                 "scope policy on it, or a row policy Loom did not write widens it",
                 True,
                 "",
             )
     for shown in store.REFUSED_READS:
         try:
-            await store.read_refused(shown, password=_password(), extra=reserved())
+            await store.read_refused(shown, password=_password(), extra=probe_scope())
         except Exception as e:  # a refusal (497) is the expected answer
             if error_code(e) == boundary.ACCESS_DENIED:
                 continue
@@ -755,6 +880,8 @@ async def handle_insights_query(input: InsightsQueryInput) -> InsightsQueryOutpu
         raise RateLimitedError(
             "this org already runs as many analysis statements as it may at once; retry"
         )
+    if sum(_running.values()) + int(_probe_waiting) >= int(settings.ch_analysis_max_concurrent):
+        raise RateLimitedError(_ANALYST_BUSY)
     _running[input.org] = _running.get(input.org, 0) + 1
     try:
         return await _run(input)
@@ -766,14 +893,27 @@ async def handle_insights_query(input: InsightsQueryInput) -> InsightsQueryOutpu
 
 async def _run(input: InsightsQueryInput) -> InsightsQueryOutput:
     limit = min(input.limit, int(settings.ch_analysis_max_result_rows))
-    sql = boundary.wrap_statement(input.sql, limit)
+    specs = doc_sets.checked(input)
+    statement = doc_sets.statement_of(input.sql, specs)
+    sets = None
+    if specs:
+        sets = await doc_sets.resolve(
+            input.org, input.namespace, specs, form=_doc_set_form_for_call()
+        )
+    sql = boundary.wrap_statement(statement, limit, ctes=sets.ctes if sets else ())
     extra = _scope_extra(input.org, [input.namespace])
     try:
         # The client waits a little past this replica's time cap, so ClickHouse's
         # own timeout answers first. During a roll that raises the stored cap,
         # a statement can outlive its call by the difference.
         with statement_timeout(float(settings.ch_analysis_max_execution_s) + 5):
-            names, types, rows = await store.run_statement(sql, password=_password(), extra=extra)
+            names, types, rows = await store.run_statement(
+                sql,
+                password=_password(),
+                extra=extra,
+                params=sets.params if sets else None,
+                external_data=sets.external if sets else None,
+            )
     except Exception as e:
         code = error_code(e)
         if code == _AUTHENTICATION_FAILED:
@@ -781,9 +921,7 @@ async def _run(input: InsightsQueryInput) -> InsightsQueryOutput:
                 "the analyst user refuses this replica's password; `loom doctor` names the fix"
             ) from None
         if code == _TOO_MANY_SIMULTANEOUS_QUERIES:
-            raise RateLimitedError(
-                "the analyst user already runs as many statements as it may at once; retry"
-            ) from None
+            raise RateLimitedError(_ANALYST_BUSY) from None
         refusal = _refusal(e)
         if refusal is None:
             raise
@@ -795,8 +933,29 @@ async def _run(input: InsightsQueryInput) -> InsightsQueryOutput:
         rows=[[_json_value(v) for v in row] for row in rows],
         row_count=len(rows),
         truncated=truncated,
-        sql_digest=text_digest(input.sql),
+        sql_digest=text_digest(statement),
+        doc_sets=sets.reports if sets else [],
+        statement=statement if sets else "",
+        coverage=sets.coverage if sets else None,
     )
+
+
+def _doc_set_form_for_call() -> DocSetForm:
+    """The form this replica's document sets take, or the refusal of a call with sets:
+    OVERLOADED before the probe answered, unavailable when the analyst user reads
+    neither form."""
+    if _doc_set_form is None:
+        raise OverloadedError(
+            "doc_sets are not ready yet: retry in a few seconds, or run the statement "
+            "without doc_sets",
+            retry_after_s=5,
+        )
+    if _doc_set_form == "none":
+        raise AnalysisUnavailableError(
+            "doc_sets are unavailable here: run the statement without doc_sets, or ask an "
+            "operator to act on the health finding analysis_doc_sets_unavailable"
+        )
+    return _doc_set_form
 
 
 async def handle_insights_catalog(input: InsightsCatalogInput) -> InsightsCatalogOutput:
@@ -822,6 +981,7 @@ async def handle_insights_catalog(input: InsightsCatalogInput) -> InsightsCatalo
 
 __all__ = [
     "analysis_state",
+    "doc_set_form",
     "entity_statements",
     "handle_insights_catalog",
     "handle_insights_query",

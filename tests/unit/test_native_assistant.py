@@ -98,6 +98,7 @@ def _planned_symbol_request() -> tuple[str, dict[str, Any]]:
             "include_examples": False,
             "lead": False,
             "token_budget": settings.assistant_max_tool_result_chars // 8,
+            "reply_chars": settings.assistant_max_tool_result_chars,
             "org": "org",
         },
     )
@@ -275,8 +276,11 @@ def test_the_page_a_question_is_asked_from_stays_out_of_its_plan(
         ("loom_memory_search", query),
         ("loom_knowledge_search", query),
     ]
-    # The model still reads the question as it was sent, its page included.
-    assert {"role": "user", "content": sent} in messages
+    # The model still reads the question as it was sent, its page included, after the
+    # caller's line.
+    assert [m for m in messages if m["role"] == "user"] == [
+        {"role": "user", "content": f"Caller context: viewer\n\n{sent}"}
+    ]
 
 
 @pytest.mark.parametrize(
@@ -293,9 +297,7 @@ def test_incomplete_page_context_stays_in_the_question(message: str) -> None:
 
 
 def test_the_model_is_offered_no_input_the_mcp_listing_hides() -> None:
-    offered = tools.Tools("org", "ns", "t", "r").descriptors(
-        context.relevant({"code.symbol", "insights.catalog", "help.search"})
-    )
+    offered = tools.Tools("org", "ns", "t", "r").descriptors(context.ROSTER)
     by_name = {t["function"]["name"]: t["function"]["parameters"]["properties"] for t in offered}
     # `lead` is accepted when a call names it and costs the model no schema text.
     assert set(by_name["loom_code_symbol"]) == {
@@ -321,10 +323,9 @@ def test_every_tool_the_model_may_be_offered_says_what_it_does(
 ) -> None:
     # With a ClickHouse user per statement the SQL tool is offered too.
     monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
-    every = context.relevant({"insights.catalog", "help.search"})
-    offered = tools.Tools("org", "ns", "t", "r").descriptors(every)
+    offered = tools.Tools("org", "ns", "t", "r").descriptors(context.ROSTER)
     assert {t["function"]["name"] for t in offered} == {
-        OPERATIONS_BY_NAME[op].mcp_tool_name for op in every
+        OPERATIONS_BY_NAME[op].mcp_tool_name for op in context.ROSTER
     }
     for tool in offered:
         name, text = tool["function"]["name"], tool["function"]["description"]
@@ -352,25 +353,46 @@ def test_the_assistant_connection_accepts_the_planned_symbol_read() -> None:
 
 
 @pytest.mark.parametrize(
-    ("question", "offered"),
-    [("How many memories are still waiting for an embedding?", True), ("What waits here?", False)],
+    "question",
+    [
+        "How many memories are still waiting for an embedding?",
+        "What waits here?",
+        "Who calls `authorize_request`?",
+        "How do I rotate a token?",
+        "hello",
+        "our deployment policy",
+    ],
 )
-def test_a_count_of_what_waits_keeps_the_sql_tools(question: str, offered: bool) -> None:
-    plan = {op for op, _ in context.initial([question])}
-    names = {
-        t["function"]["name"]
-        for t in tools.Tools("org", "ns", "t", "r").descriptors(context.relevant(plan))
+def test_the_roster_is_the_same_whatever_the_question(
+    question: str, offline: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # With a ClickHouse user per statement the SQL tools are offered too.
+    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    sent: list[list[dict[str, Any]]] = []
+
+    class Replay:
+        async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
+            sent.append(descriptors)
+            turn.sent = turn.usage_complete = True
+            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.text = "Nothing stored in Loom answers this."
+            yield turn.text
+
+    monkeypatch.setattr(model, "model_for", lambda *_: Replay())
+    run(question)
+    # The tools lead the prefix the provider caches: only the host's first reads follow
+    # the question.
+    (descriptors,) = sent
+    assert {t["function"]["name"] for t in descriptors} == {
+        OPERATIONS_BY_NAME[op].mcp_tool_name for op in context.ROSTER
     }
-    # `agent._arguments` refuses a call to a tool the plan did not offer.
-    assert ({"loom_insights_catalog", "loom_insights_query"} <= names) is offered
-    assert "loom_namespace_worklist" in names
+    assert {"loom_insights_catalog", "loom_insights_query", "loom_namespace_worklist"} <= {
+        t["function"]["name"] for t in descriptors
+    }
 
 
-@pytest.mark.parametrize(
-    "plan", [set(_SEARCHES), {"code.symbol"}, {"help.search"}, {"insights.catalog"}, set()]
-)
-def test_the_worklist_is_offered_whatever_the_plan(plan: set[str]) -> None:
-    offered = tools.Tools("org", "ns", "t", "r").descriptors(context.relevant(plan))
+def test_the_roster_offers_the_worklist() -> None:
+    offered = tools.Tools("org", "ns", "t", "r").descriptors(context.ROSTER)
     by_name = {t["function"]["name"]: t["function"] for t in offered}
     # A question the rule missed still has the tool; its limit is the connection's, and
     # its one input names at most one kind, with no null alternative.
@@ -385,16 +407,23 @@ def test_the_worklist_is_offered_whatever_the_plan(plan: set[str]) -> None:
 
 def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
     """The largest answer an assistant call that names the kind `named` can get: the
-    kind's rows at the limit (items or entries by the kind's `row`), every kind's row, a
-    line of `not_listed` for every kind and one unknown name."""
+    kind's rows at the limit (items or entries by the kind's `row`) and every kind's row.
+    A kind is counted or named in `not_listed`, never both (`worklist.waiting`), and its
+    counted row is the wider; the one name the call sends is a kind, so none is unknown."""
     from server.identity.api.models_worklist import (
         NamespaceWorklistOutput,
         WorklistEntry,
         WorklistItem,
         WorklistKind,
-        WorklistNotListed,
     )
-    from server.memory.domain.worklist import GRADED_COVERS, KINDS, RUNS_EXAMINED, SERVED_COVERS
+    from server.memory.domain.worklist import (
+        GRADED_COVERS,
+        KINDS,
+        LINK_SUGGESTION,
+        RUNS_EXAMINED,
+        SERVED_COVERS,
+        UPSTREAM_CHANGED,
+    )
 
     served = "2026-01-01T00:00:00"
     listed = next(k for k in KINDS if k.kind == named)
@@ -456,18 +485,17 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
                 settle_role=k.settle_role,
                 listing_role=k.listing_role,
                 capped=True,
+                groups_total=10**6 if k.kind == UPSTREAM_CHANGED else None,
+                open_conflicts=10**6 if k.kind == "conflict" else None,
+                # The longer of the two reasons a pass answers.
+                paused_reason="cost_cap" if k.kind == LINK_SUGGESTION else None,
             )
             for k in KINDS
         ],
         items=[item] * limit if listed.row else [],
-        entries=[] if listed.row else [entry] * limit,
-        not_listed=[
-            WorklistNotListed(
-                kind=k.kind, cause="unavailable", listing_role="writer", code="C" * 64
-            )
-            for k in KINDS
-        ],
-        unknown_kinds=["x" * 64],
+        entries=[] if listed.row else [_widest_entry(entry, named)] * limit,
+        not_listed=[],
+        unknown_kinds=[],
         served_recorded=True,
         served_covers=SERVED_COVERS,
         served_total=10**9,
@@ -479,22 +507,117 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
     return output.model_dump(mode="json")
 
 
-def test_the_widest_worklist_answer_for_one_named_kind_fits_the_tool_result_bound() -> None:
+def _widest_entry(entry: Any, named: str) -> Any:
+    """`entry` with the fields its kind adds at their widest: an upstream change whose
+    successor and keep call name keys as long as the entry's, or the most open drafts a
+    namespace holds, each with the longest note."""
+    from server.identity.api.models_worklist import STALE_SECTION
+    from server.knowledge.api.models_anchors import OpenDraftOut
+    from server.knowledge.domain.drafts import NAMESPACE_DRAFTS_MAX, NOTE_CHARS_MAX
+    from server.memory.api.models_upstream import (
+        KeepCall,
+        KeepCallArguments,
+        SuccessorRef,
+        UpstreamCause,
+        UpstreamChange,
+    )
+    from server.memory.domain.worklist import UPSTREAM_CHANGED
+
+    at, key, who = "2026-01-01T00:00:00", "k" * 200, "process:" + "w" * 64
+    if named == UPSTREAM_CHANGED:
+        row = {"key": key, "memory_id": "0" * 36, "agent": "a" * 64}
+        upstream = UpstreamChange(
+            **row,
+            user_id="u" * 64,
+            session_id="s" * 64,
+            relation="derived_from",
+            change="set_aside",
+            changed_at=at,
+            changed_by=who,
+            cause=UpstreamCause(kind="experiment", experiment_key=key),
+            successor=SuccessorRef(**row, user_id="u" * 64, session_id="s" * 64),
+            since=at,
+            version_then=str(2**63),
+            version_then_at=at,
+            version_then_by=who,
+            version_now=str(2**63),
+            also_settles_other_writers=10**6,
+            keep_call=KeepCall(
+                arguments=KeepCallArguments(
+                    namespace="n" * 64,
+                    from_key=key,
+                    to_key=key,
+                    relation="derived_from",
+                    successor_key=key,
+                )
+            ),
+        )
+        return entry.model_copy(
+            update={
+                "user_id": "u" * 64,
+                "session_id": "s" * 64,
+                "upstream": upstream,
+                "upstream_changed_rows": 10**6,
+                "upstream_dependents_flagged": 10**6,
+                "dependent_kind": "hypothesis",
+                "dependent_state": "set_aside",
+            }
+        )
+    if named == STALE_SECTION:
+        draft = OpenDraftOut(
+            draft_id="0" * 36,
+            author=who,
+            author_kind="agent",
+            age_s=10**6,
+            clears_marks=["m" * 64],
+            change_note="x" * NOTE_CHARS_MAX,
+            base_revision=10**6,
+            bytes_delta=10**6,
+        )
+        return entry.model_copy(update={"open_drafts": [draft] * NAMESPACE_DRAFTS_MAX})
+    return entry
+
+
+def test_an_assistant_connection_fits_the_widest_worklist_answer_to_the_tool_result_bound() -> None:
+    """Fails when the worklist answer an assistant connection returns is over the measure
+    `Tools._request` refuses a result over, or when it drops a row of an answer under it,
+    keeps a row after one it dropped, or does not mark its kind truncated."""
     from server.memory.domain.worklist import KINDS
     from server.operations.toolsets import ASSISTANT_FORCED_ARGS, ASSISTANT_LIST_CAPS
+    from server.transport.lean_results import fit_worklist
 
     limit = ASSISTANT_FORCED_ARGS["namespace.worklist"]["limit"]
     assert isinstance(limit, int)
     # The connection lists one kind a call: the bound below is one kind's rows.
     assert ASSISTANT_LIST_CAPS["namespace.worklist"] == {"kinds": 1}
     bound = type(settings).model_fields["assistant_max_tool_result_chars"].default
+
+    cut = []
     for k in KINDS:
         answer = _widest_worklist_answer(k.kind, limit)
-        assert len(answer["items"]) + len(answer["entries"]) == limit
-        # The measure `Tools._request` refuses a result over. A new kind or a new field of
-        # an item, an entry or a kind grows it.
-        size = len(json.dumps(answer, ensure_ascii=False))
-        assert size <= bound, (k.kind, size)
+        # the kind holds exactly the rows listed: only a cut marks it truncated
+        answer["kinds"] = [
+            {**r, "total": limit, "truncated": False} if r["kind"] == k.kind else r
+            for r in answer["kinds"]
+        ]
+        rows = answer["items"] or answer["entries"]
+        assert len(rows) == limit
+        out = fit_worklist(answer, bound)
+        assert len(json.dumps(out, ensure_ascii=False)) <= bound, k.kind
+        kept = out.get("items") or out.get("entries") or []
+        assert kept == rows[: len(kept)], k.kind
+        if len(json.dumps(answer, ensure_ascii=False)) <= bound:
+            assert len(kept) == limit, k.kind
+        else:
+            cut.append(k.kind)
+            (row,) = (r for r in out["kinds"] if r["kind"] == k.kind)
+            assert row["truncated"] is True
+            # no row dropped that fits: one more row puts the answer over
+            key = "items" if answer["items"] else "entries"
+            more = {**out, key: rows[: len(kept) + 1]}
+            assert len(json.dumps(more, ensure_ascii=False)) > bound, k.kind
+    # The kinds whose widest rows go over: an upstream change, a document's open drafts.
+    assert sorted(cut) == ["stale_section", "upstream_changed"]
 
 
 def test_an_assistant_worklist_call_that_names_no_kind_lists_none(offline: list) -> None:
@@ -555,8 +678,117 @@ def test_model_followup_is_adaptive_and_bounded(
     assert state.receipts[-1].origin == "model_tool"
     assert offline[-1] == (
         "loom_memory_get",
-        {"memory_key": "policy", "org": "org", "namespace": "ns"},
+        {
+            "memory_key": "policy",
+            "reply_chars": settings.assistant_max_tool_result_chars,
+            "org": "org",
+            "namespace": "ns",
+        },
     )
+
+
+def test_the_model_reads_a_long_document_on_by_its_cut_next(
+    offline: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the call a document page names in `cut.next`, sent as the result gives
+    it, is refused as an input outside the tool's schema, or when the `reply_chars` it
+    names raises the tool result bound."""
+    bound = settings.assistant_max_tool_result_chars
+    follow = {
+        "source_uri": "doc/handbook",
+        "namespace": "ns",
+        "reply_chars": bound * 10,
+        "reply_offset": 5,
+        "reply_set": "a" * 32,
+    }
+    first = {
+        "found": True,
+        "content": "first",
+        "truncated": True,
+        "cut": {"reason": "reply_budget", "next": {"tool": "loom_fetch", "arguments": follow}},
+    }
+    pages: list[dict[str, Any]] = []
+
+    async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name != "loom_fetch":
+            return {"results": []}
+        pages.append(args)
+        return first if "reply_offset" not in args else {"found": True, "content": " rest"}
+
+    class Replay:
+        async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
+            turn.sent = turn.usage_complete = True
+            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            if not pages:
+                turn.calls = [model.ToolCall("a", "loom_fetch", '{"source_uri":"doc/handbook"}')]
+            elif len(pages) == 1:
+                nxt = json.loads(messages[-1]["content"])["cut"]["next"]
+                turn.calls = [model.ToolCall("b", nxt["tool"], json.dumps(nxt["arguments"]))]
+            else:
+                turn.stop, turn.text = "stop", "The handbook reads first, then the rest."
+                yield turn.text
+
+    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(model, "model_for", lambda *_: Replay())
+    state, _ = run()
+    assert state.turns == 3 and len(pages) == 2
+    assert pages[1] == {**follow, "reply_chars": bound, "org": "org"}
+
+
+def test_the_model_reads_the_rest_of_a_cut_document_search_by_its_cut_next(
+    offline: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the page a cut `knowledge.search` reply names in `cut.next`, sent as the
+    result gives it, is refused as an input outside the tool's schema or as a repeat of
+    the search it continues, or when the `reply_chars` it names raises the result bound."""
+    bound = settings.assistant_max_tool_result_chars
+    follow = {
+        "page": "page/0123456789abcdef@3",
+        "org": "org",
+        "namespace": "ns",
+        "query": "deploy runbook",
+        "reply_chars": bound * 10,
+    }
+    first = {
+        "results": [{"source_uri": "doc/runbook", "content": "first"}],
+        "cut": {
+            "reason": "reply_budget",
+            "dropped": 2,
+            "next": {"tool": "loom_knowledge_search", "arguments": follow},
+        },
+    }
+    rest = {"results": [{"source_uri": "doc/deploy", "content": "rest"}]}
+    searches: list[dict[str, Any]] = []
+
+    async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name != "loom_knowledge_search" or args["query"] != "deploy runbook":
+            return {"results": []}
+        searches.append(args)
+        return rest if args.get("page") else first
+
+    class Replay:
+        async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
+            turn.sent = turn.usage_complete = True
+            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            # The page is read from `cut.next` alone: the model is never offered it.
+            offered = {t["function"]["name"]: t["function"] for t in descriptors}
+            assert "page" not in offered["loom_knowledge_search"]["parameters"]["properties"]
+            if not searches:
+                call = '{"query":"deploy runbook"}'
+                turn.calls = [model.ToolCall("a", "loom_knowledge_search", call)]
+            elif len(searches) == 1:
+                nxt = json.loads(messages[-1]["content"])["cut"]["next"]
+                turn.calls = [model.ToolCall("b", nxt["tool"], json.dumps(nxt["arguments"]))]
+            else:
+                turn.stop, turn.text = "stop", "The runbook, then the deploy guide."
+                yield turn.text
+
+    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(model, "model_for", lambda *_: Replay())
+    state, _ = run()
+    assert state.turns == 3 and len(searches) == 2
+    assert searches[1] == {**follow, "reply_chars": bound}
+    assert [r.result for r in state.receipts if r.op == "knowledge.search"][-2:] == [first, rest]
 
 
 @pytest.mark.parametrize("name", ["loom_assistant_ask", "loom_memory_set", "loom_token_mint"])
@@ -647,9 +879,7 @@ def test_zero_input_usage_retains_the_reservation(offline, monkeypatch):
             yield turn.text
 
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
-    monkeypatch.setattr(
-        service, "current_definition", lambda: service.Definition("fake", "claude-haiku-4-5")
-    )
+    definition = service.Definition("fake", "claude-haiku-4-5")
 
     async def scenario():
         acc = cost_accumulator.begin_op()
@@ -658,7 +888,7 @@ def test_zero_input_usage_retains_the_reservation(offline, monkeypatch):
             _ = [
                 frame
                 async for frame in agent._model(
-                    state, [{"role": "user", "content": "policy"}], [], model.Turn()
+                    state, [{"role": "user", "content": "policy"}], [], model.Turn(), definition
                 )
             ]
         assert state.spent == acc.cost_usd > 0 and acc.cost_estimated

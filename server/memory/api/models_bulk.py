@@ -15,6 +15,7 @@ from pydantic import (
     model_validator,
 )
 
+from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
 from server.core.read_envelope import Coverage
 from server.memory.api.models_common import (
@@ -31,7 +32,9 @@ from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
 from server.memory.domain.grounding import CITED
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.sensitivity import Sensitivity
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 # ============================================================
 # memory.bulk_set / memory.bulk_get
@@ -55,7 +58,7 @@ class _AppendBatchEntry(BaseModel):
         return caller_trace(v)
 
 
-class MemoryAppendBatchInput(_Identity):
+class MemoryAppendBatchInput(_Identity, PerItemInput):
     """Append distinct episodic occurrences atomically on the Postgres authority.
 
     Every key must be fresh. Equal values remain separate occurrences. A refused
@@ -142,7 +145,7 @@ class _BulkSetEntry(BaseModel):
         return v
 
 
-class MemoryBulkSetInput(_Identity):
+class MemoryBulkSetInput(_Identity, PerItemInput):
     """Insert many memory entries in one batched CH insert.
 
     All entries share the caller's (org, namespace, agent, user_id,
@@ -207,7 +210,7 @@ class _ChangedFile(BaseModel):
     )
 
 
-class MemorySetFromMessagesInput(_Identity):
+class MemorySetFromMessagesInput(_Identity, PerItemInput):
     """Run LLM extraction on `messages` and write the extracted facts.
 
     The right path when the caller can't or shouldn't decide what to save
@@ -428,7 +431,7 @@ class MemorySetFromMessagesOutput(BaseModel):
     cached_tokens_in: int = 0
     # Extracted entity types / relation verbs outside the namespace's ontology
     # (loom.namespace_ontology). Never blocks the write. Empty on cold namespaces.
-    ontology_warnings: list[str] = Field(default_factory=list)
+    ontology_warnings: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Evidence-first provenance: set when raw source evidence was persisted before
     # extraction and linked to the written memories.
     evidence_ids: list[str] = Field(default_factory=list)
@@ -600,8 +603,9 @@ class MemoryBulkSetOutput(BaseModel):
     rejected_pinned: list[str] = Field(default_factory=list)
     # Keys inserted as `status=duplicate`: the same fact as a live row in other words.
     duplicates: list[str] = Field(default_factory=list)
-    # Keys inserted and cross-linked as `status=conflicted` with the rows they
-    # contradict.
+    # Keys inserted and cross-linked with the rows they contradict: stored as
+    # `status=conflicted`, or, under the namespace's review rule, as a proposal that
+    # records those rows.
     conflicted: list[str] = Field(default_factory=list)
     # Entries past bulk_conflict_check_max_entries, written without a check.
     unchecked: int = 0
@@ -621,7 +625,7 @@ class MemoryBulkSetOutput(BaseModel):
 MemorySetFromMessagesOutput.model_rebuild()
 
 
-class MemoryBulkGetInput(_Identity):
+class MemoryBulkGetInput(_Identity, ReplyChars, PerItemInput):
     """Fetch many memory entries by key in one CH round-trip."""
 
     # Keys to read under this identity; a `chunk:memory.set:<key>:<n>` id from a
@@ -668,7 +672,7 @@ class MemoryBulkGetOutput(BaseModel):
 # conflicts surface in the response.
 
 
-class MemoryImportCuratedInput(BaseModel):
+class MemoryImportCuratedInput(PerItemInput):
     org: str
     namespace: str
     # Raw markdown; caller fetches the doc (the server doesn't read the filesystem).
@@ -683,7 +687,7 @@ class MemoryImportCuratedInput(BaseModel):
 
 class MemoryImportCuratedRow(BaseModel):
     memory_key: str
-    section_heading: str
+    section_heading: Annotated[str, CONTENT]
     bytes_written: int
     # "written" | "merged" | "duplicate" | "rejected_pinned" | "skipped" |
     # "rejected_checks_required" (a required regression suite holds the section's text;
@@ -708,7 +712,7 @@ class MemoryImportCuratedOutput(BaseModel):
     skipped: int
 
 
-class MemoryExtractionStatusInput(_Identity):
+class MemoryExtractionStatusInput(_Identity, ReplyChars):
     """State of deferred set_from_messages batches.
 
     Scope follows memory.search: agent "*" and the identity sentinel widen the
@@ -760,13 +764,8 @@ class MemoryExtractionStatusOutput(BaseModel):
 MAX_OWN_BATCH_IDS = 20  # not a setting: a wire bound the request schema and SDKs publish
 
 
-class MemoryExtractionStatusMineInput(BaseModel):
-    """Your deferred memory.set_from_messages batches, by the queue_id each call returned.
-
-    Each batch's state (`pending`, `running`, `held`, `done`, `failed`), attempts, sizes and last
-    error. Only a batch the calling principal queued in this namespace, inside the token's
-    read scope, is answered; any other id is listed in `unknown`, as an id never queued is.
-    """
+class _MineBatches(BaseModel):
+    """The deferred batches of yours a status or retry call names."""
 
     org: str
     namespace: str
@@ -775,6 +774,15 @@ class MemoryExtractionStatusMineInput(BaseModel):
     queue_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(
         ..., min_length=1, max_length=MAX_OWN_BATCH_IDS
     )
+
+
+class MemoryExtractionStatusMineInput(_MineBatches, ReplyChars):
+    """Your deferred memory.set_from_messages batches, by the queue_id each call returned.
+
+    Each batch's state (`pending`, `running`, `held`, `done`, `failed`), attempts, sizes and last
+    error. Only a batch the calling principal queued in this namespace, inside the token's
+    read scope, is answered; any other id is listed in `unknown`, as an id never queued is.
+    """
 
 
 class MemoryExtractionStatusMineOutput(BaseModel):
@@ -790,7 +798,7 @@ class MemoryExtractionStatusMineOutput(BaseModel):
     failed: int = 0
 
 
-class MemoryExtractionRetryMineInput(MemoryExtractionStatusMineInput):
+class MemoryExtractionRetryMineInput(_MineBatches):
     """Replay your failed deferred memory.set_from_messages batches once more, by queue_id.
 
     Each `failed` batch the calling principal queued in this namespace, inside the token's

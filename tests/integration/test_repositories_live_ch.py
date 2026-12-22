@@ -343,6 +343,7 @@ async def test_retention_apply_emits_multiif_with_per_namespace_overrides(
         retention_chunks_days: int = 0
         retention_documents_days: int = 0
         retention_memory_usage_events_days: int = 0
+        retention_read_receipts_days: int = 0
         tiering_audit_log_warm_days: int = 0
         tiering_agent_events_warm_days: int = 0
         tiering_memory_warm_days: int = 0
@@ -467,7 +468,7 @@ async def test_blacklist_repo_insert_list_tombstone(
     assert found is not None
     assert str(found["pattern_id"]) == pid
 
-    await blacklist_repo.tombstone_pattern(pid, now, ch=ch)
+    await blacklist_repo.tombstone_pattern(found, now, ch=ch)
     gone = await blacklist_repo.find_active_pattern(pid, org=org, ch=ch)
     assert gone is None
 

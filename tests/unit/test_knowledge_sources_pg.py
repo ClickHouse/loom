@@ -201,6 +201,21 @@ def test_the_org_cursor_is_clickhouse_s_hex_of_the_org_s_sha256() -> None:
     assert pg_sources.org_cursor("acme") == hashlib.sha256(b"acme").hexdigest().upper()
 
 
+def test_the_assigned_walk_reads_the_index_built_for_both_accesses() -> None:
+    """Fails when the predicate of the assigned sources' reads no longer names the one
+    the walk's partial index holds, word for word: Postgres then reads no index for the
+    walk's page, and sorts every row of the table."""
+    from pathlib import Path
+
+    from server.core.schema import pg_online_index
+
+    root = Path(__file__).resolve().parents[2]
+    migration = root / "schemas/pg_migrations/132_knowledge_sources_assigned_walk.sql"
+    index = pg_online_index.parse(migration.read_text())
+    assert index is not None and index.columns == ("org_cursor", "namespace", "name")
+    assert index.predicate == pg_sources.ASSIGNED
+
+
 def test_the_first_boot_copies_the_source_tables_in_a_row() -> None:
     # `loom reconcile` runs the same steps again after a Postgres restore.
     steps = list(boot.MODE_STEPS)
@@ -635,7 +650,7 @@ def test_the_reseal_writes_postgres_and_the_frozen_rows(
     reached: list[Any] = []
 
     async def column(
-        table: str, keys: Any, col: str, purpose: str, row_filter: str, dry_run: bool
+        table: str, keys: Any, col: str, path: Any, purpose: str, row_filter: str, dry_run: bool
     ) -> Any:
         reached.append(("postgres", table, keys, col))
         return 2, ["acme/team/docs"]

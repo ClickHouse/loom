@@ -8,8 +8,8 @@ import { ApiError, apiErrorFromResponse } from "./lib/errors";
 import { DECLARATION, observe } from "./lib/sessionProtection";
 import { wait } from "./lib/wait";
 export { ApiError } from "./lib/errors";
-// The two code-plane shapes the shell reads; the plane itself lives in api/code.ts and rides with the Repositories view.
-import type { CodeIndexStatus, CodeRepoSummary } from "./api/code";
+// The code-plane shape the shell reads; the plane itself lives in api/code.ts and rides with the Repositories view.
+import type { CodeRepoSummary } from "./api/code";
 import type { KindState } from "./api/kinds";
 import type { UpstreamChange } from "./api/upstream";
 
@@ -22,8 +22,9 @@ export function getSavedNamespace(): string | null {
 }
 
 /** Save the pick in this browser and, signed in, as the person's server-side default. With
- *  auth off it stays in this browser: a call that names no namespace keeps landing in
- *  LOOM_DEFAULT_NAMESPACE, so a dashboard pick never retargets agent writes. */
+ *  auth off it stays in this browser: on a single-user server a call without a token that
+ *  names no namespace keeps landing in LOOM_DEFAULT_NAMESPACE, so a dashboard pick never
+ *  retargets agent writes. */
 export function setSavedNamespace(ns: string): void {
   keepSavedNamespace(ns);
   if (!isAuthDisabled()) postDefaultNamespace(ns);
@@ -47,8 +48,9 @@ export function forgetSavedNamespace(): void {
   localStorage.removeItem(KEY_NAMESPACE);
 }
 
-// Auth-disabled mode: when LOOM_AUTH_REQUIRED=false, the server accepts every call
-// without a token, as its single user. The SPA skips the TokenGate and acts as that user.
+// Auth-disabled mode: when LOOM_AUTH_REQUIRED=false or LOOM_IDENTITY_PROVIDER=single-user,
+// the server accepts a call without a token. The SPA skips the TokenGate and acts as the
+// server's single user, naming its org.
 const _AUTH_DISABLED: boolean = !!window.__LOOM_AUTH_DISABLED;
 
 export function isAuthDisabled(): boolean {
@@ -64,18 +66,19 @@ export function isSingleUser(): boolean {
   return _SINGLE_USER;
 }
 
-// Where an auth-disabled deployment's calls that name no namespace land
-// (LOOM_DEFAULT_NAMESPACE, injected by the dashboard's boot snippet). "local" is the
-// default for `npm run dev` against the static globals.
+// Where a single-user server puts a call without a token that names no namespace, on
+// the ops whose transport fills one (LOOM_DEFAULT_NAMESPACE, injected by the dashboard's
+// boot snippet). "local" is the default for `npm run dev` against the static globals.
 const _DEFAULT_NAMESPACE: string = window.__LOOM_DEFAULT_NAMESPACE || "local";
 
 export function defaultNamespace(): string {
   return _DEFAULT_NAMESPACE;
 }
 
-/** The single user an auth-disabled page acts as: the subject and org every call without a
- *  token acts as on the server (the boot snippet names both; "you" in "dev" for `npm run
- *  dev`). Every namespace is the user's to read, so the role is the platform's. */
+/** The single user an auth-disabled page acts as: the subject and org the boot snippet
+ *  names ("you" in "dev" for `npm run dev`). A single-user server gives a call without a
+ *  token that org, and that subject where only this machine reaches it. Every namespace
+ *  is the user's to read, so the role is the platform's. */
 export function authOffWhoami(): WhoAmI {
   return {
     // As the server's /v1/whoami answers with no token: every gate that reads it admits
@@ -578,24 +581,25 @@ function asDashboardCall(path: string, body: unknown): unknown {
  *  call count, the bounded signal, the session protection declaration, one resend of a
  *  call the server's request pool refused, and a typed ApiError (status, server code,
  *  message, request id) for any non-2xx — never a "403: {json}" string. Answers the ok
- *  Response. */
-async function request(
+ *  Response. `keepalive`: the request may outlive the page (one sent on `pagehide`). */
+export async function request(
   method: "GET" | "POST",
   path: string,
   body?: unknown,
   signal?: AbortSignal,
   headers: Record<string, string> = {},
+  keepalive = false,
 ): Promise<Response> {
   _bump(+1);
   noteCallStart(); // the view's call count and span
   try {
     try {
-      return await send(method, path, body, signal, false, headers);
+      return await send(method, path, body, signal, false, headers, keepalive);
     } catch (e) {
       const pause = refusedPauseMs(e);
       if (pause === null) throw e;
       await wait(pause, signal);
-      return await send(method, path, body, signal, false, headers);
+      return await send(method, path, body, signal, false, headers, keepalive);
     }
   } finally {
     _bump(-1);
@@ -619,6 +623,7 @@ async function send(
   signal: AbortSignal | undefined,
   retried: boolean,
   headers: Record<string, string>,
+  keepalive = false,
 ): Promise<Response> {
   const sent = token();
   // Another tab may have stored another person's token a moment ago, before this one heard
@@ -644,6 +649,7 @@ async function send(
           },
           body: raw ? body : JSON.stringify(asDashboardCall(path, body)),
           signal: boundedSignal(signal),
+          ...(keepalive ? { keepalive } : {}),
         }
       : { method, headers: { ...headers, ...DECLARATION, ...authHeader() }, signal: boundedSignal(signal) },
   );
@@ -654,7 +660,7 @@ async function send(
     if (ending) signInRejected?.();
     // A single-user install has no sign-in: the stale token is gone (this refusal or a
     // concurrent one dropped it), so the call goes again without it.
-    if (isAuthDisabled() && !retried) return send(method, path, body, signal, true, headers);
+    if (isAuthDisabled() && !retried) return send(method, path, body, signal, true, headers, keepalive);
     // A call raced by another tab's sign-in is not sent again under a token this tab has
     // not checked: Retry sends it, and the error says so instead of "sign in again".
     if (!ending && token() && ownsToken(token())) throw new ApiError({ status: 401, code: "SIGNED_IN_ELSEWHERE" });
@@ -687,46 +693,23 @@ export async function readJson<T>(r: Response): Promise<T> {
 /** POST an op's JSON body and parse the answer. `idempotencyKey` goes as the
  *  `Idempotency-Key` header: a call sent again with the same key and body answers what the
  *  first one did, so a retry after a lost answer writes nothing twice. `onRequestId` hears
- *  the answer's `X-Request-Id`, "" without the header: a report of a search names it. */
+ *  the answer's `X-Request-Id`, "" without the header: a report of a search names it.
+ *  `keepalive` lets the call finish after the page is gone. */
 export async function post<T>(
   path: string,
   body: unknown,
   signal?: AbortSignal,
-  opts: { idempotencyKey?: string; onRequestId?: (id: string) => void } = {},
+  opts: { idempotencyKey?: string; onRequestId?: (id: string) => void; keepalive?: boolean } = {},
 ): Promise<T> {
   const headers = opts.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : undefined;
-  const r = await request("POST", path, body, signal, headers);
+  const r = await request("POST", path, body, signal, headers, opts.keepalive);
   opts.onRequestId?.(r.headers.get("X-Request-Id") ?? "");
   return readJson(r);
-}
-
-/** POST JSON and answer the ok Response unread, for a body that streams (the assistant's
- *  chat). `signal` is required: a stream is bounded by its caller, not the 60 s default.
- *  The request counts as done for the progress bar and the view's call span once its
- *  headers arrive: the caller shows that the body is still coming in. */
-export async function postStreaming(
-  path: string,
-  body: unknown,
-  headers: Record<string, string>,
-  signal: AbortSignal,
-): Promise<Response> {
-  return request("POST", path, body, signal, headers);
-}
-
-/** POST a file's bytes as the body (`/v1/knowledge.upload?...`), parsed as JSON. Pass a
- *  `signal` for a large file: without one the call is bounded like any other. */
-export async function postFile<T>(path: string, file: Blob, signal?: AbortSignal): Promise<T> {
-  return readJson(await request("POST", path, file, signal));
 }
 
 /** A GET read on the shared request path, parsed as JSON. */
 export async function getJson<T>(path: string, opts: RequestOpts = {}): Promise<T> {
   return readJson(await request("GET", path, undefined, opts.signal));
-}
-
-/** A GET whose body is not JSON (a download): the ok Response, for the caller to read. */
-export async function getResponse(path: string, opts: RequestOpts = {}): Promise<Response> {
-  return request("GET", path, undefined, opts.signal);
 }
 
 /** The namespace's memory total, and nothing else: `memory.list` with `count_only`, two
@@ -911,6 +894,9 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   last_served_at?: string | null;
   /** Agent reads of the key per named agent, last 30 days. */
   recall_by_agent?: Array<{ agent: string; count: number; last_at: string | null }>;
+  /** Only with include_shared: whether the namespace holds a live shared copy under the
+   *  key, which Stop sharing removes. Absent from a server that does not answer it. */
+  shared?: boolean;
   tags?: string[];
   /** Entity names on the row (memory.get returns them; the drill-down into the Graph
    *  starts from one). */
@@ -1170,8 +1156,8 @@ export async function listGrants(
 }
 
 /** The newest pending requests in the namespaces the caller administers, org-wide, in one call
- *  — instead of a `grants.list` per administered namespace. An org admin also gets the
- *  requests on namespaces with no admin that they may decide (`has_admin: false`). */
+ *  — instead of a `grants.list` per administered namespace. A flat admin token, an org admin's
+ *  too, also gets the requests on namespaces with no admin that it may decide (`has_admin: false`). */
 export interface PendingApproval {
   namespace: string;
   kind?: string;
@@ -1242,21 +1228,6 @@ export interface ConflictRow {
   capture_origin?: "claude-code" | "codex" | "";
 }
 
-/** The namespace's Review queue counts from one read: `total` conflicted rows,
- *  `open_conflicts` open conflicts and `proposals` pending (absent from a server that does not count them). `fresh`
- *  counts now instead of answering from the replica's minute-long cache (the review queue,
- *  and the sidebar's read after a decision; its minute polls take the cache). */
-export function countReview(
-  id: Pick<Identity, "org" | "namespace">,
-  opts: RequestOpts & { fresh?: boolean } = {},
-): Promise<ReviewCounts> {
-  return post(
-    "/v1/conflicts.list",
-    { org: id.org, namespace: id.namespace, count_only: true, fresh: opts.fresh },
-    opts.signal,
-  );
-}
-
 export interface ReviewCounts {
   total?: number | null;
   /** Two conflicted rows that name each other count once, as a person decides them. */
@@ -1265,15 +1236,12 @@ export interface ReviewCounts {
   backlog?: ConflictBacklog | null;
 }
 
-/** The open conflicts a count says wait, as a person counts them, or the conflicted rows
- *  from a replica a release behind, which answers no `open_conflicts`; null when it says
- *  neither. */
-export const openConflicts = (r: Pick<ReviewCounts, "total" | "open_conflicts">): number | null =>
-  r.open_conflicts ?? r.total ?? null;
-
 export interface ConflictSourceCounts {
   plugin_captured: number;
   caller_written: number;
+  /** Written by an agent or a service (a `process:` actor); absent from a server one build
+   *  behind, which counts those rows as unknown. */
+  agent_written?: number;
   unknown: number;
 }
 
@@ -1295,6 +1263,11 @@ export interface BudgetStatus {
   over_cap: boolean;
   pct_of_cap: number | null;
   namespaces_with_spend?: number;
+  // An op in the window called a model with no price: the spend is a lower bound. Absent from
+  // a server that does not count unpriced calls.
+  partial?: boolean;
+  // Those ops; null when user spend is withheld.
+  unpriced_ops?: number | null;
 }
 
 /** Current 24h LLM spend vs the effective daily cap for a namespace.
@@ -1465,10 +1438,6 @@ export interface SharingSummary {
   /** Per agent × namespace. */
   agent_namespaces: SharingAgentNamespaceRow[];
   namespaces: SharingNamespaceRow[];
-}
-
-export async function getMySharingSummary(opts: RequestOpts = {}): Promise<SharingSummary> {
-  return getJson<SharingSummary>("/v1/me/sharing-summary", opts);
 }
 
 export interface TokenEntry {
@@ -1650,46 +1619,6 @@ export async function codeRepos(
 
 export async function listCodeRepos(org: string, opts: RequestOpts = {}): Promise<CodeRepoSummary[]> {
   return (await codeRepos(org, opts)).repos;
-}
-
-export async function codeIndexStatus(id: CodeId, opts: RequestOpts = {}): Promise<CodeIndexStatus> {
-  return post<CodeIndexStatus>("/v1/code.index_status", id, opts.signal);
-}
-
-export interface TaxonomyEntry {
-  value: string;
-  count: number;
-}
-export interface TaxonomyCommunity {
-  community_id: number;
-  label: string;
-  size: number;
-  top_entities: string[];
-}
-export interface TaxonomyResponse {
-  tags: TaxonomyEntry[];
-  entities: TaxonomyEntry[];
-  memory_types: TaxonomyEntry[];
-  memory_count: number;
-  communities: TaxonomyCommunity[];
-  communities_computed_at: string;
-}
-
-export async function getTaxonomy(
-  id: { org: string; namespace: string },
-  opts: { top_n_tags?: number; top_n_entities?: number; top_n_communities?: number } & RequestOpts = {},
-): Promise<TaxonomyResponse> {
-  return post<TaxonomyResponse>(
-    "/v1/namespace.taxonomy",
-    {
-      org: id.org,
-      namespace: id.namespace,
-      top_n_tags: opts.top_n_tags ?? 20,
-      top_n_entities: opts.top_n_entities ?? 40,
-      top_n_communities: opts.top_n_communities ?? 12,
-    },
-    opts.signal,
-  );
 }
 
 // The planes the shell does not call live in api/*.ts; the barrel re-exports them for every importer.

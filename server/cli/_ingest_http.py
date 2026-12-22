@@ -28,7 +28,7 @@ from server.cli._client import (
     server_shown,
     shed_wait_s,
 )
-from server.cli._ingest_off_record import LedgerMark
+from server.cli._ingest_off_record import LedgerMark, LedgerRead, LedgerUnread
 
 # not a setting: a 429 is refused before any work, so a resend is safe
 LEDGER_BUSY_RETRIES: Final = 6
@@ -164,12 +164,22 @@ def post_op(
 
 
 def capabilities(base: str, headers: dict[str, str]) -> tuple[dict[str, set[str]], OpReply]:
-    """Each op `ops.capabilities` lists, with its request fields, and the reply."""
-    r = post_op(base, headers, "ops.capabilities", {}, timeout=15.0)
-    ops = r.body.get("ops")
-    listed = [o for o in ops if isinstance(o, dict)] if isinstance(ops, list) else []
-    fields = {str(o.get("name")): {str(f) for f in o.get("request_fields") or []} for o in listed}
-    return fields, r
+    """Each op `ops.capabilities` lists, with its request fields, and the last reply: a
+    reply cut to its budget is followed by its `next_cursor`, which lists the rest."""
+    fields: dict[str, set[str]] = {}
+    body: dict[str, Any] = {}
+    while True:
+        r = post_op(base, headers, "ops.capabilities", body, timeout=15.0)
+        ops = r.body.get("ops")
+        listed = [o for o in ops if isinstance(o, dict)] if isinstance(ops, list) else []
+        fields.update(
+            {str(o.get("name")): {str(f) for f in o.get("request_fields") or []} for o in listed}
+        )
+        # A cursor that does not read past the last one ends the walk.
+        after = r.body.get("next_cursor")
+        if r.rc or not isinstance(after, str) or after <= body.get("cursor", ""):
+            return fields, r
+        body = {"cursor": after}
 
 
 def checked_ops(
@@ -398,19 +408,20 @@ def ledger_reader(
     headers: dict[str, str],
     *,
     on_wait: Callable[[str], None] | None = None,
-) -> Callable[[str], LedgerMark | None]:
+) -> LedgerRead:
     """A session's off mark across `namespaces` (the import's target, then where the
-    plugin records): off when any marks it, the most spans any counts. None when any
-    ledger cannot be read, or `namespaces` is None (the plugin's cannot be resolved)."""
+    plugin records): off when any marks it, the most spans any counts. `LedgerUnread`
+    naming the first ledger that cannot be read, or naming none when `namespaces` is None
+    (the plugin's cannot be resolved)."""
 
-    def read(session_id: str) -> LedgerMark | None:
+    def read(session_id: str) -> LedgerMark | LedgerUnread:
         if namespaces is None:
-            return None
+            return LedgerUnread("")
         marks = []
         for ns in namespaces:
             mark = ledger_mark(base, org, ns, headers, session_id, on_wait=on_wait)
             if mark is None:
-                return None
+                return LedgerUnread(ns)
             marks.append(mark)
         return LedgerMark(off=any(m.off for m in marks), spans=max(m.spans for m in marks))
 

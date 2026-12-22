@@ -13,12 +13,16 @@ This test reads every module under server/ with ast (function-level imports
 included), classifies both ends of each server import by path, and checks the
 rules below. Imports that break a rule today are listed in
 package_contract_allowlist.txt; the test fails on a new violation and on an
-allow-list line that no longer occurs, so the list only shrinks.
+allow-list line that no longer occurs, so the list only shrinks. It also
+imports the memory read paths first in a fresh process, where an import cycle
+shows that a test session, which imports them after other modules, hides.
 """
 
 from __future__ import annotations
 
 import ast
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -38,6 +42,7 @@ DOMAINS = frozenset(
         "insights",
         "assistant",
         "help",
+        "live",
     }
 )
 LAYERS = ("api", "app", "domain", "store", "workers")
@@ -69,10 +74,14 @@ CORE_IO = (
     "server.core.hosts",
     "server.core.webhooks",
     "server.core.leases",
+    "server.core.sealed_keys",
+    "server.core.governance_journal",
+    "server.core.store",
     "server.core.object_store",
     "server.core.vectors.index.state",
     "server.core.vectors.index.pg_state",
     "server.core.vectors.index.build",
+    "server.core.vectors.index.budget",
     "server.core.vectors.index.methods",
 )
 
@@ -231,6 +240,8 @@ def test_classify_reads_the_layout() -> None:
     assert allowed("server.memory.app.fanout", "server.knowledge.api.models_knowledge")
     assert not allowed("server.memory.app.fanout", "server.knowledge.api.ops_knowledge")
     assert not allowed("server.memory.domain.x", "server.knowledge.api.models_knowledge")
+    # One plane's pure logic may build on another's: the tracker feed's shared composer.
+    assert allowed("server.tracker.domain.github_feed", "server.knowledge.domain.kinds.issues")
 
 
 def _all_imports(path: Path) -> set[str]:
@@ -257,15 +268,23 @@ def _importers(root: Path, banned: tuple[str, ...]) -> list[str]:
 # the standard library under bounds checked before each step, and never extracted
 # (docs/architecture/document-extraction.md, "The service boundary").
 _ARCHIVE_READER = "server/knowledge/app/archive_parts.py imports zipfile"
+# The one knowledge module that reads mail: an `.eml` or `.mbox` upload, with the standard
+# library's parser over a bounded count of messages, decoding no attachment (the same page).
+_MAIL_READER = [
+    "server/knowledge/domain/mail_upload.py imports email",
+    "server/knowledge/domain/mail_upload.py imports email.message",
+    "server/knowledge/domain/mail_upload.py imports email.utils",
+]
 
 
 def test_the_server_parses_no_original_and_the_extractor_reads_no_server_code() -> None:
     """Every original is parsed in an extractor service (extractor/loom_extractor/);
     the server reads only the artifact it returns. The knowledge plane also uses
-    no parser library of its own, apart from the workspace export's ZIP reader."""
+    no parser library of its own, apart from the workspace export's ZIP reader and
+    the mail upload reader."""
     assert not _importers(SERVER, ("loom_extractor", "sqlglot", "pypdf"))
-    knowledge = _importers(SERVER / "knowledge", ("tomllib", "html.parser", "zipfile", "xml"))
-    assert knowledge == [_ARCHIVE_READER]
+    banned = ("tomllib", "html.parser", "zipfile", "xml", "email", "mailbox")
+    assert _importers(SERVER / "knowledge", banned) == [_ARCHIVE_READER, *_MAIL_READER]
     assert not _importers(ROOT / "extractor", ("server",))
 
 
@@ -299,3 +318,19 @@ def test_the_follow_engine_imports_only_the_code_plane_and_the_core() -> None:
         if name.partition(".")[0] == "server"
         and not name.startswith(("server.code.", "server.core."))
     ]
+
+
+def test_the_memory_read_paths_import_first_in_a_fresh_process() -> None:
+    # `attribution_settings` imports `attribution_optout` where it calls it: imported at
+    # module load, it closed a cycle through the memory read paths and the namespace
+    # registry, and `consolidate` imported first failed on a partially initialized module.
+    done = subprocess.run(
+        [sys.executable, "-c", "import server.memory.app.consolidate"],
+        cwd=ROOT,
+        env={**os.environ, "LOOM_ENV_FILE": ""},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]

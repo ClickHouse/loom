@@ -8,6 +8,7 @@ from server.operations import registry
 from server.operations.base import Operation
 
 BATCH = {
+    "code.paths_ingest",
     "code.scip_ingest",
     "conversation.import",
     "knowledge.bulk_add",
@@ -22,6 +23,7 @@ BACKGROUND = {
     "knowledge.source.worker.claim",
     "knowledge.source.worker.commit",
     "knowledge.source.worker.put",
+    "knowledge.source.worker.renew",
     "knowledge.source.worker.stored",
     "memory.set_from_messages",
     "observe.record",

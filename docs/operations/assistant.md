@@ -13,9 +13,9 @@ provider defaults to `fake-echo-1` for offline verification. Both, and
 `LOOM_LOCAL_LLM_BASE_URL`, are [live settings](runtime-settings.md): `loom settings set`
 or **Admin → Settings** changes them for every process while Loom runs, under the same
 checks as at start, so the `local` provider needs its model set first.
-`LOOM_LOCAL_LLM_BASE_URL` is also the root of every model call with
-`LOOM_LLM_PROVIDER=local` (extraction and the other jobs), so a live change moves those
-calls too.
+Local model jobs that follow the environment use `LOOM_LOCAL_LLM_BASE_URL` too.
+If **Models & keys** sets a local model server explicitly, changing the live URL
+moves the local assistant while model jobs keep using their saved API root.
 
 | Provider    | Credentials and route                                                                                                          |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -88,6 +88,11 @@ invoice. `LOOM_ASSISTANT_ANSWER_CEILING_USD` at zero refuses every answer, and t
 check reports `budget_required`. Model calls never send temperature by default and do not
 retry a paid 400 to learn which fields an endpoint supports. A provider must support the
 streaming tool contract; an incompatible endpoint fails closed.
+With `LOOM_ASSISTANT_PROMPT_CACHE` on (the default), the `anthropic` route marks the
+prompt prefix with `cache_control` and the `bedrock` route with cache points
+([prompt caching](../architecture/assistant.md#prompt-caching)). A Bedrock model or
+inference profile without prompt caching can refuse the cache points, which fails every
+answer with `provider_refused`; run such a model with `LOOM_ASSISTANT_PROMPT_CACHE=false`.
 
 Configure the total deadline, model steps, tool count, context, output, token and
 cost bounds in the [configuration reference](../reference/configuration.md).

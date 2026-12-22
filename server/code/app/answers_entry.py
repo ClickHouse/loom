@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from dataclasses import field as dc_field
 from typing import Any
 
+from server.code.app.common import AsOfAcross
 from server.code.app.search import CodeSearchResult
 from server.code.store.index import CodeRepo
 from server.settings import settings
@@ -165,6 +166,9 @@ class _AskCtx:
     index_head: str
     started: float
     cost_at_start: float
+    # the answer's block across its reads of index rows, for an entry another Loom instance
+    # indexes; None otherwise
+    across: AsOfAcross | None = None
 
 
 def cache_hit_threshold(model: str) -> float:
@@ -181,9 +185,11 @@ def cache_hit_threshold(model: str) -> float:
 # Bump when the cache gate or the answer policy changes in a way the prompt
 # text does not show (what is memoized, what is cited).
 _ANSWER_POLICY = (
-    "policy-3: incomplete retrieval or synthesis, coverage-none and non-public memory "
-    "context are never memoized; synthesis keeps provider-bounded output without a "
-    "character cut; memory excerpts are scoped and stamped on the entry"
+    "policy-4: incomplete retrieval or synthesis, coverage-none, non-public memory "
+    "context and a history read under the caller's tracker grant are never memoized, "
+    "nor is an abstain on such a history; "
+    "synthesis keeps provider-bounded output without a character cut; memory excerpts are "
+    "scoped and stamped on the entry"
 )
 
 

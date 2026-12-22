@@ -36,6 +36,10 @@ if TYPE_CHECKING:
 _LIFTING_CAPS = (21, 24)
 # The exit status of a start refused (sysexits' EX_CONFIG), its reason on stderr.
 EXIT_REFUSED_TO_START = 78
+# The request line and headers the service reads, past h11's 16 KiB (the image has no
+# httptools, so uvicorn parses with h11): a transcriber's query may carry 100 vocabulary
+# terms of 64 characters, up to 16 bytes a character once escaped and percent-encoded.
+REQUEST_HEAD_MAX_BYTES = 256 * 1024
 
 
 def permitted_capabilities(status: str | None = None) -> int:
@@ -79,21 +83,26 @@ def refuse_unfiltered_machine() -> None:
         raise SystemExit(str(e)) from e
 
 
-# sandbox_init's error runs over several lines; its first says why.
+# sandbox_init's error runs over several lines; its first says why. A module not yet
+# imported goes through the importer as an extraction's do, so a profile that applies
+# but closes Python fails here, and a stdlib without sources or in a zip does not.
 _SANDBOXED = """import sys
 from loom_extractor.child import sandbox
 try:
     sandbox(sys.argv[1])
-except OSError as e:
+    sys.modules.pop("colorsys", None)
+    import colorsys
+except (OSError, ImportError) as e:
     sys.exit(str(e).splitlines()[0])
 """
 
 
 def refuse_unsandboxed(private: str) -> None:
     """macOS: a throwaway child applies the Seatbelt profile as each extraction's
-    does (`child.sandbox`). A system that refuses it (a rule its macOS does not
-    know, a service already in a sandbox) would refuse every extraction, so the
-    service does not start."""
+    does (`child.sandbox`) and imports a module of the standard library under it. A
+    system that refuses the profile (a rule its macOS does not know, a service
+    already in a sandbox), or a profile that closes Python, would refuse every
+    extraction, so the service does not start."""
     probe = subprocess.run(
         [sys.executable, "-B", "-s", "-P", "-c", _SANDBOXED, private],
         cwd="/",
@@ -104,7 +113,10 @@ def refuse_unsandboxed(private: str) -> None:
     )
     if probe.returncode != 0:
         why = (probe.stderr.strip().splitlines() or ["no reason given"])[-1]
-        raise SystemExit(f"a child cannot apply the Seatbelt profile, so none could extract: {why}")
+        raise SystemExit(
+            f"a child cannot apply the Seatbelt profile or read Python under it, so none "
+            f"could extract: {why}"
+        )
 
 
 def refuse_unconfinable(config: Config) -> None:
@@ -230,18 +242,17 @@ def refuse_unconfinable_stt(config: Config) -> None:
 
 def _start_stt(config: Config) -> Declared:
     """The transcriber's checks, in order: its confinement, its model files, its working
-    directory, then the bundled clip through every declared capability."""
-    from loom_extractor.stt import models, startup
-    from loom_extractor.stt.profiles import declared_by_profile
+    directory, what its qualification record lets it declare, then the bundled clip
+    through every declared capability."""
+    from loom_extractor.stt import models, qualify, startup
 
     stt = config.stt
     assert stt is not None
     refuse_unconfinable_stt(config)
     models.verify(stt.models_dir, stt.profile)
     startup.sweep(stt.work_dir)
-    declared = declared_by_profile(stt)
-    startup.check_capabilities(config, declared)
-    return declared
+    declared = qualify.declared(qualify.load(stt), stt)
+    return startup.check_capabilities(config, declared)
 
 
 def check_ocr(config: Config, env: Mapping[str, str]) -> None:
@@ -310,6 +321,7 @@ def _serve(config: Config, port: int, declared: Declared | None) -> None:
         host=os.environ.get("LOOM_EXTRACTOR_HOST", "127.0.0.1"),
         port=port,
         access_log=False,
+        h11_max_incomplete_event_size=REQUEST_HEAD_MAX_BYTES,
     )
 
 

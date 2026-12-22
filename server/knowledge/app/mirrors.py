@@ -2,25 +2,96 @@
 and the sync writes a mirrored source's documents into one
 (docs/architecture/document-sources.md, The mirror)."""
 
-from collections.abc import Awaitable, Callable
+import dataclasses
+from collections.abc import Awaitable, Callable, Sequence
 
 from server.auth.directory import directory
 from server.core.ch import sequential_reads
-from server.core.naming import new_mirror_name
+from server.core.naming import is_mirror_name, new_mirror_name
 from server.knowledge.app.sources import sources_lease
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store.mirrors import (
     add_mirror,
     forget_frozen,
     forget_mirrors,
     mirrors_of,
+    owners_of,
 )
+
+
+async def homed(src: KnowledgeSource) -> KnowledgeSource:
+    """`src` naming its namespace's live mirror, where a mirrored source's copies live
+    (`domain.home` reads it): a registry row stores none, and the sync sets it for a turn.
+    Unchanged for any other source, and in a namespace with no mirror, which holds no copy
+    of it."""
+    if not _unhomed(src):
+        return src
+    mirror = await live_mirror(src.org, src.namespace)
+    return dataclasses.replace(src, mirror=mirror) if mirror else src
+
+
+async def homed_all(org: str, sources: Sequence[KnowledgeSource]) -> tuple[KnowledgeSource, ...]:
+    """Each of `sources`, all of `org`, as `homed` gives it, from one read of the live
+    mirrors of the namespaces whose mirrored sources name none."""
+    namespaces = sorted({src.namespace for src in sources if _unhomed(src)})
+    live = await live_mirrors(org, namespaces) if namespaces else {}
+    return tuple(
+        dataclasses.replace(src, mirror=live[src.namespace])
+        if _unhomed(src) and src.namespace in live
+        else src
+        for src in sources
+    )
+
+
+def _unhomed(src: KnowledgeSource) -> bool:
+    """A mirrored source that names no mirror, as its registry row reads."""
+    return src.access == MIRRORED_ACCESS and not src.mirror
+
+
+async def assigned_home(src: KnowledgeSource) -> str:
+    """Where the copies of `src`, a source assigned to a worker subject, live: its
+    namespace, or for a mirrored one its namespace's live mirror, "" when it has none, so
+    the source holds no copy. Never makes a mirror."""
+    if src.access != MIRRORED_ACCESS:
+        return src.namespace
+    return await live_mirror(src.org, src.namespace)
+
+
+async def assigned_homes(src: KnowledgeSource) -> list[str]:
+    """Every place the copies of `src`, a source assigned to a worker subject, can live
+    whatever its access now: its namespace, and its namespace's live mirror when it has
+    one. A switch of its access leaves its copies at the previous home until they are
+    retired, and restorable there after. Never makes a mirror."""
+    mirror = await live_mirror(src.org, src.namespace)
+    return [src.namespace, mirror] if mirror else [src.namespace]
 
 
 async def live_mirror(org: str, namespace: str) -> str:
     """The namespace's live mirror, or "" when it has none."""
+    return (await live_mirrors(org, [namespace])).get(namespace, "")
+
+
+async def live_mirrors(org: str, namespaces: Sequence[str]) -> dict[str, str]:
+    """Each of `namespaces` that has a live mirror -> that mirror, the first by name where
+    it has several, in one read on every replica's writes, so a mirror another replica
+    made is found."""
     with sequential_reads():
-        live = await mirrors_of(org, [namespace], live_only=True)
-    return next(iter(live), "")
+        live = await mirrors_of(org, list(namespaces), live_only=True)
+    homes: dict[str, str] = {}
+    for mirror, ns in live.items():  # in name order
+        homes.setdefault(ns, mirror)
+    return homes
+
+
+async def home_of(org: str, namespace: str) -> str:
+    """The namespace `namespace` is the mirror of, by its registry row whether or not the
+    mirror was since forgotten: the namespace whose speaker keep-out entries hold its
+    copies' people. `namespace` itself when it has no mirror's name or no row names it."""
+    if not is_mirror_name(namespace):
+        return namespace
+    with sequential_reads():
+        owners = await owners_of([(org, namespace)])
+    return owners.get((org, namespace), namespace)
 
 
 async def ensure_mirror(
@@ -46,4 +117,14 @@ async def _register_mirror(org: str, namespace: str) -> str:
     return mirror
 
 
-__all__ = ["ensure_mirror", "forget_frozen", "forget_mirrors", "live_mirror", "mirrors_of"]
+__all__ = [
+    "assigned_home",
+    "assigned_homes",
+    "ensure_mirror",
+    "forget_frozen",
+    "forget_mirrors",
+    "home_of",
+    "live_mirror",
+    "live_mirrors",
+    "mirrors_of",
+]

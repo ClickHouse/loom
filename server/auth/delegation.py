@@ -22,13 +22,15 @@ from fastapi import HTTPException
 from server.auth import authz
 from server.auth import jwt as jwt_mod
 from server.auth.bearer import refused_token
+from server.auth.bot_flags import NO_FLAGS, BotFlags, to_claim
 from server.auth.fail_closed import note_unreadable, unreadable
 from server.auth.jwt import REVOKED_PRINCIPAL_NEXT, AuthInfo, AuthorizationClaims, TokenError
-from server.core import pg_mirrors
+from server.core import pg, pg_grants, pg_mirrors
 from server.core.errors import LOC_SEGMENT_CHARS, cut_text
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
+from server.core.pg_registry import equals_any, folded
 from server.core.ttl_cache import TtlCache
 from server.observability.metrics import record_auth_refusal
 from server.operations.base import Role, grant_rank, rank_role
@@ -63,6 +65,10 @@ class Delegated:
     # recorded. `delegate` carries the parent's; the mint routes settle it
     # (`token_saves_to.saves_to_target`).
     saves_to: str = ""
+    # The parent's bot flags: a child narrows as its bot does.
+    bot_flags: BotFlags = NO_FLAGS
+    # The parent's `ceiling_bound`: a child of a strict bot's call reads within its roles.
+    ceiling_bound: bool = False
 
     @property
     def ttl_days(self) -> int:
@@ -83,6 +89,7 @@ class Delegated:
         reads_as_creator: bool = False,
         session_protection: bool = False,
         answer_mirrors: bool = False,
+        traffic_class: str | None = None,
     ) -> str:
         return jwt_mod.mint_token(
             subject=subject,
@@ -106,6 +113,9 @@ class Delegated:
             session_protection=session_protection,
             answer_mirrors=answer_mirrors,
             saves_to=self.saves_to or None,
+            traffic_class=traffic_class,
+            bot_flags=to_claim(self.bot_flags),
+            ceiling_bound=self.ceiling_bound,
         )
 
     def as_auth(self, subject: str) -> AuthInfo:
@@ -126,6 +136,8 @@ class Delegated:
             parent_iats=tuple(self.parent_iats),
             creator=self.creator,
             saves_to=self.saves_to,
+            bot_flags=self.bot_flags,
+            ceiling_bound=self.ceiling_bound,
         )
 
     def writes(self, namespace: str) -> bool:
@@ -174,7 +186,7 @@ async def _refuse_a_revoked_parent(parent: AuthInfo, issued_at: int, tokens: lis
     chain = zip(parent.parent_subjects, parent.parent_iats, strict=True)
     judged = [(parent.subject, issued_at), *chain]
     judged.append((parent.creator or parent.subject, min(iat for _, iat in judged)))
-    cut = await revocation.cutoffs(sorted({s for s, _ in judged} | set(tokens)))
+    cut = await revocation.cutoffs(sorted({s for s, _ in judged} | set(tokens)), org=parent.org)
     by_subject = any(s in cut and revocation.kills(cut[s], iat) for s, iat in judged)
     # The sign-in session, first-party too (a logout ends it), owed revocations included.
     ended = bool(parent.session_id) and await revocation.revoked_outright(parent.session_id)
@@ -252,6 +264,8 @@ async def delegate(
         parent_iats=[*parent.parent_iats, parent.issued_at],
         creator=creator,
         is_service_account=is_service_account,
+        bot_flags=parent.bot_flags,
+        ceiling_bound=parent.ceiling_bound,
     )
     # A `*` token records no target (`token_saves_to`); a child that keeps `*` (a parent
     # `_expand_wildcard` does not narrow) takes none from its parent either.
@@ -286,7 +300,9 @@ def _flat_role(
 def _child_org(parent: AuthInfo, org: str) -> str:
     """A child lives in its parent's org; an org-wide (`*`) parent names one."""
     if parent.org not in ("*", org):
-        raise _refuse(f"cannot mint a token for org {org!r} from org {parent.org!r}")
+        raise _refuse(
+            f"cannot mint a token for org {quoted_name(org)} from org {quoted_name(parent.org)}"
+        )
     return org
 
 
@@ -476,7 +492,6 @@ async def creator_best_grant(org: str, creator: str) -> Role | None:
 async def _creator_account(org: str, creator: str) -> _Account:
     """Cached for the revocation refresh interval; a failed read is not cached."""
     from server.auth.aliases import lowered, subject_aliases
-    from server.core.ch import get_client
 
     key = (org, creator)
     hit = _account_active.get(key)
@@ -485,9 +500,31 @@ async def _creator_account(org: str, creator: str) -> _Account:
     started = time.monotonic()
     try:
         subjects = await subject_aliases(org, creator)
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
-            row = await get_client().query_one(
-                f"""
+        if pg.enabled():
+            found = await pg.fetch_rows(_PG_ACCOUNT, org, lowered(subjects))
+            row = found[0] if found else None
+        else:
+            row = await _clickhouse_account(org, lowered(subjects))
+    except Exception as e:  # noqa: BLE001 — an unreadable account counts as disabled (closed)
+        log.warning(
+            "account lookup failed for %s/%s: %s", log_value(org), log_value(creator), log_value(e)
+        )
+        note_unreadable()
+        return _Account(active=False, best_grant=None)
+    account = _account_from_row(row or {})
+    if unreadable():  # read with only some of the creator's spellings: not kept
+        return account
+    _account_active.put(key, account, started=started)
+    return account
+
+
+async def _clickhouse_account(org: str, subjects: list[str]) -> dict[str, Any] | None:
+    """The creator's registry rows and grants, counted in ClickHouse."""
+    from server.core.ch import get_client
+
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        row: dict[str, Any] | None = await get_client().query_one(
+            f"""
                 SELECT o.owned AS owned, o.owned_live AS owned_live,
                        g.granted AS granted, g.best_rank AS best_rank
                 FROM (
@@ -502,19 +539,26 @@ async def _creator_account(org: str, creator: str) -> _Account:
                     WHERE org = {{org:String}} AND lower(subject) IN {{subs:Array(String)}}
                 ) AS g
                 """,
-                params={"org": org, "subs": lowered(subjects)},
-            )
-    except Exception as e:  # noqa: BLE001 — an unreadable account counts as disabled (closed)
-        log.warning(
-            "account lookup failed for %s/%s: %s", log_value(org), log_value(creator), log_value(e)
+            params={"org": org, "subs": subjects},
         )
-        note_unreadable()
-        return _Account(active=False, best_grant=None)
-    account = _account_from_row(row or {})
-    if unreadable():  # read with only some of the creator's spellings: not kept
-        return account
-    _account_active.put(key, account, started=started)
-    return account
+    return row
+
+
+# `_clickhouse_account` on the Postgres heads.
+_PG_ACCOUNT = f"""
+SELECT o.owned, o.owned_live, g.granted, g.best_rank
+FROM (
+    SELECT count(*) AS owned, count(*) FILTER (WHERE active) AS owned_live
+    FROM loom.namespaces
+    WHERE org = $1 AND {equals_any(folded("owner_email"), "$2::text[]")}
+) AS o
+CROSS JOIN (
+    SELECT count(*) FILTER (WHERE status = 'active') AS granted,
+           coalesce(max({pg_grants.RANK}) FILTER (WHERE {LIVE_GRANT}), 0) AS best_rank
+    FROM loom.namespace_grants
+    WHERE org = $1 AND lower(subject) = ANY($2::text[])
+) AS g
+"""
 
 
 def _account_from_row(row: dict[str, Any]) -> _Account:

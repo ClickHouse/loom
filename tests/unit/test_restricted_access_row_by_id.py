@@ -743,11 +743,16 @@ def test_a_draft_leaves_the_row_of_the_restricted_namespace_it_writes_to(
     async def _nothing(*_a: Any, **_k: Any) -> dict[str, Any]:
         return {}
 
+    async def _no_head(*_a: Any) -> str:
+        return ""
+
     cfg = SimpleNamespace(git_remote="", repo="acme/app")
     monkeypatch.setattr(repo_scope, "repo_for_namespace", lambda _org, _namespace: cfg)
     monkeypatch.setattr(draft_doc.machines, "fleet_at", _ready)
     monkeypatch.setattr(repo_scope, "anchor_targets", _nothing)
     monkeypatch.setattr(draft_doc, "index_as_of", _nothing)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _nothing)
+    monkeypatch.setattr(draft_doc, "CodeRepo", lambda: SimpleNamespace(get_state=_no_head))
     monkeypatch.setattr(draft_doc.document_rules, "review_actor", lambda: "human:alice")
     monkeypatch.setattr(draft_doc, "_model", lambda: None)
     _sign_in(env, monkeypatch, _token(role=Role.WRITER))

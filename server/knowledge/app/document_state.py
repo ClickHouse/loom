@@ -12,7 +12,6 @@ from typing import Any, NamedTuple
 from server.core import ch_params
 from server.core.datetimes import as_aware_utc
 from server.knowledge.app import copy_freshness
-from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.domain.sources import json_object
 
 
@@ -28,20 +27,17 @@ class HeadState(NamedTuple):
 async def head_states(org: str, namespace: str, keys: Iterable[str]) -> dict[str, HeadState]:
     """The head of each shared document of the namespace among `keys`, a deleted head
     included and marked. A key with no row is absent, and so are a key whose head
-    belongs to one user and a copy of an assigned source nobody verified within the
-    bound: a caller cannot tell either from an address that holds nothing. Copy stamps
-    that cannot be read raise `StampsUnread` when a key is a copy address: an unread
-    stamp is no deleted document. The keys are read where their last write is, one
-    statement for each list of keys a parameter carries, one after the other."""
+    belongs to one user, a copy of an assigned source nobody verified within the bound
+    and a document of a native source withheld past its deletion bound: a caller cannot
+    tell any of them from an address that holds nothing. What decides that, unread,
+    raises `StampsUnread` (`copy_freshness.served`): an unread stamp is no deleted
+    document. The keys are read where their last write is, one statement for each list
+    of keys a parameter carries, one after the other."""
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
-    served = sorted(set(keys))
-    if any(is_copy_address(key) for key in served):
-        held = await copy_freshness.withheld(org, [namespace])
-        if namespace in held.unread:
-            raise copy_freshness.StampsUnread("the namespace's copy stamps were not read")
-        served = [key for key in served if not held.hides(namespace, key)]
+    asked = sorted(set(keys))
+    served = await copy_freshness.served(org, namespace, asked, strict=True)
     states: dict[str, HeadState] = {}
     with own_write_reads():
         for part in ch_params.chunks(served):

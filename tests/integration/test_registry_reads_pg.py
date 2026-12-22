@@ -21,6 +21,7 @@ from fastapi import HTTPException, Request
 from server import boot
 from server.auth import (
     agents,
+    aliases,
     default_namespace,
     identity_index,
     jit,
@@ -32,7 +33,16 @@ from server.auth import (
     sso_links,
 )
 from server.cli import hygiene
-from server.core import ch, grant_cache, pg, pg_generations, pg_listen, pg_mirrors, pg_registry
+from server.core import (
+    ch,
+    grant_cache,
+    pg,
+    pg_generations,
+    pg_grants,
+    pg_listen,
+    pg_mirrors,
+    pg_registry,
+)
 from server.core.errors import NotFoundError, ValidationError
 from server.core.grant_cache import NAMESPACES
 from server.identity.api.models import NamespaceJoinInput, NamespaceListInput
@@ -208,16 +218,66 @@ async def test_each_read_answers_from_the_head(dsn: str) -> None:
     assert meta["bob"]["kind"] == "code" and list(meta) == ["bob"]
 
 
+async def test_the_spellings_a_revocation_reaches_are_read_from_the_head(dsn: str) -> None:
+    """`aliases.spellings` with no ClickHouse: the active accounts of the org with an
+    address, tied by their handle or their address with ASCII letters folded, an
+    unverified address too."""
+    await pg_registry.write(
+        [
+            # An inactive account, whose address no active row holds.
+            {
+                "org": ORG,
+                "namespace": "left",
+                "owner_email": "frank",
+                "contact_email": "frank@example.com",
+                "active": False,
+            },
+            # A stored address that spells a service account's subject.
+            {
+                "org": ORG,
+                "namespace": "u-rae",
+                "owner_email": "u-rae",
+                "contact_email": "sa:ci@example.com-0a1b2c",
+            },
+        ]
+    )
+    # A handle in another case: itself, the owner as stored, the address.
+    assert await aliases.spellings(ORG, "ALICE") == ["ALICE", "Alice", "alice@example.com"]
+    # An address in another case: itself, its lower case, the owner.
+    typed = "Alice@Example.COM"
+    assert await aliases.spellings(ORG, typed) == [typed, "alice@example.com", "Alice"]
+    assert await aliases.spellings(ORG, "bob") == ["bob", "bob@example.com"]
+    # A stored address in another case is tied by its lower-case spelling.
+    assert await aliases.spellings(ORG, "dän@example.com") == [
+        "dän@example.com",
+        "dan",
+        "Dän@example.com",
+    ]
+    # An inactive row ties nothing, by its handle or by its address.
+    assert await aliases.spellings(ORG, "frank") == ["frank"]
+    assert await aliases.spellings(ORG, "frank@example.com") == ["frank@example.com"]
+    # Another org's account ties nothing here, and this org's nothing there.
+    assert await aliases.spellings(ORG, "erin@example.com") == ["erin@example.com"]
+    assert await aliases.spellings(OTHER, "Alice") == ["Alice"]
+    # Letters outside ASCII are not folded, as ClickHouse's lower() leaves them: the
+    # fullwidth address is tied by its handle and not by its ASCII spelling.
+    assert await aliases.spellings(ORG, "carol@example.com") == ["carol@example.com"]
+    assert await aliases.spellings(ORG, "carol") == ["carol", "ＣＡＲＯＬ@example.com"]
+    # An address that spells another principal is that principal's name.
+    assert await aliases.spellings(ORG, "u-rae") == ["u-rae"]
+    assert await aliases.spellings(ORG, "sa:ci@example.com-0a1b2c") == ["sa:ci@example.com-0a1b2c"]
+    # No account: the subject alone, and an address's lower case.
+    assert await aliases.spellings(ORG, "Nobody@Example.com") == [
+        "Nobody@Example.com",
+        "nobody@example.com",
+    ]
+
+
 @pytest.fixture
 def clickhouse_beside(monkeypatch: pytest.MonkeyPatch) -> None:
-    """ClickHouse as the reads beside the head see it: the caller holds a grant on alice
-    and bob, and no other row is stored."""
+    """ClickHouse as the reads beside the head see it: no row is stored."""
 
     async def query_all(client: Any, sql: str, *args: Any, **kwargs: Any) -> list[Any]:
-        if "SELECT namespace, role, granted_at" in sql:
-            return [
-                {"namespace": n, "role": "viewer", "granted_at": None} for n in ("alice", "bob")
-            ]
         return []
 
     async def query_one(client: Any, sql: str, *args: Any, **kwargs: Any) -> None:
@@ -248,6 +308,10 @@ def clickhouse_beside(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_the_reads_beside_other_stores_answer_from_the_head(
     dsn: str, clickhouse_beside: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The caller's grants are Postgres heads under the authority, as the registry is.
+    await pg_grants.write(
+        [{"org": ORG, "namespace": n, "subject": "ann", "role": "viewer"} for n in ("alice", "bob")]
+    )
     summary = await me_routes.me_sharing_summary(cast(Request, None))
     shown = cast(list[dict[str, Any]], summary["namespaces"])
     assert {r["namespace"]: r["visibility"] for r in shown} == {

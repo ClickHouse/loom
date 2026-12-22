@@ -92,14 +92,15 @@ the names it renders set a second time in `env`, `extraEnv`, `secrets.extra` or
 The pods open at most what the chart counts, and with `postgres.connectionBudget` set it
 refuses values that would not fit through a rollout ([connection
 budget](postgres.md#connection-budget)). The overlay sets `webWorkers` to 2, what the image
-picks for the chart's 2-CPU limit: three web pods of 2 processes at 13 connections each and
-the EKS overlay's two workers pods ([on EKS](kubernetes.md#on-eks)) at 13 open 104. A
-rollout adds two web pods, 52 (the new one and an old one still exiting), and no workers
+picks for the chart's 2-CPU limit: three web pods of 2 processes at 14 connections each and
+the EKS overlay's two workers pods ([on EKS](kubernetes.md#on-eks)) at 14 open 112. A
+rollout adds two web pods, 56 (the new one and an old one still exiting), and no workers
 pod, since the workers StatefulSet stops each pod before it starts the replacement; with a
-hook Job, the workers election's one session and the operator reserve that is 182. The
-upgrade that replaces a workers Deployment with the StatefulSet counts every new web pod
-beside the old ones and the Deployment's 13, and needs 221 (in a render without the cluster,
-set `postgres.previousConnections: 91` for it). Set `postgres.connectionBudget` to what the
+hook Job, the workers election's one session, the SQL surface's role and the operator
+reserve that is 226. The upgrade that replaces a workers Deployment with the StatefulSet
+counts every new web pod beside the old ones and the Deployment's 13, at the figures of the
+release it replaces, and needs 261 (in a render without the cluster, set
+`postgres.previousConnections: 91` for it). Set `postgres.connectionBudget` to what the
 service's `max_connections` leaves for Loom. Raising `webWorkers` needs
 `resources.limits.cpu` and memory (1 GiB per process) to match.
 
@@ -124,10 +125,14 @@ service's `max_connections` leaves for Loom. Raising `webWorkers` needs
   `vector_similarity_index_cache_size` and
   `max_build_vector_similarity_index_thread_pool_size`
   ([document vector index](deployment.md#document-vector-index)). They are the
-  service's, and Loom's user cannot change them. Loom reads the cache size and refuses
-  `hnsw` for a namespace whose graph would not fit in 80% of it beside the graphs
-  already served, so the cache bounds how many chunks a service can index. No namespace
-  has an index until its administrator sets the method.
+  service's, and Loom's user cannot change them. Loom reads the cache size, takes 80% of
+  it as the vector index memory budget unless `vector_index_memory_budget_bytes` is set,
+  and refuses `hnsw` for a namespace whose graph, counted at its loaded bytes, would not
+  fit beside the graphs already served, so the cache bounds how many chunks a service
+  can index. No namespace has an index until its administrator sets the method. The
+  part counts take the service's active parts together, at four times
+  `vector_index_part_budget`, since the service bounds every table's parts as one; no
+  build of this release reads them.
 
 ## A multi-org deployment
 
@@ -135,7 +140,7 @@ A cell that holds many orgs behind `loom router serve` ([cells](../architecture/
 adds `deploy/helm/loom/values-cell.yaml` over the two overlays, and
 `deploy/helm/loom/values-cell-postgres.yaml` last, as its header shows. The last one sizes
 the web pods and Postgres connections for a cell's design peak, on a Postgres with
-`max_connections` 5000 ([sizing a cell's web
+`max_connections` 5600 ([sizing a cell's web
 tier](cell-administration.md#size-a-cells-web-tier)). The cell names its bucket with
 `--set settingsFile.document_s3_bucket=...`: `values-cell.yaml` leaves it empty, so an
 install without one refuses to start. The cell's name and the router's URL are set per cell
@@ -150,9 +155,11 @@ Postgres authority, and there the runner creates the memory tables and the table
 `schemas/schema.sql` partitions by tenant (`namespaces`, `user_state`, `shared`,
 `working_memory` and the rest) with no partition key
 ([partitioning](../architecture/clickhouse.md#partitioning-and-ttl)). The index tables keep
-their tenant partitions: `knowledge_vector_index_max_namespaces_per_org: 1` keeps
-`chunk_vectors` at one partition an org, and `memory_vectors` holds no partition while
-`memory_vector_index_max_namespaces_per_org` keeps its default, 0.
+their tenant partitions, one for each namespace whose method is `hnsw`: the vector index
+memory budget bounds how many graphs, and so how many partitions, `chunk_vectors` and
+`memory_vectors` hold. `values-cell.yaml` sets `vector_index_memory_org_share_max: 0.1`,
+so one org's graphs take at most a tenth of that budget and past it only that org's
+builds are held.
 
 A ClickHouse-only deployment, and a cell whose ClickHouse already held those tables, keep
 their partitions: one an org in the tables that partition by org, and one for each namespace
@@ -165,9 +172,11 @@ search them, and run the document half of the [vector index
 check](deployment.md#check-the-vector-indexes-at-cell-scale): every replica's cache must
 hold the cell's document graphs.
 
-Originals go to the bucket, so no ClickHouse backup carries their bytes: the pod role needs
-S3 rights on `document_s3_prefix`, and the bucket versioning with a
-`NoncurrentVersionExpiration` rule ([backup and
+Originals go to the bucket, and under the Postgres authority (every cell) context offloads
+too, so no ClickHouse backup carries their bytes: the pod role needs S3 rights on
+`document_s3_prefix`, under the Postgres authority on `<document_s3_prefix>-offloads` and
+`<document_s3_prefix>-scip` (compiler-tier upload parts) too, and the bucket versioning with
+a `NoncurrentVersionExpiration` rule ([backup and
 recovery](backup-and-recovery.md#the-portable-dump)). Sign-up stays off, both for
 namespaces and for new orgs: an org a sign-up makes is one no operator chose, and the org
 count is what keeps `chunk_vectors` and any table that still partitions by org within the
@@ -371,6 +380,30 @@ a container log. `--namespaces '*'` also covers namespaces made later; never giv
 org that sign-ups share ([access](../reference/sql-surface.md#access)). `--all` instead of
 `--org … --namespaces …` fits a deployment whose data belongs to one org. Revoke the user
 before uninstalling: `loom sql-access revoke --user acme_sql`, run the same way.
+
+## A compute for analyst queries
+
+`insights.query` and the SQL surface can run on a second compute group of the same
+service, which shares its storage and access entities, so their scans never take the
+threads memory reads and writes need. Create the compute group in the Cloud console, then
+create a settings profile for its work as an admin and name both on every replica
+([analyst queries apart from serving](deployment.md#analyst-queries-apart-from-serving)):
+
+```sql
+CREATE SETTINGS PROFILE analyst_work SETTINGS workload = 'analyst', priority = 5;
+```
+
+```yaml
+settingsFile:
+  ch_profile_analyst: analyst_work
+  ch_analyst_host: <the compute group's endpoint>
+```
+
+Give SQL-surface clients the compute group's endpoint too. The analyst's main profile
+picks up the operator profile at the next entity write and the SQL-surface profiles at the
+next `loom sql-access grant`. While the compute group does not answer, `insights.query`
+answers 503 (`BACKEND_UNAVAILABLE`, or `OVERLOADED` until a probe reaches the compute
+group), which a client retries; memory traffic on the serving endpoint is not affected.
 
 ## Restoring a service
 

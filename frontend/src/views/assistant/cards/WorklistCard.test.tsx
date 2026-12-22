@@ -139,6 +139,20 @@ const suiteDrafts = (suite: string, label: string): WorklistEntry =>
 const SUITE_DRAFTS = (total: number) =>
   kind("suite_draft", total, { settle_op: "knowledge.suites.publish", settle_role: "admin", listing_role: "admin" });
 
+/** A channel waiting for its notice, as the `channel_pending_notice` kind lists it: its
+ *  target is the Slack source, its ref the channel's id, its label the channel's name. */
+const waitingChannel = (source: string, id: string, name: string): WorklistEntry =>
+  entry({
+    kind: "channel_pending_notice",
+    target_kind: "channel",
+    target_key: source,
+    agent: "-",
+    ref: id,
+    revision: null,
+    state: "pending_notice",
+    label: `#${name}`,
+  });
+
 /** An answer the curator drafted, as the `curator_draft` kind lists it: its ref is the
  *  candidate, its label the draft's key, and it carries no text. */
 const drafted = (key: string, candidate: string): WorklistEntry =>
@@ -1030,6 +1044,49 @@ describe("Assistant: the worklist card", () => {
     expect(await axeViolations(card)).toEqual([]);
   });
 
+  // Fails when a possibly stale term opens Structure without its row, or the arrival takes
+  // the focus to the page heading in place of the row.
+  it("opens a possibly stale term in Settings → Structure at its row", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("stale_term", 2, { settle_op: "namespace.confirm_ontology", settle_role: "admin" }),
+      ],
+      entries: [
+        entry({
+          kind: "stale_term",
+          target_kind: "ontology",
+          target_key: "entity_type/Customer",
+          ref: "entity_type/Customer",
+          revision: null,
+          state: "missing",
+          label: "Customer",
+        }),
+        entry({
+          kind: "stale_term",
+          target_kind: "ontology",
+          target_key: "relation_verb/works_at",
+          ref: "relation_verb/works_at",
+          revision: null,
+          state: "renamed",
+          label: "works_at",
+        }),
+      ],
+    });
+    const [customer, worksAt] = rowsOf(card, "Possibly stale terms");
+    expect(customer).toHaveTextContent("Missing · waiting since");
+    expect(worksAt).toHaveTextContent("Renamed · waiting since");
+    await userEvent.click(within(customer).getByRole("button", { name: "Open Customer in Structure" }));
+    expect(navigate).toHaveBeenLastCalledWith("setup", {
+      query: { tab: "structure", term: "entity_type/Customer", filter: "stale" },
+      arriveFocus: "term:entity_type/Customer",
+    });
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
   // Fails when a disputed name opens nothing, opens the tab unfiltered, or its link is
   // named as any other entry's.
   it("opens a dispute at its name on the Definitions tab", async () => {
@@ -1391,6 +1448,33 @@ describe("Assistant: the worklist card", () => {
     expect(within(first).queryByRole("button")).toBeNull();
     expect(first).toHaveTextContent("billing");
     expect(navigate).not.toHaveBeenCalled();
+  });
+
+  // Fails when a waiting channel opens anything but Document sources, or its row leaves
+  // out the source that waits.
+  it("opens Document sources for a channel waiting for its notice", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("channel_pending_notice", 1, {
+          settle_op: "knowledge.source.update",
+          settle_role: "admin",
+          listing_role: "admin",
+        }),
+      ],
+      entries: [waitingChannel("eng-slack", "C0000ENG1", "eng-api")],
+    });
+    const [row] = rowsOf(card, "Channels waiting for their notice");
+    expect(row).toHaveTextContent("Waiting for its notice");
+    expect(row).toHaveTextContent("source eng-slack");
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Open Document sources to confirm #eng-api of eng-slack" }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("knowledge", { query: { sources: "open" } });
+    expect(await axeViolations(card)).toEqual([]);
   });
 
   // Fails when a caller below admin, or a failed read, is shown a count or a suite, or

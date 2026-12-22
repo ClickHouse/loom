@@ -23,8 +23,17 @@ from typing import Any
 import httpx
 
 from server.assistant.api.models import AssistantCitation
-from server.assistant.app import agent, citations, evidence, outcomes, service
+from server.assistant.app import (
+    agent,
+    citation_rows,
+    citations,
+    evidence,
+    ledger_facts,
+    outcomes,
+    service,
+)
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
+from server.assistant.domain.searched import coverage_union, searched
 from server.assistant.domain.steps import steps_of
 from server.assistant.domain.support import UNCHECKED
 from server.auth import fail_closed, sharing
@@ -52,12 +61,14 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.listed_names import quoted_name
+from server.core.read_envelope import Coverage
 from server.identity.domain.read_scope import request_read_narrowed
 from server.knowledge.app import source_access
 from server.llm.customer import ModelCallsDisabled, switched_off
 from server.observability.budget import operation_over_share
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.run_context import set_ledger_run
+from server.observability.traffic_class import current_traffic_class
 from server.operations.base import Role
 from server.settings import settings
 
@@ -85,10 +96,16 @@ class Ticket:
     # The delegated token stays out of logs and assertion representations.
     token: str = field(repr=False)
     slot: int
-    # Caller-credential context (`asker_line`) in the native run's system message,
-    # before the supplied history.
+    # Caller-credential context (`asker_line`), which opens the native run's final user
+    # message, after the cached prefix.
     asker: str
     mirrored: bool = False
+    # Whether its token reads the namespace's mirrors: a `mirrored` answer under the
+    # caller's session protection (`answer_token`).
+    reads_mirrors: bool = False
+    # The request work bag current when the answer opened (the op's, or the chat route's
+    # row's), which its ledger facts go to (`ledger_facts.record`).
+    work: request_work.RequestWork | None = field(default=None, repr=False)
 
     def release(self) -> None:
         """Give the answer's slot back; a second call does nothing."""
@@ -111,6 +128,9 @@ class Answer:
     support: str = UNCHECKED
     # The op and LOOM_* names it wrote that the build neither serves nor documents.
     unknown_names: list[str] = field(default_factory=list)
+    # What its searches covered, from the receipts it held when its tool loop ended.
+    searched: list[str] = field(default_factory=list)
+    coverage: Coverage | None = None
 
 
 def admitted_messages(messages: Any) -> list[dict[str, str]]:
@@ -319,7 +339,7 @@ async def _afford(org: str, namespace: str) -> None:
     if reason:
         raise AssistantUnavailableError("the native assistant cannot answer", reason=reason)
     if await switched_off(org):
-        raise ModelCallsDisabled(f"model calls are switched off for org {org!r}")
+        raise ModelCallsDisabled(f"model calls are switched off for org {quoted_name(org)}")
     share = float(settings.assistant_budget_share)
     try:
         over = await operation_over_share(org, namespace, operation=ASSISTANT_OP, share=share)
@@ -345,8 +365,10 @@ async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bo
     `viewer` on the namespace alone, no longer-lived than an answer may run, and ended
     with the caller's token, subject or sign-in session. The auth-off single user has no
     token to delegate from: its answer's token is minted with the same role, namespace
-    and lifetime (`_answer_claims`)."""
+    and lifetime (`_answer_claims`). Either token carries the answer's traffic class, so
+    its tool calls run in the class the answer was classed in."""
     jti = f"{ANSWER_JTI_PREFIX}{new_jti()}"
+    claimed = current_traffic_class() or None
     if single_user(auth):
         claims = _answer_claims(auth, org, namespace)
         return mint_token(
@@ -360,6 +382,7 @@ async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bo
             consumer=ASSISTANT_CONSUMER,
             jti=jti,
             session_protection=protected_for(auth),
+            traffic_class=claimed,
         )
     delegated = await delegate(
         auth,
@@ -380,6 +403,7 @@ async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bo
         reads_as_creator=bool(reader and reader == delegated.creator),
         session_protection=protected_for(auth),
         answer_mirrors=mirrored and protected_for(auth),
+        traffic_class=claimed,
     )
 
 
@@ -402,20 +426,25 @@ async def open_answer(auth: AuthInfo, org: str, namespace: str) -> Ticket:
     admission, the cost refusals, the answer's slot, its token and its asker line, run
     before anything streams, so a refused request is an HTTP error and pays for no line.
     The stream gives the slot back; so does `Ticket.release` on a refusal after this."""
+    # Taken before the mirror marking hides the bag (`request_work.current`).
+    work = request_work.current()
     # Its memory scans come from tool calls after model calls: admitted now or refused
     # before any spend, never partway through the answer.
     tenant_slots.admit_vector_scans(org)
     mirrored = await _mirror_admission(org, namespace)
+    # Whether the answer's token reads the mirrors: minted from this, the token never
+    # reads more than the ticket says.
+    reads_mirrors = mirrored and protected_for(auth)
     with private_work() if mirrored else contextlib.nullcontext():
         await _afford(org, namespace)
         slot = _take_slot(org, namespace)
         try:
-            token = await answer_token(auth, org, namespace, mirrored=mirrored)
+            token = await answer_token(auth, org, namespace, mirrored=reads_mirrors)
             asker = await asker_line(auth, org, namespace)
         except BaseException:
             _give_back(org, namespace, slot)
             raise
-    return Ticket(org, namespace, token, slot, asker, mirrored)
+    return Ticket(org, namespace, token, slot, asker, mirrored, reads_mirrors, work)
 
 
 async def _mirror_admission(org: str, namespace: str) -> bool:
@@ -503,29 +532,44 @@ async def _stream(
     *,
     live: bool,
 ) -> AsyncGenerator[bytes]:
-    state = agent.State()
+    state = agent.State(
+        ends=asyncio.get_running_loop().time() + float(settings.assistant_answer_ttl_s)
+    )
     answer.state, answer.run_id = state, state.run_id
     set_ledger_run(state.run_id)
-    source = agent.run(ticket.org, ticket.namespace, ticket.token, ticket.asker, messages, state)
+    source = agent.run(
+        ticket.org,
+        ticket.namespace,
+        ticket.token,
+        ticket.asker,
+        messages,
+        state,
+        reads_mirrors=ticket.reads_mirrors,
+    )
     try:
-        async with asyncio.timeout(float(settings.assistant_answer_ttl_s)):
-            async with contextlib.aclosing(source):
-                async for frame in source:
-                    if live and frame.get("object") in ("loom.context", "loom.tool"):
-                        yield _event("loom.step", state.run_id, steps=_steps(answer))
-                    for choice in frame.get("choices", []):
-                        text = (choice.get("delta") or {}).get("content")
-                        if isinstance(text, str):
-                            answer.text.append(text)
-                    if sum(map(len, answer.text)) > settings.assistant_max_output_chars:
-                        raise AssistantUpstreamError(
-                            "the answer exceeded its output bound", reason="output_bound"
+        async with asyncio.timeout_at(state.ends):
+            try:
+                async with contextlib.aclosing(source):
+                    async for frame in source:
+                        if live and frame.get("object") in ("loom.context", "loom.tool"):
+                            yield _event("loom.step", state.run_id, steps=_steps(answer))
+                        for choice in frame.get("choices", []):
+                            text = (choice.get("delta") or {}).get("content")
+                            if isinstance(text, str):
+                                answer.text.append(text)
+                        if sum(map(len, answer.text)) > settings.assistant_max_output_chars:
+                            raise AssistantUpstreamError(
+                                "the answer exceeded its output bound", reason="output_bound"
+                            )
+                        answer.prompt_tokens, answer.completion_tokens = (
+                            state.input_tokens,
+                            state.output_tokens,
                         )
-                    answer.prompt_tokens, answer.completion_tokens = (
-                        state.input_tokens,
-                        state.output_tokens,
-                    )
-                    yield ("data: " + json.dumps(frame) + "\n\n").encode()
+                        yield ("data: " + json.dumps(frame) + "\n\n").encode()
+            finally:
+                # However the loop ended: a failed answer's row says what it searched too.
+                answer.searched = searched(state.receipts)
+                answer.coverage = coverage_union(state.receipts)
             answer.prompt_tokens, answer.completion_tokens = state.input_tokens, state.output_tokens
             async with contextlib.aclosing(_ended(ticket, answer, live=live)) as ended:
                 async for chunk in ended:
@@ -555,6 +599,9 @@ async def _stream(
         ) from e
     finally:
         ticket.release()
+        ledger_facts.record(
+            ticket.work, answer.state, searched=answer.searched, coverage=answer.coverage
+        )
 
 
 async def _ended(ticket: Ticket, answer: Answer, *, live: bool) -> AsyncGenerator[bytes]:
@@ -573,14 +620,20 @@ async def _ended(ticket: Ticket, answer: Answer, *, live: bool) -> AsyncGenerato
 
 async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     """Verify request-owned receipts inside the answer's slot, then emit citations,
-    support and accumulated tool steps. Release the slot after these checks. A citation
-    whose source this answer did not read is marked with the reason, and leaves the answer
-    unsupported unless another citation verified; a name the build neither serves nor
-    documents is listed and makes it unsupported. Neither withholds its text."""
+    support, what its searches covered (`searched`, `coverage`) and accumulated tool
+    steps. Release the slot after these checks. A verified
+    citation carries the display fields of the item it matched, completed from its
+    document's live row (`citation_rows.fill`). A citation whose source this answer did
+    not read, or whose provider span quotes text its result does not hold, is marked with
+    the reason, and leaves the answer unsupported unless another citation verified; a name
+    the build neither serves nor documents is listed and makes it unsupported. Neither
+    withholds its text."""
     try:
         text = "".join(answer.text)
         receipts = answer.state.receipts if answer.state else []
-        answer.citations = evidence.verify(text, receipts)
+        spans = answer.state.spans if answer.state else []
+        answer.citations = evidence.verify(text, receipts, spans, run_id=answer.run_id)
+        await citation_rows.fill(ticket.org, ticket.namespace, answer.citations)
         answer.unknown_names = await citations.unknown_names(text)
         answer.support = evidence.support(
             text, receipts, answer.citations, unknown_names=answer.unknown_names
@@ -594,6 +647,8 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
         citations=[c.model_dump() for c in answer.citations],
         support=answer.support,
         unknown_names=answer.unknown_names,
+        searched=answer.searched,
+        coverage=answer.coverage.model_dump(mode="json") if answer.coverage else None,
         **steps,
     )
 

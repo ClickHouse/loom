@@ -1,8 +1,9 @@
 """The transcriber's HTTP service, version 1 of the extractor contract
 (docs/reference/extractor-contract.md, "The transcriber"):
 
-- `GET /v1/capabilities`: `audio` and `video`, each with its options and its `media`
-  capabilities, as the startup check left them declared.
+- `GET /v1/capabilities`: the formats the qualification record qualifies
+  (`qualify.declared`), `audio`, `video`, both or none, each with its options and its
+  `media` capabilities.
 - `POST /v1/extract?format=audio|video&name=<file name>[&language=..][&diarize=..]
   [&max_media_seconds=..][&deadline_factor=..]`: the media in the body, the
   transcript artifact back.
@@ -11,7 +12,9 @@
 One job runs at a time per slot (`Config.concurrency`); a call while every slot is
 taken is answered 429 `busy` with `Retry-After`, because a job can hold its slot for
 hours and a queued call would hold the caller's connection as long. The job's working
-directory is removed whatever ends the call.
+directory is removed whatever ends the call. On the openai_compatible backend a job
+whose endpoint gave no usable answer is 503 `remote_unavailable`, which a caller tries
+again.
 """
 
 from __future__ import annotations
@@ -122,6 +125,9 @@ def create(config: Config, declared: Declared) -> Starlette:
             except pipeline.DeadlineExceeded:
                 code = "timeout"
                 return error_response(503, "timeout", "the job ran past its deadline")
+            except pipeline.RemoteUnavailable as e:
+                code = "remote_unavailable"
+                return error_response(503, code, str(e))
             finally:
                 job.remove()
                 _log_job(job, fmt, done, code, time.monotonic() - started)

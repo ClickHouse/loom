@@ -76,6 +76,8 @@ class _World:
         self.sequential: list[tuple[str, bool]] = []  # each edge and heads read, sequential
         self.link_calls: list[list[dict[str, Any]]] = []
         self.link_fails = False
+        self.flags: list[tuple[bool, bool]] = []  # each record write's retire and raise
+        self.closings: list[list[str]] = []  # the keys of each ClickHouse record closing
 
 
 def _row(
@@ -121,9 +123,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.head = _row(tags, memory_type=inp.memory_type)
         return SimpleNamespace(memory_id="m-1")
 
-    async def record_write(inp: Any) -> Any:
+    async def record_write(
+        inp: Any, *, retire_unless_live: bool = False, raise_pending: bool = True
+    ) -> Any:
         w.events.append("record")
         w.records.append(inp)
+        w.flags.append((retire_unless_live, raise_pending))
         fields = {name: f.value for name, f in inp.fields.items()}
         return SimpleNamespace(
             record_id="rec-1",
@@ -189,7 +194,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(upstream_settle, "check_edges", check_edges)
     monkeypatch.setattr(kind_records, "ensure_kind_schema", nothing)
     monkeypatch.setattr(kind_records, "checked_text", checked_text)
-    monkeypatch.setattr(kind_records, "tombstone_kind_records", nothing)
+
+    async def closing(org: str, ns: str, keys: list[str], **kw: Any) -> None:
+        w.closings.append(list(keys))
+
+    monkeypatch.setattr(kind_records, "tombstone_kind_records", closing)
     monkeypatch.setattr(write, "handle_memory_set", memory_set)
     monkeypatch.setattr(records, "write_record", record_write)
     monkeypatch.setattr(ops, "link_edge", link_edge)
@@ -294,6 +303,83 @@ def test_hypothesis_record_writes_row_record_and_edges_in_order(world: _World) -
     assert out.memory_key == KEY and out.memory_id == "m-1" and out.record_id == "rec-1"
     assert out.depends_on_linked == ["fact:ledger-sla"] and out.watches_upstream
     assert out.kind_state.kind == "hypothesis" and out.superseded_prior is False
+
+
+def test_the_record_is_closed_after_its_write_when_the_writers_row_went_first(
+    world: _World,
+) -> None:
+    """ClickHouse alone: the record write's `retire_unless_live` has no effect, and a
+    closing statement after it retires the record if the writer's row was deleted before the
+    record landed."""
+    _hypothesis()
+    assert world.flags == [(True, False)]  # read only under Postgres
+    assert world.closings == [[KEY]]
+
+
+def test_under_postgres_the_record_write_itself_keeps_no_head_for_a_deleted_row(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under Postgres the record write's transaction checks the writer's row
+    (`retire_unless_live`), and no ClickHouse closing follows it: the head and the job are
+    what retire the record."""
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    _hypothesis()
+    assert world.flags == [(True, False)] and world.closings == []
+
+
+def _publication_pending(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under Postgres: memory.set stores the row, then answers its publication pending, as
+    for a 'high' row the lanes have not published by its lease's end."""
+    import server.memory.app.write as write
+    from server.core import pg, pg_lease
+
+    stored = write.handle_memory_set
+
+    async def pending_set(inp: Any) -> Any:
+        await stored(inp)
+        raise pg_lease.PublicationPending()
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(write, "handle_memory_set", pending_set)
+
+
+def test_under_postgres_a_pending_row_still_gets_its_record_edges_and_status(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.set's PublicationPending skips the record, the edges or the status,
+    reads the row's state for an answer it does not give, or the op answers anything but the
+    pending naming its key and record once they are written."""
+    from server.core import pg_lease
+
+    _publication_pending(monkeypatch)
+    with pytest.raises(pg_lease.PublicationPending) as pending:
+        _hypothesis(depends_on=["fact:ledger-sla"], status="open")
+    assert pending.value.code == "PUBLICATION_PENDING"
+    assert (pending.value.extra["memory_key"], pending.value.extra["record_id"]) == (KEY, "rec-1")
+    assert world.events == ["set", "record", "edge", "recompute"]
+    assert len(world.head_reads) == 1  # the writer's head before its write
+    assert world.flags == [(True, False)] and world.closings == []
+    world.head = None  # the requirement's key holds no row
+    with pytest.raises(pg_lease.PublicationPending):
+        _requirement(derived_from=["policy:ledger"])
+    assert world.events[4:] == ["set", "record", "edge"]
+
+
+def test_under_postgres_a_pending_experiment_still_writes_its_evidence(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.set's PublicationPending skips the experiment's outcome edges or
+    the status of the hypotheses they reach, which come after its record."""
+    from server.core import pg_lease
+
+    _publication_pending(monkeypatch)
+    with pytest.raises(pg_lease.PublicationPending):
+        _experiment(tests=[{"key": "hyp:a", "outcome": "refutes"}])
+    assert world.events == ["set", "record", "edge", "recompute"]
+    assert _edges(world.edges) == [("hyp:a", "refutes", False)]
+    assert world.recomputed == [["hyp:a"]]
 
 
 def test_a_name_with_no_letter_or_digit_and_no_key_is_refused(world: _World) -> None:

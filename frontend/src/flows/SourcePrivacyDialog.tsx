@@ -4,13 +4,14 @@
  * stored documents, a Zoom source's deletion of what Zoom deleted (`StoreSection`), its
  * exclusion rules (`SourceRulesSection`), a Slack source's opt-out reaction and a Zoom
  * source's recording links, each confirmed with the name when it removes or exposes
- * content. A change that rewrote a Slack source's notice shows the new text to post. It
- * reads the source as it opens, so it never edits a list row's older values. Loaded on
- * first use, behind `lazy()`.
+ * content, and its secret policy (`SecretsSection`). A change that rewrote a Slack
+ * source's notice shows the new text to post. It reads the source as it opens, so it never
+ * edits a list row's older values. Loaded on first use, behind `lazy()`.
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Switch } from "@clickhouse/click-ui/Switch";
+import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { Title } from "@clickhouse/click-ui/Title";
 import {
@@ -18,7 +19,9 @@ import {
   setSourceRetention,
   setSourceRules,
   updateKnowledgeSource,
+  type KnowledgeSourceUpdateChanges,
   type KnowledgeSourceUpdateResult,
+  type SecretPolicy,
   type SetRetentionBody,
 } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
@@ -31,6 +34,7 @@ import { isRecord } from "../lib/guards";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import {
   allDocumentsOnly,
+  allowPatterns,
   effectiveRetentionLine,
   isRuleChange,
   keptWithoutRetention,
@@ -53,6 +57,7 @@ import {
   retentionNotReady,
   retentionOffToast,
   retentionSavedToast,
+  SECRET_POLICY_OPTIONS,
   SOURCE_FIELD_LABELS,
   STOP_DELETION,
   STORE_WORDS,
@@ -70,18 +75,12 @@ import { SourceRulesSection } from "./SourceRulesSection";
 import { StoreSection } from "./StoreSection";
 import { CancelButton, ErrorNote } from "./TaskDialogFrame";
 
-/** The `retry_after_s` of the server's controls fleet gate (`require_controls_fleet`). */
-const FLEET_WAIT_S = 30;
-
 /** A refused retention call in words, by its code and `detail.reason`; the server's own
  *  words for a refusal of the settings, and the usual sentence for anything else. */
 export function retentionErrorLine(e: unknown): string {
   if (e instanceof ApiError) {
     const reason = e.detail.reason;
     if (e.code === "AUTH_INSUFFICIENT") return PRIVACY_WORDS.retentionAdminOnly;
-    // The fleet gate asks for 30 s; a busy lease or ClickHouse pool asks for less and reads
-    // as Loom being busy.
-    if (e.code === "OVERLOADED" && e.detail.retry_after_s === FLEET_WAIT_S) return PRIVACY_WORDS.fleet;
     if (e.code === "PRECONDITION_FAILED" && reason === "preview_stale") return PRIVACY_WORDS.stale;
     if (e.code === "PRECONDITION_FAILED" && reason === "change_applied") return PRIVACY_WORDS.applied;
     if (e.code === "PRECONDITION_FAILED" && reason === "change_unreadable") return PRIVACY_WORDS.changeUnreadable;
@@ -475,6 +474,18 @@ export function SourcePrivacyDialog({
               )}
             </SourceRulesSection>
           )}
+          {detail.secret_policy !== undefined && (
+            <SecretsSection
+              org={org}
+              namespace={namespace}
+              name={name}
+              detail={detail}
+              onSaved={(policy, count) => {
+                setDetail((d) => (d ? { ...d, secret_policy: policy, secret_allow_pattern_count: count } : d));
+                onChanged();
+              }}
+            />
+          )}
           {detail.kind === "recording" && (
             <LinksSection
               org={org}
@@ -719,6 +730,104 @@ function RetentionStep({
         </Button>,
       )}
     </div>
+  );
+}
+
+/** The source's secret policy and allow patterns. The server never answers the patterns,
+ *  so the field replaces them: empty keeps the stored ones unless the person clears them. */
+function SecretsSection({
+  org,
+  namespace,
+  name,
+  detail,
+  onSaved,
+}: {
+  org: string;
+  namespace: string;
+  name: string;
+  detail: KnowledgeSourceDetail;
+  onSaved: (policy: SecretPolicy, count: number) => void;
+}) {
+  const mounted = useMounted();
+  const saved = (detail.secret_policy ?? "") as SecretPolicy;
+  const count = detail.secret_allow_pattern_count ?? 0;
+  const [policy, setPolicy] = useState<SecretPolicy>(saved);
+  const [patterns, setPatterns] = useState("");
+  const [clear, setClear] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const typed = allowPatterns(patterns);
+  const sendPatterns = clear || typed.length > 0;
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    const changes: KnowledgeSourceUpdateChanges = { secret_policy: policy };
+    if (sendPatterns) changes.secret_allow_patterns = clear ? [] : typed;
+    try {
+      const out = await updateKnowledgeSource({ org, namespace }, name, changes);
+      if (!mounted.current) return;
+      requireApplied("knowledge.source.update", out, Object.keys(changes), {
+        governance: true,
+        labels: SOURCE_FIELD_LABELS,
+      });
+      setPatterns("");
+      setClear(false);
+      toast(`Secret policy of ${name} saved`, "ok");
+      onSaved(policy, sendPatterns ? (clear ? 0 : typed.length) : count);
+    } catch (e) {
+      if (!mounted.current) return;
+      if (e instanceof NotAppliedError) setError(e.message);
+      else if (e instanceof ApiError && e.code === "AUTH_INSUFFICIENT") setError(PRIVACY_WORDS.adminOnly);
+      else setError(retentionErrorLine(e));
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  };
+  return (
+    <section className="space-y-3">
+      <SectionHeading label="Secrets" level={3} />
+      <ChoiceGroup
+        label="A credential-shaped value in a document"
+        value={policy}
+        onChange={setPolicy}
+        options={SECRET_POLICY_OPTIONS}
+        disabled={busy}
+      />
+      <TextAreaField
+        label={
+          count
+            ? `Allow patterns: ${count} kept. New patterns, one per line, replace them`
+            : "Allow patterns, one per line"
+        }
+        value={patterns}
+        onChange={(v) => {
+          setPatterns(v);
+          setClear(false);
+        }}
+        readOnly={busy}
+        rows={3}
+      />
+      {count > 0 && (
+        <Switch
+          label="Clear the allow patterns"
+          checked={clear}
+          disabled={busy || typed.length > 0}
+          onCheckedChange={(v) => setClear(v === true)}
+        />
+      )}
+      <div className="flex justify-end">
+        <Button
+          type="primary"
+          htmlType="button"
+          loading={busy}
+          disabled={policy === saved && !sendPatterns}
+          onClick={() => void save()}
+        >
+          Save secret policy
+        </Button>
+      </div>
+      {error && <ErrorNote>{error}</ErrorNote>}
+    </section>
   );
 }
 

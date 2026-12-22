@@ -693,12 +693,16 @@ or `roles_unread` in `degraded`.
 
 A review runs under the decision's review lease and decides on the head it reads there:
 two reviews of one decision are ordered, and a review whose decision changed while it
-waited answers 409. A repeat writes no record and finishes any write an earlier attempt
-left undone. A mark always beats a later write by the decision extractor; any other write
-after a review's record (a person's edit, another path's reject) wins over it. The audit
-row (`decision.review`) names the decision, the action, the hashes, the record, whether
-the caller took part, and for a withdraw whether it reopened the decision as an admin;
-never the reason, the note or a field's text.
+waited answers 409. A correction whose decision was deleted, before or during its write,
+answers the 404 of a decision that is not there (`no decision with that id`); one whose
+writer has no live record with the decision still there answers 404 `the decision has no
+live record to correct; read it again`; one whose decision changed otherwise answers the
+same 409. Both 404s carry the `memory_id`. A repeat writes no record and finishes any
+write an earlier attempt left undone. A mark always beats a later write by the decision
+extractor; any other write after a review's record (a person's edit, another path's
+reject) wins over it. The audit row (`decision.review`) names the decision, the action,
+the hashes, the record, whether the caller took part, and for a withdraw whether it
+reopened the decision as an admin; never the reason, the note or a field's text.
 
 | Surface        | Confirm, correct, mark wrong or withdraw                                                                                                                                |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -742,7 +746,11 @@ the version: `memory.record.history` of that record returns nothing, and
 redacted version row stays as the marker. A record that states the redacted text is
 deleted whichever version of the key it was written with, the live head's aside. The
 key's other records keep every field; a conflict row that named the deleted record goes
-with it.
+with it, and so does a decision proposal built on it (`loom.decision_proposals`), which
+holds the record with the changes its source stated. A decision's lineage edges stay:
+their quotes are the source document's words, which the decision cascade empties once
+the document is removed for privacy, and so does an erasure of the document's writer or
+namespace.
 
 A record under a schema named `requirement`, `hypothesis`, `experiment` or `decision` is
 that kind's record here, whether Loom or a caller registered the schema

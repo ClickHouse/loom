@@ -4,13 +4,17 @@ A source's contract says what its reader can prove about the upstream, what the
 upstream's terms let Loom keep, which read mode follows from both and an admin's choice,
 and how stale each of its four clocks may get. This page covers the capability words and
 how a qualification report proves them, the terms, the mode ladder and its step-down
-rule, the quality tiers, the four clocks and the words each native kind declares.
+rule, an admin's choice and the contract view every answer shows, the quality tiers, the
+four clocks, the words each native kind declares and how a kind's listing is proven per
+person.
 
 The contract is pure code with no I/O and no settings: a caller passes the bounds it
 reads. `loom knowledge source worker-capabilities` prints its eight worker words in
-contract order. No path stores a qualification report, serves by mode, computes a
-clock's state or opens a deletion incident, so a source reads as its kind and its
-settings decide.
+contract order. No path serves by mode, so a source reads as its kind and its settings
+decide. List, inspect and the catalogue show each source's mode, from the words its spec
+declares, those a qualification proved ([qualification](#qualification)) and an admin's
+choice ([the admin's choice](#the-admins-choice)), and the catalogue its clocks
+([clocks on a card](#clocks-on-a-card)).
 
 ## Capability words
 
@@ -59,25 +63,227 @@ having an unreadable report. A key the parser does not know is ignored.
 
 Each word then has a state: declared, proven, when it was proven, and a reason.
 
-| Reason          | When                                                                     |
-| --------------- | ------------------------------------------------------------------------ |
-| empty           | proven, or not declared                                                  |
-| `no_report`     | the source has no report                                                 |
-| `unreadable`    | the stored report does not parse                                         |
-| `other_digest`  | the report ran against another spec digest, or the source has no digest  |
-| `not_claimed`   | the report has no result for the word, or a result that is `not_claimed` |
-| `failed:<rule>` | a result for the word failed, naming the rule it broke                   |
-| `partial`       | proven, and the kind holds the word in part (`PARTIAL_WORDS`)            |
+| Reason             | When                                                                     |
+| ------------------ | ------------------------------------------------------------------------ |
+| empty              | proven, or not declared                                                  |
+| `no_report`        | the source has no report                                                 |
+| `unreadable`       | the stored report does not parse                                         |
+| `other_digest`     | the report ran against another spec digest, or the source has no digest  |
+| `not_claimed`      | the report has no result for the word, or a result that is `not_claimed` |
+| `failed:<rule>`    | a result for the word failed, naming the rule it broke                   |
+| `partial`          | proven, and the kind holds the word in part (`PARTIAL_WORDS`)            |
+| `live_pending`     | the report for the current digest ran offline only                       |
+| `no_release_proof` | a native kind declares the word and its release does not prove it        |
 
 A word with several results is proven only when every one of them is `proven`, and any
-`failed` result fails it.
+`failed` result fails it. A namespace admin sees each word's reason on the card; any
+other reader sees whether it is declared and proven, with no reason.
+
+## Qualification
+
+A qualification runs the conformance harness of the source worker
+(`source_worker/loom_source_worker/conformance/`) over a spec: a worker's reader profile
+or [read mapping](source-mapping.md#version-2), or a native kind's adapter in CI. The
+spec claims its words in a `conformance` block and names the fixtures they are judged
+on, recorded from the upstream once before and once after a few seeded changes (epochs
+`e0` and `e1`). Each claimed word runs its criterion on a fresh reader over one epoch of
+the recording, through a fake upstream that answers only what was recorded: a request
+the fixtures do not hold fails the word `fixture_miss`.
+
+| Word                   | Holds when, on the fixtures                                                                                                                                 | Live check                                                       |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `listing`              | a walk of `e0` reads at least two pages, the first with a checkpoint; ids are unique, the same on a second walk, and are the recorded set                   | two pages, twice: unique ids, the same both times                |
+| `list_changes`         | from the last checkpoint of a walk of `e0`, the changed-since listing of `e1` names the edits, the one at the newest second included, and nothing unchanged | none                                                             |
+| `revisions`            | an unchanged document keeps its revision across the epochs, and the edited one gets another                                                                 | none                                                             |
+| `removal_evidence`     | the deleted document reads `gone` in `e1`, and under each transient fault no present document does                                                          | a lookup of a document listed now answers, and not `gone`        |
+| `complete_enumeration` | a walk of `e0` ends on a complete page naming the recorded set, and a walk whose second call fails ends on none                                             | none                                                             |
+| `document_permissions` | each recorded grant arrives as the fetched document's access list                                                                                           | none                                                             |
+| `identities`           | the identity reader lists the recorded users, groups and memberships                                                                                        | every membership names a listed user and group                   |
+| `service_auth`         | the credential is a service's and every granted scope reads as read-only                                                                                    | the live checks ran on that credential, with no person's session |
+| `live_ops`             | each recorded op's binding is read-only, its golden run ends within its deadline and its result validates against its schema                                | the golden runs, against the upstream                            |
+
+A transient failure is never evidence of a removal: `removal_evidence` injects a server
+error, a rate limit, a timeout and a refusal on the fetch, on the lookup and on a
+listing's second call, and any of them read as `gone` fails the word
+`transient_gone:<fault>`. A fault on the fetch or the lookup fails each call that names
+the document: in a segment of its path, a query value or its body over HTTP, or in a
+tool call's arguments. Live, a lookup the reader raises on, such as a rate limit,
+proves nothing either: the word fails `live:reader:<code>`. A claimed word with no
+criterion (`search`, `subscriptions`, `relations`, `facets`) fails `no_criterion`, so no
+claim lifts a mode unchecked. A criterion that raises fails its own word alone
+(`harness_error`), a word the recording holds no evidence for fails `no_fixtures`, and a
+walk of the recording that passes 10,512 pages, one for each file a recording may hold
+and one for each id its manifest may name, fails `too_many_pages`, so a reader whose
+cursors cycle through the recorded answers ends before the deadline.
+
+**The digest binding.** The `conformance` block sits inside the spec and pins its
+fixtures by `fixtures_sha256`: the SHA-256 over the sorted lines
+`<relative path>\t<SHA-256 of the file>`. So one changed fixture byte changes the spec's
+digest, and every report the old bytes proved stops applying. A fixtures directory that
+holds a symlink, is over its bounds or does not match its pin fails every claimed word
+`fixtures_<rule>`.
+
+**A worker source.** A claim from a server that lists `contract_v2` in its
+`server_features` names `qualify` on the turn while no report is stored for the assigned
+profile's digest (`first`), or while the stored one failed a word on what a later run
+may not meet (`retry`): a live check, which read the upstream as it was then, a reader's
+error, a deadline, fixtures as the worker found them mounted, or a harness that could
+not run. A criterion's verdict on the recording is not retried: only the nightly run of
+a live report reads it again. Once a turn reported on the digest, stored or not, no turn
+is asked again for a day, and once two stored reports in a row ran out of time
+(`deadline` or a reader's `timeout`, offline or live), `first` and `retry` stop until
+the digest changes: a reader that waits longer between requests than the run's bound
+allows would spend that bound of a turn every day. The worker runs the harness on the
+bound profile, its fixtures and then the upstream, before the listing; each call of a
+live check is a step of the turn's upstream share, and a rate limit the upstream
+answers, a stop or a lost claim ends the turn as at any step, with no further live call.
+The turn's last commit carries the report, and the server stores it in the source's sync
+state when its `spec_digest` is the assigned digest, in place of the one before. The
+card reads the stored report fail closed:
+
+- no report, or one that does not parse, proves nothing;
+- a report for another digest proves none of its words (`other_digest`);
+- an offline report proves none (`live_pending`);
+- a `document_permissions` pass is stored as the [leak probe](#the-leak-probe) of the
+  turn judged it, and as failed, `leak_probe_pending`, when no probe ran, since the
+  worker alone never proves who may read a copy. A commit whose report names a reason
+  that starts with `leak_probe` is refused: those reasons are the probe's alone.
+
+A worker of the release before reads no `qualify` and sends no report, so the source's
+words stay unproven until the worker is upgraded.
+
+**Qualification turns.** Two more reasons name `qualify` on a claim. `request`: a
+namespace admin asked with `knowledge.source.sync_now` and `qualify: true`, and no turn
+claimed since has reported on the digest. A turn claimed before the request started
+without it, so its report leaves the request to the next turn. The claim and the last
+commit both date a turn from when it took the source's turn lease, so they agree on
+which request it ran. A request comes before every other rule, the day's wait and the
+stop after two timed-out runs included. `nightly`: the stored report ran live and the
+last turn reported on the digest a day ago or more, so a word the upstream stops meeting
+is found within a day. The nightly run outlives the stop after two timed-out runs while
+the digest holds a word proven live (`qualify_proven`): a timed-out run cannot judge the
+word, so it stays among those words, and the next night reads it again. A digest that
+holds none is not asked again. A qualification turn is an ordinary turn: the worker runs
+the harness, then lists, so no source loses a turn to it. The request waits in the
+source's sync state as `qualify_requested_at`, and the contract view shows it to a
+namespace admin until a turn claimed after it reports, whose last commit removes it. A
+worker that runs no qualification turns leaves it there until it is upgraded. `sync_now`
+with `qualify` also asks for a turn, as a plain `sync_now` does, so the worker's next
+claim runs it. It refuses a source no worker is assigned (`qualify_not_applicable`: a
+native kind's release proves its words), a call that also sends `full` or
+`accept_absent` (`qualify_alone`), and a paused source.
+
+**A native kind.** A native kind runs no turn of its own, so its release proves its
+words: CI runs the same harness over each kind's recorded client fixtures
+(`tests/integration/native_conformance.py`), and `NATIVE_PROVEN`
+(`server/knowledge/domain/native_proof.py`) lists the words that run proves. The card
+shows them proven with no run time, and every other declared word unproven,
+`no_release_proof`. [Release proof](#release-proof) lists what each kind proves. A
+kind's spec digest is the SHA-256 of its declared and proven words, so a release that
+changes either is another spec.
+
+Each stored report adds one to the counter `loom.source.qualification` a word, by stage,
+word and outcome ([telemetry](../features/observability/telemetry.md)).
+
+### The leak probe
+
+The harness checks that a reader carries each recorded grant, not that Loom serves a
+copy only to the readers its list admits. The leak probe checks the second through the
+read path a search takes (`source_access.probe_plan`, then `ReadPlan.check`), never
+through the list check alone. A claim lists the worker's `features`; for a mirrored
+source whose worker lists `qualify_canary`, a qualification turn's `qualify` names a
+`canary`: a document id, a member's email and a group, from one random nonce. The email
+is at the reserved `.invalid` domain and the group is a random name no group directory
+maps, so no reader holds either. The worker puts that document after the harness and
+before the listing, its access list naming the member and the group, keeps its id out of
+the listing's absence check, and says on the turn's last commit whether the put was
+stored (`canary_put`). The probe takes none of the source's room: the put stores it at
+the cap, and the source's own documents are counted without it. A server of the release
+before counts it, so at the cap it answers the probe's put `over_cap`; the worker reads
+that as a put a later turn may store, as one that was paced or over the namespace's
+model budget (`over_budget`), and its last commit carries no report. When that commit's
+report passes `document_permissions` under the assigned
+digest, the server reads the copy as three readers:
+
+| Case         | Reader                                      | Served |
+| ------------ | ------------------------------------------- | ------ |
+| `non_member` | a reader on no list, of the member's domain | no     |
+| `unmapped`   | a reader named like the probe group         | no     |
+| `member`     | the member                                  | yes    |
+
+Then it judges the member's copy one second past the source's bound on a list's age,
+which must not be served (`stale_served`). Each answer as the table says proves the
+word. The first case that answers otherwise fails it `leak_probe:<case>`, as does a copy
+the mirror does not hold (`not_stored`), a copy outside a mirror (`namespace_wide`), a
+read that bound no source, held no bound for it or failed, a read of the probe's own
+that raised included (`unread`), since its refusals prove nothing, or a commit without
+`canary_put` (`not_put`). The probe replaces only the worker's pass: a word the worker
+failed stays failed. The server retires the copy once the commit's state write lands, so
+a last commit sent again after a failure reads the same copy. That write keeps the copy
+named in `qualify_turn`, and the source's next claim retires it again and drops the
+entry, so a retirement that fails, or a replica that stops before it runs, leaves no
+copy behind; a turn that ends with no last commit has its copy retired at that claim
+too. A probe that fails logs `source leak probe failed` with its case, under the query
+tag `source_leak_probe`.
+
+The claim records the canary in the sync state (`qualify_turn`), one write under the
+namespace's sources lease. A spec that runs no qualification sends no report, so while
+the digest has no stored report, two turns in a row that named a canary and ended with
+no report stop the claims naming one (`qualify_unreported`); the second turn retries a
+put that was paced, not answered, over the model budget or kept out at the cap. Once the
+digest has a stored
+report, claims name
+one again, and a namespace admin's request clears the count, so the turns it asks name
+one for up to two more turns.
+
+A claim answered `none` lists, among its attention, each mirrored source whose
+`document_permissions` the probe failed, or that no probe has proven while the worker
+lists no `qualify_canary`, as `qualification_required`. A probe that read nothing is no
+failure here: the next run reads again. Its turns go on, each copy read through its own
+access list.
+
+### Requalify
+
+A stored report that no longer proves a word an earlier live run under the same digest
+proved sets `requalify` in the source's sync state: the digest, the words owed, when and
+the run's reason. A run that could not judge a word says nothing of the upstream: a
+reader's transient error, the upstream's rate limit, timeout or outage
+(`reader:rate_limited`, `reader:timeout`, `reader:upstream_unavailable`, each also under
+`live:`), a credential the upstream no longer takes (`reader:reconnect_required`,
+`reader:access_revoked`, each also under `live:`), which the turn's own status asks a
+person to fix, the run's deadline (`deadline`, `live:deadline`), a harness that could
+not run (`harness_error`, `live:harness_error`), fixtures it could not read
+(`fixtures_<rule>`), and a `document_permissions` pass no probe judged: a probe that
+read nothing (`unread`), or none that ran (`leak_probe_pending`), as for a source whose
+access was widened to the namespace or a turn whose claim an older build answered. It
+stores the word unproven and owes nothing for it, but the earlier proof stands
+(`qualify_proven`), so a later run whose verdict fails the word owes it: a live check's
+`live:<rule>`, a criterion's rule, a probe's case, or any other reader error: the
+upstream's answer, such as `reader:protocol`, `live:reader:mapping_changed` or
+`live:reader:denied`, or a tool a person turned off or did not allow (`server_off`,
+`tool_not_allowed`). A later report keeps `requalify`, adding any word it lost too,
+until one proves every owed word, which clears it; a report of another digest owes
+nothing. A source read namespace-wide owes no `document_permissions`, even after a probe
+failed it while the source was mirrored: no probe judges a copy read namespace-wide, so
+no run could clear it. `qualified` reads the newest report, so a lost word is unproven
+at once and the mode it held drops with it. A change logs `source requalify failed` with
+the words at warning, and `source requalify passed` at info once it clears.
+
+The contract view shows a namespace admin `requalify` on the stored report. The
+catalogue leg copies it into a `contract` row of `loom.knowledge_source_stats` for each
+source a worker is assigned, rewritten on a change and daily while it is set. From that
+row `ops.incidents` names the source as a `source_contract` incident with the reason
+`requalify_failed` and the words, and the census gauge `loom.source.requalify_sources`
+counts the sources whose newest row has it set, which
+[`LoomSourceRequalifyFailed`](../operations/alerts.md#loomsourcerequalifyfailed) alerts on.
 
 ## Terms
 
 A source's terms are one of `allowed` (copies with no bound), `bounded` (copies kept for
 a number of days) or `forbidden` (no copies). An admin may tighten the spec's terms and
 never loosen them: `tighter_terms` keeps the stricter of the two, and of two bounded
-terms the fewer days.
+terms the fewer days. An admin's terms as strict as the spec's are kept, so the admin's
+note is the one shown; `looser_terms` judges the storage and days alone, never the note.
 
 ## Modes
 
@@ -132,6 +338,109 @@ as itself.
 | `live`       | `live`                                                             |
 | `none`       | `fetch_only` when an address can still be fetched, else none       |
 
+## The admin's choice
+
+A namespace admin sets four parts of a source's contract with `knowledge.source.update`,
+or with `knowledge.source.worker_assign` when assigning a worker source. Each is stored in
+a column of the source's card (`mode_choices`, `lag_bounds` and `terms_override` as
+canonical JSON, `deletion_lag_action` as its value) by the one card write, beside any
+other card field of the call:
+
+- `modes`: the rung of each named data set, in the shape of a card's `RungView`, so a
+  rung read from a card is sent back unchanged. `null` for a data set removes its
+  choice, also for a data set the spec no longer declares; leaving the field out keeps
+  every choice.
+- `lag_bounds`: the bound of each clock in seconds (`content_s`, `permissions_s`,
+  `discoverability_s`, `deletion_s`), 60 to 31,536,000.
+- `terms`: `allowed`, `bounded` with `bounded_days`, or `forbidden`, with an optional
+  `note`. The note is card text: `catalog_admin.check_note` runs the card's lint on it,
+  with no link allowed since the view reads no origin of the source, and a refusing
+  finding refuses the call with reason `description_lint` before the checks below.
+- `deletion_lag_action`: what reads do once the deletion clock is past its bound. `flag`,
+  the default, shows the clock `behind`; `withhold` leaves the source's documents out of
+  every read and makes searches of its namespace scan instead of reading the vector index,
+  which costs more CPU for each search ([the withhold action](#the-withhold-action)). A
+  mirrored source or a worker copy always withholds, and its contract view answers
+  `withhold`.
+
+```bash
+loom call knowledge.source.update namespace=support name=team-wiki \
+  modes:='{"documents": {"name": "rolling", "days": 28}}'
+```
+
+`contract_choice.validate_change` checks a change against the source's declared
+contract and the words it is proven to keep, and refuses the first check that fails with
+422 `BAD_CONFIG` and a `detail.reason`; nothing is written:
+
+| Reason                     | Refused when                                                                                                                                                                                                                                                                                        |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unknown_data_set`         | a rung for a data set the source does not declare; the message lists those it does                                                                                                                                                                                                                  |
+| `mode_not_built`           | the reserved rung `delegated`                                                                                                                                                                                                                                                                       |
+| `lag_bound_looser`         | a bound above the spec's, or the deployment's when the spec declares none; the deletion bound also above `knowledge_source_deletion_lag_max_seconds`                                                                                                                                                |
+| `terms_looser`             | terms looser than the spec's by storage or days (`looser_terms`); the note is not compared                                                                                                                                                                                                          |
+| `rung_unproven`            | a rung none of whose word sets is proven; `detail.missing` names the cheapest set's unproven words and the message every way to prove it                                                                                                                                                            |
+| `terms_ceiling`            | a rung above what the terms allow, `rolling(60)` under terms bounded to 30 days for example                                                                                                                                                                                                         |
+| `cache_ttl_over_bound`     | a `cache` sent with a `ttl_s` above the permissions bound the change leaves, or a stored one of a declared data set when the change moves that bound                                                                                                                                                |
+| `rolling_days`             | a rung for a data set of a rolling Drive source, whose mode is `rolling(rolling_days)`: a shared source sets `kind_options.rolling_days` instead, and a connected or crawl one keeps the default window ([rolling sources](source-governance.md#rolling-sources)); clearing a choice is not refused |
+| `deletion_always_withheld` | `flag` for a mirrored source or a worker copy, which always withholds past its deletion bound                                                                                                                                                                                                       |
+
+An unproven rung on a worker source says to qualify the source and set the rung again; on
+a native kind it names the kind and the highest rung its release proves. A new
+assignment's spec has no report yet, so any rung but `none` is refused until a turn
+qualifies it. Bounds and terms are judged against the spec's, never against an earlier
+choice, so an admin who tightened one can set it back up to the spec's. A stored cache
+of a declared data set is held to the permissions bound only by a change that moves that
+bound, which is refused unless the same call shortens or removes the cache; a bound
+tightened without the admin, by a new spec or the deployment's setting, cuts the cache
+in the view and refuses no change. The choice of a data set the spec no longer declares, after a new
+spec or while a new assignment has no contract stored, is not read and binds no check;
+it applies again, held to the ceilings and the permission bound, if a later spec
+declares that data set. A stored choice this build cannot read reads as `none` for every
+data set and is replaced whole by the next `modes`; unreadable terms read as `forbidden`
+until terms are sent, and an unreadable bound as the spec's. A stored deletion action
+this build cannot read reads as `withhold`. The audit row of either op names the values
+sent, the terms' note only as sent or not.
+
+### The declared contract
+
+A native kind's contract is its release's: one data set, `documents`, holding the words
+the kind declares ([native kinds](#native-kinds)), the deployment's bounds and the kind's
+terms. A worker spec declares its own in its `conformance` block (`contract`: data sets
+and the words claimed for each, lag bounds, terms and credential mode), which the
+profile digest covers. Every done commit of a turn sends it as `contract` to a server
+whose claim answer lists `contract_declared`, and the server stores it in the source's
+sync state for the assigned digest, so a commit an older replica dropped is repaired by
+the next one. A contract of another digest, or none, gives one data set, `documents`, the
+deployment's bounds and terms that allow copies. A stored contract is read ignoring keys
+this build does not know, so one a later build stored keeps its data sets, bounds and
+terms after a rollback; one this build still cannot read gives one data set,
+`documents`, the deployment's bounds and terms that forbid copies. A declared bound only
+tightens the deployment's, a data set that names no word holds every word the report
+claims, and a word this build does not know is ignored. The contract declares; only a
+report proves.
+
+## The contract view
+
+`knowledge.source.list`, `knowledge.source.inspect`, a write of a contract field and the
+catalogue's card answer one `contract`, built by `contract_view.view` from the source,
+its sync state and its card's columns: the engine, each word's state, the effective lag
+bounds and terms (the tighter of the spec's and the admin's), the credential mode, and
+each data set's mode with its ceilings and the admin's choice. The card's `mode`,
+`capabilities` and `data_sets` are read from it, so the list and the catalogue cannot
+disagree; the card's `mode` is its lowest data set's (`card_mode`), so it never shows more
+than every data set serves. A stored `cache` choice is cut to the permissions bound
+before the mode is computed (`within_bound`), so a bound tightened after the choice also
+shortens the cache. A namespace admin alone is shown the spec digest of a worker source,
+the stored qualification report (`qualification`, with `requalify` while it is set), a
+requested run no turn claimed since has reported on (`qualify_requested_at`) and why a
+word is unproven; anyone else gets `''` for the digest. The terms' note is `''` while the
+card's lint refuses it, so a note a later lint rule catches, or one a spec declares, is
+never shown unchecked. The catalogue fills `contract` only when `fields` names it, since
+it repeats the card's mode, words and data sets. When the cards cannot be read, list and
+inspect answer no `contract` and note the answer partial (`contract_unread`) rather than
+show a mode without the admin's choice. The clocks on a card are judged against the
+deployment's bounds.
+
 ## The four clocks
 
 Each clock compares the time of its evidence with its bound, in seconds. `default_bounds`
@@ -156,6 +465,82 @@ cannot be read.
 value, so an admin may tighten a bound and never loosen it. `clamp_deletion` caps a
 declared deletion bound at the caller's `deletion_max_s`.
 
+### Clocks on a card
+
+The governance worker's catalogue leg computes each source's clocks at every refresh
+(`catalog_stats.clocks_of`) and keeps them in the source's clocks row of
+`loom.knowledge_source_stats`. `knowledge.catalog` answers them on its card
+([catalogue](../features/knowledge.md#catalogue)) with each state judged again at read
+from the clock's time and bound (`catalog_stats.judged`), so a state never outlives the
+refresh that wrote it. The bounds come from the settings:
+content three times `knowledge_source_sync_interval_seconds`, permissions and
+discoverability `knowledge_source_acl_stale_seconds`, and deletion
+`knowledge_source_deletion_lag_max_seconds`, a worker source's
+`knowledge_source_worker_copy_withhold_seconds` clamped to it. Content reads the last
+complete turn, else the last sync; deletion reads the last full listing; a worker
+source's both read its last verified turn. Permissions applies to a mirrored source
+alone, discoverability to none yet. Mirrored and worker copies always withhold on the
+deletion clock. A source shown to every reader of its namespace follows its admin's
+deletion action, `flag` unless set, and with no full listing within twice its bound is
+an `ops.incidents` incident of kind `source_contract` with reason `deletion_lag`; a
+source with no full listing yet is judged from when it was added, so a new one raises
+none before its first listing could complete. The clocks row keeps from when the source
+raises it, and `ops.incidents` compares that time with its own, so the incident starts
+on time between refreshes. A removed source, or a source of a deactivated namespace,
+raises none: no pass refreshes it, and its last clocks row stays until the table's TTL.
+
+### The withhold action
+
+A source shown to every reader of its namespace whose admin chose `withhold` leaves its
+documents out of every read while its deletion clock is past its bound
+([document sources](document-sources.md#a-source-past-its-deletion-bound)). The clock is
+judged at each read from the source's newest clocks row (`modes.native_withheld`): its
+stored deletion time against its stored bound, never the state the row was written with,
+so a source within its bound stays served until the bound passes, however late the next
+refresh. A source with no clocks row, a row whose body this build cannot read, or a row
+older than an hour and than its deletion bound is withheld: its clock is unknown. A
+withhold card whose source is removed counts for no source added again under its name.
+
+### Card examples
+
+A card's examples are the questions its admin says the source answers, each with the
+facet tags it filters by and the fields it relies on
+([card examples](../features/knowledge.md#card-examples-and-field-checks)).
+`catalog_probe.run` searches each example the card shows over the source's copies as a
+viewer of the namespace in no group, so it proves what any reader finds and nothing a
+mirror's access lists keep to their readers; its results index the shown list, so an
+example the lint now catches is neither run nor shown. It calls the search past the
+transport, so it passes the namespace's gate itself first: a collection admits only
+through grants and a restricted namespace only through a grant of the reader's own, and
+the probe holds none, so there every example is `unknown`. It takes no lease: it writes
+only its probe row in the source's namespace, and of two runs at once the newest row is
+read. The update that changes the examples starts a run without waiting for it; the
+catalogue leg's probe lane runs the examples again when the probe row was made for other
+examples (it names their digest) or is a day old, one card at a time beside the retags. A
+run that could not search an example, or whose search found nothing while it noted a part
+it could not read (a mirror's unread evidence), records it as `unknown`, which flags
+nothing, so an embedder or evidence outage raises no incident. A failed check of a
+mirror's candidates is noted for no reader, so that the answer says nothing of what
+matched, and the probe reads it as any reader does: `no_hit`.
+
+A source's fields come from the server, not from its worker. At the end of a full
+listing that completed (a worker's `done` commit of a whole listing, or a native turn
+that was full, complete and `ok`), `catalog_probe.record_fields` starts a task that reads
+the distinct tag prefixes of the source's live copies and keeps them in its fields row,
+so neither the commit's answer nor the sync turn waits for the read. After such a
+listing those copies are the documents it listed, the unchanged ones a worker did not
+send included, so a field only unchanged documents carry is never flagged as missing.
+An example field outside that set is missing. When it changes the verdict, or the last
+probe flags the card, the examples run again, so a card flagged before its source's
+first listing clears once that listing ends. A mirrored source's fields are not read:
+the governance figures are public and nothing of a mirror leaves it.
+
+A probe row that flags its card is an `ops.incidents` incident of kind `source_contract`
+with reason `card_probe_failing`, in the same statement as `deletion_lag`
+(`catalog_store.contract_incidents`), and each governance pass publishes the count of
+active sources whose newest probe row flags their card as
+`loom.catalog.cards_probe_failing`, which the alert `LoomCatalogCardProbeFailing` reads.
+
 ## Native kinds
 
 Each native kind declares a fixed set of words (`NATIVE_WORDS`). A word it holds in
@@ -175,25 +560,252 @@ from the content clock's bound.
 The `slack` row is a private channel's. A public channel's items are namespace-wide, so
 it needs no `document_permissions`.
 
+### Release proof
+
+Each adapter in `tests/integration/native_conformance.py` reads through the calls its
+kind's sync makes, replaying `tests/fixtures/native_conformance/<kind>/`. A kind whose
+sync reads its whole listing in one call is listed in pages of two. The `repository`
+adapter replays the documents leg's git reads (`head_sha`, `ls_tree_blobs`,
+`show_file`) as calls by those names. A word no adapter proves stays unproven on every
+card:
+
+- `identities` and `live_ops`: no adapter records an identity reader or a live
+  operation.
+- `service_auth`: no recording holds the granted scopes, from which the criterion reads
+  a read-only credential.
+- `subscriptions`: the word has no criterion.
+
+| Kind         | Proven                                                                             | Also unproven                                                               |
+| ------------ | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `gdrive`     | `listing`, `list_changes`, `revisions`, `removal_evidence`, `document_permissions` | `complete_enumeration`                                                      |
+| `linear`     | `listing`, `revisions`, `removal_evidence`                                         | `list_changes`, `complete_enumeration`, `document_permissions`              |
+| `notion`     | `listing`, `list_changes`, `revisions`, `removal_evidence`                         | —                                                                           |
+| `repository` | `listing`, `revisions`, `complete_enumeration`                                     | `list_changes`, `removal_evidence`                                          |
+| `slack`      | `listing`, `removal_evidence`                                                      | `revisions`, `list_changes`, `complete_enumeration`, `document_permissions` |
+
+Why each of those stays unproven:
+
+- `complete_enumeration`: the `gdrive`, `linear` and `notion` syncs retire a document
+  that a whole listing misses only when its lookup reads it gone, so their adapters end
+  no listing complete. The `slack` history may end above the channel's older messages.
+- `list_changes`: every `linear` turn reads each project's whole list, and the
+  `repository` leg compares the head's whole tree with the stored documents. The
+  `slack` history lists a thread by its first message, so the sync finds a reply to an
+  older thread by reading that thread again.
+- `removal_evidence` (`repository`): the leg looks up no single path. It retires a path
+  that the head's tree no longer selects.
+- `revisions` (`slack`): a thread's revision is its newest reply's time, so an edit
+  keeps it. The sync reads an edited thread again by the edit's time.
+- `document_permissions`: the `linear` adapter reads no permission list. The `slack`
+  sync removes the copies of a channel that turns private, so no `slack` copy carries
+  an access list.
+
+## Person listing
+
+A kind lists per person when each person's own credential lists only what that person
+may open, lists and opens nothing more once that person's access is removed, and returns
+the same content of an item to two people with different rights. Three probes check this
+on recorded walks against a ground truth, and one pure function decides it
+(`loom_source_worker.person_listing.judge`). No read path relies on the result.
+
+| Probe              | Fails when                                                                                                                                                          | Rule                               |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| soundness          | the denied person's listing names the item another person exposed to the integration; else a person's listing names an item the ground truth does not let them open | `listed_exposed`, `listed_denied`  |
+| revocation         | after the access is removed, the person's listing still names the item, or an open of it under their credential returns it                                          | `revoked_listed`, `revoked_opened` |
+| content invariance | the item fetched under two persons with different rights differs; a part only one of them opens that the kind lists as its own item leaves the item equal           | `content_differs`                  |
+
+The probes run in that order and the first failure is the verdict, `<probe>:<rule>`. The
+ground truth is stated from the upstream's own record of who may open each item, never
+from a listing, which would prove a listing against itself. An open under a person's
+credential is never evidence of soundness either, because the integration may open what
+another person exposed to it, so an observation holds what was listed and fetched and
+nothing about what was opened.
+
+`enumeration_complete` is computed with every verdict: it is true only when every
+person's walk ended complete, none ended complete only after a page error, and each
+listing equals that person's ground truth. When it is false, an item missing from a
+person's listing says nothing about whether they may open it. A `notion` walk never ends
+complete, because the store's search is not an inventory of what a credential can open.
+
+`judge` refuses a ground truth that breaks a rule, naming it: fewer than two or more than
+eight persons (`persons`); a name other than a lowercase letter followed by at most 15
+lowercase letters, digits or underscores (`person_name`); more than 10,000 ids for one
+person (`too_many_ids`); an exposed item its exposer cannot open (`exposed_by`) or the
+denied person can (`exposed_denied`); a revoked item its person cannot open (`revoked`);
+an invariant item not open to two different persons whose ground truths differ
+(`invariant`); and a value of another shape (`shape`). It refuses observations without
+exactly one for each person, the revoked person's second epoch or both invariant persons'
+digests of the item (`observations`).
+
+### Record a kind
+
+`source_worker/qualification/record_person_listing.py` records the `notion` kind. A
+person with test accounts runs it; CI never calls the upstream and replays the committed
+sets instead.
+
+1. Set up a test workspace of synthetic pages with at least two test accounts that have
+   different rights, each connected through the kind's connected-account integration. No
+   page or account names a real person.
+2. Write `ground_truth.json` from the store's sharing view of each page, never from a
+   listing. It holds a page only one person opens, a page the other person shares with the
+   integration that the first cannot open (`exposed`), a page both open, with a part only
+   one of them opens where the store allows (`invariant`), and the page whose access is
+   removed between the two epochs (`revoked`). Each person is keyed by a neutral name, and
+   each id is written in the dashed form the API returns:
+
+   ```json
+   {
+     "opens": {
+       "a": [
+         "00000000-0000-4000-8000-000000000001",
+         "00000000-0000-4000-8000-000000000003",
+         "00000000-0000-4000-8000-000000000004"
+       ],
+       "b": ["00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003"]
+     },
+     "exposed": { "item": "00000000-0000-4000-8000-000000000002", "by": "b", "denied": "a" },
+     "revoked": { "person": "a", "item": "00000000-0000-4000-8000-000000000004" },
+     "invariant": { "item": "00000000-0000-4000-8000-000000000003", "persons": ["a", "b"] }
+   }
+   ```
+
+3. Record the first epoch with one `--person` for each person of `opens`, into a
+   directory outside the repository: a raw recording holds upstream ids and is never
+   committed. Each token file holds one person's token, which is read once and never
+   printed, written or recorded.
+
+   ```bash
+   python source_worker/qualification/record_person_listing.py record --kind notion \
+     --epoch e0 --ground-truth ground_truth.json \
+     --person a=a.token --person b=b.token --raw-out /tmp/person-listing
+   ```
+
+4. Remove the revoked person's access to the revoked page in the store, then record the
+   second epoch for that person into the same directory:
+
+   ```bash
+   python source_worker/qualification/record_person_listing.py record --kind notion \
+     --epoch e1 --person a=a.token --raw-out /tmp/person-listing
+   ```
+
+5. Neutralize the tree, judge it, format the written files, and commit the set with the
+   kind's row in [Results](#results):
+
+   ```bash
+   live=source_worker/tests/fixtures/person_listing/notion/live
+   python source_worker/qualification/record_person_listing.py neutralize /tmp/person-listing --out "$live"
+   python source_worker/qualification/record_person_listing.py judge "$live" --write
+   make format
+   ```
+
+The recording:
+
+- Walks the endpoints the kind's listing reads: search for pages and for data sources,
+  each data source's query, the block children of each page found, with every nested
+  block and each synced copy's original as the server's client reads them, the child
+  pages and child databases in those blocks, and page reads. A page in the trash is never
+  listed, as the server's sync reads it as absent. A child page counts as listed only once
+  its own read answers, as the server's sync lists a child page: the block that names it
+  is there whether or not the person may open it. A listing that reads another endpoint
+  needs this walk extended and a new recording first.
+- Writes one file a request, `persons/<name>/<epoch>/<nnnn>.json`: the method, path,
+  query and a POST's body, and the answer's status and body. No header is recorded.
+- Sends requests one at a time at the store's documented rate, with the API version the
+  server's client sends, and at most 5,000 a person and epoch. A 429, a 5xx, a timeout or
+  a dropped connection is asked again three times after the store's `Retry-After`, then
+  the run stops, so a transient answer never drops an item and is never read as a
+  refusal. A 403 or 404 on a read after search is recorded and the object skipped, and a
+  synced copy whose original answers 403 or 404 is marked unreadable. A 403 or 404 on a
+  later page of a listing stops the run, so what the earlier pages listed is never
+  dropped. A listing whose next cursor is one it already followed stops the run too.
+- Leaves a stopped run's `persons/<name>/<epoch>/` directories in place and refuses to
+  record that epoch into them again, naming each one to remove. The ground truth is
+  copied only after every e0 walk ends, so a stopped e0 run leaves none and an e1 run
+  into that directory is refused: remove its `persons/<name>/e0/` directories, or record
+  e0 into a fresh directory. A stopped e1 run needs only `persons/<name>/e1/` removed.
+- Compares an item's properties, parent and trash flag and its blocks as nested. Cursors
+  and request ids do not count; a property's own `has_more`, a cut relation, does. `judge`
+  prints the paths at which two persons' content differs, never the values.
+
+`neutralize` rewrites the whole tree, ground truth included, with one map held in memory:
+each id becomes the same neutral id in every file, each address `user-<n>@example.test`
+and each user's name `user-<n>`, in the user's own record and in the text of a mention of
+them. Avatars are dropped. A page's, database's or data source's own URL points at its
+neutral id on `pages.example.test`, and every other link at a neutral link there, one for
+each distinct value: a URL property's value, the `href` of a mention or of a text link
+(which repeats the link's URL, and takes the same neutral link) and every other `*_url`.
+External file links point at `files.example.test`, and a signed file URL, which differs
+per request, is blanked with its expiry. Text is kept. Nothing is written while a value
+still holds an id the map did not produce, an address outside `example.test`, a user's
+name as a word in any case, a signed URL query or an expiry, or when the directory holds
+no `ground_truth.json`.
+
+`judge` replays each person's epochs through the same walk and fetches. A request with no
+recorded exchange stops it with exit code 2, never an answer of 404. It exits 0 when the
+set is proven and 1 when it failed; `--json` prints the verdict as `verdict.json` holds it,
+and `--write` writes that file into the set.
+
+The synthetic sets under `source_worker/tests/fixtures/person_listing/notion/` seed each
+outcome (`meets`, `composed`, `exposed`, `denied`, `revoked_listed`, `revoked_opened`,
+`differs`). Each is the neutralized recording of a workspace that
+`source_worker/tests/page_store.py` builds: the worker's tests record each workspace again
+and compare it with its set, and replay every committed set to its `verdict.json`. When
+the walk changes, `LOOM_UPDATE_PERSON_LISTING_SETS=1` records the synthetic sets again.
+They prove the probes, never a kind.
+
+### Results
+
+A kind's row changes only through a recorded run, committed with its set. A kind that
+proves `document_permissions` reads each item's own access list and is not probed.
+
+| Kind     | Result  | Enumeration | Set |
+| -------- | ------- | ----------- | --- |
+| `notion` | not run | —           | —   |
+
+A result reads `proven`, `failed: <probe> (<rule>)` or `not run`, and enumeration
+`complete`, `incomplete` or `—`.
+
 ## Source entry points
 
 - `server/knowledge/domain/source_contract.py`: `Word`, `WORDS`, `WORKER_WORDS`,
   `parse_report`, `capabilities_from`, `Capabilities`, `Terms`, `tighter_terms`,
-  `LagBounds`, `default_bounds`, `tighter_bounds`, `clamp_deletion`, `DataSet`,
+  `looser_terms`, `LagBounds`, `default_bounds`, `tighter_bounds`, `clamp_deletion`, `DataSet`,
   `Contract`, `NATIVE_WORDS`, `PARTIAL_WORDS`, `FRESHNESS_TARGET_S`.
-- `server/knowledge/domain/modes.py`: `Rung`, `ORDER`, `REQUIRES`, `required`,
-  `provable`, `capability_ceiling`, `terms_ceiling`, `mode_for`, `mode`, `check_choice`,
+- `server/knowledge/domain/modes.py`: `Rung`, `ORDER`, `rung_key`, `REQUIRES`, `required`,
+  `held`, `provable`, `capability_ceiling`, `terms_ceiling`, `mode_for`, `mode`, `check_choice`,
   `quality_tier`, `clock_state`, `deletion_incident`.
 - `server/cli/knowledge_source.py` (`_show_capabilities`): the worker words in order.
+- `source_worker/loom_source_worker/person_listing.py`: `GroundTruth`,
+  `PersonObservation`, `Verdict`, `TruthRefused`, `judge`, `PERSONS_MAX`, `IDS_MAX`.
+- `source_worker/qualification/record_person_listing.py`: `record`, `neutralize`,
+  `judge_set`, `walk`, `Replay`, `content_digest`.
+- `server/knowledge/app/catalog_stats.py`: `bounds_for`, `clocks_of`, `refresh`; and
+  `server/knowledge/app/catalog.py`: the card's mode and clocks.
+- `server/knowledge/app/conformance.py`: `qualify_due`, `recorded`, `spec_digest`,
+  `qualified`, `shown`, `contract_recorded`, `contract_for`;
+  `server/knowledge/domain/native_proof.py`: `NATIVE_PROVEN`, `native_digest`.
+- `server/knowledge/domain/contract_choice.py`: `validate_change`, `card_contract`,
+  `columns_of`, `effective_bounds`, `effective_terms`, `within_bound`;
+  `server/knowledge/app/contract_admin.py` (`changes`),
+  `server/knowledge/app/contract_view.py` (`view`, `views`, `card_mode`) and
+  `server/knowledge/api/models_contract.py`.
+- `source_worker/loom_source_worker/conformance/`: `spec.Conformance`, `spec.Contract`,
+  `fixtures.load_fixtures`, `fixtures.fixtures_digest`, `fake_upstream.Recorded`,
+  `criteria.CRITERIA`, `harness.qualify`, and the `qualify` command (`cli.py`).
 
 ## Invariants
 
-- A word is proven only by a report for the source's current spec digest; a declared
-  word alone proves nothing.
+- A word is proven only by a live report for the source's current spec digest, or for
+  a native kind by its release; a declared word alone proves nothing.
+- A transient upstream failure never reads as a removal
+  (`tests/unit/test_transient_never_gone.py`).
 - The computed mode ranks at or below each of the three ceilings and sits on a provable
   rung.
 - An admin tightens terms and bounds and never loosens them.
 - A clock whose evidence cannot be read is past its bound.
+- A person listing result comes from `judge` over recorded walks against a ground truth
+  written apart from any listing, and a transient answer or a missing recording never
+  reads as a refusal.
 - `WORKER_WORDS` equals the fields of `WorkerCapabilitiesOutput`, `WorkerCapabilityWords`
   and the worker's `CapabilityReport`, in order (`tests/unit/test_source_contract.py`).
 
@@ -202,3 +814,5 @@ it needs no `document_permissions`.
 - [Document sources](document-sources.md)
 - [Worker boundary: what a server supports](mcp-source-worker-boundary.md#what-a-server-supports)
 - [Source governance](source-governance.md)
+- [Source cards](../features/knowledge.md#source-cards): an admin's description, tags and
+  authority grade of a source, and the lint that checks them

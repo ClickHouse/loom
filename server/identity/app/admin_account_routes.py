@@ -6,15 +6,16 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import Field
 
-from server.auth import agents, machines, oauth, revocation, subject_revocation
+from server.auth import agents, bot_flags, machines, oauth, revocation, subject_revocation
 from server.auth.jwt import AuthInfo
 from server.core.ch import set_query_tag
 from server.core.input_bounds import ClosedModel
+from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.principals import org_of_end_user_revocation, revocation_refusal
 from server.identity.app import account_admin
@@ -23,6 +24,7 @@ from server.insights.app.admin_routes import (
     admits_found_row,
     admitted_orgs,
     every_org_admits,
+    refuse_unsendable_namespace,
     require_admin,
 )
 
@@ -135,10 +137,12 @@ async def sso_adopt(input: AdoptInput, info: Admin) -> dict[str, Any]:
     and names no org.
 
     An `apply` without `keep_tokens` cuts off the tokens of each owner it links, by a
-    cutoff that names no org, so it is applied with auth off, or for a caller every org
-    admits (`every_org_admits`); any other caller answers 403 `AUTH_INSUFFICIENT`, the
-    same for every body, before the plan is read, and the orgs or a decision that cannot
-    be read answer 503. The plan, and an `apply` with `keep_tokens`, write no cutoff."""
+    cutoff that names no org, so it is applied with auth off, or for a person every org
+    admits (`every_org_admits`), since the route refuses a service account's token every
+    `apply`; any other caller answers 403 `AUTH_INSUFFICIENT`, the same for every body
+    whose org is active here and admits the caller, before the plan is read, and the
+    orgs or a decision that cannot be read answer 503. The plan, and an `apply` with
+    `keep_tokens`, write no cutoff."""
     set_query_tag("admin.sso_adopt")  # this route is not under the transports
     await admit_org(info, input.org, "adopt accounts in")
     if input.apply:
@@ -184,6 +188,7 @@ async def sso_link(input: LinkInput, info: Admin) -> dict[str, Any]:
     the account's org admits the subject the token acts for, and the address alone where
     it refuses."""
     await admit_org(info, input.org, "link an account in")
+    refuse_unsendable_namespace(input.namespace)  # before the account is looked up by it
     _only_a_person(info, "an account is linked to an SSO address", "loom sso link")
     try:
         was, carried, elsewhere = await account_admin.link_account(
@@ -250,7 +255,18 @@ class BotInput(_Input):
     max_access_token_s: int = machines.TOKEN_TTL
     # Its tokens carry platform_admin, which spans every org.
     platform_admin: bool = False
+    # Every namespace role held at viewer.
+    read_only: bool = False
+    # Manages persons' grants up to grants_only_max_role and reads nothing.
+    grants_only: bool = False
+    grants_only_max_role: Literal["viewer", "writer"] = "viewer"
+    # strict: acting for a person reads only what that person may read, within its roles.
+    acting_for: Literal["attribution", "strict"] = "attribution"
     replace: bool = False
+    # Over a saved bot (replace, or a disabled one of the name): drop the flags and
+    # attributes it carries that this body leaves out, which a save over it otherwise
+    # refuses.
+    clear_flags: bool = False
 
 
 @router.post("/v1/admin/bots.create")
@@ -270,7 +286,14 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     answers 403 `AUTH_INSUFFICIENT`, the same for every body whose org admits the caller,
     before a key is generated or anything is saved, and the orgs or a decision that
     cannot be read answer 503. A bot without the role is decided in the org its body
-    names and the org of a bot that holds its name."""
+    names and the org of a bot that holds its name.
+
+    A read-only, grants-only or strict bot is registered once every replica enforces
+    those flags (`ops.capabilities.bot_flags` reads `enforced`), and answers 422 before.
+    A replace is the one way to change a bot's flags: it ends the bot's earlier tokens,
+    and one that leaves out a flag or attribute the bot carries answers 422 naming each
+    unless it sends `clear_flags`. The answer carries the bot's `flags` and their
+    wording (`label`), as `bots.list` shows them."""
     set_query_tag("admin.bots_create")  # this route is not under the transports
     await admit_org(info, input.org, "register a bot in")
     if input.platform_admin:
@@ -296,12 +319,22 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             max_agents=input.max_agents,
             max_access_token_s=input.max_access_token_s,
             platform_admin=input.platform_admin,
+            read_only=input.read_only,
+            grants_only=input.grants_only,
+            grants_only_max_role=input.grants_only_max_role,
+            acting_for=input.acting_for,
         )
     except ValueError as e:
         raise _invalid(e) from None
     # Before anything is written and outside the `try` below: a refusal saves nothing.
     admitted = await account_admin.admit_bot_move(input.name, input.org, _admit(info))
-    answer: dict[str, Any] = {"client_id": input.name, "subject": machines.subject(input.name)}
+    flags = bot_flags.from_row(bot)
+    answer: dict[str, Any] = {
+        "client_id": input.name,
+        "subject": machines.subject(input.name),
+        "flags": bot_flags.flags_out(flags, row=True),
+        "label": bot_flags.label(flags),
+    }
     if private:
         answer["private_key_pem"] = private.decode()
     try:
@@ -311,6 +344,7 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             replace=input.replace,
             admitted=admitted,
             may_name=_may_name(info),
+            clear_flags=input.clear_flags,
         )
     except ValueError as e:
         raise _invalid(e) from None
@@ -336,7 +370,8 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
 @router.post("/v1/admin/bots.list")
 async def bots_list(info: Admin) -> dict[str, Any]:
     """The registered bots of the orgs the caller may read: each bot's namespaces and
-    roles, key or issuer, and limits.
+    roles, key or issuer, limits, flags (`flags`, worded once in `label`) and redirect
+    URIs.
 
     An org in which the subject the token acts for is refused lists no bot, as if it
     held none; a decision that cannot be read in one org answers 503. A listed bot is
@@ -348,28 +383,31 @@ async def bots_list(info: Admin) -> dict[str, Any]:
     rows = await machines.listed()
     # The registry read has no limit, so no page is cut before the orgs are decided.
     readable = set(await admitted_orgs(info, (r["org"] for r in rows)))
-    rows = [r for r in rows if r["org"] in readable]
+    return {"bots": [_listed_bot(r) for r in rows if r["org"] in readable]}
+
+
+def _listed_bot(r: dict[str, Any]) -> dict[str, Any]:
+    """One bot of `bots.list`, from its registry row."""
+    flags = bot_flags.from_row(r)
     return {
-        "bots": [
-            {
-                "name": r["name"],
-                "org": r["org"],
-                "active": bool(r["active"]),
-                "namespace_roles": [f"{ns}={role}" for ns, role in r["ns_roles"]],
-                "key": bool(r["has_key"]),
-                "issuer": r["issuer"],
-                "audience": r["audience"],
-                "claims": dict(r["claims"]),
-                "agent_claim": r["agent_claim"],
-                "jwks_uri": r["jwks_uri"],
-                "max_token_s": int(r["max_token_s"]),
-                "max_agents": int(r["max_agents"]),
-                "max_access_token_s": int(r["max_access_token_s"]),
-                "platform_admin": bool(r.get("platform_admin", 0)),
-                "updated_by": r["updated_by"],
-            }
-            for r in rows
-        ]
+        "name": r["name"],
+        "org": r["org"],
+        "active": bool(r["active"]),
+        "namespace_roles": [f"{ns}={role}" for ns, role in r["ns_roles"]],
+        "key": bool(r["has_key"]),
+        "issuer": r["issuer"],
+        "audience": r["audience"],
+        "claims": dict(r["claims"]),
+        "agent_claim": r["agent_claim"],
+        "jwks_uri": r["jwks_uri"],
+        "max_token_s": int(r["max_token_s"]),
+        "max_agents": int(r["max_agents"]),
+        "max_access_token_s": int(r["max_access_token_s"]),
+        "platform_admin": bool(r.get("platform_admin", 0)),
+        "flags": bot_flags.flags_out(flags, row=True),
+        "label": bot_flags.label(flags),
+        "redirect_uris": list(flags.redirect_uris),
+        "updated_by": r["updated_by"],
     }
 
 
@@ -441,21 +479,24 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
 
     A subject's own revocation and its cutoff name no org, so they are written with
     auth off, or for a caller every org admits (`every_org_admits`); any other caller
-    answers 403 `AUTH_INSUFFICIENT`, the same for every subject, and the orgs or a
-    decision that cannot be read answer 503. An end user's key names its org, so it is
-    decided in that org alone and revoked alone, with no spelling of the directory.
+    answers 403 `AUTH_INSUFFICIENT`, the same for every subject and `issued_before` that
+    are valid (422 otherwise), in a body whose org is active here and admits the caller,
+    and the orgs or a decision that cannot be read answer 503. An end user's key names
+    its org, so it is decided in that org alone and revoked alone, with no spelling of
+    the directory.
     """
     set_query_tag("admin.revoke_subject")  # this route is not under the transports
     org, subject = input.org, input.subject.strip()
     if not org.strip() or "*" in org or org != org.strip():
-        raise _invalid(ValueError(f"org must name one org, got {org!r}"))
+        # Asked before the org is measured: the name is written as a refusal writes one.
+        raise _invalid(ValueError(f"org must name one org, got {quoted_name(org)}"))
     await admit_org(info, org, "revoke a subject in")
     problem = revocation_refusal(subject)
     if input.issued_before is not None and input.issued_before.tzinfo is None:
         problem = "issued_before needs its UTC offset (RFC 3339), e.g. 2026-01-31T12:00:00Z"
     end_user_org = org_of_end_user_revocation(subject)
     if problem is None and end_user_org and end_user_org != org:
-        problem = f"an end user's revocation is their org's: send org {end_user_org!r}"
+        problem = f"an end user's revocation is their org's: send org {quoted_name(end_user_org)}"
     if problem:
         raise _invalid(ValueError(problem))
     if not end_user_org:
@@ -502,18 +543,18 @@ async def revocations(
 ) -> dict[str, Any]:
     """The unexpired revocations the caller may read, newest first, at most `limit`
     (1000 by default); `?subject=` narrows them to one subject's own row, an operator
-    cutoff's, SCIM's and its org admin removals, `?since=` to those written since (see
-    `loom revoke-token --list`).
+    cutoff's, SCIM's, and its org admin removals and org SCIM revocations, `?since=` to
+    those written since (see `loom revoke-token --list`).
 
-    A row that names an org (an org admin removal there, or a revocation of one of its
-    end users, `<org>/user:<id>`) is left out when the subject the token acts for is
-    refused in that org, before `limit` is applied. So is a row of a registered bot
-    (`sa:<name>`) or of one of its agents (`sa:<name>:<agent>`), under its own key, an
-    operator cutoff's or SCIM's, and a row such a bot or agent revoked (its `revoked_by`):
-    a row is the org's whose bot its key or its revoker names, the org the bot is
-    registered in. A row that names no org and no registered bot is always listed, an
-    `sa:` subject that is no registered bot's among them (a person's own token, a subject
-    minted by hand). A decision that cannot be read in one org answers 503."""
+    A row that names an org (an org admin removal there, an org's own SCIM revocation, or
+    a revocation of one of its end users, `<org>/user:<id>`) is left out when the subject
+    the token acts for is refused in that org, before `limit` is applied. So is a row of a
+    registered bot (`sa:<name>`) or of one of its agents (`sa:<name>:<agent>`), under its
+    own key, an operator cutoff's or SCIM's, and a row such a bot or agent revoked (its
+    `revoked_by`): a row is the org's whose bot its key or its revoker names, the org the
+    bot is registered in. A row that names no org and no registered bot is always listed,
+    an `sa:` subject that is no registered bot's among them (a person's own token, a
+    subject minted by hand). A decision that cannot be read in one org answers 503."""
     if since is not None and since.tzinfo is None:
         raise _invalid(ValueError("since needs its UTC offset (RFC 3339)"))
     narrowed = None if subject is None else subject.strip()

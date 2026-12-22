@@ -257,7 +257,8 @@ read that document instead.
 
 These filters are `knowledge.search` via `loom_op` (`since`, `until`,
 `uri_prefix`, `formats`, `block_types`, `tags` with `tags_every: true`); of
-these `loom_search` takes `since`, `until` and `tags`.
+these `loom_search` takes `since`, `until`, `uri_prefix`, `tags` and
+`tags_every`.
 
 ## Reading what Loom hands back
 

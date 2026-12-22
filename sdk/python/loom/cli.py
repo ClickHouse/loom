@@ -1,15 +1,13 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
-erasure | sources | memory | namespace | instructions | repo-group | docs | agent-use |
-rename-plan | lookup | suites | definitions | learnings | stewardship | tasks | git-hook |
-runs | guardrails | why | pr | catch-up | questions`:
+erasure | sources | live | memory | namespace | instructions | repo-group | docs | agent-use |
+rename-plan | lookup | suites | definitions | ontology | learnings | stewardship | tasks |
+git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
 `loom call` reaches the whole API with the stored session (or LOOM_API_KEY):
 
-  loom call grants.pending_for_me
-  loom call grants.approve namespace=support subject=bob@example.com decision=approve
   loom call memory.search query="deploy window" top_k=5 --namespace support
   loom call /v1/me/service_accounts
   loom call /v1/me/service_accounts.create --data '{"name": "ci", "namespaces": ["support"]}'
@@ -58,12 +56,21 @@ references to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,
 `loom report`, without the `s`, prints a bug report about Loom itself.
 
 `loom worklist` prints what waits for a person's decision in a namespace, by kind, and
-with `--kind` one kind's rows (`loom worklist --help`).
+with `--kind` one kind's rows, then how many join requests wait for you
+(`loom worklist --help`).
 
-`loom erasure speaker preview` lists where one person's words are in a namespace's
-meetings and chats and what an erasure would change, and changes nothing; `loom erasure
-speaker erase` erases what a saved preview answered, and `loom erasure status` and `list`
-follow the erasures (`loom erasure --help`).
+`loom erasure speaker preview` lists where one person's words and items are across a
+namespace's sources and what an erasure would change, and changes nothing in the sources;
+`loom erasure speaker erase` erases what a saved preview answered, and `loom erasure
+status` and `list` follow the erasures (`loom erasure --help`).
+
+`loom sources catalog` prints each source's catalogue card in a namespace, and with
+`--lint` the findings on its texts (`loom sources --help`).
+
+`loom live source add` connects a live source, reading its credential from a file,
+standard input or an environment variable, never an argument; `set-spec` and `approve`
+store and approve its spec by digest, `check`, `list`, `rotate` and `remove` follow and
+change it, and `loom live query` runs one of its named operations (`loom live --help`).
 
 `loom memory apply` previews one change over a set of memories, with the pinned and
 verified rows counted, saves the rows that would change as a plan file with `--out`, and
@@ -72,7 +79,8 @@ merges of one agent's near-duplicate memories to a file with `--out`, and merges
 clusters named with `--apply <file> --only <hash>` (`loom memory --help`).
 
 `loom namespace list` prints the namespaces you reach and whether each is in your
-sessions (`loom namespace --help`).
+sessions, `loom namespace requests` the join requests that wait for you, and
+`loom namespace approve` and `loom namespace deny` decide one (`loom namespace --help`).
 
 `loom instructions sync` renders one instruction file into the files other coding agents
 read, and with `--check` names each copy that drifted (`loom instructions --help`).
@@ -82,11 +90,12 @@ creates a group or sets or changes its members, and `loom repo-group delete` del
 (`loom repo-group --help`).
 
 `loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a
-document or a range of its lines, and `loom docs grep` prints the lines that match a
-pattern as `path:line:text`. `loom docs stale` lists the sections whose code changed since
-they were written, `loom docs confirm` records that one still holds, `loom docs enable`
-turns a repository's Markdown files into documents, and `loom docs check` checks stored
-documents, or a branch's Markdown files before they merge (`loom docs --help`).
+document or a range of its lines or characters, and `loom docs grep` prints the lines that
+match a pattern as `path:line:text`. `loom docs stale` lists the sections whose code
+changed since they were written, `loom docs confirm` records that one still holds,
+`loom docs enable` turns a repository's Markdown files into documents, and
+`loom docs check` checks stored documents, or a branch's Markdown files before they merge
+(`loom docs --help`).
 
 `loom agent-use` prints how coding agents used the code index, one line per repository,
 for every repository you can read, a repository group or one repository
@@ -160,6 +169,10 @@ read behind each; at your terminal it remembers where you got to (`loom catch-up
 and `loom questions dismiss` answer or close one by its id or the first characters of it
 (`loom questions --help`).
 
+`loom parity run` replays a baseline search system's recorded queries against the server
+under read-only tokens and writes a report of coverage, recall and identifier parity, with
+an exit code from its thresholds (`loom parity --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). Its fields are typed from the op table of
 the installed SDK. `name=text` sends a number or a boolean where the field takes
@@ -229,10 +242,13 @@ from loom import (
     cli_holds,
     cli_instructions,
     cli_learnings,
+    cli_live,
     cli_lookup,
     cli_memory,
     cli_namespace,
+    cli_ontology,
     cli_output,
+    cli_parity,
     cli_pr_decisions,
     cli_proposals,
     cli_questions,
@@ -241,6 +257,7 @@ from loom import (
     cli_reports,
     cli_review,
     cli_runs,
+    cli_secrets,
     cli_skill,
     cli_sources,
     cli_stewardship,
@@ -265,7 +282,7 @@ class _Family(Protocol):
     def add_parser(self, sub: Any, /) -> None: ...
 
     def run(self, args: argparse.Namespace, base_url: str | None, /) -> int:
-        """Run the parsed command against `base_url`; the exit code."""
+        """Run the parsed command against `base_url` (None for `OWN_SERVER`); the exit code."""
         ...
 
 
@@ -285,6 +302,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("audit", cli_audit),
     ("erasure", cli_erasure),
     ("sources", cli_sources),
+    ("live", cli_live),
     ("memory", cli_memory),
     ("namespace", cli_namespace),
     ("instructions", cli_instructions),
@@ -295,6 +313,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("lookup", cli_lookup),
     ("suites", cli_suites),
     ("definitions", cli_definitions),
+    ("ontology", cli_ontology),
     ("learnings", cli_learnings),
     ("stewardship", cli_stewardship),
     ("tasks", cli_tasks),
@@ -305,7 +324,11 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("pr", cli_pr_decisions),
     ("catch-up", cli_catch_up),
     ("questions", cli_questions),
+    ("parity", cli_parity),
 )
+# Families that read their server from their own flags and are handed none: a parity
+# replay goes only to a server it was named, so no stored session is read for it.
+OWN_SERVER = frozenset({"parity"})
 
 COMMANDS = (
     "login",
@@ -368,8 +391,19 @@ def _take_tokens(
     its tokens belong to (`set_defaults(tokens_op=...)`); anything else left over is a
     mistake. Sets `args.body` for `call` and `args.token_fields` for such a command.
     `loom call` with `--help` or `--list` sends no body: no token is typed and no file or
-    standard input is read."""
+    standard input is read. A command that reads a secret (`secret_fields`) refuses a
+    leftover that is no token of another field of its op, and prints none of them. A
+    `name=@-` token is refused when an option the command declares reads standard input
+    (`set_defaults(stdin_options=...)`, the dests of such options) was given `-`."""
     tokens_op = getattr(args, "tokens_op", None)
+    # Before anything else that prints a leftover argument: one may be a secret.
+    secret = getattr(args, "secret_fields", ())
+    if secret and extra:
+        # `add_secret_options` asks its command to declare the op.
+        op: str = args.tokens_op
+        fields = [*(f.field for f in cli_fields.forms(op)), *cli_fields.ANY_OP_KEYS]
+        if refused := cli_secrets.leftover_refusal(args.command, op, extra, secret, fields):
+            parser.exit(2, refused + "\n")
     takes = args.cmd == "call" or tokens_op is not None
     if extra and (not takes or any(x.startswith("-") for x in extra)):
         parser.error(f"unrecognized arguments: {' '.join(extra)}")
@@ -379,7 +413,9 @@ def _take_tokens(
             asks = args.list or getattr(args, "help", None) is not None
             args.body = None if asks else _body(args)
         elif tokens_op is not None:
-            args.token_fields = cli_fields.build_body(tokens_op, extra)
+            readers = getattr(args, "stdin_options", ())
+            taken = any(getattr(args, dest, None) == "-" for dest in readers)
+            args.token_fields = cli_fields.build_body(tokens_op, extra, stdin_taken=taken)
     except cli_fields.UnknownField as e:
         # The route sends the body as given, with no org: the server options alone.
         route = ["loom", "call", f"/v1/{e.op}"]
@@ -415,15 +451,10 @@ def _takes_default_namespace(op: str) -> bool:
 
 
 def _in_plane_org(op: str) -> bool:
-    """Whether `op` acts in its plane's org when the call names none: a code op, and a
-    tracker op whose org is optional. MCP leaves the same ops unfilled
-    (`mcp_identity.fills_caller_org`), but on a server that sets neither LOOM_TRACKER_ORG
-    nor LOOM_CODE_ORG it fills a token's tracker op with the token's org, which this side
-    cannot see: there such a call from a `*` token names no org and is refused, and
-    --org names one."""
-    if op.startswith("code."):
-        return True
-    return op.startswith("tracker.") and "org" not in getattr(ops, OPS[op].input).__required_keys__
+    """Whether `op` acts in its plane's org when the call names none: a code op, which MCP
+    leaves unfilled too (`mcp_identity.fills_caller_org`). A tracker op acts in the
+    caller's org, as other ops do."""
+    return op.startswith("code.")
 
 
 async def _call(args: argparse.Namespace) -> tuple[Any, str]:
@@ -880,14 +911,22 @@ async def _read_reference(args: argparse.Namespace, op: str) -> _Reference:
         await agent.close()
 
 
+def contract_words(contract: int, maturity: str) -> str:
+    """'contract 2 (stable)' once a number is set; the maturity alone ('experimental') while
+    it is 0, which pins no schema. The op reference's line ends with the same words
+    (`scripts/codegen/docs_reference.py`)."""
+    return f"contract {contract} ({maturity})" if contract >= 1 else maturity
+
+
 def _offline_help(op: str) -> str:
     """What the installed op table says of `op`: its name, its route with the role it
-    needs and its kind, then one line per field: the name, how its value is written, its
-    type, `required`, and the values it takes."""
+    needs, its kind and its contract, then one line per field: the name, how its value is
+    written, its type, `required`, and the values it takes."""
     spec = OPS[op]
     kind = "read" if spec.read_only else "idempotent" if spec.idempotent else "write"
     audited = ", audited" if spec.audit else ""
-    out = [op, f"POST /v1/{op} (role {spec.role}, {kind}{audited})"]
+    words = contract_words(spec.contract, spec.maturity)
+    out = [op, f"POST /v1/{op} (role {spec.role}, {kind}{audited}, {words})"]
     rows = [
         (
             form.field,
@@ -1061,7 +1100,7 @@ def run(args: argparse.Namespace) -> int:
 def _run(args: argparse.Namespace) -> int:
     try:
         if family := dict(FAMILIES).get(args.cmd):
-            return family.run(args, _server(args))
+            return family.run(args, None if args.cmd in OWN_SERVER else _server(args))
         if args.cmd == "login":
             credentials.login(
                 args.server,

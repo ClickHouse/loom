@@ -3,7 +3,7 @@ import { flushView, installVitals, startView } from "./lib/vitals";
 import { ReloadBar } from "./components/ReloadBar";
 import { sharedMine, sharedHealth } from "./lib/sharedReads";
 import { SkeletonCard } from "./components/Skeleton";
-import { Loading, LoadingSkeleton } from "./components/ui";
+import { Loading, LoadingSkeleton } from "./components/ui/Loading";
 import {
   getSavedNamespace,
   authOffWhoami,
@@ -57,6 +57,7 @@ import { VIEW_LOADERS, preloadView } from "./views/registry";
 import {
   useStore,
   pathnameView,
+  missingPage,
   linkedNamespace,
   addressPageNamespace,
   collectionLinkView,
@@ -101,40 +102,9 @@ onTokenStored((token, before) => {
 // explorer, the graph and every admin page. React.lazy loads a view the first time it is
 // shown, through the loader boot preloads it with (views/registry.ts); the shell (header,
 // sidebar, store) is what every page pays for.
-const Recent = lazy(() => VIEW_LOADERS.memories().then((m) => ({ default: m.Recent })));
-const RecallLab = lazy(() => VIEW_LOADERS.recall().then((m) => ({ default: m.RecallLab })));
-const CopyRules = lazy(() => VIEW_LOADERS["copy-rules"]().then((m) => ({ default: m.CopyRules })));
-const Profile = lazy(() => VIEW_LOADERS.profile().then((m) => ({ default: m.Profile })));
-const Documents = lazy(() => VIEW_LOADERS.knowledge().then((m) => ({ default: m.Documents })));
-const Skills = lazy(() => VIEW_LOADERS.skills().then((m) => ({ default: m.Skills })));
-const Conversations = lazy(() => VIEW_LOADERS.sessions().then((m) => ({ default: m.Conversations })));
-const Runs = lazy(() => VIEW_LOADERS.runs().then((m) => ({ default: m.Runs })));
-const GraphExplorer = lazy(() => VIEW_LOADERS.graph().then((m) => ({ default: m.GraphExplorer })));
-const Sharing = lazy(() => VIEW_LOADERS.sharing().then((m) => ({ default: m.Sharing })));
-const Browse = lazy(() => VIEW_LOADERS.browse().then((m) => ({ default: m.Browse })));
-const CodeView = lazy(() => VIEW_LOADERS.code().then((m) => ({ default: m.CodeView })));
-const Setup = lazy(() => VIEW_LOADERS.setup().then((m) => ({ default: m.Setup })));
-const ConnectedAccounts = lazy(() =>
-  VIEW_LOADERS["connected-accounts"]().then((m) => ({ default: m.ConnectedAccounts })),
+const VIEWS = Object.fromEntries(
+  Object.entries(VIEW_LOADERS).map(([view, load]) => [view, lazy(() => load().then((c) => ({ default: c })))]),
 );
-const WorkerConnectCallback = lazy(() =>
-  VIEW_LOADERS["worker-connect"]().then((m) => ({ default: m.WorkerConnectCallback })),
-);
-const Tasks = lazy(() => VIEW_LOADERS.tasks().then((m) => ({ default: m.Tasks })));
-const ReviewQueue = lazy(() => VIEW_LOADERS["admin:review_queue"]().then((m) => ({ default: m.ReviewQueue })));
-const Health = lazy(() => VIEW_LOADERS["admin:health"]().then((m) => ({ default: m.Health })));
-const Blacklist = lazy(() => VIEW_LOADERS["admin:guardrails"]().then((m) => ({ default: m.Blacklist })));
-const Policies = lazy(() => VIEW_LOADERS["admin:policies"]().then((m) => ({ default: m.Policies })));
-const Suites = lazy(() => VIEW_LOADERS["admin:suites"]().then((m) => ({ default: m.Suites })));
-const LegalHolds = lazy(() => VIEW_LOADERS["admin:legal_holds"]().then((m) => ({ default: m.LegalHolds })));
-const Audit = lazy(() => VIEW_LOADERS["admin:activity"]().then((m) => ({ default: m.Audit })));
-const Spending = lazy(() => VIEW_LOADERS["admin:usage"]().then((m) => ({ default: m.Spending })));
-const AdminUsersView = lazy(() => VIEW_LOADERS["admin:users"]().then((m) => ({ default: m.Users })));
-const Orgs = lazy(() => VIEW_LOADERS["admin:orgs"]().then((m) => ({ default: m.Orgs })));
-const DeploymentSettings = lazy(() =>
-  VIEW_LOADERS["admin:settings"]().then((m) => ({ default: m.DeploymentSettings })),
-);
-const Transfers = lazy(() => VIEW_LOADERS["admin:transfers"]().then((m) => ({ default: m.Transfers })));
 // The shell's own optional surfaces load when first needed, not with every page. The
 // memory inspector (47 kB of source) opens on a card click; the token gate shows only
 // when signed out; the profile dialog opens on a click.
@@ -180,6 +150,7 @@ const SKIP =
 // The assistant panel and its behaviour load the first time it opens (lib/assistantDock.ts).
 const AssistantPanel = lazy(() => import("./layout/AssistantPanel").then((m) => ({ default: m.AssistantPanel })));
 
+const PageNotFound = lazy(() => import("./components/PageNotFound"));
 const NamespaceNoAccess = lazy(() =>
   import("./components/NamespaceNoAccess").then((m) => ({ default: m.NamespaceNoAccess })),
 );
@@ -305,6 +276,7 @@ export default function App() {
       // (the sheet put the focus back on its launcher), and an overlay closes on Back.
       if (assistantPopstate(e.state)) return;
       const v = pathnameView();
+      useStore.setState({ pageMissing: missingPage(v) });
       if (!v) {
         // A /help entry an earlier build pushed: its page on the docs site.
         const docs = helpAddressDocs(window.location);
@@ -392,10 +364,16 @@ export default function App() {
 
         // A link that names a collection as its namespace opens it in the Library instead.
         const initial = collectionLinkView(pathnameView());
+        // An address no page answers says so, over the landing page, and stays as it came.
+        useStore.setState({ pageMissing: missingPage(initial) });
+        // The chunk for the view the address names (Memories' when it names none) starts
+        // beside the first reads; any other landing, or the sign-in gate, leaves it fetched
+        // for nothing.
+        preloadView(initial ?? "memories");
 
         // Auth-disabled mode (LOOM_AUTH_REQUIRED=false): no TokenGate, and no whoami (it
         // answers unauthenticated without a token). The page acts as the server's single
-        // user, the subject and org every no-token call acts as (`authOffWhoami`). Its
+        // user, the subject and org the boot snippet names (`authOffWhoami`). Its
         // namespaces are the ones list_mine grants that user (the default's bootstrap
         // grant, and each namespace it registered or indexed): a link's or the saved pick
         // opens only when that list names it, so a stale pick (left by auth-on mode or an
@@ -431,11 +409,9 @@ export default function App() {
           return;
         }
 
-        // Everything that does not depend on whoami starts now — the membership read
-        // keyed by the token's own org claim, and the chunk for the view the URL names.
-        // whoami still decides the gate below; on a token the server rejects the early
-        // read fails quietly and one chunk was fetched for nothing.
-        preloadView(initial ?? "memories");
+        // The membership read, keyed by the token's own org claim, starts before whoami
+        // answers; whoami still decides the gate below, and on a token the server rejects
+        // that read fails quietly.
         const early = claimsFromToken(storedToken());
         // The waiting list as the membership read starts: its answer may predate a join,
         // withdraw or leave made meanwhile, in this tab or another.
@@ -805,6 +781,8 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
   const namespace = useStore((s) => s.identity?.namespace ?? "");
   const mine = useStore((s) => s.myNamespaces);
   const denied = useStore((s) => s.deniedNamespace);
+  const missing = useStore((s) => s.pageMissing);
+  if (missing) return <PageNotFound />;
   // A link to a namespace the account cannot read shows that, never the view: on the
   // namespace under it the view would read data the link did not ask for.
   if (denied && view !== "connected-accounts" && view !== "worker-connect")
@@ -826,64 +804,6 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
   // A view that reads only the picked namespace, of any kind, has nothing to ask without one:
   // each of its ops requires a namespace, and a blank one is refused.
   if (!namespace && needsNamespace(view)) return <MemoryScopeMissing view={view} />;
-  switch (view) {
-    case "memories":
-      return <Recent />;
-    case "recall":
-      return <RecallLab />;
-    case "copy-rules":
-      return <CopyRules />;
-    case "profile":
-      return <Profile />;
-    case "knowledge":
-      return <Documents />; // file unchanged, just relabelled
-    case "skills":
-      return <Skills />;
-    case "sharing":
-      return <Sharing />;
-    case "sessions":
-      return <Conversations />; // file unchanged, just relabelled
-    case "runs":
-      return <Runs />;
-    case "graph":
-      return <GraphExplorer />;
-    case "browse":
-      return <Browse />;
-    case "code":
-      return <CodeView />;
-    case "setup":
-      return <Setup />;
-    case "connected-accounts":
-      return <ConnectedAccounts />;
-    case "worker-connect":
-      return <WorkerConnectCallback />;
-    case "tasks":
-      return <Tasks />; // task inbox board
-    case "admin:review_queue":
-      return <ReviewQueue />; // Conflicts + Learnings merged
-    case "admin:health":
-      return <Health />;
-    case "admin:guardrails":
-      return <Blacklist />; // file unchanged, just relabelled
-    case "admin:policies":
-      return <Policies />; // history-policy rules
-    case "admin:suites":
-      return <Suites />;
-    case "admin:legal_holds":
-      return <LegalHolds />;
-    case "admin:activity":
-      return <Audit />; // file unchanged, just relabelled
-    case "admin:usage":
-      return <Spending />; // file unchanged, just relabelled
-    case "admin:users":
-      return <AdminUsersView />;
-    case "admin:orgs":
-      return <Orgs />;
-    case "admin:settings":
-      return <DeploymentSettings />;
-    case "admin:transfers":
-      return <Transfers />;
-    default:
-      return <Recent />;
-  }
+  const Page = VIEWS[view];
+  return <Page />;
 }

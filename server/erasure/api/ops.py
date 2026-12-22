@@ -37,6 +37,7 @@ from server.erasure.app.suppressions import (
     handle_erasure_suppressions_remove,
 )
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
+from server.operations.reply_shape import ReplyShape
 
 # ============================================================
 # Operation declarations
@@ -118,12 +119,17 @@ erasure_speaker_preview = Operation(
     required_role=Role.WRITER,
     # `namespaces` is a list the handler authorizes, admin on each.
     skip_namespace_authz=True,
-    # The audit row, with hashed identifiers, is the op's only write.
+    # It writes the audit row, with hashed identifiers, and the preview record (hashes and
+    # addresses, no text), which a confirmation reads.
     audit=True,
     audit_subject=preview_audit_subject,
     audit_namespace=preview_audit_namespace,
-    # One deadline of 20 s for the namespace blocks, plus the block running at it.
+    # One deadline of 20 s for the whole preview, the upstream lookups bounded to its first
+    # 10 s, plus the blocks running at it.
     client_timeout_s=60,
+    # A confirmation erases what the preview listed: a cut preview would hide items it
+    # then erases unseen, so one past the reply budget is refused, never cut.
+    reply_shape=ReplyShape(kind="whole", narrow=("namespaces",)),
 )
 
 

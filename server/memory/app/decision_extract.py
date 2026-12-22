@@ -104,6 +104,8 @@ from server.code.domain.index.repos import derived_once
 from server.core.background import TaskSet
 from server.core.ch import own_write_reads
 from server.core.errors import LoomServerError
+from server.core.listed_names import quoted_name
+from server.core.pg_lease import PublicationPending
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import discussion_reads
 from server.knowledge.domain.discussion import TurnMap
@@ -519,9 +521,12 @@ async def _target(
     namespace, and the rows go there (`into="repo"`) or stay beside the document tagged
     with the repository (`into="source"`, the default unless the document is in a code
     namespace). The caller must read the document and the repository and write where the
-    rows go (read, for a dry run); with no auth context (the CLI) the operator may."""
+    rows go (read, for a dry run); with no auth context (the CLI) the operator may. A
+    refusal names the repository as `written_ref` reads it, as a quoted name, and by no
+    reference where that reading is empty."""
     from server.code.app.index.repo_registry import refresh_db_repos, registry_read
     from server.code.app.repo_scope import repo_trunk, trunk_namespace_of
+    from server.code.domain.index.remote import written_ref
     from server.code.domain.index.repos import repo_for_namespace
 
     # A repository added from the dashboard is known once the snapshot is read; a run
@@ -541,9 +546,12 @@ async def _target(
         target = Target(namespace, namespace, namespace)
     else:
         trunk, tag = repo_trunk(org, repo)
+        # The command names a repository as the ops do: a remote as its host/owner/name.
+        named = written_ref(repo)
         # One answer for a repository that is not there and one the caller may not read.
         if not trunk or not await _may(org, trunk, Role.VIEWER):
-            return f"no repository {repo!r} you may read is configured in {org}"
+            shown = quoted_name(named) if named else "of that name"
+            return f"no repository {shown} you may read is configured in {org}"
         if into is None:
             into = "repo" if repo_for_namespace(org, namespace) else "source"
         home = trunk_namespace_of(org, namespace)
@@ -552,7 +560,8 @@ async def _target(
             return "the document is in another repository's code namespace; use --into repo"
         target = Target(namespace, trunk, trunk if into == "repo" else namespace, tag)
         if not tag and target.rows_namespace != trunk:
-            return f"repository {repo!r} has no remote to tag its rows with; use --into repo"
+            which = f"repository {quoted_name(named)}" if named else "the repository --repo names"
+            return f"{which} has no remote to tag its rows with; use --into repo"
     # The document's namespace and the trunk were read-checked above; a dry run writes nothing.
     if not dry_run and not await _may(org, target.rows_namespace, Role.WRITER):
         return f"not allowed to write {org}/{target.rows_namespace}"
@@ -589,9 +598,12 @@ async def extract_document(
     with nothing written, so its writes and their audit rows are never cut short.
     `may_write` is asked before each candidate's or row's writes (the sync worker: its
     pass is not stopped and it holds the source's lease); each such unit runs whole, held
-    in `writes` (a fresh set when none is given) for `finish_writes`."""
+    in `writes` (a fresh set when none is given) for `finish_writes`. A copy of a rolling
+    source (`document_reads.rolling_window`) is refused before any chunk read or model
+    call, a dry run too: a decision would outlive the copy's window, and the model's
+    answer cache would keep text derived from it."""
     from server.knowledge.api.models_knowledge import KnowledgeGetInput
-    from server.knowledge.app.document_reads import document_chunks, ordinary_get
+    from server.knowledge.app.document_reads import document_chunks, ordinary_get, rolling_window
 
     report = ExtractReport(source_uri, dry_run)
     if error := no_model_error():
@@ -609,12 +621,22 @@ async def extract_document(
         if not doc.found:
             report.error = f"no live document {source_uri!r} in {org}/{namespace}"
             return report
+        meta = doc.metadata or {}
+        if (window := await rolling_window(org, namespace, meta)) is not None:
+            report.error = (
+                f"{source_uri!r} is a copy of the rolling source "
+                f"{str(meta.get('source_name') or '')!r}: its terms (source_terms: rolling) "
+                f"bound each derived copy to a {window.days}-day window, so it is not mined "
+                "for decisions"
+            )
+            return report
         chunks = await document_chunks(org, namespace, source_uri)
         if not chunks:
             report.error = (
                 f"{source_uri!r} has no chunks for the current embedding model; run "
                 f"`loom rechunk --org {org} --namespace {namespace} --source-uri {source_uri} "
-                "--apply` first"
+                "--apply` first, or for a file uploaded through knowledge.ingest, which that "
+                "command skips, ingest its original again"
             )
             return report
         from server.settings import settings
@@ -1103,7 +1125,7 @@ async def _discover_code(
 
 
 def _held_error(org: str, e: LoomServerError) -> str:
-    return f"model calls for {org} are held ({e.code}); try again later"
+    return f"model calls for {quoted_name(org)} are held ({e.code}); try again later"
 
 
 def source_windows(chunks: list[CorpusChunk], skipped: set[str], window_chars: int) -> list[Window]:
@@ -2186,14 +2208,24 @@ async def _reconcile(
             return rec
         rec.action = "revised"
     if not dry_run:
-        from server.memory.app.decision import handle_decision_record
-
-        # decision.record takes no precondition: a decision.outcome that lands between the
-        # read above and this write is replaced by the new record, outcome and all. The
-        # extractor's decision answers no question, whichever transport runs the pass.
-        await handle_decision_record(inp, provenance=DecisionProvenance())
-        await _audit("decision.record", inp)
+        await _record_decision(inp, key)
     return rec
+
+
+async def _record_decision(inp: DecisionRecordInput, key: str) -> None:
+    """decision.record of `inp` under `key`, then its audit row. A decision whose
+    publication is pending under Postgres is committed with its record, edges and
+    supersedes, so it is audited as written."""
+    from server.memory.app.decision import handle_decision_record
+
+    # decision.record takes no precondition: a decision.outcome that lands between the run's
+    # read and this write is replaced by the new record, outcome and all. The extractor's
+    # decision answers no question, whichever transport runs the pass.
+    try:
+        await handle_decision_record(inp, provenance=DecisionProvenance())
+    except PublicationPending:
+        log.warning("decisions extract: %s is written; its publication is pending", key)
+    await _audit("decision.record", inp)
 
 
 def _restated(

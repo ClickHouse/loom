@@ -2,11 +2,15 @@
 definitions: S7's map keys per bound (address, revision), S0 and S1 over the heads and
 maps they join, S1's count past its cap, S4's sample, S4t's top labels and the uploads'
 labels, S5's titles by whole words as names are compared, and S6's match on the latest
-map of a head, unmerged versions included. Skips without the `clickhouse` binary."""
+map of a head, unmerged versions included, S8's ids stored beside an email, and S9's
+copies below a head within the characters one read carries. Skips without the
+`clickhouse` binary."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 from typing import Any
 
 import pytest
@@ -15,7 +19,7 @@ from server.core.naming import not_reserved_sql
 from server.erasure.domain.person_hash import key_prefix, title_token_sequences
 from server.knowledge.store import speaker_matches as sm
 from tests.unit import clickhouse_local
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -25,16 +29,22 @@ _META = '{"ingested_format":"transcript"}'
 
 
 def _map(
-    ns: str, uri: str, revision: int, version: int, keys: list[str], speakers: list[str] = ()
+    ns: str,
+    uri: str,
+    revision: int,
+    version: int,
+    keys: list[str],
+    speakers: list[str] = (),
+    kind: str = "meeting",
 ) -> str:
-    """A map whose turns are spoken by `speakers`, one turn each."""
+    """A `kind` map whose turns are spoken by `speakers`, one turn each."""
     n = len(speakers)
     return (
         "INSERT INTO loom.discussion_turns (org, namespace, source_uri, revision, doc_id, kind, "
         "item_type, time_precision, speaker_keys, turn_speaker, turn_speaker_ref, turn_start_ms, "
         "turn_end_ms, turn_file, turn_said_at, turn_char_start, turn_char_end, turn_permalink, "
         f"turn_confidence, low_confidence, version) VALUES ('acme', '{ns}', '{uri}', {revision}, "
-        f"'{_DOC_ID}', 'meeting', 'meeting_transcript', 'turn', {keys!r}, {list(speakers)!r}, "
+        f"'{_DOC_ID}', '{kind}', 'meeting_transcript', 'turn', {keys!r}, {list(speakers)!r}, "
         f"{[-1] * n}, {[0] * n}, {[0] * n}, {[1] * n}, {['2026-11-03 14:00:00'] * n}, {[0] * n}, "
         f"{[1] * n}, {[''] * n}, {[0.0] * n}, [], {version})"
     )
@@ -95,7 +105,7 @@ def test_s7_answers_no_row_for_another_addresss_map_at_the_revision() -> None:
 
 
 def test_s0_leaves_reserved_names_out_on_both_legs() -> None:
-    assert sm.DISCUSSION_NAMESPACES.count(not_reserved_sql()) == 2
+    assert sm.discussion_namespaces_sql().count(not_reserved_sql()) == 2
     rows = _rows(
         [
             _map("eng", "zoom://a", 1, 1, ["name:ana"]),
@@ -103,7 +113,7 @@ def test_s0_leaves_reserved_names_out_on_both_legs() -> None:
             _doc("ops", "zoom://b", 1),
             _doc(RESERVED, "zoom://b", 1),
         ],
-        sm.DISCUSSION_NAMESPACES,
+        sm.discussion_namespaces_sql(),
         {"org": "acme", "limit": 10},
     )
     assert [r["namespace"] for r in rows] == ["eng", "ops"]
@@ -141,6 +151,25 @@ def test_s4_samples_a_document_where_the_label_speaks(spoken_first: bool) -> Non
     [row] = _rows(setup, sm.LABEL_COUNTS, params)
     assert (row["source_tag"], row["label"], int(row["items"])) == ("source:Weekly", label, 4)
     assert row["sample_uri"] == "zoom://spoke"
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 1, 0), (1, 2, 0)])
+def test_s4_samples_the_same_document_whatever_order_the_maps_are_read_in(
+    order: tuple[int, ...],
+) -> None:
+    """The label speaks in three meetings of each of two sources, which tie on count: the
+    sample is the last address where it speaks, of the first source, however the maps
+    were written."""
+    label = "name:ana ruiz"
+    pairs = [(source, n) for source in ("a", "b") for n in order]
+    maps = [_map("eng", f"zoom://{s}-{n}", 1, 1, [label], ["Ana Ruiz"]) for s, n in pairs]
+    heads = [_doc("eng", f"zoom://{s}-{n}", 1, tags=[f"source:{s}"]) for s, n in pairs]
+    params = {"org": "acme", "ns": "eng", "labels": [label], "per_source": 1}
+    rows = _rows(maps + heads, sm.LABEL_COUNTS, params)
+    assert [(r["source_tag"], int(r["items"]), r["sample_uri"]) for r in rows] == [
+        ("source:a", 3, "zoom://a-2"),
+        ("source:b", 3, "zoom://b-2"),
+    ]
 
 
 def test_s1_counts_every_head_past_its_cap() -> None:
@@ -237,8 +266,9 @@ _ANA = "email:ana@acme.com"
 _BEN = "email:ben@acme.com"
 
 
-def _s6(setup: list[str]) -> list[tuple[str, int]]:
-    """S6's email and Slack hits for Ana over `setup`, live heads only."""
+def _s6(setup: list[str], kind: str = "", *, uids: list[str] = ()) -> list[tuple[str, int]]:
+    """S6's strong hits for Ana over `setup` (her email, and the upstream-id keys `uids`),
+    live heads only, maps of `kind`."""
     p = key_prefix("acme")
     params = {
         "org": "acme",
@@ -246,10 +276,13 @@ def _s6(setup: list[str]) -> list[tuple[str, int]]:
         "p": p,
         "emails": [hashlib.sha256(f"{p}{_ANA}".encode()).hexdigest()],
         "slack": [],
+        "uids": [hashlib.sha256(f"{p}{k}".encode()).hexdigest() for k in uids],
         "names": [],
         "name_only": False,
         "deleted": False,
         "limit": 10,
+        "after": "",
+        "kind": kind,
     }
     return [
         (r["source_uri"], int(r["revision"])) for r in _rows(setup, sm.MATCHING_BY_HASH, params)
@@ -282,3 +315,314 @@ def test_s6_reads_the_head_revision_over_a_higher_version_of_an_older_one(
         _doc("eng", "zoom://a", 2),
     ]
     assert _s6(setup) == ([("zoom://a", 2)] if matched else [])
+
+
+@pytest.mark.parametrize(
+    ("kind", "matched"), [("", ["zoom://a", "zoom://b"]), ("meeting", ["zoom://a"])]
+)
+def test_s6_with_a_kind_keeps_the_maps_of_that_kind(kind: str, matched: list[str]) -> None:
+    setup = [
+        _map("eng", "zoom://a", 1, 1, [_ANA]),
+        _map("eng", "zoom://b", 1, 1, [_ANA], kind="chat"),
+        _doc("eng", "zoom://a", 1),
+        _doc("eng", "zoom://b", 1),
+    ]
+    assert _s6(setup, kind) == [(u, 1) for u in matched]
+
+
+def test_s6_matches_a_head_by_an_upstream_id_alone() -> None:
+    """A code-host item's map names its author by login only: the login's hash finds it,
+    and another login's does not."""
+    setup = [
+        _map("eng", "gh://a", 1, 1, ["uid:github:Ana-R"], kind="chat"),
+        _map("eng", "gh://b", 1, 1, ["uid:github:ben"], kind="chat"),
+        _doc("eng", "gh://a", 1),
+        _doc("eng", "gh://b", 1),
+    ]
+    assert _s6(setup, uids=["uid:github:Ana-R"]) == [("gh://a", 1)]
+    assert _s6(setup) == []
+
+
+_ANA_NAME = "name:ana ruiz"
+
+
+def _s6v(setup: list[str], after: str = "") -> list[tuple[str, int]]:
+    """S6v's hits for Ana, by email and by name, over `setup`."""
+    p = key_prefix("acme")
+    params = {
+        "org": "acme",
+        "ns": "eng",
+        "p": p,
+        "emails": [hashlib.sha256(f"{p}{_ANA}".encode()).hexdigest()],
+        "names": [hashlib.sha256(f"{p}{_ANA_NAME}".encode()).hexdigest()],
+        "limit": 10,
+        "after": after,
+    }
+    return [(r["source_uri"], int(r["revision"])) for r in _rows(setup, sm.VERSIONS_NAMING, params)]
+
+
+def test_s6v_finds_a_head_that_left_the_person_while_a_version_below_names_them() -> None:
+    setup = [
+        # relabelled: an older version names her by email, the head does not
+        _map("eng", "zoom://a", 1, 1, [_ANA, _BEN]),
+        _map("eng", "zoom://a", 2, 2, [_BEN]),
+        _doc("eng", "zoom://a", 2),
+        # by name alone below the head
+        _map("eng", "zoom://b", 1, 1, [_ANA_NAME]),
+        _map("eng", "zoom://b", 3, 2, [_BEN]),
+        _doc("eng", "zoom://b", 3),
+        # the head still names her: the rewrite's, not the purge's
+        _map("eng", "zoom://c", 1, 1, [_ANA]),
+        _map("eng", "zoom://c", 2, 2, [_ANA]),
+        _doc("eng", "zoom://c", 2),
+        # one version only, naming nobody listed
+        _map("eng", "zoom://d", 1, 1, [_BEN]),
+        _doc("eng", "zoom://d", 1),
+        # a chat below the head is not a meeting map
+        _map("eng", "zoom://e", 1, 1, [_ANA], kind="chat"),
+        _map("eng", "zoom://e", 2, 2, [_BEN]),
+        _doc("eng", "zoom://e", 2),
+        # deleted, and another namespace's
+        _map("eng", "zoom://f", 1, 1, [_ANA]),
+        _map("eng", "zoom://f", 2, 2, [_BEN]),
+        _doc("eng", "zoom://f", 2, deleted=True),
+        _map("ops", "zoom://g", 1, 1, [_ANA]),
+        _map("ops", "zoom://g", 2, 2, [_BEN]),
+        _doc("ops", "zoom://g", 2),
+    ]
+    assert _s6v(setup) == [("zoom://a", 2), ("zoom://b", 3)]
+    assert _s6v(setup, after="zoom://a") == [("zoom://b", 3)]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "found"), [([_ANA], [_BEN], False), ([_BEN], [_ANA], True)]
+)
+def test_s6v_reads_the_later_of_two_unmerged_versions_of_a_revision(
+    first: list[str], second: list[str], found: bool
+) -> None:
+    """A map rewritten at the same revision: the later version is the map."""
+    setup = [
+        _map("eng", "zoom://a", 1, 1, first),
+        _map("eng", "zoom://a", 1, 2, second),
+        _map("eng", "zoom://a", 2, 3, [_BEN]),
+        _doc("eng", "zoom://a", 2),
+    ]
+    assert _s6v(setup) == ([("zoom://a", 2)] if found else [])
+
+
+def test_s6v_finds_nothing_while_the_naming_version_is_the_head() -> None:
+    """A rewrite whose publication is still owed: ClickHouse's head names her."""
+    setup = [_map("eng", "zoom://a", 1, 1, [_ANA]), _doc("eng", "zoom://a", 1)]
+    assert _s6v(setup) == []
+
+
+def _people_map(
+    ns: str,
+    uri: str,
+    item_type: str,
+    keys: list[str],
+    people: list[dict[str, Any]],
+    *,
+    revision: int = 1,
+) -> str:
+    """A map with no turns whose participants are `people`, keyed by `keys`."""
+    return (
+        "INSERT INTO loom.discussion_turns (org, namespace, source_uri, revision, doc_id, kind, "
+        "item_type, time_precision, speaker_keys, participants, version) VALUES ('acme', "
+        f"'{ns}', '{uri}', {revision}, '{_DOC_ID}', 'chat', '{item_type}', 'turn', {keys!r}, "
+        f"{json.dumps(people)!r}, 1)"
+    )
+
+
+def test_s8_answers_the_member_ids_chat_maps_store_beside_an_email_per_namespace() -> None:
+    ana = {"name": "Ana", "email": "Ana@Acme.com", "store_id": "U07"}
+    keyed = {"name": "Ana", "email": "ana@acme.com", "store_id": "W09", "store_kind": "slack"}
+    other = {"name": "Ben", "email": "ben@acme.com", "store_id": "U99"}
+    rows = _rows(
+        [
+            # A chat thread written before its builder named the kind.
+            _people_map("eng", "slack://1", "slack_thread", ["email:ana@acme.com"], [ana, other]),
+            _people_map("ops", "slack://1", "slack_channel_day", ["email:ana@acme.com"], [keyed]),
+            # A map that does not name the email is not read.
+            _people_map("eng", "slack://2", "slack_thread", ["email:ben@acme.com"], [other]),
+            # A map of another item type is not expanded, whatever its participants store.
+            _people_map("eng", "issue://1", "issue_thread", ["email:ana@acme.com"], [ana]),
+            # A participant with no id answers nothing.
+            _people_map(
+                "eng",
+                "slack://3",
+                "slack_thread",
+                ["email:ana@acme.com"],
+                [{"name": "Ana", "email": "ana@acme.com", "store_id": ""}],
+            ),
+        ],
+        sm.STORED_IDS,
+        _s8_params(["eng", "ops"], limit_by=10),
+    )
+    assert [(r["namespace"], r["id"], r["email"]) for r in rows] == [
+        ("eng", "U07", "ana@acme.com"),
+        ("ops", "W09", "ana@acme.com"),
+    ]
+
+
+def _s8_params(namespaces: list[str], *, limit_by: int) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "nss": namespaces,
+        "chat_items": ["slack_channel_day", "slack_thread"],
+        "keys": ["email:ana@acme.com"],
+        "emails": ["ana@acme.com"],
+        "limit_by": limit_by,
+    }
+
+
+def test_s8_bounds_each_namespace_on_its_own() -> None:
+    """Fails when a namespace with many ids takes the rows of the namespaces after it."""
+    busy = [
+        _people_map(
+            "a",
+            f"slack://{i}",
+            "slack_thread",
+            ["email:ana@acme.com"],
+            [{"name": "Ana", "email": "ana@acme.com", "store_id": f"U{i:02d}"}],
+        )
+        for i in range(5)
+    ]
+    quiet = _people_map(
+        "b",
+        "slack://1",
+        "slack_thread",
+        ["email:ana@acme.com"],
+        [{"name": "Ana", "email": "ana@acme.com", "store_id": "U07"}],
+    )
+    rows = _rows([*busy, quiet], sm.STORED_IDS, _s8_params(["a", "b"], limit_by=3))
+    assert [(r["namespace"], r["id"]) for r in rows] == [
+        ("a", "U00"),
+        ("a", "U01"),
+        ("a", "U02"),
+        ("b", "U07"),
+    ]
+
+
+def test_s8_reads_each_map_at_its_latest_revision_naming_the_email() -> None:
+    """Fails when every revision of a channel day the sync rewrote is parsed, or when a
+    revision after the last one naming the email hides the ids stored beside it."""
+    keys = ["email:ana@acme.com"]
+    rows = _rows(
+        [
+            _people_map(
+                "eng",
+                "slack://1",
+                "slack_channel_day",
+                keys,
+                [{"name": "Ana", "email": "ana@acme.com", "store_id": "U01"}],
+            ),
+            _people_map(
+                "eng",
+                "slack://1",
+                "slack_channel_day",
+                keys,
+                [{"name": "Ana", "email": "ana@acme.com", "store_id": "U02"}],
+                revision=2,
+            ),
+            # Revision 3 no longer names the email: revision 2 is the one read.
+            _people_map(
+                "eng",
+                "slack://1",
+                "slack_channel_day",
+                ["email:ben@acme.com"],
+                [{"name": "Ben", "email": "ben@acme.com", "store_id": "U99"}],
+                revision=3,
+            ),
+        ],
+        sm.STORED_IDS,
+        _s8_params(["eng"], limit_by=10),
+    )
+    assert [(r["namespace"], r["id"]) for r in rows] == [("eng", "U02")]
+
+
+def _revision(uri: str, revision: int, content: str) -> str:
+    return (
+        "INSERT INTO loom.documents (org, namespace, source_uri, doc_id, content, metadata, "
+        f"version, ingested_at, revision) VALUES ('acme', 'eng', '{uri}', '{_DOC_ID}', "
+        f"{content!r}, '{_META}', {revision}, now64(3), {revision})"
+    )
+
+
+def _s9(total: int) -> dict[str, tuple[list[str], bool]]:
+    """S9 over three chats: `a` with a head at revision 2, `b` with none, `c` whose head
+    is its only row."""
+    ch = LocalCH(
+        ddl("documents"),
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        _revision("chat://a", 1, "a" * 10),
+        _revision("chat://a", 2, "b" * 10),
+        _revision("chat://b", 1, "c" * 10),
+        _revision("chat://c", 1, "d" * 10),
+    )
+    floors = {"chat://a": (2, 2), "chat://b": None, "chat://c": (1, 1)}
+    return asyncio.run(sm.retained_text("acme", "eng", floors, per=64, cap=100, total=total, ch=ch))
+
+
+def test_s9_reads_the_copies_below_each_head_within_the_characters_it_carries() -> None:
+    """A head's own row is no copy, and every row of an address with no head is. Past
+    `total` characters, in address order, an address comes with no text and the read of
+    it says it stopped short."""
+    assert _s9(100) == {"chat://a": (["a" * 10], False), "chat://b": (["c" * 10], False)}
+    assert _s9(15) == {"chat://a": (["a" * 10], False), "chat://b": ([""], True)}
+
+
+def _chunk(uri: str, version: int, content: str, model: str = "m1") -> str:
+    return (
+        "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, "
+        f"embedding_model, doc_version, embedding) SELECT 'acme', 'eng', '{uri}', 0, "
+        f"{content!r}, '{model}', {version}, arrayWithConstant(3072, toBFloat16(0))"
+    )
+
+
+def test_s9_reads_each_chunk_below_the_head_and_holds_a_row_to_its_cap() -> None:
+    """A chunk of a version below the head is a copy under every embedding model, the
+    head's own chunk is not, a row longer than `cap` is cut there, and an address read to
+    `per` rows says it stopped short."""
+    ch = LocalCH(
+        ddl("documents"),
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        _revision("chat://a", 1, "a" * 150),
+        _revision("chat://a", 2, "b" * 10),
+        _chunk("chat://a", 1, "c" * 10),
+        _chunk("chat://a", 1, "d" * 10, model="m2"),
+        _chunk("chat://a", 2, "e" * 10),
+    )
+
+    def read(per: int) -> tuple[list[str], bool]:
+        floors = {"chat://a": (2, 2)}
+        found = asyncio.run(
+            sm.retained_text("acme", "eng", floors, per=per, cap=100, total=1_000, ch=ch)
+        )
+        texts, partial = found["chat://a"]
+        return sorted(texts), partial
+
+    assert read(64) == (["a" * 100, "c" * 10, "d" * 10], True)
+    texts, partial = read(2)
+    assert len(texts) == 2 and partial
+
+
+def test_s9_cuts_a_multibyte_row_to_the_whole_characters_within_its_cap_bytes() -> None:
+    """The page's bound adds up bytes, so a row is cut by bytes too: a row of two-byte
+    characters past `cap` bytes keeps the whole characters within them, never half of one,
+    and a page of such rows carries no more than `total` bytes."""
+    ch = LocalCH(
+        ddl("documents"),
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        _revision("chat://a", 1, "é" * 80),
+        _revision("chat://a", 2, "a" + "é" * 80),
+        _revision("chat://a", 3, "b" * 10),
+    )
+    floors = {"chat://a": (3, 3)}
+    found = asyncio.run(sm.retained_text("acme", "eng", floors, per=64, cap=100, total=200, ch=ch))
+    texts, partial = found["chat://a"]
+    assert sorted(texts) == sorted(["é" * 50, "a" + "é" * 49]) and partial
+    assert sum(len(t.encode()) for t in texts) <= 200

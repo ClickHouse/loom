@@ -388,46 +388,113 @@ def _storage_series_from_rows(
 
 
 # How far behind Slack's deletions and edits the active Slack sources are: each one's
-# oldest finished walk and its recent reply round's served time, from its sync state. A
-# removed source keeps its state until `knowledge_sources.retire`, so only active rows
-# count; a Slack row's `kind` is empty, its `source_kind` names it.
-_SLACK_FOLLOW_SQL = """
+# oldest finished walk and its recent reply round's served time, from its sync state, and
+# since when its oldest followed channel waits for its notice. A removed source keeps its
+# state until `knowledge_sources.retire`, so only active rows count; a Slack row's `kind` is
+# empty, its `source_kind` names it. ClickHouse-only: under the Postgres authority both
+# tables' rows are the first boot's frozen copy.
+# not a setting: a bound on one gauge's read, far above any deployment's Slack sources.
+SLACK_FOLLOW_LIMIT = 100_000
+_SLACK_FOLLOW_SQL = f"""
         SELECT JSONExtractString(detail, 'slack_changes_reflected_at') AS walked,
-               JSONExtractString(detail, 'slack_reply_edits_reflected_at') AS replies
+               JSONExtractString(detail, 'slack_reply_edits_reflected_at') AS replies,
+               JSONExtractString(detail, 'follow_pending_oldest', 'since') AS waiting
         FROM loom.code_index_state FINAL
         WHERE startsWith(state_key, 'knowledge_source:')
           AND (org, namespace, state_key) IN (
               SELECT org, namespace, concat('knowledge_source:', name)
               FROM loom.knowledge_sources FINAL
               WHERE active AND source_kind = 'slack')
-        LIMIT 100000
+        LIMIT {SLACK_FOLLOW_LIMIT}
 """
 
 
 def _slack_follow_series(
-    rows: list[tuple[Any, ...]], now: Any
+    rows: list[tuple[Any, ...]], now: Any, *, notice_bound_s: float
 ) -> list[tuple[float, dict[str, str]]]:
-    """The largest lag of each check (`walk`, `recent_replies`), an empty or unreadable
-    time skipped; no point for a check no source has a time for."""
+    """The largest lag of each check (`walk`, `recent_replies`), and `notice_overdue`: the
+    seconds the longest waiting followed channel has waited past `notice_bound_s`, 0
+    inside it. An empty or unreadable time is skipped; no point for a check no source has
+    a time for."""
     import datetime as _dt
 
-    lags: dict[str, list[float]] = {"walk": [], "recent_replies": []}
-    for walked, replies in rows:
-        for check, value in (("walk", walked), ("recent_replies", replies)):
+    lags: dict[str, list[float]] = {"walk": [], "recent_replies": [], "notice_overdue": []}
+    for walked, replies, waiting in rows:
+        for check, value, bound in (
+            ("walk", walked, 0.0),
+            ("recent_replies", replies, 0.0),
+            ("notice_overdue", waiting, notice_bound_s),
+        ):
             try:
                 at = _dt.datetime.fromisoformat(str(value or ""))
             except ValueError:
                 continue
             if at.tzinfo is not None:
-                lags[check].append(max(0.0, (now - at).total_seconds()))
+                lags[check].append(max(0.0, (now - at).total_seconds() - bound))
     return [(max(found), {"check": check}) for check, found in lags.items() if found]
 
 
-def _probe_slack_follow(client: Any, now: Any) -> list[tuple[float, dict[str, str]]]:
-    """`loom.knowledge.slack_follow_lag_seconds`; nothing while source sync is off."""
+def _notice_bound_s() -> float:
+    """How long a followed channel may wait for its notice, read at each probe so the
+    `notice_overdue` check follows the live setting."""
+    return settings.knowledge_source_pending_notice_incident_days * 86_400.0
+
+
+# Under the Postgres authority, the follow times the source sync worker read after its
+# last pass (`hold_slack_follow`), with when it read them.
+_slack_follow: tuple[list[tuple[str, str, str]], float] | None = None
+
+
+def hold_slack_follow(rows: list[tuple[str, str, str]]) -> None:
+    """Under the Postgres authority, the active Slack sources' follow times, each (walk,
+    recent replies, oldest notice wait), as the source sync worker read them from Postgres
+    after a pass."""
+    global _slack_follow
+    _slack_follow = (rows, time.monotonic())
+
+
+def _slack_follow_fresh() -> bool:
+    """Whether this process holds a reading of the source sync worker's no older than
+    twice the longest gap between the ends of two passes: the longer of the sync interval
+    and the idle interval, plus a whole pass. Only the process that runs the worker does
+    (the workers child by default)."""
+    held = _slack_follow
+    gap = max(
+        settings.knowledge_source_sync_interval_seconds,
+        settings.knowledge_source_sync_idle_interval_seconds,
+    )
+    gap += settings.knowledge_source_sync_max_pass_seconds
+    return held is not None and time.monotonic() - held[1] <= 2 * gap
+
+
+def _slack_follow_reading(now: Any = None) -> _Series | None:
+    """Under the Postgres authority, `loom.knowledge.slack_follow_lag_seconds` from the
+    worker's reading while it is fresh, each lag against `now`; None (no observation)
+    otherwise."""
+    import datetime as _dt
+
+    held = _slack_follow
+    if not settings.knowledge_source_sync_enabled or held is None or not _slack_follow_fresh():
+        return None
+    now = now or _dt.datetime.now(_dt.UTC)
+    return {
+        "slack_follow_lag_s": _slack_follow_series(held[0], now, notice_bound_s=_notice_bound_s())
+    }
+
+
+setattr(_slack_follow_reading, "reads_here", _slack_follow_fresh)  # noqa: B010 — a function declares no field
+
+
+def _probe_slack_follow(now: Any = None) -> _Series:
+    """Under ClickHouse alone, `loom.knowledge.slack_follow_lag_seconds` from the sources'
+    rows and sync state, each lag against `now`; nothing while source sync is off."""
+    import datetime as _dt
+
     if not settings.knowledge_source_sync_enabled:
-        return []
-    return _slack_follow_series(list(client.query(_SLACK_FOLLOW_SQL).result_rows), now)
+        return {"slack_follow_lag_s": []}
+    rows = list(_probe_client().query(_SLACK_FOLLOW_SQL).result_rows)
+    now = now or _dt.datetime.now(_dt.UTC)
+    return {"slack_follow_lag_s": _slack_follow_series(rows, now, notice_bound_s=_notice_bound_s())}
 
 
 def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
@@ -446,13 +513,6 @@ def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
         log.debug("view_refreshes probe failed: %s", e)
         refreshes = []
     series = _storage_series_from_rows(parts, refreshes, now=_dt.datetime.now(_dt.UTC))
-    try:
-        follow = _probe_slack_follow(client, _dt.datetime.now(_dt.UTC))
-    except Exception as e:  # noqa: BLE001 — one reading must not cost the others
-        log.debug("slack follow probe failed: %s", e)
-        follow = []
-    if follow:
-        series["slack_follow_lag_s"] = follow
     try:
         lag = list(client.query(_SLI_LAG_SQL).result_rows)
     except Exception as e:  # noqa: BLE001 — a login without SELECT on loom_telemetry
@@ -620,6 +680,51 @@ def _probe_agent_trusts() -> dict[str, list[tuple[float, dict[str, str]]]]:
     }
 
 
+# The sources whose newest catalogue contract row says a qualification run lost a word.
+# A contract row is written on a change, and rewritten daily while it is set, so a row
+# older than REQUALIFY_FRESH_S is a source the catalogue no longer refreshes: removed, or
+# no longer assigned. ClickHouse-only also keeps to the active registry rows, so a removed
+# source stops counting at once; under the Postgres authority that table's rows are the
+# first boot's frozen copy, and the age alone decides.
+# not a setting: twice the daily rewrite of a set contract row.
+REQUALIFY_FRESH_S = 2 * 86_400
+
+
+def _requalify_sql(active: str) -> str:
+    """The count, of the newest contract rows that `active`, a further filter, keeps."""
+    return f"""
+        SELECT countIf(JSONExtractRaw(body, 'requalify') NOT IN ('', 'null')) AS sources
+        FROM (
+            SELECT argMax(body, computed_at) AS body
+            FROM loom.knowledge_source_stats
+            WHERE kind = 'contract'{active}
+            GROUP BY org, namespace, source_id
+            HAVING max(computed_at) >= now64(3) - toIntervalSecond({REQUALIFY_FRESH_S})
+        )
+"""
+
+
+_REQUALIFY_PG_SQL = _requalify_sql("")
+_REQUALIFY_SQL = (
+    _requalify_sql(
+        """
+              AND (org, namespace, source_id) IN (
+                  SELECT org, namespace, toString(source_id)
+                  FROM loom.knowledge_sources FINAL
+                  WHERE active)"""
+    )
+    + f"        SETTINGS {integrity_census.FINAL_SINGLE_PASS}\n"
+)
+
+
+def _probe_requalify() -> _Series:
+    """The sources whose qualification lost a word, deployment-wide; cached five
+    minutes."""
+    sql = _REQUALIFY_PG_SQL if pg.enabled() else _REQUALIFY_SQL
+    rows = _probe_client().query(sql).result_rows
+    return {"requalify_sources": [(float(rows[0][0] if rows else 0), {})]}
+
+
 # Ops' reads of the document vector index in the last ten minutes, and their vector index
 # cache misses, per replica. A worker's statements carry `worker.<name>` and stay out: the
 # build's reads load graphs on purpose. `system.query_log` is per server, so the read goes
@@ -672,6 +777,13 @@ def _state_gauge_probes() -> dict[str, Any]:
             _agent_trusts_read if pg.enabled() else _census_only(_probe_agent_trusts)
         ),
         "index_cache_probe": _census_only(_probe_index_cache),
+        # Under the Postgres authority the source sync worker's reading, exported where that
+        # worker runs.
+        "slack_follow_probe": (
+            _slack_follow_reading if pg.enabled() else _census_only(_probe_slack_follow)
+        ),
+        # Both tables stay in ClickHouse under either authority.
+        "requalify_probe": _census_only(_probe_requalify),
     }
 
 

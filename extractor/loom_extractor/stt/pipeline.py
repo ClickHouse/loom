@@ -5,6 +5,10 @@ Every child starts in its own session from `service.child_command`, inherits one
 read-only descriptor (the media, or the PCM) and nothing else, dies with the service
 (`child.die_with_parent`), and its process group is killed in a `finally` whatever
 ended the job: an answer, a refusal, the deadline, the caller's disconnect or a cancel.
+
+On the openai_compatible backend the model process finds the speech regions and the
+speakers alone, and this process posts each region to the configured endpoint
+(`remote`, imported only then, so the local backend loads no HTTP client).
 """
 
 from __future__ import annotations
@@ -18,9 +22,9 @@ import secrets
 import shutil
 import signal
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from starlette.requests import Request
 
@@ -52,6 +56,11 @@ _CHUNK = 1024 * 1024
 
 class DeadlineExceeded(Exception):
     pass
+
+
+class RemoteUnavailable(Exception):
+    """The transcription endpoint gave no usable answer: the message names what it
+    answered, never its path, its token or its body."""
 
 
 @dataclass(frozen=True)
@@ -310,10 +319,19 @@ async def run_job(
             timeout.reschedule(deadline(max(length, seconds)))
             if seconds < MIN_SPEECH_S:
                 raise Refused("no_speech", "the media holds under a second of audio")
+            remote = stt.backend == "openai_compatible"
+            mode: Literal["transcribe", "regions"] = "regions" if remote else "transcribe"
             request = ModelRequest(
-                "transcribe", stt.profile, str(stt.models_dir), stt.threads, opts.diarize, seconds
+                mode, stt.profile, str(stt.models_dir), stt.threads, opts.diarize, seconds
             )
             out = await _model(config, job, request)
+            if remote and out.speech_seconds >= MIN_SPEECH_S:
+                from loom_extractor.stt import remote as endpoint
+
+                words = await endpoint.transcribe_regions(
+                    stt, job.pcm, out.regions, language=opts.language, vocabulary=opts.vocabulary
+                )
+                out = replace(out, words=tuple(words))
     except TimeoutError as e:
         raise DeadlineExceeded from e
     return await asyncio.to_thread(_assemble, fmt, probe, caps, opts, seconds, out)

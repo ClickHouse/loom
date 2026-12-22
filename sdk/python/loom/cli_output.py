@@ -38,10 +38,12 @@ cannot be shown: `--server` is never left out for a run that gave it.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shlex
 import sys
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -49,9 +51,9 @@ import httpx
 from loom._address import server_shown
 from loom._not_applied import not_applied
 from loom.cli_declaration import WITHHELD_HINT, refusal_hint
-from loom.cli_docs import _escaped, refused_lines
+from loom.cli_docs import CLI_TEXT, _escaped, refused_lines
 from loom.credentials import config_value, held_elsewhere, signed_in_server
-from loom.errors import LoomError, NotAppliedError, OlderReplicaError
+from loom.errors import LoomError, NotAppliedError, NotFound, OlderReplicaError
 from loom.session_protection import SessionProtectionUnavailable
 
 # What a request that fails raises, a declared command's withheld answer included.
@@ -61,6 +63,17 @@ FAILURES = (LoomError, httpx.HTTPError, ValueError, OSError, SessionProtectionUn
 # The options that select a server, an org and a stored session, with the name each has
 # on the parsed arguments.
 _SESSION_OPTIONS = (("--org", "org"), ("--server", "server"), ("--profile", "profile"))
+
+
+def utc_minute(value: object) -> str:
+    """A time of an answer as `2026-12-13 15:05 UTC`; a value that reads as no time, as
+    it is, on one line."""
+    try:
+        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return _escaped(value)
+    at = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
+    return at.strftime("%Y-%m-%d %H:%M UTC")
 
 
 def option(flag: str, value: str) -> list[str]:
@@ -251,10 +264,11 @@ def refuse_unapplied(answer: object, sent: Iterable[str], *, then: str = THEN_RE
 
 def report(cmd: str, e: Exception) -> None:
     """Why `loom <cmd>` failed, on standard error: one line, then what the refusal's
-    detail adds (its reason, each error it lists and how many more it counted), then the
-    hint of an answer withheld or of a call refused for want of a declaration. A field the
-    call sent that the server did not apply is the one line of `NOT_APPLIED_LINE`; a write
-    left unguarded (`OlderReplicaError`) keeps its own words, since it means another thing."""
+    detail adds (its reason, each error it lists and how many more it counted) and the
+    notes on the exception (`add_note`), then the hint of an answer withheld or of a call
+    refused for want of a declaration. A field the call sent that the server did not apply
+    is the one line of `NOT_APPLIED_LINE`; a write left unguarded (`OlderReplicaError`)
+    keeps its own words, since it means another thing."""
     if isinstance(e, NotAppliedError) and not isinstance(e, OlderReplicaError):
         then = stored_without(e.fields) if e.stored else THEN_RETRY
         print(
@@ -272,5 +286,32 @@ def report(cmd: str, e: Exception) -> None:
         print(f"  reason: {_escaped(reason)}", file=sys.stderr)
     for named in refused_lines(detail):
         print(named, file=sys.stderr)
+    for note in getattr(e, "__notes__", ()):
+        print(f"  {_escaped(note)}", file=sys.stderr)
     if hint := refusal_hint(str(getattr(e, "code", ""))):
         print(hint, file=sys.stderr)
+
+
+def refused_call(
+    command: str, op: str, e: LoomError, *, what: str, json_out: bool, lines: Sequence[str] = ()
+) -> int:
+    """A refused call of `op`, and 1. A server without the op (a 404 with no code) gets the
+    line that says it does not serve it, `what` naming whether the call read or changed.
+    Otherwise standard output gets, with --json, the error's code and the server's detail,
+    else `lines`; then standard error gets the server's words and each field the refusal
+    names (`refused_lines`)."""
+    if isinstance(e, NotFound) and not e.detail.get("code"):
+        not_served = CLI_TEXT["cli.not_supported"].format(field=op, what=what)
+        print(f"{command}: {not_served}", file=sys.stderr)
+        return 1
+    if json_out:
+        print(json.dumps({"code": e.code, **e.detail}, indent=2, default=str))
+    elif lines:
+        print("\n".join(lines))
+    # A script reads standard output alone, and reads it whole before this line.
+    sys.stdout.flush()
+    message = e.detail.get("message") or e
+    print(f"{command}: {_escaped(e.code)}: {_escaped(message)}", file=sys.stderr)
+    for line in refused_lines(e.detail):
+        print(line, file=sys.stderr)
+    return 1

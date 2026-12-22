@@ -67,6 +67,16 @@ def parse_iso_dt(raw: object) -> datetime | None:
     return None
 
 
+def parse_iso_aware(stored: object) -> datetime | None:
+    """A stored ISO time with its offset, in UTC; None for anything else, a time with no
+    offset included."""
+    try:
+        at = datetime.fromisoformat(str(stored or ""))
+    except ValueError:
+        return None
+    return at.astimezone(UTC) if at.tzinfo is not None else None
+
+
 def ago(seconds: int) -> str:
     """How long ago, for a line a reader skims: "just now", "12 min ago", "3 h ago",
     "5 d ago"."""
@@ -96,11 +106,15 @@ def naive_utc_now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+def to_whole_ms(dt: datetime) -> datetime:
+    """`dt` truncated to whole milliseconds, what a DateTime64(3) column keeps, so a write
+    answers the time a read of its row returns."""
+    return dt.replace(microsecond=dt.microsecond // 1000 * 1000)
+
+
 def naive_utc_now_ms() -> datetime:
-    """`naive_utc_now()` truncated to whole milliseconds, what a DateTime64(3) column
-    keeps, so a write answers the time a read of its row returns."""
-    now = naive_utc_now()
-    return now.replace(microsecond=now.microsecond // 1000 * 1000)
+    """`naive_utc_now()` truncated to whole milliseconds (`to_whole_ms`)."""
+    return to_whole_ms(naive_utc_now())
 
 
 def naive_utc_now_seconds() -> datetime:

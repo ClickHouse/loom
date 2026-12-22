@@ -433,7 +433,9 @@ superseded in the record plane and does not keep the record.
 rests on and the evidence about it (what caused a decision and the facts it depends on), `impact` what rests on it
 (what the decision caused and the decisions that depend on it), and `both` walks each. It serves each row with its kind
 and status, and answers a decision's record as `seed_decision`. A question's panel and **Edit and confirm** on the
-dashboard, `loom review correct` and `loom memory chain` read it.
+dashboard, `loom review correct` and `loom memory chain` read it. Read a decision's chain before changing or reviving
+it: `loom memory chain <key> --impact` prints what rests on it, and without the flag why it holds, one sentence per
+link ([a worked example](../use-cases/development-knowledge.md#5-read-why)).
 
 Pass the `run_id` the decision was made under: `decision.outcome` finds the memories to credit through that run's
 `memories_used` ([runs](runs.md)).
@@ -526,6 +528,41 @@ it under **Documents resting on this (n)**, each opening on the Documents page, 
 `+` on the count at 1,000. **Copy key** copies `<namespace>/decision:<hex>`, the form a document's `decisions:`
 frontmatter takes for a decision in any namespace ([naming the decisions](living-documents.md#naming-the-decisions)).
 
+### Setting a decision aside
+
+A decision the team stops pursuing while it may still be right is set aside: superseding names the decision that
+replaces it, and setting aside names a reason and no successor. An approach is recorded as a decision, `proposed`
+while it is tried and `decided` once it is adopted, and an option never tried stays in its `alternatives`. When the
+team drops an approach that still worked, `memory.set_aside` keeps why:
+
+```python
+dropped = await agent.decision.record(
+    category="ingestion",
+    scenario="Event ingestion",
+    outcome="ingest events through a streaming queue",
+    reasoning="it keeps up with peak load",
+    stage="proposed",
+)
+await agent.call(
+    "memory.set_aside",
+    memory_key=dropped["memory_key"],
+    reason="constraint",
+    note="infra budget cut",
+)
+```
+
+The decision is served as `(set aside: a constraint, "infra budget cut", 15 Dec)`, never as refuted, and reads carry
+the set-aside in `kind_state` beside its `stage`. When the budget returns, `memory.set_aside` with `restore: true`
+brings it back. A decision dropped because something it rested on changed is set aside with the reason `premise`
+and that row's key as its note, which is what the dashboard's **Set this aside too** writes under an upstream note
+([a worked example](../use-cases/development-knowledge.md#4-settle-the-note)).
+
+A set-aside decision stays findable and ranks below current rows of equal relevance. `memory.for_file` prints it on
+one capped line and never marks it `binding`, and the session primer leaves it out
+([labels](../concepts/memory.md#labels)). Every row resting on it through `depends_on` or `derived_from` gets a
+`set_aside` upstream note. The reasons, who may set a row aside and what its note may hold are in
+[set aside, not refuted](../concepts/memory.md#set-aside-not-refuted).
+
 ### How a decision was answered
 
 A decision record holds how its answer reached Loom and whom it was for, in three fields the server sets:
@@ -615,6 +652,10 @@ read).
 - **`source_gone`**: true when the decision's document was removed while a person kept the decision (pinned,
   attested, edited or restored), which the `decision_cascade` worker records as a `kept` edge
   ([the frozen rule](../architecture/decision-lineage.md#the-frozen-rule)).
+
+A `search.query` memory hit of a mined decision carries the same facts without the quoted words, with the quoted
+document's title and the read of that document, and only for a caller who reads the document
+([unified search](./unified-search.md#searchquery-over-http-and-the-sdks)).
 
 In the dashboard, the memory drawer shows a decision's origin as a badge ("From a meeting transcript", "From Slack",
 "From a document", "Recorded"). Under the value it shows who said the outcome and when: "Said by Ben · 0:05 into
@@ -979,8 +1020,12 @@ experiment's key, or `writer` for a status its writer stated. A row resting on a
 requirement, hypothesis, experiment or decision that was set aside lists a `set_aside`
 change with the reason and note. Setting the resting row aside settles its notes, unless it
 is already set aside or refuted, and its own dependents then hear of it, one link at a time.
-A resting hypothesis's own refutation settles its notes too
+A resting hypothesis's own refutation settles its notes too. A row set aside with reason
+`premise` and the upstream's key as its note lists a `reinstated` change once that upstream
+is no longer refuted or set aside
 ([upstream notes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
+[Development knowledge](../use-cases/development-knowledge.md) follows a refuted hypothesis from its record to the
+settled note on a decision that rested on it.
 
 ### Extract decisions from a document
 
@@ -1047,7 +1092,8 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   cases) is read with it. The default keeps a dense design document's reply, about as many tokens as the window, inside
   the read's output cap (`decision_extract` in `LOOM_LLM_MAX_TOKENS_OVERRIDES`); a reply cut at the cap loses its
   window, and the dropped line says to lower `--window-chars` (the sync reads the setting) or raise the cap. A document
-  chunked under another embedding model has no chunks: the command says to run `loom rechunk` first and writes nothing.
+  chunked under another embedding model has no chunks: the command says to run `loom rechunk` first, or to ingest an
+  uploaded file's original again, since `loom rechunk` skips it, and writes nothing.
   A `--source-uri` with no live document exits 1 and writes nothing. The prompt lists the category and scenario of up to
   `LOOM_MEMORY_DECISION_EXTRACT_KNOWN_MAX` (default 30) decisions the extractor already holds for the document and asks
   the model to reuse them for a decision the text still records, so a re-run reads the same keys; the old outcome is not
@@ -1105,7 +1151,9 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   `source-kind:design_doc`, `constraint` for a ban or an invariant and `repo:<id>` under `--into source` for a document
   outside the repository's trunk. The row's `actor` is `process:cli:decisions`. Each `decision.record`, and each
   `memory.delete_version` that deletes a row, leaves the audit row the transport writes for that op, with the actor
-  `process:cli:decisions`; the tag write, `memory.update_by_id`, declares none, as over HTTP.
+  `process:cli:decisions`; the tag write, `memory.update_by_id`, declares none, as over HTTP. A decision whose
+  publication is pending under Postgres is committed with its record, so the run reports it as recorded, goes on, and
+  writes its audit row, which HTTP leaves out for a call that answers `PUBLICATION_PENDING`.
 - **Files**: each backticked or qualified name and each bare class name the document text holds is looked up with
   `code.symbol` in the document's namespace, or in the repository's trunk with `--repo`; exactly one defining file (a
   class preferred over its constructor) goes into `files`, several or none add nothing. A name only tests or Markdown
@@ -1816,7 +1864,7 @@ await agent.policy.set(
 verdict = await agent.policy.check(
     operation="memory.delete", agent="cleanup-bot", args={"memory_key": "notes/old"}
 )
-# verdict: {decision, would_enforce, mode, write_shaped, determining_rules, errors, rules, latency_ms}
+# verdict: {judged, decision, would_enforce, mode, write_shaped, determining_rules, errors, rules, latency_ms}
 ```
 
 A call that names the namespace, to an op whose role gate checks the caller's role on it, is judged by that namespace's
@@ -1849,20 +1897,30 @@ the same three. A `lead` answer of `code.symbol` and `code.grep` ([the `lead` bl
 judged as a call of its own op (`code.callers`, `code.coverage_claim`, `code.symbol_history`) under the agent, user and
 session the call that asked for it is recorded under: its decision row carries them, and its leaves are bound as for a
 call of that op sent with the same three.
-A `breadth_within` leaf keyed by agent, user or session counts the exposure rows, which carry the agent,
-user and session of the read's own input (`*` for a search that names no agent): it is bound to those of the judged
-call's input, and for a call judged in its handler to the ones the call is recorded under. A call that reads a
-per-reader mirror of a connected source is marked in the trace and files no exposure row
-([the mirror](../architecture/document-sources.md#the-mirror)), so such a leaf is unknown while the namespace's trace
-holds a marked call in its window, among its `operation` where it names any, under either label of the judged call: the
-one its exposure rows carry or the one it is recorded under. A rule that enforces then refuses the call, a read
-included, with 403 `POLICY_FORBIDDEN`, the message `<op> denied: protected history unavailable`,
+A `breadth_within` leaf keyed by agent, user or session counts the exposure rows. The rows a call files carry the agent
+of the call's own input, whatever read its handler makes, and the user and session of that read. Where the call names
+no agent, that is the op's own default: `*` for `memory.search`, `memory.ask`, `decision.precedents`,
+`procedure.match`, `procedure.list`, `procedure.locate` and `memory.demonstrate`, `-` for `memory.get` and
+`search.query`, and each other op's own default; it is `-` too for a call that sends an empty agent or whose op takes
+none. Over MCP on a connection with identity defaults, the input of a call that names no agent or sends an empty one
+holds the agent the transport fills in instead: the connection's, or `*` for the reads MCP sends across agents
+([sessions and identity](../reference/mcp.md#sessions-and-identity)); a `code.*` call is filled none, a `memory.update`
+holds an empty agent, and a call on the assistant toolset keeps the op's own default where it has one. The leaf is bound
+to the agent, user and session of the judged call's input, to the user a token is pinned to whether or not the op takes
+a user, and for a call judged in its handler to the ones the call is recorded under. For user and session it is bound to
+the label without the white space around it, `-` when nothing is left, which is the label the exposure rows carry; an
+empty agent is bound to `-` too. A call that reads a per-reader mirror of a connected source is marked in the trace and
+files no exposure row ([the mirror](../architecture/document-sources.md#the-mirror)), so such a leaf is unknown while
+the namespace's trace holds a marked call in its window, among its `operation` where it names any, under either label of
+the judged call: the one its exposure rows carry or the one it is recorded under. A rule that enforces then refuses the
+call, a read included, with 403 `POLICY_FORBIDDEN`, the message `<op> denied: protected history unavailable`,
 `errors: ["protected history unavailable"]` and no determining rule, and `policy.decisions` holds a `deny` row with
 those `errors` under the agent, user and session the call is recorded under; under `shadow` the call is served and its
 `allow` row carries the same `errors`. `policy.check` binds its leaves over the event trace to the `agent`, `user_id`
 and `session_id` it is sent, an empty one as it is, and to `-` for one it is not sent; it binds a `breadth_within` leaf
-to the same three, with `-` for an empty one, and such a leaf reads the marked calls recorded under the label it is
-sent and, for an empty one, under `-` too.
+to the same three, with `-` for an empty one and, for user and session, without the white space around the label (`-`
+when nothing is left), and such a leaf reads the marked calls recorded under the label it is sent and under the label
+it is bound to.
 
 No namespace's rules judge a call to an op whose namespace the role gate does not check and whose handler admits the
 caller on no single namespace: `admin.users`, `extraction_policy.set` and `extraction_policy.clear`, `code.repos`,
@@ -1873,8 +1931,18 @@ caller on no single namespace: `admin.users`, `extraction_policy.set` and `extra
 the handler admits on the org, or the first `namespace.register` of a name, which needs no role on it.
 `namespace.restore` asks no rule: into a namespace that is registered its handler admits an admin of it, and into a new
 name it needs no role. The namespace in the body of `decision.review` judges nothing either: the call is judged by the
-namespace that holds the decision. `policy.check` evaluates a rule for any op name, these ops included, and its `deny`
-for one of them refuses no call.
+namespace that holds the decision.
+
+`policy.check` says when no call to an operation is judged. For `policy.*` and `ops.*`, an op whose namespace the role
+gate does not check and whose handler asks no rule, an op that takes no namespace and a name no op has, it answers
+`judged: false` with `decision: "allow"`, `would_enforce: false` and no rule, and reads none. For every other operation
+it answers `judged: true` with the rules' verdict, an op whose handler asks the rules for some of its calls only
+(`erasure.status`, `extraction_policy.get`, `namespace.register`, `blacklist.remove`) included. Candidate `rules` are
+parsed first, so one that does not parse is refused whatever the operation.
+
+The rule in the answers of `policy.set` and `policy.list` carries `unjudged_actions`: the entries of its `actions`, in
+their order, that match no operation a call to which is judged. `["*"]` gives none, `["org.*", "memory.delete"]` gives
+`["org.*"]`, and a name no op has gives itself. The rule is stored and enforced with them.
 
 ### Modes
 
@@ -1924,8 +1992,10 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
   reads only the sweeps that named that namespace.
 - A `breadth_within` leaf keyed by agent, user or session reads the marked calls recorded under the two labels of the
   judged call, so a marked call recorded under a third does not make it unknown: an HTTP call that sent no agent is
-  recorded under `-`, and a call that sends the agent `*` reads `*` for both labels. A leaf keyed by `actor` reads the
-  marked calls of the token's subject, whatever labels they carry.
+  recorded under `-`, and a call that sends the agent `*` reads `*` for both labels. For a leaf keyed by user or
+  session the two labels are the one the call's exposure rows carry, which has no white space around it (`-` when
+  nothing is left), and the one the call is recorded under. A leaf keyed by `actor` reads the marked calls of the
+  token's subject, whatever labels they carry.
 - `$args.<field>` reads the call's own arguments. A call addressed by a row's id carries `memory_id` and no
   `memory_key`, so a rule for such an op references `$args.memory_id`. A leaf that references a field the call does
   not carry is unresolved and does not hold: a `require` rule over it denies the call and a `forbid` rule does not.

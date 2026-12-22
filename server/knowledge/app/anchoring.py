@@ -49,7 +49,7 @@ from server.code.domain.anchor import Definition, bare_name, names_symbol, resol
 from server.code.domain.anchor_globs import stored_name
 from server.code.domain.declaration import CONTAINER_KINDS
 from server.code.domain.index.remote import repo_id_of
-from server.code.domain.index.repo_documents import repo_path_of
+from server.code.domain.index.repo_documents import placed, repo_path_of
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.tombstone_purge import TOMBSTONE_DAYS
@@ -117,8 +117,8 @@ from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.document_parses import ParseRow
 from server.knowledge.store.documents import DocumentRow
 
-# not a setting: above this many characters a parse runs off the event loop
-_PARSE_IN_THREAD_CHARS = 16_384
+# not a setting: above this many characters a pure text step runs off the event loop
+PARSE_IN_THREAD_CHARS = 16_384
 
 WriterReads = Callable[[str], Awaitable[bool]]
 Links = tuple[tuple[str, str], ...]  # a parse's frontmatter replaces: (key, entry)
@@ -261,6 +261,7 @@ class _ScopeInputs:
                 frontmatter_repo_id=self.frontmatter_repo_id,
                 document_repo=self.rules.document_repo,
                 document_repo_ref=self.rules.document_repo_ref,
+                placed=placed(row.namespace, row.source_uri, row.tags, row.actor),
             )
         )
 
@@ -775,6 +776,7 @@ async def _parse(
         "previous_sections": previous,
         "previous_text": prior.content if same_text and prior is not None else "",
         "hidden": hidden,
+        "placed": placed(row.namespace, row.source_uri, row.tags, row.actor),
     }
     owner = text_owner_of(row, uri=row.source_uri)
 
@@ -792,9 +794,16 @@ async def _parse(
         total, by_section = check_rules.sizes(row.content, parsed.sections)
         return parsed, TextFacts(found, total, by_section)
 
-    if len(row.content) > _PARSE_IN_THREAD_CHARS:
-        return await asyncio.to_thread(parse)
-    return parse()
+    return await off_loop(len(row.content), parse)
+
+
+async def off_loop[T](chars: int, fn: Callable[[], T]) -> T:
+    """`fn()`, a pure text step over `chars` characters: in one worker thread past
+    PARSE_IN_THREAD_CHARS, so it never holds the event loop, else inline. `fn` does no I/O
+    and reads no cache (`TtlCache` is not thread-safe): what it reads is read before."""
+    if chars > PARSE_IN_THREAD_CHARS:
+        return await asyncio.to_thread(fn)
+    return fn()
 
 
 def _code_namespaces(org: str, repo_ids: Sequence[str]) -> set[str]:

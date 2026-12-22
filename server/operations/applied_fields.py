@@ -20,10 +20,29 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A read that asked for the reading order: an older server answers the stored order,
     # and names `order` in `ignored_args`.
     "code.review_brief": {"order": ""},
-    # The switches of automatic anchors, which `ignored_args` alone tells.
-    "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
+    # The switches of automatic anchors, which `ignored_args` alone tells. A server that
+    # stores the document set's card answers it in `card`.
+    "code.repo.set_documents": {
+        "auto_anchor_exclude": "",
+        "auto_anchors": "",
+        "body_marks": "",
+        "description": "card",
+        "item_descriptions": "card",
+        "tags": "card",
+    },
     # A server a release behind stores offers alone and answers without `read_back`.
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
+    # A server a release behind names the attribution opt-out lists and `dry_run` in
+    # `ignored_args` and writes the call's other settings. `ignored_args` alone tells: a
+    # current server answers no `attribution_preview` for empty lists, which change nothing.
+    "collection.settings_set": {
+        "attribution_opt_out_add": "",
+        "attribution_opt_out_remove": "",
+        "dry_run": "",
+    },
+    # A server a release behind answers the ledger sums without the measures, and names
+    # `measures` in `ignored_args`.
+    "cost.summary": {"measures": ""},
     # A server a release behind searches `namespace` alone, and names `namespaces` in
     # `ignored_args`.
     "decision.precedents": {"namespaces": ""},
@@ -33,31 +52,90 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every erasure the caller may see, as though each
     # were the person's, and names `person_email` in `ignored_args`.
     "erasure.list": {"person_email": ""},
+    # A server a release behind answers a closure with a plain walk of the relation, both
+    # directions, trimmed per parent, with no chains, and names `closure` in
+    # `ignored_args`.
+    "facts.traverse": {"closure": ""},
+    # A server a release behind runs the statement without the document sets, so a
+    # statement that reads one fails, and names `doc_sets` in `ignored_args`; a current
+    # one answers `doc_sets`.
+    "insights.query": {"doc_sets": "doc_sets"},
     # A namespace's rules, the protected prefixes among them; a server that stores them
     # answers them in `document_rules`. A server that does not keep the `link_suggestions`
-    # switch names it in `ignored_args`; nothing else in the answer tells.
+    # switch names it in `ignored_args`; nothing else in the answer tells. A server a
+    # release behind names the attribution opt-out lists and `dry_run` there too and writes
+    # the rest of the call; a current one answers no `attribution_preview` for empty lists.
+    # A server that does not restrict names `classification` and stores nothing of it.
     "namespace.register": {
+        "archived_down_rank_factor": "",
+        "archived_on": "",
+        "attribution_opt_out_add": "",
+        "attribution_opt_out_remove": "",
+        "classification": "classification",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
+        "dry_run": "",
         "link_suggestions": "",
+        "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
     },
     # A server that counts answers the counts on the rows it may; `ignored_args` tells.
     "namespace.list_mine": {"include_review_counts": ""},
+    # A server a release behind stores the entry without its vocabulary fields and names
+    # them in `ignored_args`.
+    "namespace.register_ontology": {"code_refs": "", "transitive": "", "usage_notes": ""},
+    # A server a release behind answers every entry, unfiltered, and names `names` in
+    # `ignored_args`.
+    "namespace.list_ontology": {"names": ""},
+    # A server a release behind drafts from the namespace's memories alone, none from
+    # code, and names the three fields in `ignored_args`.
+    "namespace.tune": {"code_repos": "", "max_code_proposals": "", "sources": ""},
+    # A server that stores a source's card answers it in `card`. A server a release behind
+    # stores no `discover_org_wide` and names it in `ignored_args`.
     "knowledge.source.add": {
         "repo": "",
         "members_notified": "",
         "backfill_days": "",
         "recording_links": "",
+        "archived_on": "",
+        "authority": "card",
+        "description": "card",
+        "item_descriptions": "card",
+        "item_tags": "card",
+        "kind_options": "",
+        "preferred_sources": "",
+        "tags": "card",
+        "discover_org_wide": "",
     },
+    # A server a release behind records a plain sync request in place of a qualification,
+    # and names `qualify` in `ignored_args`.
+    "knowledge.source.sync_now": {"qualify": ""},
+    # As the add; a server whose card holds no examples answers `card` too, so
+    # `ignored_args` alone tells whether `examples` was applied. A server that sets the
+    # contract answers it in `contract`.
     "knowledge.source.update": {
         "repo": "",
         "members_notified": "",
         "read_again": "",
+        "backfill_days": "",
         "recording_links": "",
         "confirm": "",
         "optout_reaction": "",
+        "archived_on": "",
+        "authority": "card",
+        "description": "card",
+        "examples": "",
+        "item_descriptions": "card",
+        "item_tags": "card",
+        "kind_options": "",
+        "preferred_sources": "",
+        "tags": "card",
+        "discover_org_wide": "",
+        "modes": "contract",
+        "lag_bounds": "contract",
+        "terms": "contract",
+        "deletion_lag_action": "contract",
     },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
@@ -80,15 +158,22 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # Reads, whose fields `ignored_args` alone tells: a missing document answers
     # `line_count` null whether or not `lines` was applied, a document without hidden
     # passages answers alike with or without `include_hidden`, and a document that is no
-    # meeting or chat answers no turns with or without `include_turns`.
+    # meeting or chat answers no turns with or without `include_turns`. A server a
+    # release behind serves the whole text for `chars`, and the first page again for a
+    # continuation's `reply_offset`.
     "knowledge.get": {
+        "chars": "",
         "draft": "",
         "draft_id": "",
         "include_hidden": "",
         "include_turns": "",
         "lines": "",
+        "reply_offset": "",
         "turns_cursor": "",
     },
+    # A server a release behind answers the first page again for a continuation's
+    # `cursor`, and names it in `ignored_args`.
+    "knowledge.catalog": {"cursor": ""},
     "knowledge.citations.check": {"include_turns": ""},
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {
@@ -115,13 +200,57 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "rests_on": "",
         "stale": "",
     },
-    # A recheck answers a job like an upload's ingest.
-    "knowledge.ingest": {"recheck_hidden": ""},
+    # A recheck answers a job like an upload's ingest. A server a release behind ingests an
+    # audio or video upload as text and names `transcription` in `ignored_args`, as a
+    # current one does for a file that is not audio or video.
+    "knowledge.ingest": {"recheck_hidden": "", "transcription": ""},
     "knowledge.outline": {"include_hidden": ""},
     # A meeting's or chat's hit answers its first and last cited turns with or without
     # `include_turns`: `ignored_args` alone tells. A server that does not match whole
-    # identifiers answers every chunk that holds the literal anywhere.
-    "knowledge.search": {"contains_whole": "", "include_hidden": "", "include_turns": ""},
+    # identifiers answers every chunk that holds the literal anywhere, and one a release
+    # behind leaves no tag out. One that predates the reply budget answers past
+    # `reply_chars` and runs the search again for a `page`, serving its first hits; one a
+    # release behind answers every `page` with `page_expired`. One that does not fold
+    # serves hits already seen and every passage of a document, and names `exclude` and
+    # `collapse_documents`; `dedupe` is not checked, since serving the copies unfolded is
+    # the answer `dedupe: false` gives.
+    "knowledge.search": {
+        "collapse_documents": "",
+        "contains_whole": "",
+        "date": "",
+        "exclude": "",
+        "exclude_tags": "",
+        "include_hidden": "",
+        "include_turns": "",
+        "kinds": "",
+        "lifecycle": "",
+        "page": "",
+        "reply_chars": "",
+        "sources": "",
+    },
+    # A server a release behind assigns a source every reader of the namespace reads, and
+    # names `access` and `permission_lag_bound_s` in `ignored_args`; one before
+    # `discover_org_wide` stores none and names it there. One before the contract fields
+    # names `modes` and `lag_bounds` there and refuses `terms` as a near spelling of
+    # `items` (UNKNOWN_ARGUMENT), writing nothing.
+    "knowledge.source.worker_assign": {
+        "access": "",
+        "permission_lag_bound_s": "",
+        "discover_org_wide": "",
+        "modes": "contract",
+        "lag_bounds": "contract",
+        "terms": "contract",
+        "deletion_lag_action": "contract",
+    },
+    "knowledge.source.worker_assign_preview": {
+        "access": "",
+        "permission_lag_bound_s": "",
+        "discover_org_wide": "",
+        "modes": "",
+        "lag_bounds": "",
+        "terms": "",
+        "deletion_lag_action": "",
+    },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     # A server that confirms answers `confirm_results`; one that protects, `protected`.
     "knowledge.update_metadata": {
@@ -143,11 +272,18 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "expected_revision": "outcome",
         "replaces": "",
     },
+    # A server a release behind lists every author's links, as though each were the
+    # caller's own, and names `own` in `ignored_args`; one that applied it answers `own`.
+    "memory.export_evidence": {"own": "own"},
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
-    # A server a release behind answers every hit, whatever its date, and names the date
-    # window in `ignored_args`.
-    "memory.search": {"since": "", "until": ""},
+    # A server a release behind answers every hit, whatever its date, any one of `tags`
+    # enough and no tag left out, and names the date window and the tag fields in
+    # `ignored_args`.
+    "memory.search": {"exclude_tags": "", "since": "", "tags_every": "", "until": ""},
+    # The tag fields, as for memory.search: a server a release behind scores candidates
+    # carrying any one of `tags` and leaves no tag out.
+    "memory.search_trace": {"exclude_tags": "", "tags_every": ""},
     # A server a release behind stores the edge as a plain re-link: the call's fields and
     # the caller as its author, at to_key.
     "memory.link": {"reaffirm": "", "successor_key": ""},
@@ -155,12 +291,39 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.
     "namespace.worklist": {"upstream_key": ""},
+    # A server a release behind lists the first ops again for a continuation's `cursor`,
+    # and names it in `ignored_args`.
+    "ops.capabilities": {"cursor": ""},
     # A server a release behind lists every run of the namespaces read, as though each
     # were the pull request's, and lists no presence of other namespaces' runs; it names
     # `pr_number` and `my_repos` in `ignored_args`.
     "run.active": {"my_repos": "", "pr_number": ""},
-    # A window, as for memory.search; `include_turns` as for knowledge.search.
-    "search.query": {"include_turns": "", "since": "", "until": ""},
+    # A window and the tag fields, as for memory.search; `include_turns` as for
+    # knowledge.search. A server a release behind gives the live sources its own deadline
+    # and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
+    # without the literal filters, and names `contains`, `contains_whole`, `match` and
+    # `uri_prefix` in `ignored_args`, and answers past `reply_chars`. `exclude` and
+    # `collapse_documents` as for knowledge.search.
+    "search.query": {
+        "collapse_documents": "",
+        "contains": "",
+        "contains_whole": "",
+        "date": "",
+        "exclude": "",
+        "exclude_tags": "",
+        "include_turns": "",
+        "kinds": "",
+        "lifecycle": "",
+        "live_deadline_ms": "",
+        "match": "",
+        "order": "",
+        "reply_chars": "",
+        "since": "",
+        "sources": "",
+        "tags_every": "",
+        "until": "",
+        "uri_prefix": "",
+    },
     # A server a release behind lists the namespace's briefs unfiltered, closed workstreams
     # among them, and names the filters in `ignored_args`; an empty list proves nothing.
     "session.brief_list": {

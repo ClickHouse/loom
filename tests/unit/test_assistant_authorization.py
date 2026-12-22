@@ -81,9 +81,11 @@ def world(monkeypatch):
             reads_as_creator=False,
             session_protection=False,
             answer_mirrors=False,
+            traffic_class=None,
         ):
             w.delegated["minted"] = (subject, consumer)
             w.delegated["answer_mirrors"] = answer_mirrors
+            w.delegated["traffic_class"] = traffic_class
             return "answer-token"
 
     async def delegate(parent, **kw):
@@ -180,7 +182,23 @@ def test_the_answer_token_is_viewer_on_the_namespace_for_one_answer(world: _Worl
         "ends_with_session": True,
         "minted": ("alice", "loom-assistant"),
         "answer_mirrors": False,
+        "traffic_class": None,
     }
+
+
+def test_the_answer_token_carries_the_answers_request_class(world: _World) -> None:
+    """A claimed class decides the answer, and the namespace row would decide its tool
+    calls without one."""
+    from server.observability.traffic_class import SOURCE_CLAIM, set_current_traffic_class
+
+    async def opened(cls: str) -> Any:
+        set_current_traffic_class(cls, SOURCE_CLAIM)
+        return await runtime.open_answer(_caller(), ORG, NS)
+
+    asyncio.run(opened("bench"))
+    assert world.delegated["traffic_class"] == "bench"
+    asyncio.run(opened("background"))
+    assert world.delegated["traffic_class"] == "background"
 
 
 def test_the_cap_check_is_the_assistants_share_and_fails_closed(world: _World) -> None:
@@ -920,6 +938,29 @@ def test_with_auth_off_the_answer_token_stays_a_viewer_where_the_user_holds_admi
         asyncio.run(authz.check_authorized(answer, Role.WRITER, ORG, NS))
 
 
+def test_with_auth_off_the_answers_tool_calls_run_in_the_answers_class(
+    auth_off: SimpleNamespace,
+) -> None:
+    """The auth-off answer is classed by its hint, as a request without a token is; its
+    token carries that class, or its tool calls would be classed by the namespace row."""
+    from server.auth.jwt import verify_token
+    from server.observability.traffic_class import SOURCE_HINT, set_current_traffic_class
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    you = AuthInfo("you", ORG, ("*",), (Role.ADMIN,), False)
+    op = OPERATIONS_BY_NAME["memory.search"]
+
+    async def tool_call_class(cls: str) -> tuple[str, str]:
+        set_current_traffic_class(cls, SOURCE_HINT)
+        answer = verify_token(await runtime.answer_token(you, ORG, NS))
+        target = gates.authz_target(op, org=ORG, namespace=NS, auth=answer)
+        return await gates.traffic_class(op, answer, target, {})
+
+    assert asyncio.run(tool_call_class("bench")) == ("bench", "claim")
+    assert asyncio.run(tool_call_class("background")) == ("background", "claim")
+
+
 def test_a_tool_call_under_an_auth_off_answer_token_provisions_nothing(
     auth_off: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1138,6 +1179,28 @@ def test_a_source_activated_after_an_ordinary_answer_cannot_add_a_mirror_leg(wor
 
     asyncio.run(run())
     assert runtime._running == {}
+
+
+@pytest.mark.parametrize("protected", [False, True])
+def test_a_mirrored_answer_reads_its_mirrors_only_under_session_protection(world, protected):
+    """The ticket says what its token reads, so the answer's model turns count a mirror's
+    text only where its tools can return it."""
+    from server.auth.session_protection import request_declaration
+    from server.core import request_work
+
+    world.mirror_sources = [{"namespace": NS, "source_id": "source"}]
+    headers = [(b"x-loom-session-protection", b"v1")] if protected else []
+
+    async def run():
+        request_work.begin()
+        with request_declaration({"headers": headers}):
+            ticket = await runtime.open_answer(_caller(), ORG, NS)
+        ticket.release()
+        return ticket
+
+    ticket = asyncio.run(run())
+    assert ticket.mirrored
+    assert ticket.reads_mirrors is world.delegated["answer_mirrors"] is protected
 
 
 @pytest.mark.parametrize("failure", [False, True])

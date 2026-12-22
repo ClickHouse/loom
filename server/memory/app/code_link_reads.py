@@ -14,7 +14,7 @@ from typing import Any, cast
 
 from server.code.app import memory_links as code
 from server.code.app.anchor_follow import unparsed_cursor
-from server.code.domain.index.remote import repo_tag
+from server.code.domain.index.remote import entry_tag
 from server.code.domain.index.repos import RegistryUnread, configured_repos, derived_once
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
@@ -133,7 +133,7 @@ def _tag_namespaces(org: str) -> list[tuple[str, str]]:
     """(repo tag, trunk namespace) of the org's repositories, in the order
     `namespace_for_tags` tries them."""
     return [
-        (repo_tag(cfg.git_remote or cfg.repo), code.trunk_namespace(org, cfg.namespace))
+        (entry_tag(cfg.git_remote, cfg.repo), code.trunk_namespace(org, cfg.namespace))
         for cfg in configured_repos()
         if cfg.org == org
     ]
@@ -143,14 +143,9 @@ async def readable_namespaces(org: str, namespaces: set[str]) -> set[str]:
     """The namespaces among `namespaces` the caller may read. One whose grant could not
     be read is left out and noted (`identity: code_links_unverified`), naming no
     namespace."""
-    from server.auth.authz import row_reach
-    from server.operations.base import Role
+    from server.auth.authz import readable_among
 
-    names = sorted(namespaces)
-    allowed = await asyncio.gather(*(row_reach(org, ns, Role.VIEWER) for ns in names))
-    if None in allowed:
-        degradations.partial("identity", "code_links_unverified")
-    return {ns for ns, ok in zip(names, allowed, strict=True) if ok}
+    return set(await readable_among(org, namespaces, unverified="code_links_unverified"))
 
 
 def guidance_link_state(links: Sequence[LinkRow], readable: set[str]) -> str:

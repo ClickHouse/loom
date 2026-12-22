@@ -292,6 +292,94 @@ describe("EditSourceItemsDialog", () => {
     expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
   });
 
+  // A box that saved nothing would leave copies without the comments asked for; one that
+  // sent the stored value back, or both options when one changed, would rewrite a choice
+  // the person did not touch.
+  it("sends the comments choice of a shared Drive source only when it changes", async () => {
+    const shared = {
+      ...SOURCE,
+      credential_mode: "shared" as const,
+      owned_by_caller: false,
+      access: "namespace" as const,
+      kind_options: { author_tags: true, include_comments: false },
+    };
+    open(shared);
+    const box = screen.getByRole("checkbox", { name: "Comments" });
+    expect(box).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    await userEvent.click(box);
+    await review();
+    expect(await screen.findByText(/comments turned on\./)).toBeInTheDocument();
+    expect(parseKnowledgeSourceLinks).not.toHaveBeenCalled();
+    expect(unlabeledControls(document.body)).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(NS, "notes", {
+      kind_options: { include_comments: true },
+    });
+    cleanup();
+
+    vi.mocked(updateKnowledgeSource).mockClear();
+    open({ ...shared, kind_options: { author_tags: null, include_comments: true } });
+    await userEvent.click(screen.getByRole("checkbox", { name: "Comments" }));
+    await review();
+    expect(await screen.findByText(/comments turned off\./)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(NS, "notes", {
+      kind_options: { include_comments: false },
+    });
+    cleanup();
+
+    // A connected account's source, another kind and an older server's answer have no box.
+    open();
+    expect(screen.queryByRole("checkbox", { name: "Comments" })).toBeNull();
+    cleanup();
+    open({ ...shared, kind: "slack", kind_options: { author_tags: null, include_comments: null } });
+    expect(screen.queryByRole("checkbox", { name: "Comments" })).toBeNull();
+    cleanup();
+    open({ ...shared, kind_options: { author_tags: null } });
+    expect(screen.queryByRole("checkbox", { name: "Comments" })).toBeNull();
+  });
+
+  it("edits a shared Drive source's rolling window within its bound, and only there", async () => {
+    const shared = {
+      ...SOURCE,
+      credential_mode: "shared" as const,
+      owned_by_caller: false,
+      access: "namespace" as const,
+      mine_decisions: false,
+      kind_options: { author_tags: null, include_comments: false, rolling_days: 28, rolling_rederive: true },
+    };
+    open(shared);
+    const days = screen.getByRole("spinbutton", { name: "Rolling window (days)" });
+    expect(days).toHaveAttribute("max", "30");
+    expect(screen.getByText(/^2 to 30 days\./)).toBeInTheDocument();
+    // A rolling source is not mined: its switch stays off.
+    const mining = screen.getByRole("switch", { name: /decisions/i });
+    expect(mining).toBeDisabled();
+    expect(screen.getByText("Off: rolling sources are not mined")).toBeInTheDocument();
+    fireEvent.input(days, { target: { value: "31" } });
+    expect(screen.getByText(/Rolling window: 2 to 30 days\./)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    fireEvent.input(days, { target: { value: "14" } });
+    await userEvent.click(screen.getByRole("switch", { name: "Re-derive copies within the window" }));
+    await review();
+    expect(await screen.findByText(/rolling window set to 14 days/)).toBeInTheDocument();
+    expect(unlabeledControls(document.body)).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(NS, "notes", {
+      kind_options: { rolling_days: 14, rolling_rederive: false },
+    });
+    cleanup();
+
+    // A connected or crawl source keeps the defaults: neither control.
+    for (const mode of ["connected", "crawl"] as const) {
+      open({ ...SOURCE, credential_mode: mode, kind_options: null });
+      expect(screen.queryByRole("spinbutton", { name: "Rolling window (days)" })).toBeNull();
+      expect(screen.queryByRole("switch", { name: "Re-derive copies within the window" })).toBeNull();
+      cleanup();
+    }
+  });
+
   it("keeps the dialog open while an incremental save is pending", async () => {
     let reject!: (error: Error) => void;
     vi.mocked(updateKnowledgeSource).mockImplementationOnce(

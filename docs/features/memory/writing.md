@@ -457,8 +457,11 @@ recorded by then) from the version history, with what the answer covers
 
 ## Tags, entities and files
 
-- `tags` filter recall (OR semantics) and carry per-tag policy from the namespace's
-  `tag_registry`. `namespace.taxonomy` lists the namespace's top tags and entities.
+- `tags` filter recall: any one of them, or every one with `tags_every`; `exclude_tags`
+  leaves out rows carrying any of its tags
+  ([search filters](search-and-ask.md#filters-and-scope)). Tags also carry per-tag policy
+  from the namespace's `tag_registry`. `namespace.taxonomy` lists the namespace's top tags
+  and entities.
 - `entities` are stored lowercased, so `entity_filter`, the entity graph and
   `memory.timeline` find the row at once. Without them the `entity_extractor` worker
   fills them later. A `memory.set` that sends none and repeats the value the row holds
@@ -918,11 +921,11 @@ is its own.
 Where the namespace requires independent review, or over MCP, the accepter is not the
 proposer. A token for the same person who proposed the row answers `code`
 `not_independent` with its `reason`, and leaves `status` `proposed`. Where the
-namespace's `review_policy` is `off`, the proposer accepts it from the dashboard, the
-CLI or an SDK. On a server with sign-in
-off, a call that carries no token is the one user of that server, and that call can
-decide the proposal. The result codes are in the table under
-[deciding proposals from a script](#deciding-proposals-from-a-script).
+namespace's `review_policy` is `off`, the proposer accepts it from the dashboard, the CLI
+or an SDK. On a single-user server only this machine reaches, a call over HTTP from this
+machine that carries no token is the one user of that server, and that call can decide
+the proposal; an MCP call cannot. The result codes are in the table under [deciding
+proposals from a script](#deciding-proposals-from-a-script).
 
 A citation on the proposal is a quote from a stored document, checked at write time.
 It is not a copy of the chat turn. See

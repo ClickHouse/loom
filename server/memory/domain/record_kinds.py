@@ -26,7 +26,7 @@ from datetime import UTC, date, datetime
 from typing import Any, Final, Literal, cast, get_args
 
 from server.core.datetimes import as_aware_utc, end_of_second
-from server.memory.domain.decision_schema import PROPOSED_TAG
+from server.memory.domain.decision_schema import PEOPLE_FAMILY, PROPOSED_TAG
 from server.memory.domain.decision_schema import SCHEMA_FIELDS as DECISION_FIELDS
 from server.memory.domain.memory_types import KIND_TYPES
 
@@ -51,7 +51,8 @@ NOTE_CHARS: Final = 300
 # A writer owns a family whole or prefix by prefix (`state_writer`); no prefix starts another.
 STATUS_FAMILY: Final = (STATUS, STATUS_BY, STATUS_ON)
 SET_ASIDE_FAMILY: Final = (SET_ASIDE, SET_ASIDE_ON, SET_ASIDE_NOTE)
-RESERVED: Final = (*STATUS_FAMILY, *SET_ASIDE_FAMILY)
+# The decision people tags (`decision:owner:`, `decision:maker:`) are reserved too.
+RESERVED: Final = (*STATUS_FAMILY, *SET_ASIDE_FAMILY, *PEOPLE_FAMILY)
 
 # The migration that adds `operator_edges.declared_at`. A build that runs it carries reserved
 # tags through every write, so nothing writes one until every live replica runs it.

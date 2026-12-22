@@ -34,6 +34,11 @@ const base: NamespaceInfo = {
   consolidation_enabled: false,
   conflict_threshold: null,
   daily_cost_cap_usd: 5,
+  // The fields a current server returns with no value stored; a test that leaves one out
+  // reads a server that does not serve it.
+  coverage_sweep: null,
+  user_corrections: null,
+  review_policy: "off",
   created_at: "",
   updated_at: "",
 };

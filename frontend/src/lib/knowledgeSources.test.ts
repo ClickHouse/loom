@@ -6,6 +6,7 @@ import {
   acceptAbsentOnly,
   acceptAbsentTitle,
   accessRuleWords,
+  burstMax,
   CAPABILITY_ROWS,
   capabilityWord,
   copiesWords,
@@ -13,9 +14,12 @@ import {
   outsideBound,
   withheldSourcesWords,
   copiesExpired,
+  commentsChoice,
+  DEFAULT_INCLUDE,
   detailsHidden,
   credentialLabel,
   cutLine,
+  durationWords,
   emptyAssignmentDraft,
   emptySourceForm,
   evidenceWords,
@@ -25,6 +29,14 @@ import {
   folderIds,
   formFollowStore,
   hasExclusionList,
+  hasMiningSwitch,
+  isRolling,
+  rollingChoice,
+  rollingDaysValid,
+  rollingLine,
+  ROLLING_DAYS_MAX,
+  ROLLING_DEFAULT_LINE,
+  INCLUDE_OPTIONS,
   kindLabel,
   databaseIds,
   meetingIds,
@@ -35,7 +47,10 @@ import {
   RECORDING_LINKS_HELP,
   probeCount,
   projectIds,
+  removedForGoodMessage,
   retiredMessage,
+  rpsOf,
+  rpsWords,
   sourceAddBody,
   sourceFormFingerprint,
   sourceFormProblems,
@@ -106,6 +121,29 @@ describe("syncBadge", () => {
     expect(tip).toContain("knowledge.source.rotate");
   });
 
+  it("names a revoked token with when its copies are deleted", () => {
+    const revoked = sync({
+      status: "credential_revoked",
+      revoked_since: "2026-12-13T10:00:00+00:00",
+      revoked_purge_at: "2026-12-23T10:00:00+00:00",
+    });
+    const before = Date.parse("2026-12-20T00:00:00Z");
+    expect(syncBadge(revoked, undefined, 0, "", before)).toEqual({
+      text: "Credential revoked",
+      tone: "danger",
+      tip: "Slack revoked this source's token on Dec 13, 2026, 10:00 UTC. Rotate it before Dec 23, 2026, 10:00 UTC, or Loom deletes the source's copies then.",
+    });
+    // Past the deletion time a rotation no longer saves the copies.
+    const after = Date.parse("2026-12-23T10:00:00Z");
+    expect(syncBadge(revoked, undefined, 0, "", after).tip).toBe(
+      "Slack revoked this source's token on Dec 13, 2026, 10:00 UTC. Loom has been deleting the source's copies since Dec 23, 2026, 10:00 UTC; rotate it to read the source again.",
+    );
+    // An older server answers the status without the times.
+    expect(syncBadge(sync({ status: "credential_revoked" })).tip).toBe(
+      "Slack revoked this source's token. Rotate it, or Loom deletes the source's copies.",
+    );
+  });
+
   it("directs retired Meet sources to Google Drive without suggesting credential rotation", () => {
     expect(syncBadge(sync({ status: "provider_removed" }))).toEqual({
       text: "Meet sync retired",
@@ -138,6 +176,14 @@ describe("syncBadge", () => {
     expect(line("reader_bound")).toBe(
       "Stopped at the reader's own limit before the end of the listing; continues at the next sync pass.",
     );
+    // A cut absence check waits the source's interval, and the next turn lists it again.
+    const unchecked = sync({ status: "ok", cut_reason: "absence_check" });
+    expect(cutLine({ ...unchecked, next_due_at: "2026-03-01T12:30:00+00:00" }, "worker")).toBe(
+      "Ran out of time before it checked which documents the listing no longer names; lists the source again at Mar 1, 2026, 12:30 UTC.",
+    );
+    expect(cutLine(unchecked, "worker")).toBe(
+      "Ran out of time before it checked which documents the listing no longer names; lists the source again at its worker's next turn.",
+    );
     // A word a later server sends is shown as it is.
     expect(line("quota")).toBe("Stopped early (quota); continues at the next sync pass.");
     expect(cutLine(sync({ status: "ok" }))).toBe("");
@@ -158,6 +204,15 @@ describe("syncBadge", () => {
     expect(cutLine(partial, "shared")).toBe(
       "Stopped at the reader's own limit before the end of the listing; continues at the next sync pass.",
     );
+  });
+
+  it("reads a turn that sent nothing while the budget store did not answer as waiting, never the code", () => {
+    const waiting = sync({ status: "upstream_budget_unavailable", error: "upstream_budget_unavailable" });
+    expect(syncBadge(waiting)).toEqual({
+      text: "Waiting to sync",
+      tone: "warn",
+      tip: "Loom could not check the upstream's rate limit, so it sent nothing; the next pass tries again.",
+    });
   });
 
   it("no text of the error decides the badge", () => {
@@ -182,6 +237,20 @@ describe("syncBadge", () => {
       tone: "warn",
       tip: "Stopped by the source's rate limit; continues at the next sync pass.",
     });
+    // Any kind's budget pause is the time the next request goes out while it is ahead.
+    const paused = sync({ status: "rate_limited", error: "rate_limited", paused_until: "2026-03-01T12:30:00+00:00" });
+    expect(syncBadge(paused, "shared", 0, "", Date.parse("2026-03-01T12:00:00Z")).tip).toBe(
+      "Stopped by the source's rate limit; continues at Mar 1, 2026, 12:30 UTC.",
+    );
+    expect(syncBadge(paused, "shared", 0, "", Date.parse("2026-03-01T13:00:00Z")).tip).toBe(
+      "Stopped by the source's rate limit; continues at the next sync pass.",
+    );
+    // An older server's answer for a chat source names its back-off in next_due_at alone: a
+    // past one is never shown as the time the source goes on.
+    const older = sync({ status: "rate_limited", error: "rate_limited", next_due_at: "2026-03-01T12:30:00+00:00" });
+    expect(syncBadge(older, "shared", 0, "", Date.parse("2026-03-01T13:00:00Z")).tip).toBe(
+      "Stopped by the source's rate limit; continues at the next sync pass.",
+    );
     const limited = sync({
       status: "failed",
       reason: "rate_limited",
@@ -486,9 +555,23 @@ describe("syncCounts", () => {
     expect(syncCounts(sync(turn))).toBe(plain);
   });
 
+  it("the counts name the secrets a turn masked or held and the documents it refused", () => {
+    const turn = { status: "ok", documents_seen: 4, changed: 3 };
+    expect(syncCounts(sync({ ...turn, secrets_masked: 2, secrets_held: 1, documents_refused: 1 }))).toBe(
+      "4 documents listed · 3 written · 2 secrets masked · 1 secret held · 1 refused for a secret",
+    );
+    expect(syncCounts(sync({ ...turn, secrets_masked: 0 }))).toBe("4 documents listed · 3 written");
+  });
+
   it("a suite's refusal has words in the not-converted detail", () => {
     expect(unconvertedDetail({ "write_refused:CHECKS_REQUIRED": 2, "write_refused:LOCKED": 1 })).toBe(
       "held by a required suite: 2; write_refused:LOCKED: 1",
+    );
+  });
+
+  it("a field profile's refusal has words in the not-converted detail", () => {
+    expect(unconvertedDetail({ profile_refused: 2, too_large: 1 })).toBe(
+      "refused by the field profile: 2; over the size limit: 1",
     );
   });
 });
@@ -711,18 +794,133 @@ describe("toggleInclude", () => {
     expect(toggleInclude(without, "docs")).toEqual(defaults);
     expect(toggleInclude(["pptx"], "pdf")).toEqual(["pdf", "pptx"]);
     expect(toggleInclude(["docx"], "pdf")).toEqual(["pdf", "docx"]);
+    expect(toggleInclude(["html", "docs"], "sheets")).toEqual(["docs", "sheets", "html"]);
+  });
+
+  // A kind the form cannot offer is one a folder can never be set to read; one the
+  // defaults gain would start pulling files an older form's sources leave out.
+  it("offers every file kind the server reads, and the defaults stay the server's", () => {
+    expect(INCLUDE_OPTIONS.map((o) => [o.value, o.label])).toEqual([
+      ["docs", "Documents"],
+      ["slides", "Presentations"],
+      ["pdf", "PDF files"],
+      ["pptx", ".pptx decks"],
+      ["docx", ".docx documents"],
+      ["sheets", "Spreadsheets"],
+      ["xlsx", ".xlsx workbooks"],
+      ["md", "Markdown files"],
+      ["txt", "Text files"],
+      ["csv", "CSV files"],
+      ["html", "HTML files"],
+    ]);
+    expect(DEFAULT_INCLUDE).toEqual(["docs", "slides", "pdf", "pptx"]);
+  });
+});
+
+describe("the comments choice", () => {
+  const drive = { ...emptySourceForm(), name: "decks", folders: FOLDER, credential: "{}" };
+
+  it("is sent on a shared Drive add only when ticked, beside the author tags", () => {
+    expect(sourceAddBody("o", "n", drive, false)).not.toHaveProperty("kind_options");
+    expect(sourceAddBody("o", "n", { ...drive, comments: true }, false)).toMatchObject({
+      kind_options: { include_comments: true },
+    });
+    expect(sourceAddBody("o", "n", { ...drive, comments: true, authorTags: "off" }, false)).toMatchObject({
+      kind_options: { author_tags: false, include_comments: true },
+    });
+    const connected = sourceAddBody("o", "n", { ...drive, comments: true, credentialMode: "connected" }, false);
+    expect(connected).not.toHaveProperty("kind_options");
+    const notion = sourceAddBody("o", "n", { ...drive, comments: true, kind: "notion", pages: PAGE }, false);
+    expect(notion).not.toHaveProperty("kind_options");
+    // The check does not read it: ticking keeps the check.
+    expect(sourceFormFingerprint({ ...drive, comments: true })).toBe(sourceFormFingerprint(drive));
+  });
+
+  it("is answered only for a Drive source whose server states it", () => {
+    expect(commentsChoice({ kind: "gdrive", kind_options: { author_tags: null, include_comments: true } })).toBe(true);
+    expect(commentsChoice({ kind: "gdrive", kind_options: { include_comments: false } })).toBe(false);
+    expect(commentsChoice({ kind: "gdrive", kind_options: { author_tags: null } })).toBeNull();
+    expect(commentsChoice({ kind: "gdrive", kind_options: null })).toBeNull();
+    expect(commentsChoice({ kind: "slack", kind_options: { include_comments: null } })).toBeNull();
+  });
+});
+
+describe("a rolling Drive source", () => {
+  const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace", mine_decisions: true } as const;
+
+  it("is every Drive source but one assigned to a worker subject, and has no mining switch", () => {
+    expect(isRolling({ kind: "gdrive" })).toBe(true);
+    expect(isRolling({ kind: "gdrive", worker_subject: "sa:reader" })).toBe(false);
+    expect(isRolling({ kind: "notion" })).toBe(false);
+    expect(hasMiningSwitch(shared)).toBe(false);
+    expect(hasMiningSwitch({ ...shared, kind: "notion" })).toBe(true);
+  });
+
+  it("answers its window only where the server states it", () => {
+    expect(rollingChoice({ kind: "gdrive", kind_options: { rolling_days: 14, rolling_rederive: false } })).toEqual({
+      days: 14,
+      rederive: false,
+    });
+    expect(rollingChoice({ kind: "gdrive", kind_options: { rolling_days: 28, rolling_rederive: null } })).toEqual({
+      days: 28,
+      rederive: true,
+    });
+    // A connected or crawl source takes no options, and an older server answers none.
+    expect(rollingChoice({ kind: "gdrive", kind_options: null })).toBeNull();
+    expect(rollingChoice({ kind: "gdrive", kind_options: { include_comments: true } })).toBeNull();
+    expect(rollingChoice({ kind: "slack", kind_options: { rolling_days: 14 } })).toBeNull();
+  });
+
+  it("keeps a window of 2 to 30 days", () => {
+    expect(ROLLING_DAYS_MAX).toBe(30);
+    expect(["2", " 30 ", "28"].map(rollingDaysValid)).toEqual([true, true, true]);
+    expect(["1", "31", "", "ten", "2.5", "-3"].map(rollingDaysValid)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  it("says in its details whether copies are derived again, and a connected source's defaults", () => {
+    const options = { rolling_days: 14, rolling_rederive: true };
+    expect(rollingLine({ ...shared, kind_options: options, sync: { rederived_total: 3 } })).toBe(
+      "Copies re-derived before they are 14 days old; 3 re-derived",
+    );
+    expect(rollingLine({ ...shared, kind_options: { ...options, rolling_rederive: false } })).toBe(
+      "14-day window; copies are not re-derived",
+    );
+    for (const mode of ["connected", "crawl"] as const)
+      expect(rollingLine({ kind: "gdrive", credential_mode: mode, kind_options: null })).toBe(ROLLING_DEFAULT_LINE);
+    expect(rollingLine({ kind: "notion", credential_mode: "connected", kind_options: null })).toBe("");
   });
 });
 
 describe("retiredMessage", () => {
-  it("says whether the documents stay, how many go, and that they wait while sync is off", () => {
-    expect(retiredMessage("d", false, 5, true, "namespace")).toBe("Retired d; its documents stay");
-    expect(retiredMessage("d", true, 0, true, "namespace")).toBe("Retired d; it has no documents left to retire");
-    expect(retiredMessage("d", true, 1, true, "namespace")).toBe(
-      "Retired d; its 1 document is retired over the next sync passes",
+  it("says the documents stay, and that mirrored copies wait while sync is off", () => {
+    expect(retiredMessage("d", 5, true, "namespace")).toBe("Retired d; its documents stay");
+    expect(retiredMessage("d", 0, false, "mirrored")).toBe(
+      "Retired d; its mirrored copies are queued for retirement once sync is on for this deployment",
     );
-    expect(retiredMessage("d", true, 3, false, "namespace")).toBe(
-      "Retired d; its 3 documents are retired once sync is on for this deployment",
+  });
+});
+
+describe("removedForGoodMessage", () => {
+  // Fails when a mirrored source's withheld count is shown, or what the worker still
+  // removes reads as done.
+  it("says what is removed and withholds a mirror's count", () => {
+    const out = { name: "d", documents_pending: 0 };
+    expect(removedForGoodMessage("d", out)).toBe("Retired d; its documents are removed for good");
+    expect(removedForGoodMessage("d", { ...out, documents_pending: 1 })).toBe(
+      "Retired d; 1 document is still being removed for good",
+    );
+    expect(removedForGoodMessage("d", { ...out, documents_pending: 4 })).toBe(
+      "Retired d; 4 documents are still being removed for good",
+    );
+    expect(removedForGoodMessage("d", { ...out, documents_withheld: true })).toBe(
+      "Retired d; its copies are being removed for good",
     );
   });
 });
@@ -866,6 +1064,7 @@ describe("accessRuleWords", () => {
         policy: "This server does not say who can read the copies.",
         limits: [],
         token: "",
+        bound: "",
         copy: "",
         later: "",
       });
@@ -877,6 +1076,19 @@ describe("accessRuleWords", () => {
         token: "",
       });
     }
+  });
+
+  it("words a mirrored source's bound, and the cap that cuts a longer one", () => {
+    const words = (permission_lag_bound_s?: number | null, capped?: boolean) =>
+      accessRuleWords({ reader_policy: "source_permission_checked", permission_lag_bound_s, capped }, "namespace")
+        .bound;
+    expect(words(7200)).toBe("Each copy's access list is trusted for 2 hours after the worker read it.");
+    expect(words(21_600, true)).toBe(
+      "Each copy's access list is trusted for 6 hours after the worker read it: this deployment's cap. The source's own bound is longer and applies again once a platform admin raises the cap.",
+    );
+    // No bound: a source that is not a mirrored assignment, or a server that does not say.
+    expect(words(null)).toBe("");
+    expect(words(undefined, true)).toBe("");
   });
 
   it("says whether a copy is kept and whether later matches are imported only when the server answers", () => {
@@ -908,6 +1120,7 @@ describe("accessRuleWords", () => {
         limits: [],
         // A worker source has no permission listing for a token to read through.
         token: "",
+        bound: "",
         copy: "Read from the provider when asked; no copy is kept.",
         later: "Only the selected resources; nothing is added later.",
       });
@@ -1457,7 +1670,20 @@ describe("an assignment typed in Add a source", () => {
       changedSince: false,
       maxDocuments: "2000",
       paused: false,
+      access: "namespace",
+      trust: "",
+      trustUnit: "hours",
     });
+  });
+});
+
+describe("a bound in words", () => {
+  // Fails when a whole number of hours reads in minutes, or a part of an hour in hours.
+  it("words whole hours in hours and the rest in minutes", () => {
+    expect(durationWords(3600)).toBe("1 hour");
+    expect(durationWords(604_800)).toBe("168 hours");
+    expect(durationWords(600)).toBe("10 minutes");
+    expect(durationWords(5400)).toBe("90 minutes");
   });
 });
 
@@ -1687,5 +1913,30 @@ describe("turnTimesLine", () => {
     expect(turnTimesLine("recording", {})).toBe("");
     expect(turnTimesLine("gdrive", { turn: 0, marker: 0, section: 0, pending: 0 })).toBe("");
     expect(turnTimesLine("recording", undefined)).toBe("");
+  });
+});
+
+describe("a rate in requests a second", () => {
+  it("prints two significant digits", () => {
+    expect(rpsWords(0.8333)).toBe("0.83 req/s");
+    expect(rpsWords(5)).toBe("5 req/s");
+  });
+
+  it("reads a field: empty is none, anything the server refuses is NaN", () => {
+    expect(rpsOf(" ")).toBeNull();
+    expect(rpsOf("0.5")).toBe(0.5);
+    expect(rpsOf("0.01")).toBe(0.01);
+    for (const bad of ["0", "-1", "0.001", "fast", "10001"]) expect(rpsOf(bad)).toBeNaN();
+    expect(rpsOf("0.5", 1)).toBeNaN();
+  });
+});
+
+describe("the largest burst a declared rate takes", () => {
+  it("is 100 seconds of requests at the lowest rate, read to a millionth", () => {
+    expect(burstMax([])).toBe(0);
+    expect(burstMax([0.01])).toBe(1);
+    expect(burstMax([2, 0.5])).toBe(50);
+    // 100 * 0.29 is 28.999999999999996 in floating point; the server reads 29 too.
+    expect(burstMax([0.29])).toBe(29);
   });
 });

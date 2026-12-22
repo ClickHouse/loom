@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import nullcontext
 from datetime import date, datetime
 from typing import Any, cast
@@ -47,6 +47,7 @@ from typing import Any, cast
 from server.core import pg
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc_second
 from server.core.diagnostics import private_work
+from server.core.document_formats import serves_documents
 from server.core.errors import BACKEND_NOT_NOW, ValidationError
 from server.core.past_time import bound_time
 from server.embedding import get_embedder
@@ -164,8 +165,8 @@ _RECENT = (
     "re-run before acting on a count of one."
 )
 # A document ingested from a file was cut from its extracted artifact: a text write
-# (knowledge.upsert, loom rechunk) re-cuts its rendered text and clears its format,
-# parser, coverage and ingestion, as knowledge.update_metadata refuses to.
+# (knowledge.upsert) re-cuts its rendered text and clears its format, parser, coverage
+# and ingestion, as knowledge.update_metadata refuses to; loom rechunk skips it.
 _INGESTED = (
     " For a document ingested from a file, download its original, upload it again and "
     "ingest it: writing its text would turn it into a text document."
@@ -201,7 +202,9 @@ _CHECKS: dict[str, tuple[RuleContract, str, str, str, list[str]]] = {
         ["knowledge.search", *_REINDEX_REFS, *_INGESTED_REFS],
     ),
     "unembedded_chunks": (
-        # No wire op writes a chunk without its vector, so a hit is never a write in flight.
+        # No wire op writes a chunk without its vector, so a hit is never a write in flight;
+        # a chunk that holds a held value's placeholder has none on purpose and is not
+        # counted (`screen.held_unembedded`).
         RuleContract("system_state", 1),
         "unembedded",
         "Live documents with a live chunk that has no vector: search does not return that chunk.",
@@ -349,7 +352,9 @@ _INGEST_CHECKS: dict[str, tuple[RuleContract, str, str, list[str]]] = {
         "counted. Search serves the source's earlier revision, or nothing for a first "
         "ingestion, until it publishes; a published transcript's job waiting out a store "
         "outage to write its turn map (retrying) has its document served already, and a "
-        "cancel does not stop it.",
+        "cancel does not stop it. An audio or video job waiting for the namespace's audio "
+        "quota or spend share, a busy transcriber or an unread opt-out list is counted too "
+        "(reported as retrying; its code names the wait).",
         "Wait for the worker: it runs while document ingestion is turned on (this report "
         "says whether it is on the server that answered), and it retries a store or "
         "embedder outage up to the attempt limit." + _STATUS + " Cancel a job that is not wanted.",
@@ -380,18 +385,25 @@ _INGEST_CHECKS: dict[str, tuple[RuleContract, str, str, list[str]]] = {
             "waiting to retry runs again by itself.",
         ),
         "Sources whose job failed, or waits to retry, because no extractor could take its "
-        "format: none is configured or routed for it, or the one routed to it does not take "
-        "the format, is unreachable, is slower than the server's extractor timeout, is "
-        "failing, or answered with an artifact the extractor contract does not allow.",
+        "format: none is configured or routed for it (for audio and video, no_extractor: no "
+        "transcriber is routed for it; stt_unpriced: the remote transcriber routed to it has "
+        "no price set), or the one routed to it does not take the format, is unreachable "
+        "(for audio and video, the job waits extractor_unavailable), is slower than the "
+        "server's extractor timeout, is failing, or answered with an artifact the extractor "
+        "contract does not allow.",
         "Configure an extractor for the format (a default extractor for every format without "
         "a route of its own or for its media type, or a route for this one; this report says "
-        "whether the server that answered has any extractor configured) and make sure it "
-        "answers within the server's extractor timeout with an artifact the extractor "
-        "contract allows; then, for a failed job, " + _REINGEST + "." + _STATUS,
+        "whether the server that answered has any extractor configured), set the price of a "
+        "remote transcriber, and make sure it answers within the server's extractor timeout "
+        "with an artifact the extractor contract allows; then, for a failed job, "
+        + _REINGEST
+        + "."
+        + _STATUS,
         [
             "LOOM_DOCUMENT_EXTRACTOR_URL",
             "LOOM_DOCUMENT_EXTRACTORS_JSON",
             "LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S",
+            "settings.set knowledge_stt_price_per_minute_usd",
             "ingestions.extractor_configured",
             "pending",
             "format_unavailable",
@@ -658,15 +670,14 @@ class _Inspect:
         if self._review_rules is not None:
             self._review_rules.cancel()  # a no-op once read
 
-    async def hides(self, source_uri: str) -> bool:
-        """Whether the inspection names no document at the address: a copy of an
-        assigned source nobody verified within the bound. Its totals count what is
-        stored, so they count such a copy."""
-        return (await self.withheld()).hides(self.inp.namespace, source_uri)
-
-    async def named(self, uris: list[str]) -> list[str]:
-        """`uris` in order, without the addresses `hides` leaves out."""
-        return [uri for uri in uris if not await self.hides(uri)]
+    async def named(self, uris: Sequence[str]) -> list[str]:
+        """`uris` in order, without the addresses the inspection names no document at: a
+        copy of an assigned source nobody verified within the bound, or a document of a
+        native source withheld past its deletion bound, judged once for the list
+        (`copy_freshness.kept`). Its totals count what is stored, so they count such a
+        document."""
+        i = self.inp
+        return await copy_freshness.kept(await self.withheld(), i.org, i.namespace, uris)
 
     async def guarded[T](self, section: str, read: Callable[[], Awaitable[T]], default: T) -> T:
         """One section's read; a failure lands in `skipped` and the default stands. A
@@ -810,7 +821,8 @@ class _Inspect:
                 for r in rows
             ]
             out.live = sum(m.live for m in out.by_model)
-            out.unembedded = sum(m.live - m.embedded for m in out.by_model)
+            # A chunk that holds a held value's placeholder has no vector on purpose.
+            out.unembedded = sum(int(r["live"]) - int(r["embedded"]) - int(r["held"]) for r in rows)
             out.searchable = sum(m.embedded for m in out.by_model if m.model == model)
         return out
 
@@ -966,7 +978,7 @@ class _Inspect:
                 i.namespace,
                 codes=codes,
                 sample_limit=i.sample_limit,
-                hides=self.hides,
+                named=self.named,
                 mark_namespaces=self.mark_namespaces,
                 source_uri=i.source_uri,
                 after=after,
@@ -1029,16 +1041,14 @@ class _Inspect:
             if int(health["open_jobs"]):
                 out.oldest_open_queued_at = health["oldest_open_queued_at"]
             for code in store.INGEST_CHECKS:
+                samples = [(str(u), str(j)) for u, j in health[f"{code}_samples"]]
+                shown = set(await self.named([u for u, _ in samples]))
                 findings.append(
                     self._finding(
                         code,
                         int(health[code]),
                         out.sources,
-                        [
-                            (str(u), str(j))
-                            for u, j in health[f"{code}_samples"]
-                            if not await self.hides(str(u))
-                        ],
+                        [(u, j) for u, j in samples if u in shown],
                         int(health[f"{code}_without_document"]),
                     )
                 )
@@ -1054,8 +1064,9 @@ class _Inspect:
                 ),
                 None,
             )
+            shown = set(await self.named([str(r["source_uri"]) for r in rows or []]))
             out.without_document_listed = [
-                _source_jobs(r) for r in rows or [] if not await self.hides(str(r["source_uri"]))
+                _source_jobs(r) for r in rows or [] if str(r["source_uri"]) in shown
             ]
         return out, findings
 
@@ -1120,7 +1131,8 @@ class _Inspect:
         i = self.inp
         if not i.sample_limit:
             return []
-        # The statement leaves the withheld copies out, so they take no place of the page.
+        # The statement leaves the withheld documents out, so they take no place of the
+        # page.
         held = await self.withheld()
         rows = await self.guarded(
             "listed",
@@ -1294,10 +1306,10 @@ class _Inspect:
 
     async def one(self) -> list[InspectDocument]:
         """The one document the request names, live or deleted, with its revisions, its
-        mark history and its anchors and marks; none for a withheld copy, which is not
-        read."""
+        mark history and its anchors and marks; none for a withheld document, which is
+        not read."""
         i = self.inp
-        if await self.hides(i.source_uri):
+        if not await self.named([i.source_uri]):
             return []
         rows = await self.guarded(
             "listed", lambda: store.one_document(i.org, i.namespace, i.source_uri), None
@@ -1828,10 +1840,12 @@ async def _ordinary_inspect(
 
 
 async def _extractor_configured() -> bool:
-    """An extractor URL is set: the default one, or a route. The routes are parsed from
+    """A document extractor URL is set: the default one, or a document format's route; a
+    transcriber's route extracts no document. The routes are parsed from
     LOOM_DOCUMENT_EXTRACTORS_JSON, which raises on a value that is not a JSON object of
     strings."""
-    return bool(settings.document_extractor_url or settings.document_extractor_routes())
+    routes = settings.document_extractor_routes()
+    return bool(settings.document_extractor_url or any(map(serves_documents, routes)))
 
 
 async def _embedder_model() -> str:

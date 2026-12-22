@@ -1,27 +1,42 @@
 """A speaker erasure's world in memory, for the unit tests of its saga and its release
 runner: live and deleted discussion documents, legal holds, the decisions that quote the
-person, the write-ahead items, and every write a step makes. `World.install` puts it in
-place of the stores `speaker_saga` reads and writes; a rewrite stores the renderer's
-output as the next head, so a later read sees what the saga left.
+person, the write-ahead items and preview records, and every write a step makes.
+`World.install` puts it in place of the stores `speaker_saga` reads and writes; a rewrite
+stores the renderer's output as the next head, so a later read sees what the saga left.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
-from server.erasure.app import hold_waits, speaker_entries, speaker_saga
+from server.auth import aliases, machines
+from server.code.app import person_rows
+from server.core.datetimes import naive_utc_now
+from server.erasure.app import hold_waits, saga_steps, speaker_entries, speaker_saga
 from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
-from server.erasure.store import speaker_suppressions
-from server.erasure.store.speaker_items import SpeakerItems
-from server.knowledge.app import document_removals, legal_holds, source_rules, speaker_documents
+from server.erasure.store import (
+    speaker_code_rows,
+    speaker_items,
+    speaker_suppressions,
+    steps_ledgers,
+    steps_memory,
+)
+from server.erasure.store.speaker_items import After, Item
+from server.knowledge.app import (
+    document_removals,
+    legal_holds,
+    mirrors,
+    source_rules,
+    speaker_documents,
+)
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.speaker_documents import LoadedDoc, Rewritten
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap, normalize_name
@@ -36,6 +51,7 @@ from server.memory.domain.lineage import EXTRACTOR_AGENT, MemoryKey
 ORG = "o"
 NS = "eng"
 ERASURE_ID = "3f1c2b7e-0d4e-4c55-9a7b-2f1e8c0d9a11"
+PREVIEW_ID = "0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e20"
 EMAIL = "ana@acme.com"
 WHEN = datetime(2026, 10, 2, 15, 0)
 ANA = Participant("Ana Ruiz", EMAIL, "")
@@ -117,24 +133,52 @@ def meeting(
     )
 
 
+def timed(
+    uri: str,
+    turns: Sequence[tuple[str, str, int]],
+    participants: Sequence[Participant] = (ANA, BEN),
+    **kw: Any,
+) -> LoadedDoc:
+    """A meeting whose turns keep their recording offsets, (speaker, words, offset ms)
+    each: every passage has an identity a later revision names it by."""
+    d = meeting(uri, [(who, words) for who, words, _ in turns], participants, **kw)
+    at = tuple(
+        dataclasses.replace(t, offset_start_ms=ms, recording_file=1)
+        for t, (_who, _words, ms) in zip(d.turn_map.turns, turns, strict=True)
+    )
+    return dataclasses.replace(d, turn_map=dataclasses.replace(d.turn_map, turns=at))
+
+
 def request(
     *,
     emails: Sequence[str] = (EMAIL,),
     names: Sequence[str] = (),
+    slack_ids: Sequence[str] = (),
     namespaces: Sequence[str] = (NS,),
     selection: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
     titles: Mapping[str, Mapping[str, str]] | None = None,
     retitle_later: bool = False,
     include_naming: bool = False,
+    preview_id: str = "",
+    upstream_ids: Sequence[str] = (),
+    mirrors: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """A speaker scope's request form."""
+    """A speaker scope's request form; with no `preview_id`, an earlier release's, whose
+    selection names every document the erasure changes."""
     return {
+        **({"preview_id": preview_id} if preview_id else {}),
         "namespaces": list(namespaces),
-        "identifiers": {"emails": list(emails), "speaker_names": list(names)},
+        "identifiers": {
+            "emails": list(emails),
+            "speaker_names": list(names),
+            **({"slack_user_ids": list(slack_ids)} if slack_ids else {}),
+            **({"upstream_ids": list(upstream_ids)} if upstream_ids else {}),
+        },
         "selection": {
             ns: {u: list(v) for u, v in d.items()} for ns, d in (selection or {}).items()
         },
         "titles": {ns: dict(d) for ns, d in (titles or {}).items()},
+        **({"mirrors": dict(mirrors)} if mirrors else {}),
         "retitle_later": retitle_later,
         "include_naming_decisions": include_naming,
     }
@@ -147,12 +191,15 @@ def stored(
     reach: scopes.DecisionReach = "scope",
     org: str = ORG,
 ) -> str:
-    """The stored form of a request, as `prepare` writes it."""
+    """The stored form of a request, as `prepare` writes it; `narrowed` names labels."""
     return scopes.hash_speaker_scope(
         org,
         scopes.parse_speaker_scope(json.dumps(req)),
         preview_sha256="",
-        narrowed=narrowed or {},
+        narrowed={
+            ns: {u: [sm.label_hash(org, x) for x in labels] for u, labels in docs.items()}
+            for ns, docs in (narrowed or {}).items()
+        },
         decisions_reach=reach,
     )
 
@@ -160,7 +207,6 @@ def stored(
 def run_of(
     scope_value: str,
     *,
-    items: SpeakerItems | None = None,
     detail: dict[str, Any] | None = None,
     replay: bool = False,
 ) -> speaker_saga.SpeakerRun:
@@ -171,12 +217,11 @@ def run_of(
         scope=scope,
         person=sm.HashedPerson.of_scope(ORG, scope),
         detail=detail if detail is not None else speaker_saga._fresh_detail(),
-        items=items or SpeakerItems(),
         requested_at=WHEN,
         actor="human:ada",
         reference="T-1",
         replay=replay,
-        namespaces=scope.namespaces,
+        namespaces=(*scope.namespaces, *scope.included_mirrors),
     )
 
 
@@ -199,7 +244,11 @@ def entry_of(
         retitled=frozenset(address_sha256(u) for u, c in titles.items() if c == "retitle"),
         selected=dict(selected or {}),
         kept_titles=frozenset(address_sha256(u) for u, c in titles.items() if c == "keep"),
-        decision_reach=("*",) if scope.decisions_reach == "org" else scope.namespaces,
+        decision_reach=(
+            ("*",)
+            if scope.decisions_reach == "org"
+            else (*scope.namespaces, *scope.included_mirrors)
+        ),
         include_naming_decisions=scope.include_naming_decisions,
         state="active",
     )
@@ -238,7 +287,11 @@ class World:
     active_counts: dict[str, int] = field(default_factory=dict)
     below: dict[tuple[str, str], int] = field(default_factory=dict)  # rows under each head
     privacy: set[tuple[str, str]] = field(default_factory=set)  # removal records written
-    items: list[tuple[str, str, str, str]] = field(default_factory=list)
+    items: list[tuple[str, str, str, str]] = field(default_factory=list)  # each insert's rows
+    # loom.speaker_erasure_items, both stores as one: (erasure or preview id, kind,
+    # namespace, key) -> value, a later write of an item replacing the earlier
+    item_store: dict[tuple[str, str, str, str], str] = field(default_factory=dict)
+    item_reads: list[tuple[str, str | None, int]] = field(default_factory=list)
     waits: list[dict[str, Any]] = field(default_factory=list)
     # address -> its wait row, as the release leg reads it and `note_decision_keys` writes it
     wait_rows: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -246,6 +299,28 @@ class World:
     purged_keys: list[list[MemoryKey]] = field(default_factory=list)
     rewritten: list[str] = field(default_factory=list)
     calls: list[str] = field(default_factory=list)
+    # Each document load: (`current` or `deleted`, an address asked for).
+    loads: list[tuple[str, str]] = field(default_factory=list)
+    # The receipts and ledger rows: the values they name people by, each namespace's
+    # mirrors, the addresses of Loom principals, and the rows naming the person per table.
+    receipt_values: list[str] = field(default_factory=list)
+    mirrors: dict[str, str] = field(default_factory=dict)
+    principals: set[str] = field(default_factory=set)
+    receipt_rows: dict[str, int] = field(default_factory=dict)
+    receipt_scopes: list[tuple[list[str], list[str]]] = field(default_factory=list)
+    # The text each address still holds below its head (or with no head at all), which a
+    # rewrite adds the replaced head's to and a purge clears.
+    copies: dict[tuple[str, str], list[str]] = field(default_factory=dict)
+    # Each namespace's live mirror, as the preview's mirror lines name them.
+    live_mirrors: dict[str, str] = field(default_factory=dict)
+    # The person's code-host logins the code rows name, the namespaces whose history names
+    # its authors by login, each strip's (ns, logins) and each census count's namespaces.
+    logins: tuple[str, ...] = ()
+    code_hosted: tuple[str, ...] = (NS, "sales")
+    stripped: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
+    code_counted: list[tuple[str, ...]] = field(default_factory=list)
+    # The highest migration every live replica runs (`machines.fleet_at`).
+    fleet_runs: int = 10**6
 
     def add(self, *docs: LoadedDoc, deleted: bool = False) -> None:
         for d in docs:
@@ -253,6 +328,58 @@ class World:
 
     def head(self, uri: str, ns: str = NS) -> LoadedDoc:
         return self.live[(ns, uri)]
+
+    def recorded(self, kind: str, ns: str | None = None) -> dict[str, dict[str, Any]]:
+        """key -> value of the items of `kind` the saga recorded (in `ns`)."""
+        return {
+            k: json.loads(v or "{}")
+            for (e, kd, n, k), v in sorted(self.item_store.items())
+            if e == ERASURE_ID and kd == kind and (ns is None or n == ns)
+        }
+
+    def decisions(self) -> set[MemoryKey]:
+        """The decision keys the saga recorded."""
+        return {speaker_items.key_of(k) for k in self.recorded("decision")}
+
+    def preview(
+        self,
+        *docs: LoadedDoc,
+        ns: str = NS,
+        names: Sequence[str] = (),
+        selected: Mapping[str, Sequence[str]] | None = None,
+        age: timedelta = timedelta(),
+    ) -> None:
+        """The record a preview of `ns` by EMAIL and `names` wrote under PREVIEW_ID `age`
+        ago: each of `docs` with every name matched selected, or the labels `selected`
+        names for it (a preview again with the admin's choices)."""
+        marker = speaker_items.dumps({"at": (naive_utc_now() - age).isoformat()})
+        rows: list[Item] = [(speaker_items.PREVIEW_NAMESPACE, ns, "", marker)]
+        person = sm.ClearPerson.of([EMAIL], [], names)
+        for d in docs:
+            m_all = sm.match_turn_map(person, d.turn_map, d.text, selected=None)
+            m = m_all
+            if selected is not None and d.source_uri in selected:
+                keys = frozenset(person.selection_key(x) for x in selected[d.source_uri])
+                m = sm.match_turn_map(person, d.turn_map, d.text, selected=keys)
+            said = [t for t in d.turn_map.turns if t.turn_id in set(m.turn_ids)]
+            bodies = {sm.turn_sha256(t.speaker, sm.turn_body(d.text, t)): t for t in said}
+            value = {
+                "rev": d.row.revision,
+                "deleted": False,
+                "held": False,
+                "matched": sorted(sm.label_hash(ORG, x) for x in m_all.labels),
+                "turns": [
+                    {"hash": h, "id": sm.passage_identity(d.turn_map, t)} for h, t in bodies.items()
+                ],
+            }
+            rows.append((speaker_items.PREVIEW_DOC, ns, d.source_uri, speaker_items.dumps(value)))
+            runs = sm.runs_record(ORG, {h: sm.turn_body(d.text, t) for h, t in bodies.items()})
+            if runs["runs"]:
+                rows.append(
+                    (speaker_items.PREVIEW_RUNS, ns, d.source_uri, speaker_items.dumps(runs))
+                )
+        for kind, n, key, value in rows:
+            self.item_store[(PREVIEW_ID, kind, n, key)] = value
 
     def rows(self, uris: Sequence[str], entry_id: str) -> list[dict[str, Any]]:
         """The waiting rows of `uris` the release leg hands the runner: the same row each
@@ -274,9 +401,62 @@ class World:
     def install(self, monkeypatch: pytest.MonkeyPatch) -> World:
         w = self
 
-        async def insert_items(org: str, erasure_id: str, at: Any, rows: Any) -> None:
+        async def insert_items(org: str, erasure_id: str, at: Any, rows: Any, **kw: Any) -> None:
             w.calls.append("record")
             w.items.extend(rows)
+            for kind, ns, key, value in rows:
+                w.item_store[(erasure_id, kind, ns, key)] = value
+
+        def stored_page(
+            the_id: str, kind: str, namespace: str | None, after: After, limit: int
+        ) -> list[Item]:
+            w.item_reads.append((kind, namespace, limit))
+            found = sorted(
+                (n, k, v)
+                for (e, kd, n, k), v in w.item_store.items()
+                if e == the_id
+                and kd == kind
+                and (namespace is None or n == namespace)
+                and (after is None or (n, k) > after)
+            )
+            return [(kind, n, k, v) for n, k, v in found[:limit]]
+
+        async def page(
+            org: str,
+            erasure_id: str,
+            kind: str,
+            namespace: str | None,
+            after: After,
+            limit: int,
+            **kw: Any,
+        ) -> list[Item]:
+            return stored_page(erasure_id, kind, namespace, after, limit)
+
+        async def values(
+            org: str, erasure_id: str, kind: str, namespace: str, keys: Sequence[str], **kw: Any
+        ) -> dict[str, str]:
+            return {
+                k: w.item_store[(erasure_id, kind, namespace, k)]
+                for k in keys
+                if (erasure_id, kind, namespace, k) in w.item_store
+            }
+
+        async def preview_page(
+            org: str,
+            preview_id: str,
+            kind: str,
+            namespace: str,
+            after: str | None,
+            limit: int,
+            **kw: Any,
+        ) -> list[Item]:
+            at = None if after is None else (namespace, after)
+            return stored_page(preview_id, kind, namespace, at, limit)
+
+        async def preview_values(
+            org: str, preview_id: str, kind: str, namespace: str, keys: Sequence[str], **kw: Any
+        ) -> dict[str, str]:
+            return await values(org, preview_id, kind, namespace, keys)
 
         async def entry(org: str, ns: str, entry_id: str) -> Any:
             return w.entries.get((ns, entry_id))
@@ -303,19 +483,28 @@ class World:
             }
 
         async def matching_by_hash(
-            org: str, ns: str, person: Any, *, name_only: bool, deleted: bool = False, limit: int
+            org: str,
+            ns: str,
+            person: Any,
+            *,
+            name_only: bool,
+            deleted: bool = False,
+            limit: int,
+            after: str = "",
         ) -> list[str]:
-            wanted = ("name_only",) if name_only else ("email", "slack_id")
+            wanted = ("name_only",) if name_only else ("email", "uid", "slack_id")
             found = matched(ns, person, deleted)
-            return sorted(u for u, basis in found.items() if basis in wanted)[:limit]
+            return sorted(u for u, basis in found.items() if basis in wanted and u > after)[:limit]
 
         async def no_list(*a: Any, **kw: Any) -> list[Any]:
             return []
 
         async def load_current(org: str, ns: str, uris: Sequence[str]) -> dict[str, LoadedDoc]:
+            w.loads += [("current", u) for u in uris]
             return {u: w.live[(ns, u)] for u in uris if (ns, u) in w.live}
 
         async def load_deleted(org: str, ns: str, uris: Sequence[str]) -> dict[str, LoadedDoc]:
+            w.loads += [("deleted", u) for u in uris]
             return {u: w.gone[(ns, u)] for u in uris if (ns, u) in w.gone}
 
         async def rewrite_document(
@@ -354,6 +543,7 @@ class World:
             )
             w.live[(ns, uri)] = dataclasses.replace(d, row=row, text=r.text, turn_map=r.turn_map)
             w.below[(ns, uri)] = w.below.get((ns, uri), 0) + 1
+            w.copies.setdefault((ns, uri), []).append(d.text)
             w.rewritten.append(uri)
             return Rewritten(
                 True, False, revision, r.turns_removed, r.participants_removed, r.retitled
@@ -372,7 +562,49 @@ class World:
             w.calls.append("purge_below:" + ",".join(sorted(below)))
             for u in below:
                 w.below[(ns, u)] = 0
+                w.copies.pop((ns, u), None)
             return PurgeResult(done=sorted(below), left=[], statements=1)
+
+        async def purge_headless(org: str, ns: str, uris: Sequence[str], **kw: Any) -> PurgeResult:
+            w.calls.append("purge_headless:" + ",".join(sorted(uris)))
+            for u in uris:
+                w.below[(ns, u)] = 0
+                w.copies.pop((ns, u), None)
+            return PurgeResult(done=sorted(uris), left=[], statements=1)
+
+        async def retained_copies(
+            org: str,
+            ns: str,
+            heads: Mapping[str, LoadedDoc | None],
+            runs: Mapping[str, Collection[str]],
+        ) -> dict[str, sm.Copies]:
+            return {u: sm.Copies.of(org, w.copies.get((ns, u), ()), runs[u]) for u in heads}
+
+        async def source_kinds(org: str, namespaces: Sequence[str]) -> list[str]:
+            return ["recording"]
+
+        async def live_mirrors(org: str, namespaces: Sequence[str]) -> dict[str, str]:
+            return {ns: m for ns, m in w.live_mirrors.items() if ns in namespaces}
+
+        async def home_of(org: str, namespace: str) -> str:
+            return next((ns for ns, m in w.live_mirrors.items() if m == namespace), namespace)
+
+        async def logins_of(
+            org: str, namespaces: Sequence[str], uid_hashes: Any, **kw: Any
+        ) -> list[str]:
+            return sorted(w.logins) if uid_hashes else []
+
+        async def strip_text_rows(org: str, ns: str, logins: Sequence[str], **kw: Any) -> int:
+            w.calls.append(f"strip:{ns}")
+            w.stripped.append((ns, tuple(logins)))
+            return len(logins)
+
+        async def count_code_rows(org: str, namespaces: Any, logins: Any, **kw: Any) -> Any:
+            w.code_counted.append(tuple(namespaces))
+            return {}
+
+        async def fleet_at(ch: Any, migration: int) -> bool:
+            return migration <= w.fleet_runs
 
         async def remove_deleted(
             org: str, ns: str, uris: Sequence[str], **kw: Any
@@ -391,6 +623,7 @@ class World:
             done = sorted(u for u in docs if (ns, u) in w.privacy)
             for u in done:
                 w.gone.pop((ns, u), None)
+                w.copies.pop((ns, u), None)
             return PurgeResult(done=done, left=sorted(set(docs) - set(done)), statements=1)
 
         async def deleted_residue(org: str, ns: str, docs: Mapping[str, str]) -> dict[str, int]:
@@ -470,7 +703,61 @@ class World:
         async def save() -> None:
             return None
 
-        monkeypatch.setattr(speaker_saga, "insert_items", insert_items)
+        async def mirrors_of(org: str, namespace: Any, **kw: Any) -> dict[str, str]:
+            w.calls.append(f"mirrors:{','.join(namespace)}:{kw.get('live_only', False)}")
+            return dict(w.mirrors)
+
+        async def speaker_values(org: str, namespaces: Sequence[str], **kw: Any) -> list[str]:
+            return list(w.receipt_values)
+
+        async def held_by_loom_principal(org: str, email: str, **kw: Any) -> bool:
+            w.calls.append(f"held:{email}")
+            return email in w.principals
+
+        async def delete_speaker_receipts(
+            org: str, namespaces: Sequence[str], spellings: Sequence[str], **kw: Any
+        ) -> int:
+            w.calls.append("receipts")
+            w.receipt_scopes.append((list(namespaces), list(spellings)))
+            return sum(w.receipt_rows.pop(t, 0) for t in steps_ledgers.RECEIPT_TABLES)
+
+        async def scrub_speaker_events(
+            org: str, namespaces: Sequence[str], spellings: Sequence[str], **kw: Any
+        ) -> int:
+            w.calls.append("events")
+            tables = (*steps_memory.EVENT_TABLES, "loom.agent_spend_hourly")
+            return sum(w.receipt_rows.pop(t, 0) for t in tables)
+
+        async def count_speaker_rows(
+            org: str, namespaces: Sequence[str], spellings: Sequence[str], **kw: Any
+        ) -> dict[str, int]:
+            return {t: n for t, n in w.receipt_rows.items() if n and spellings}
+
+        monkeypatch.setattr(saga_steps, "mirrors_of", mirrors_of)
+        monkeypatch.setattr(steps_ledgers, "speaker_values", speaker_values)
+        monkeypatch.setattr(steps_ledgers, "delete_speaker_receipts", delete_speaker_receipts)
+        monkeypatch.setattr(steps_ledgers, "count_speaker_rows", count_speaker_rows)
+        monkeypatch.setattr(steps_memory, "scrub_speaker_events", scrub_speaker_events)
+        monkeypatch.setattr(aliases, "held_by_loom_principal", held_by_loom_principal)
+        monkeypatch.setattr(speaker_items, "insert_items", insert_items)
+        monkeypatch.setattr(speaker_items, "page", page)
+        monkeypatch.setattr(speaker_items, "values", values)
+        monkeypatch.setattr(speaker_items, "preview_page", preview_page)
+        monkeypatch.setattr(speaker_items, "preview_values", preview_values)
+        monkeypatch.setattr(speaker_documents, "purge_headless", purge_headless)
+        monkeypatch.setattr(speaker_documents, "retained_copies", retained_copies)
+        monkeypatch.setattr(speaker_documents, "source_kinds", source_kinds)
+        monkeypatch.setattr(mirrors, "live_mirrors", live_mirrors)
+        monkeypatch.setattr(mirrors, "home_of", home_of)
+        monkeypatch.setattr(speaker_code_rows, "logins_of", logins_of)
+        monkeypatch.setattr(speaker_code_rows, "strip_text_rows", strip_text_rows)
+        monkeypatch.setattr(speaker_code_rows, "count_code_rows", count_code_rows)
+        monkeypatch.setattr(person_rows, "citation_repositories", lambda org: {})
+        monkeypatch.setattr(
+            person_rows, "login_repositories", lambda org: dict.fromkeys(w.code_hosted, "acme/app")
+        )
+        monkeypatch.setattr(machines, "fleet_at", fleet_at)
+        monkeypatch.setattr(speaker_saga, "get_client", lambda: None)
         monkeypatch.setattr(speaker_saga.pg, "enabled", lambda: False)
         monkeypatch.setattr(speaker_suppressions, "entry", entry)
         monkeypatch.setattr(speaker_suppressions, "active_count", active_count)

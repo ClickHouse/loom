@@ -71,6 +71,8 @@ class SearchQuery:
     query_vec: list[float]
     top_k: int
     memory_type: str | None = None
+    # Internal, never on the wire: rows of any of these types, when `memory_type` is unset.
+    memory_types: tuple[str, ...] = ()
     user_id: str | None = None
     run_id: str | None = None
     # Read scope (server/identity/domain/read_scope.py): when set, only rows written
@@ -92,6 +94,10 @@ class SearchQuery:
     # cross-namespace fan-out, so multi-workspace search honors the
     # filter uniformly across every namespace the search reads.
     tags: list[str] = field(default_factory=list)
+    # Under a hard `tags` filter, a row must carry every one of them, not any one.
+    tags_every: bool = False
+    # Rows carrying any of these tags are not eligible, whatever `tags_soft` says.
+    exclude_tags: list[str] = field(default_factory=list)
     # Soft-metadata ranking. When *_soft is set, the corresponding filter
     # (tags / category) is dropped from WHERE and instead contributes an
     # additive rank boost (scaled by *_boost), so relevant rows keep surfacing
@@ -362,6 +368,20 @@ def row_identity(row: Mapping[str, Any]) -> RowIdentity | None:
     if any(c not in row for c in ("agent", "user_id", "session_id")):
         return None
     return str(row["agent"]), str(row["user_id"]), str(row["session_id"])
+
+
+class RecentNote(NamedTuple):
+    """Where a `search.query` ordered by date continues: the `knowledge.search` cursor of
+    its next documents (None at the end), the digest of the scope its first page read
+    (`parked_reads.scope_digest`, "" when it searched no documents), when that page was
+    read, the first call's arguments as sent, which every page reads with, and the
+    repository namespace its documents were searched beside."""
+
+    cursor: str | None
+    scope: str
+    listed_at: datetime
+    args: dict[str, Any]
+    repo: str = ""
 
 
 class RowKey(NamedTuple):

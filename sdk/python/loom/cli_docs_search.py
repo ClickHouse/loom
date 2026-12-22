@@ -3,14 +3,16 @@ first, with the stored session.
 
   loom docs search QUERY [--top-k N] [--tag T ... | --all-tags T ...] [--since DATE]
       [--until DATE] [--folder PREFIX ...] [--exact TEXT] [--order relevance|recent]
-      [--cursor C] [--explain] [--namespace NS] [--org O] [--server URL] [--profile P]
-      [--json] [name=value ...]
+      [--cursor C] [--reply-chars N] [--page HANDLE] [--explain] [--namespace NS]
+      [--org O] [--server URL] [--profile P] [--json] [name=value ...]
 
   loom docs search 'token validation'
   loom docs search 'token validation' --all-tags adr --all-tags security --since 2026-12-01
   loom docs search 'rollback' --folder runbooks/ --exact ERR_42
   loom docs search 'release notes' --order recent
   loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>
+  loom docs search 'token validation' --top-k 20 --reply-chars 4000
+  loom docs search 'token validation' --reply-chars 4000 --page <the page the answer printed>
   loom docs search 'token validation' brute_force=true --explain
 
 A hit is a block of lines. The first is the document's address, its date (the source's
@@ -26,6 +28,9 @@ After the hits, `ranked by:` names what ranked them: a namespace's vector index 
 exact scan (brute force) with why an indexed namespace was scanned, what ranked the
 words, and the reranker. `brute_force=true` ranks by the exact scan where a namespace has
 an index. A page ordered by date ends with `more: --cursor <cursor>` when another follows.
+An answer cut to `--reply-chars` ends with `more: --page <handle>`: the same search with
+that `--page` prints the passages it left out, in their order, each read again under your
+access now.
 
 Every other field of the operation is a `name=value` token after the query, such as
 `match=all`, `search_mode=lexical`, `rerank=none`, `formats=sql formats=toml` or
@@ -123,6 +128,18 @@ def add_search_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         metavar="C",
         help="the next page of a search ordered by date: the cursor the page before printed",
     )
+    p.add_argument(
+        "--reply-chars",
+        type=int,
+        metavar="N",
+        help="keep the answer within N characters; the passages it leaves out are read with "
+        "the --page it prints",
+    )
+    p.add_argument(
+        "--page",
+        metavar="HANDLE",
+        help="the passages an answer cut to --reply-chars left out: the page it printed",
+    )
     p.add_argument("--explain", action="store_true", help="print each passage's scores")
     p.set_defaults(tokens_op=SEARCH_OP)
 
@@ -145,6 +162,8 @@ def _search_body(args: argparse.Namespace, agent: Agent) -> dict[str, Any]:
         "contains": args.exact,
         "cursor": args.cursor,
         "order": args.order,
+        "reply_chars": args.reply_chars,
+        "page": args.page,
     }
     flags.update({name: value for name, value in given.items() if value is not None})
     body = with_flags(flags, args.token_fields)
@@ -173,7 +192,12 @@ async def run_search(args: argparse.Namespace, agent: Agent) -> int:
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
         return EXIT_OK if hits else EXIT_NEGATIVE
-    after = _after_lines(answer, ranked=bool(hits), recent=body.get("order") == "recent")
+    after = _after_lines(
+        answer,
+        ranked=bool(hits),
+        recent=body.get("order") == "recent",
+        record_time="known_as_of" in body,
+    )
     lines = [text for hit in hits for text in hit_lines(hit, agent.namespace, args.explain)]
     for text in [*lines, *([""] if lines and after else []), *after]:
         print(line(text))
@@ -312,10 +336,13 @@ def _excerpt(hit: Mapping[str, Any]) -> list[str]:
     return shown
 
 
-def _after_lines(answer: Mapping[str, Any], *, ranked: bool, recent: bool) -> list[str]:
+def _after_lines(
+    answer: Mapping[str, Any], *, ranked: bool, recent: bool, record_time: bool
+) -> list[str]:
     """The lines after the hits: with `ranked` (the answer holds a hit) what ranked
-    them, then the namespaces the search did not read, what an answer for a record time
-    covers, and the cursor of the next page."""
+    them, then the namespaces the search did not read, the coverage's gaps and its
+    summary when the search asked for a `record_time` or the answer is not complete,
+    and the cursor of the next page or the page a cut to the reply budget names."""
     lines = [rank_line(answer, recent=recent)] if ranked else []
     if skipped := [str(name) for name in answer.get("namespaces_skipped") or []]:
         more = len(skipped) - SKIPPED_NAMED
@@ -324,9 +351,13 @@ def _after_lines(answer: Mapping[str, Any], *, ranked: bool, recent: bool) -> li
             names += CLI_TEXT["cli.search.not_searched_more"].format(n=more)
         lines.append(CLI_TEXT["cli.search.not_searched"].format(names=names))
     if coverage := answer.get("coverage"):
-        lines += [*_gap_lines(coverage), str(coverage.get("summary") or "")]
+        lines += _gap_lines(coverage)
+        if record_time or coverage.get("complete") is False:
+            lines.append(str(coverage.get("summary") or ""))
     if cursor := answer.get("next_cursor"):
         lines.append(CLI_TEXT["cli.search.more"].format(cursor=cursor))
+    if page := (((answer.get("cut") or {}).get("next") or {}).get("arguments") or {}).get("page"):
+        lines.append(CLI_TEXT["cli.search.more_page"].format(page=page))
     return [text for text in lines if text]
 
 

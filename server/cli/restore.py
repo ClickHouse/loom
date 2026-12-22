@@ -37,7 +37,8 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from server.cli._apply import add_apply_flags
-from server.cli._ch import OrgFree, reads, run_connected, writes
+from server.cli._ch import ClickHouseUnreachable, OrgFree, reads, run_connected, writes
+from server.core.retirement import unfinished
 
 if TYPE_CHECKING:
     from server.erasure.app.replay import Restored
@@ -51,7 +52,16 @@ SHARED_NOT_FOLLOWED_LIVE = (
     "loom reconcile: the shared copies' projection was not made to follow their heads under "
     "--allow-live; run again with every server and worker stopped"
 )
-# The conversation state step runs only once every step before it completed.
+OFFLOADS_NOT_RECONCILED_LIVE = (
+    "loom reconcile: the context offload heads were not reconciled under --allow-live; run "
+    "again with every server and worker stopped"
+)
+TRANSFERS_NOT_ENDED_LIVE = (
+    "loom reconcile: the instance transfers the org index does not name for each of their "
+    "orgs were not ended under --allow-live; run again with every server and worker stopped"
+)
+# The conversation state step runs only after the thread projection's rebuild, which waits
+# for the erasures, redactions and index reset.
 STATES_SKIPPED = "  conversation states: not reconciled, since a step before them failed"
 
 
@@ -124,18 +134,22 @@ def _cmd_restore_cleanup(args: argparse.Namespace) -> int:
             )
         return 0
 
+    step = "check" if args.dry_run else "cleanup"
     try:
         return run_connected(_go, org_free=_restore_cleanup_org_free(args))
-    except Exception as e:  # noqa: BLE001 — maintenance errors must not print credentials or stored metadata
+    except ClickHouseUnreachable as e:  # a SystemExit, which `except Exception` misses
+        reason = str(e).strip().removeprefix("✗ ")  # the address tried and the driver's reason
+    except Exception as e:  # maintenance errors must not print credentials or stored metadata
+        if unfinished(e):
+            raise  # the command ran; `loom` prints the shutdown's line and its remedy
         from server.knowledge.app.connected_restore import failure_text
 
-        step = "check" if args.dry_run else "cleanup"
-        print(
-            f"connected-account or crawl restore {step} failed: {failure_text(e)}; "
-            "keep the deployment stopped",
-            file=sys.stderr,
-        )
-        return 1
+        reason = failure_text(e)
+    print(
+        f"connected-account or crawl restore {step} failed: {reason}; keep the deployment stopped",
+        file=sys.stderr,
+    )
+    return 1
 
 
 def _restore_cleanup_org_free(args: argparse.Namespace) -> OrgFree:
@@ -419,6 +433,18 @@ async def _source_requests(after: datetime, *, apply: bool, ch: Any, steps: list
     print(f"  sources changed since {after.isoformat()}, {verb}: {step.rows}")
 
 
+async def _records(after: datetime, *, apply: bool, ch: Any, steps: list[StepTime]) -> None:
+    """After the erasures, the record projection's active keyed records made the heads
+    over the keys written since `after`; the dry run counts them."""
+    from server.memory.app import records_boot
+
+    with _timed(steps, "records") as step:
+        sent, closed = await records_boot.reconcile_after_restore(after, apply=apply, ch=ch)
+        step.rows = sent + closed
+    verbs = ("sent again", "closed") if apply else ("to send again", "to close")
+    print(f"  record heads {verbs[0]}: {sent}; projection records {verbs[1]}: {closed}")
+
+
 async def _reassert_latch(ch: Any, steps: list[StepTime]) -> None:
     """A Postgres restore takes back a knowledge mirror latch set after its point
     (`server.knowledge.app.latch_boot`)."""
@@ -462,7 +488,8 @@ async def _reconcile(
             failed = await _private_sources(ch, apply=False, restored=store)
         if store == "postgres" and not failed:
             await _source_requests(after, apply=False, ch=ch, steps=steps)
-        return failed
+        await _records(after, apply=False, ch=ch, steps=steps)
+        return max(failed, await _transfers(ch, store, apply=False, live=live, steps=steps))
     from server.code.app.index import repo_registry
 
     await _code_repos_mirror(ch, steps)
@@ -471,7 +498,7 @@ async def _reconcile(
     if not await repo_registry.read_registry(ch):
         print(f"loom reconcile: refused: {repo_registry.REGISTRY_UNREAD_MESSAGE}", file=sys.stderr)
         return 2
-    await _rebuild_namespaces_mirror(ch, steps)
+    await _access_heads(ch, steps)
     if store == "clickhouse":
         # No rows: a head held both from `after` and as a head behind counts twice.
         with _timed(steps, "hold"):
@@ -483,8 +510,9 @@ async def _reconcile(
                 f"{behind} ClickHouse holds at an older version"
             )
             # A document's chunks live in ClickHouse alone: the restore lost those of every
-            # live head held here, which `loom rechunk` rebuilds from the stored content.
-            for line in _rechunk_lines(await knowledge_reconcile.held_sources()):
+            # live head held here, which `loom rechunk` cuts again from the stored text, and
+            # for an uploaded file a new ingest of its original.
+            for line in _held_source_lines(await knowledge_reconcile.held_sources()):
                 print(line)
     # Connection cleanup is fail-fast: no restored document may publish with
     # retained provider authority, even when an unrelated erasure replay can retry.
@@ -497,20 +525,12 @@ async def _reconcile(
         [*erasures, *still_open], point, steps
     ):
         return 1
-    failed = await _erasures(store, point, erasures, still_open, steps)
+    failed = await _erasures(ch, store, point, erasures, still_open, steps)
     failed += await _index_reset(steps)
     if store == "clickhouse":
         # After the erasures: a row republished before one ran would be deleted with it.
-        with _timed(steps, "republish") as step:
-            sent = await restore_reconcile.republish(after, ch)
-            step.rows = sent.rows
-            print(
-                f"  republished: {sent.rows} memory rows; older vectors retired under "
-                f"{sent.retired} heads that serve no search document"
-            )
-        with _timed(steps, "publish") as step:
-            step.rows = await knowledge_reconcile.publish_held()
-            print(f"  published: {step.rows} knowledge documents")
+        await _republish(after, ch, steps)
+    await _records(after, apply=True, ch=ch, steps=steps)
     with _timed(steps, "redactions") as step:
         step.rows = len(redactions)
         for entry in redactions:
@@ -527,8 +547,81 @@ async def _reconcile(
         )
     # A head queued after a failed erasure or redaction would publish what it left.
     shared = 0 if failed else await _shared_heads(ch, store, live=live, steps=steps)
+    offloads = 0 if failed else await _context_offloads(ch, store, live=live, steps=steps)
     conversations = await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
-    return max(shared, conversations)
+    # Last, whether or not an erasure failed: the org index alone decides which jobs stay.
+    return max(
+        shared,
+        offloads,
+        conversations,
+        await _transfers(ch, store, apply=True, live=live, steps=steps),
+    )
+
+
+async def _transfers(
+    ch: Any, store: Restored, *, apply: bool, live: bool, steps: list[StepTime]
+) -> int:
+    """After a Postgres restore, each instance transfer job that names an org the org index
+    holds no row of that transfer for is ended (`transfers_restore`), or counted by the dry
+    run: 0, or 1 with its failure printed or when `--allow-live` skips the ending."""
+    from server.core import pg
+
+    if store != "postgres" or not pg.enabled():
+        return 0
+    if apply and live:
+        # A transfer queued under the comparison has its job before its index rows.
+        print(TRANSFERS_NOT_ENDED_LIVE, file=sys.stderr)
+        return 1
+    with _timed(steps, "transfers") as step:
+        found = await _run_entry(_unindexed_transfers(ch, apply=apply))
+        if found == "failed":
+            state = "ended" if apply else "counted"
+            print(f"loom reconcile: instance transfers not {state}; run again", file=sys.stderr)
+            return 1
+        step.rows = len(found.ids)
+        verb = "ended" if apply else "to end"
+        print(
+            "  instance transfers the org index does not name for each of their orgs, "
+            f"{verb}: {step.rows}"
+        )
+        for transfer_id in found.unparsed:  # the id alone: a map names subjects
+            print(f"    among them, with a map that does not parse: {transfer_id}")
+    return 0
+
+
+async def _unindexed_transfers(ch: Any, *, apply: bool) -> Any:
+    """The transfers `transfers_restore.unindexed` finds, each ended when `apply` as an
+    erasure's step ends one, under the path that records an erasure's removals."""
+    from server.core import governance_journal
+    from server.core.ch import sequential_reads
+    from server.core.ch_params import chunks
+    from server.erasure.store import steps_ledgers
+    from server.identity.app import transfers_restore
+
+    found = await transfers_restore.unindexed(ch)
+    if apply:
+        with sequential_reads(), governance_journal.journalled_by("erasure.request"):
+            for ids in chunks(found.ids):
+                await steps_ledgers.end_instance_transfers(ids, ch=ch)
+    return found
+
+
+async def _republish(after: datetime, ch: Any, steps: list[StepTime]) -> None:
+    """After a ClickHouse restore: the memory rows committed since `after` published
+    again, then the knowledge documents held for publication."""
+    from server.knowledge.app import restore_reconcile as knowledge_reconcile
+    from server.memory.app import restore_reconcile
+
+    with _timed(steps, "republish") as step:
+        sent = await restore_reconcile.republish(after, ch)
+        step.rows = sent.rows
+        print(
+            f"  republished: {sent.rows} memory rows; older vectors retired under "
+            f"{sent.retired} heads that serve no search document"
+        )
+    with _timed(steps, "publish") as step:
+        step.rows = await knowledge_reconcile.publish_held()
+        print(f"  published: {step.rows} knowledge documents")
 
 
 async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
@@ -547,6 +640,15 @@ async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
             print(f"  org deletion reopened: {org}")
 
 
+async def _access_heads(ch: Any, steps: list[StepTime]) -> None:
+    """The namespace registry's mirror rebuilt from its head, then the grants', groups' and
+    collection tree's heads copied again where the restore undid their copies. After a
+    Postgres restore the mirror is rebuilt again once the erasures ran, when it is owed a
+    delivery (`_land_namespaces_mirror`)."""
+    await _rebuild_namespaces_mirror(ch, steps)
+    await _copy_access_heads(ch, steps)
+
+
 async def _rebuild_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
     """The registry's head is the authority whichever store went back: its mirror is
     rebuilt from it, and the deliveries it owed are met. A Postgres restored to before the
@@ -558,6 +660,22 @@ async def _rebuild_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
         await mode_steps.run_once(COPY_NAMESPACES, pg_registry.copy_step(ch))
         step.rows = await pg_registry.rebuild_mirror(ch)
     print(f"  namespaces mirror: rebuilt from the Postgres head ({step.rows} rows)")
+
+
+async def _land_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
+    """After a Postgres restore, once the erasures ran: the registry's mirror rebuilt from
+    its head again when it is owed a delivery, parked or not. A replayed user erasure
+    rewrites registry rows (the user's personal collection, the collections they made, a
+    namespace whose attribution opt-out list they added an entry to) and only a sender
+    lands their mirror rows. A reconcile of a stopped deployment runs beside no sender, so
+    that run ends with the mirror equal to the head. It runs whatever an
+    erasure did; with `--allow-live`, beside live processes, it runs as the first rebuild
+    does, with that rebuild's exposure to a registry write committed while it runs."""
+    from server.core import pg_mirrors, pg_registry
+
+    backlog = await pg_mirrors.backlog(pg_registry.TABLE)
+    if backlog.owed or backlog.parked:
+        await _rebuild_namespaces_mirror(ch, steps)
 
 
 async def _code_repos_mirror(ch: Any, steps: list[StepTime]) -> None:
@@ -583,6 +701,7 @@ async def _code_repos_mirror(ch: Any, steps: list[StepTime]) -> None:
 async def _shared_heads(ch: Any, store: Restored, *, live: bool, steps: list[StepTime]) -> int:
     """The shared copies' projection made to follow their heads, once the first boot under
     the Postgres authority has copied them there: 0, or 1 when `--allow-live` skips it."""
+    from server.core import governance_journal
     from server.memory.app import restore_reconcile
 
     if not await restore_reconcile.shared_heads_follow():
@@ -591,7 +710,10 @@ async def _shared_heads(ch: Any, store: Restored, *, live: bool, steps: list[Ste
         # A serving deployment changes the heads and loom.shared under the comparison.
         print(SHARED_NOT_FOLLOWED_LIVE, file=sys.stderr)
         return 1
-    with _timed(steps, "shared_heads") as step:
+    with (
+        _timed(steps, "shared_heads") as step,
+        governance_journal.not_journalled("shared.reconcile"),
+    ):
         enqueued, deleted = await restore_reconcile.shared_follow_heads(ch, store)
         step.rows = enqueued + deleted
         print(
@@ -600,7 +722,26 @@ async def _shared_heads(ch: Any, store: Restored, *, live: bool, steps: list[Ste
     return 0
 
 
+async def _copy_access_heads(ch: Any, steps: list[StepTime]) -> None:
+    """The grants', groups' and collection tree's heads are the authority whichever store
+    went back. A Postgres restored to before a head's copy ended copies again the
+    ClickHouse rows that copy left, frozen; nothing reads those rows but the copy, so a
+    ClickHouse restore leaves them as it finds them."""
+    from server.boot import COPY_COLLECTIONS, COPY_GROUPS
+    from server.core import mode_steps, pg_grants, pg_groups
+
+    copies = {
+        pg_grants.STEP: pg_grants.copy_step(ch),
+        COPY_GROUPS: pg_groups.groups_copy_step(ch),
+        COPY_COLLECTIONS: pg_groups.collections_copy_step(ch),
+    }
+    with _timed(steps, "access_heads"):
+        for name, step in copies.items():
+            await mode_steps.run_once(name, step)
+
+
 async def _erasures(
+    ch: Any,
     store: Restored,
     point: datetime,
     erasures: list[dict[str, Any]],
@@ -609,7 +750,8 @@ async def _erasures(
 ) -> int:
     """The completed erasures run again, then the open ones left to the recovery worker:
     how many did not complete. An entry whose run raises is counted and the rest run:
-    the republication runs whatever an erasure did."""
+    the republication runs whatever an erasure did. After a Postgres restore the registry's
+    mirror then takes the deliveries the replays owe it (`_land_namespaces_mirror`)."""
     from server.erasure.app import replay as erasure_replay
     from server.erasure.store.steps_pg import threads_copy_unchecked
 
@@ -625,6 +767,8 @@ async def _erasures(
         step.rows = len(still_open)
         for entry in still_open:
             failed += await _run_entry(erasure_replay.requeue(entry, store, point)) == "failed"
+    if store == "postgres":
+        await _land_namespaces_mirror(ch, steps)
     return failed
 
 
@@ -668,9 +812,9 @@ async def _thread_projection(ch: Any, *, live: bool, steps: list[StepTime]) -> i
 async def _conversations(
     ch: Any, store: Restored, since: datetime, *, failed: int, live: bool, steps: list[StepTime]
 ) -> int:
-    """Last, once every step before them completed: the conversation thread projection
-    rebuilt, then the message states brought together. 1 when a step failed, before them
-    or here."""
+    """Once the erasures, redactions and index reset completed: the conversation thread
+    projection rebuilt, then the message states brought together. 1 when one of those
+    failed, or a step here."""
     from server.core import pg
 
     # The rebuild would copy a head a failed erasure left.
@@ -687,18 +831,45 @@ async def _conversation_states(
     """Under the Postgres authority, the conversation message heads and their projection
     brought together once the erasures ran again (`state_restore`): 0, or 1 with its
     failure on one line."""
-    from server.core import pg
+    from server.core import governance_journal, pg
     from server.knowledge.app import state_restore
 
     if not pg.enabled():
         return 0
     with _timed(steps, "conversation_states") as step:
         try:
-            done = await state_restore.reconcile(ch, store, since)
+            with governance_journal.not_journalled("conversation.state_reconcile"):
+                done = await state_restore.reconcile(ch, store, since)
         except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
             print(f"loom reconcile: conversation state reconcile failed: {e}", file=sys.stderr)
             return 1
         step.rows = done.rows
+        print(f"  {done.line()}")
+    return 0
+
+
+async def _context_offloads(ch: Any, store: Restored, *, live: bool, steps: list[StepTime]) -> int:
+    """Under the Postgres authority, the context offload heads whose bytes the restore left
+    in no store deleted once the erasures ran again (`offload_restore`): 0, or 1 with its
+    failure on one line or when `--allow-live` skips it."""
+    from server.core import governance_journal, pg
+    from server.memory.app import offload_restore
+
+    if not pg.enabled():
+        return 0
+    if live:
+        # An offload written between the bucket listing and the read of the heads would lose
+        # its head.
+        print(OFFLOADS_NOT_RECONCILED_LIVE, file=sys.stderr)
+        return 1
+    with _timed(steps, "context_offloads") as step:
+        try:
+            with governance_journal.not_journalled("context_offload.reconcile"):
+                done = await offload_restore.reconcile(store, ch=ch)
+        except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
+            print(f"loom reconcile: context offload reconcile failed: {e}", file=sys.stderr)
+            return 1
+        step.rows = done.deleted
         print(f"  {done.line()}")
     return 0
 
@@ -826,22 +997,30 @@ def _print_times(steps: list[StepTime]) -> None:
 _RECHUNK_SOURCES = 20
 
 
-def _rechunk_lines(held: list[dict[str, Any]]) -> list[str]:
-    """The `loom rechunk` to run, once the deployment is up, for each held source: by
-    `--source-uri`, or for a namespace with many, the namespace (which re-embeds every
-    live document in it)."""
+def _held_source_lines(held: list[dict[str, Any]]) -> list[str]:
+    """What to run, once the deployment is up, for each held source: for an uploaded file,
+    which `loom rechunk` skips, a new ingest of its original; for any other, `loom rechunk`
+    by `--source-uri`, or for a namespace with many, the namespace (which rewrites only the
+    documents whose live chunks differ from a cut of their text)."""
     by_ns: dict[tuple[str, str], list[str]] = {}
-    for h in held:
-        by_ns.setdefault((h["org"], h["namespace"]), []).append(h["source_uri"])
     lines = []
+    for h in held:
+        if not h["uploaded"]:
+            by_ns.setdefault((h["org"], h["namespace"]), []).append(h["source_uri"])
+            continue
+        file = f", file {h['original_filename']}" if h["original_filename"] else ""
+        lines.append(
+            f"  to ingest again (an uploaded file, its chunks lost): org {h['org']}, "
+            f"namespace {h['namespace']}, source_uri {h['source_uri']}{file}"
+        )
     for (org, ns), uris in by_ns.items():
         base = f"loom rechunk --org {shlex.quote(org)} --namespace {shlex.quote(ns)}"
         if len(uris) <= _RECHUNK_SOURCES:
             lines += [f"  to re-chunk: {base} --source-uri {shlex.quote(u)} --apply" for u in uris]
         else:
             lines.append(
-                f"  to re-chunk: {base} --apply  ({len(uris)} sources; re-embeds every live "
-                "document of the namespace)"
+                f"  to re-chunk: {base} --apply  ({len(uris)} sources; reads every live "
+                "document of the namespace and rewrites the ones without their chunks)"
             )
     return lines
 

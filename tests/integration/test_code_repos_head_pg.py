@@ -4,8 +4,8 @@ access change keeps every other column, a token a reseal rewrote included; a rem
 every column but `active` and the token. With a ClickHouse database of the test's own
 (LOOM_CH_*), cut from the test ClickHouse's tables, the boot step copies each row with its
 version and an active row's token, but those of an org whose deletion has passed its
-Postgres batches, and swaps in a mirror without the token, a restricted add answers once
-the sender landed it, the step run again over the rebuilt table, as after a Postgres
+Postgres batches, and swaps in a mirror without the token, a restricted add answers before
+the sender lands it, the step run again over the rebuilt table, as after a Postgres
 restored to before it, takes the mirror's rows without a token and logs their keys,
 `loom reconcile` records the step only over a mirror without the token, and the name-in-use
 check refuses before the step and then reads the head and waits on no delivery of the
@@ -235,13 +235,6 @@ async def _mirror(client: CHClient, org: str) -> list[dict[str, Any]]:
         )
 
 
-async def _send(table: str, until: asyncio.Task[Any]) -> None:
-    while not until.done():
-        await pg_mirrors.send_pass(table)
-        await asyncio.sleep(0.05)
-    await until
-
-
 def _step(client: CHClient) -> mode_steps.Step:
     return pg_code_repos.copy_step(client, org_deletions.past_batches)
 
@@ -300,16 +293,19 @@ async def test_the_step_copies_each_row_and_swaps_in_a_mirror_without_the_token(
     assert await _mirror(client, deleting) == []
 
 
-async def test_a_restricted_add_answers_once_the_sender_landed_it(
+async def test_a_restricted_add_answers_before_the_sender_lands_it(
     dsn: str, client: CHClient
 ) -> None:
     org = unique_org("repos-land")
     pg_code_repos.register_mirror()
     await mode_steps.run_once(pg_code_repos.STEP, _step(client))
 
+    # The SQL surface views read the head: the add waits for no sender.
     written = _entry(org, "code-app", classification="restricted")
-    await _send(TABLE, asyncio.create_task(pg_code_repos.put(written)))
-    assert await _owed(dsn, org) == []
+    await asyncio.wait_for(pg_code_repos.put(written), timeout=30)
+    assert await _owed(dsn, org) == [["code-app"]]
+    while await _owed(dsn, org):
+        await pg_mirrors.send_pass(TABLE)
     (landed,) = await _mirror(client, org)
     _same(landed, written, but={pg_code_repos.TOKEN})
     assert pg_code_repos.TOKEN not in landed

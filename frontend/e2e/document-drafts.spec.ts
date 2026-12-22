@@ -92,7 +92,8 @@ async function library(page: Page, state: "open" | "outdated"): Promise<Record<s
 test("the Has draft filter leads to the review, and a person publishes the text read", async ({ page }) => {
   const decided = await library(page, "open");
   await page.goto("/documents");
-  await page.getByRole("button", { name: "Has draft" }).first().click();
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Has draft" }).click();
   await expect(page.getByText("Draft waiting").first()).toBeVisible();
   await page.goto(`/documents?doc=${encodeURIComponent(URI)}&draft=${DRAFT_ID}`);
   const review = page.getByRole("dialog", { name: `Draft of ${URI}` });
@@ -116,9 +117,7 @@ test("the Has draft filter leads to the review, and a person publishes the text 
   // document with no original file opens.
   await review.getByRole("button", { name: "Close" }).click();
   const preview = page.getByRole("dialog", { name: "Deploy runbook" });
-  await expect(
-    preview.getByRole("button", { name: "Extracted text (what your agents search)", expanded: true }),
-  ).toBeVisible();
+  await expect(preview.getByRole("button", { name: "Text (what your agents search)", expanded: true })).toBeVisible();
   await expect(preview.getByText(/Run deploy\.sh/)).toBeVisible();
 });
 

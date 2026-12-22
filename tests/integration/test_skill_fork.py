@@ -134,6 +134,9 @@ def test_forker_cannot_publish_the_fork(pair: _Pair, ch_client: Any) -> None:
     sha = manifest_sha(files)
     assert original["content_sha256"] == sha
     forker = pair.token("ada@example.test", "admin", pair.both)
+    # On before the fork: where the rule is off, an administrator publishes their own
+    # draft and the fork's hint says so.
+    require_independent_review(ch_client, pair.org, pair.target)
 
     forked = pair.fork(forker, note="for the apps team")
     assert forked.status_code == 200, forked.text
@@ -167,7 +170,6 @@ def test_forker_cannot_publish_the_fork(pair: _Pair, ch_client: Any) -> None:
     # The original holds its two rows and no more.
     assert [r["act"] for r in pair.rows(ch_client, pair.original)] == ["save", "publish"]
 
-    require_independent_review(ch_client, pair.org, pair.target)
     refused = pair.publish(forker, pair.target, forked.json())
     assert refused.status_code == 403, refused.text
     assert "You contributed to this revision (ada@example.test)" in refused.text

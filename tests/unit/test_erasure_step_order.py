@@ -195,6 +195,27 @@ _DOCUMENT_DRAFTS = ("document_drafts.delete", ((L, "loom.document_drafts"),))
 # The turn maps, lightweight deletes: a user's by whole key.
 _DISCUSSION_TURNS_USER = ("discussion_turns.delete_by_user", ((L, "loom.discussion_turns"),))
 _DISCUSSION_TURNS_NS = ("discussion_turns.delete", ((L, "loom.discussion_turns"),))
+# The tables derived from one item, each owner-keyed table after the one holding its rows
+# in another order, lightweight; a user's rows by whole key, every version.
+_LINK_TABLES = (
+    (L, "loom.item_link_ends"),
+    (L, "loom.item_links"),
+    (L, "loom.address_aliases"),
+    (L, "loom.address_alias_owners"),
+)
+_FACET_TABLES = ((L, "loom.document_facets"), (L, "loom.document_facet_items"))
+_ITEM_LINKS = (
+    ("item_links.delete", _LINK_TABLES),
+    ("document_facets.delete", (*_FACET_TABLES, (L, "loom.item_derivations"))),
+    ("link_audits.delete", ((L, "loom.link_audit_labels"),)),
+)
+# The archive import decisions naming the user rewritten without the name, then their older
+# versions deleted; a namespace's jobs and decisions whole.
+_ARCHIVE_IMPORTS_USER = (
+    "archive_imports.delete",
+    (("OTHER", "INSERT"), (D, "loom.knowledge_source_archive_imports")),
+)
+_ARCHIVE_IMPORTS_NS = ("archive_imports.delete", ((D, "loom.knowledge_source_archive_imports"),))
 
 # The stub answers one namespace that holds sources: its lease taken and released (every
 # erased namespace's lease and the turn lease are only read, which writes nothing).
@@ -217,6 +238,14 @@ def _release_erased(namespaces: int) -> tuple[str, tuple[tuple[str, str], ...]]:
     return ("legal_holds.release_erased", (*lease * namespaces, (D, "loom.legal_holds")))
 
 
+def _catalog_index(namespaces: int) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """The catalogue lines deleted, as a lightweight delete, under every erased
+    namespace's index lease, each taken first and released last."""
+    return _usage_events(
+        "knowledge_catalog_index.delete", (L, "loom.knowledge_catalog_index"), namespaces
+    )
+
+
 def _push_delete(namespaces: int) -> tuple[str, tuple[tuple[str, str], ...]]:
     return (
         "knowledge_source_push.delete",
@@ -236,6 +265,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("entity_canonical_map.tombstone", ((D, "loom.entity_canonical_map"),)),
     ("entity_name_keys.delete", ((D, "loom.entity_name_keys"),)),
     ("entity_decisions.delete", ((D, "loom.entity_decisions"),)),
+    ("entity_records.delete", ((D, "loom.entity_records"),)),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
     (
@@ -294,6 +324,8 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         "decision_sources.delete",
         ((L, "loom.decision_sources"), ("OTHER", "INSERT"), (L, "loom.decision_sources")),
     ),
+    # the proposals of the namespace's decisions and those quoting its documents
+    ("decision_proposals.delete", ((L, "loom.decision_proposals"),)),
     ("entity_communities.delete", ((D, "loom.entity_communities"),)),
     ("ask_precedents.delete", ((D, "loom.memory_ask_precedents"),)),
     ("llm_response_cache.delete", ((D, "loom.llm_response_cache"),)),
@@ -320,6 +352,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.knowledge_ingest_cancels"),
             (D, "loom.datasets"),
             (D, "loom.dataset_rows"),
+            (D, "loom.knowledge_held_items"),
             (L, "loom.documents"),
         ),
     ),
@@ -327,6 +360,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _LIVING_DOCUMENTS_NS,
     _release_erased(1),
     _DISCUSSION_TURNS_NS,
+    *_ITEM_LINKS,
     (
         "conversations.tombstone",
         (
@@ -345,7 +379,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("memory_exposures.delete", ((L, "loom.memory_exposures"),)),
-    ("read_receipts.delete", ((L, "loom.read_receipts"),)),
+    ("read_receipts.delete", ((L, "loom.read_receipts"), (L, "loom.read_receipts_private"))),
     _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
     (
@@ -356,6 +390,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.code_hook_events"),
         ),
     ),
+    ("live_handles.delete", ((L, "loom.live_handles"),)),
     ("search_misses.delete", ((D, "loom.search_misses"),)),
     ("knowledge_gaps.delete", ((D, "loom.knowledge_gaps"),)),
     (
@@ -436,8 +471,18 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("code_index.purge", ()),
+    (
+        # the vocabulary refs anchored in the code namespace, under its refs lease
+        "ontology_code_refs.purge",
+        (
+            ("OTHER", "INSERT"),  # the lease taken
+            (L, "loom.ontology_code_refs"),
+            (D, "loom._migration_lock"),  # and released
+        ),
+    ),
     ("authority_copy.forget", ()),
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
+    ("knowledge_source_stats.delete", ((D, "loom.knowledge_source_stats"),)),
     ("knowledge_group_members.delete", ((D, "loom.knowledge_group_members"),)),
     ("knowledge_mirrors.forget", ()),
     (
@@ -595,6 +640,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _CHUNK_VECTORS_USER,
     # the edges quoting the user's documents stamped, their older versions deleted
     ("decision_sources.scrub", (("OTHER", "INSERT"), (L, "loom.decision_sources"))),
+    # the proposals quoting the user's documents
+    ("decision_proposals.delete_by_user", ((L, "loom.decision_proposals"),)),
     (
         "documents.tombstone",
         (
@@ -607,6 +654,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.knowledge_ingest_cancels"),
             (D, "loom.datasets"),
             (D, "loom.dataset_rows"),
+            (D, "loom.knowledge_held_items"),
             (U, "loom.documents"),
             (L, "loom.documents"),
             (U, "loom.documents"),  # the user's name on others' documents, as `<erased>`
@@ -615,9 +663,27 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _DOCUMENT_DRAFTS,
     _LIVING_DOCUMENTS_USER,
     _DISCUSSION_TURNS_USER,
+    *_ITEM_LINKS,
+    _ARCHIVE_IMPORTS_USER,
+    # The user's email aliases, then their name off the aliases they entered for others,
+    # under the org's alias lease.
+    (
+        "person_aliases.delete",
+        (
+            ("OTHER", "INSERT"),
+            (D, "loom.person_aliases"),
+            (U, "loom.person_aliases"),
+            (D, "loom._migration_lock"),
+        ),
+    ),
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
+    ("verified_by.scrub", ((U, "loom.memory"), (U, "loom.memory_versions"))),
+    (
+        "source_rules.blank_requester",
+        ((U, "loom.knowledge_source_rules"), (U, "loom.knowledge_source_changes")),
+    ),
     (
         "schema_checks.scrub",
         (
@@ -640,6 +706,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             ("OTHER", "INSERT"),
         ),
     ),
+    ("namespaces.forget_optout_adder", ()),
     ("subject_last_seen.delete", ((D, "loom.subject_last_seen"),)),
     ("tasks.delete", (("OTHER", "INSERT"), (D, "loom.task_events"), (D, "loom._migration_lock"))),
     (
@@ -660,7 +727,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("memory_exposures.delete", ((L, "loom.memory_exposures"),)),
-    ("read_receipts.delete", ((L, "loom.read_receipts"),)),
+    ("read_receipts.delete", ((L, "loom.read_receipts"), (L, "loom.read_receipts_private"))),
     (
         "code_search_trace.delete",
         (
@@ -669,6 +736,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.code_hook_events"),
         ),
     ),
+    ("live_handles.delete", ((L, "loom.live_handles"),)),
     ("search_misses.delete", ((D, "loom.knowledge_gaps"), (D, "loom.search_misses"))),
     (
         "knowledge_reports.delete",
@@ -745,14 +813,16 @@ def _with_tail(
 def _claims(
     trace: list[tuple[str, tuple[tuple[str, str], ...]]], namespaces: int
 ) -> list[tuple[str, tuple[tuple[str, str], ...]]]:
-    """`trace` with the usage events' delete under one claim per erased namespace, and the
-    legal holds' marks under one lease per erased namespace."""
+    """`trace` with the usage events' delete under one claim per erased namespace, the
+    legal holds' marks under one lease per erased namespace, and the catalogue lines'
+    delete under one index lease per erased namespace, after the source stats'."""
     step = "memory_usage_events.delete"
     usage = _usage_events(step, (D, "loom.memory_usage_events"), namespaces)
     holds = _release_erased(namespaces)
-    return [
-        usage if name == step else holds if name == holds[0] else (name, w) for name, w in trace
-    ]
+    out = [usage if name == step else holds if name == holds[0] else (name, w) for name, w in trace]
+    stats = next(i for i, (name, _) in enumerate(out) if name == "knowledge_source_stats.delete")
+    out.insert(stats + 1, _catalog_index(namespaces))
+    return out
 
 
 async def test_user_saga_trace(run: Any) -> None:
@@ -775,12 +845,24 @@ async def test_namespace_saga_trace(
     want = [
         ("memory.refusals", _SILENT),
         _SOURCES_RETIRE,
+        # A count of the open audio and video jobs: it changes nothing.
+        ("media_jobs.cut", _SILENT),
+        _ARCHIVE_IMPORTS_NS,
         _push_delete(1 if scope_type == "namespace" else 2),
         (
             "query_history_sources.delete",
             (
                 ("OTHER", "INSERT"),
                 (D, "loom.query_history_sources"),
+                (D, "loom._migration_lock"),
+            ),
+        ),
+        (
+            "live_sources.delete",
+            (
+                ("OTHER", "INSERT"),
+                (D, "loom.live_sources"),
+                (D, "loom.live_specs"),
                 (D, "loom._migration_lock"),
             ),
         ),

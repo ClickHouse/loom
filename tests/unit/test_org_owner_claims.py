@@ -409,6 +409,21 @@ def test_the_landing_checks_the_claim_and_writes_nothing(
     assert client.get("/org/claim").status_code == 200
 
 
+# Fails when a server-rendered sign-in page loses the dashboard's mark or dark theme, or when
+# styling it loosens the policy that lets it load nothing but its own inline style.
+def test_a_sign_in_page_wears_the_dashboard_mark_and_theme_inline() -> None:
+    page = _client().get("/org/claim")
+    assert page.status_code == 200
+    head, body = page.text.split("<body>", 1)
+    assert '<svg aria-hidden="true"' in body and "Loom</header>" in body
+    for token in ("background:#151515", "background:#faff69", "font:14px/1.5 Inter"):
+        assert token in head
+    assert page.headers["content-security-policy"] == (
+        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+    )
+    assert "<link" not in page.text and "<img" not in page.text and "<script" not in page.text
+
+
 def test_a_self_service_claim_admits_only_the_email_it_was_made_for(
     directory: _Directory, no_failed_counts: None
 ) -> None:
@@ -506,6 +521,7 @@ def names(monkeypatch: pytest.MonkeyPatch) -> _Names:
     monkeypatch.setattr(self_signup, "email_in_use", fake.email_in_use)
     monkeypatch.setattr(org_claims, "_account_exists", fake.exists)
     monkeypatch.setattr(jit, "holds_state", fake.holds)
+    monkeypatch.setattr(jit, "held_as_alias", AsyncMock(return_value=False))
     monkeypatch.setattr("server.core.ch.get_client", lambda: None)
     return fake
 
@@ -539,6 +555,18 @@ def test_a_password_redeem_spends_the_claim_first_and_makes_an_org_admin(
     again = _client().post("/org/claim/redeem", data=_password_form(claim, "bob"))
     assert again.status_code == 404
     assert len(cell_writes.accounts) == 1 and ("acme", "bob") not in cell_writes.admins
+
+
+def test_the_claimed_page_links_the_sign_in_with_its_org(
+    directory: _Directory, cell_writes: _Cell, no_failed_counts: None, password_redeem: None
+) -> None:
+    """The owner signs in to the org claimed, not the default org: the page's link fills the
+    sign-in's Org field, and the page says so."""
+    claim = asyncio.run(_made(directory))
+    page = _client().post("/org/claim/redeem", data=_password_form(claim))
+    assert page.status_code == 200, page.text
+    assert '<a href="/?org=acme">Sign in to acme</a>' in page.text
+    assert "The link fills in the Org field of the sign-in." in page.text
 
 
 async def test_two_concurrent_redeems_of_one_claim_make_one_org_admin(
@@ -763,7 +791,7 @@ class _Accounts:
     async def naming(self, org: str, ident: str) -> list[dict[str, Any]]:
         return [dict(r) for r in self.rows if r["org"] == org and r["contact_email"] == ident]
 
-    async def subjects_revoked(self, subjects: list[str], *, issued_at: int) -> bool:
+    async def subjects_revoked(self, subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return bool(self.revoked & set(subjects))
 
     async def refuses_subject(self, subject: str, **_k: Any) -> bool:
@@ -887,12 +915,15 @@ async def test_an_idp_bind_whose_grant_fails_says_the_claim_is_spent_and_revokes
     assert revoked == [] and cell_writes.events == []
 
 
-@pytest.mark.parametrize("why", ["revoked", "scim"])
+@pytest.mark.parametrize("why", ["revoked", "scim", "reserved_handle"])
 async def test_an_idp_redeem_refuses_an_sso_account_that_cannot_sign_in(
     directory: _Directory, cell_writes: _Cell, identities: _Accounts, why: str
 ) -> None:
-    identities.add("acme", _base(), "owner@x.com")
-    (identities.revoked if why == "revoked" else identities.scim_refused).add(_base())
+    if why == "reserved_handle":  # a handle an older build gave, which no token carries
+        identities.add("acme", "public", "owner@x.com")
+    else:
+        identities.add("acme", _base(), "owner@x.com")
+        (identities.revoked if why == "revoked" else identities.scim_refused).add(_base())
     page = await _idp_redeem(directory)
     assert page.status_code == 403 and b"Nothing was spent" in page.body
     assert "/claimed" not in directory.calls and cell_writes.admins == {}

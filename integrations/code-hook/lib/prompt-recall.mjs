@@ -53,7 +53,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { redactHead } from "./loom-client.mjs";
+import { envNumber, redactHead, requestTimeoutMs } from "./loom-client.mjs";
 import { COMMIT_ID, sessionRunId } from "./run-hook.mjs";
 import { gitBeside } from "./session-memory.mjs";
 import { readPrivateFile, removeFile, writePrivateFile } from "./tmp-state.mjs";
@@ -70,6 +70,32 @@ const RECORD_SECTIONS = [...MEMORY_SECTIONS, TAKEN_UP_SECTION];
 export const SEEN_CAP = 60;
 // Room for one whole record of the size a session capture writes, in its block.
 export const DEFAULT_MAX_CHARS = 1600;
+// The most of a recall's search text the hooks send.
+const QUERY_CHARS = 2000;
+
+/** The text the server receives of `text` as a recall's `query`: redacted, then cut to
+ *  QUERY_CHARS. The vocabulary is matched over the same text on both sides, so a term
+ *  past the cut, or in a span the redaction masks, is matched by neither. */
+export function sentQuery(text) {
+  return redactHead(text || "", QUERY_CHARS).slice(0, QUERY_CHARS);
+}
+
+/** The recall's bounds, for a prompt and for a subagent's task alike. */
+export function recallSettings(env = process.env) {
+  return {
+    minConf: envNumber("LOOM_PROMPT_RECALL_MIN_CONF", 0.5, { min: 0, max: 1, env }),
+    topK: Math.round(envNumber("LOOM_PROMPT_RECALL_TOP_K", 3, { min: 1, max: 5, env })),
+    budget: Math.round(envNumber("LOOM_PROMPT_RECALL_BUDGET", 600, { min: 200, max: 2000, env })),
+    maxChars: Math.round(envNumber("LOOM_PROMPT_RECALL_MAX_CHARS", DEFAULT_MAX_CHARS, { min: 200, env })),
+  };
+}
+
+/** One number for both ends of a recall: the hook stops waiting at it, and the
+ *  server answers with the sections that finished by three quarters of it
+ *  (`deadline_ms`, which takes no more than a minute). */
+export function recallBoundMs() {
+  return Math.min(60000, Math.max(1, Math.round(requestTimeoutMs())));
+}
 // The line the recall opens with. The server knows a transcript that quotes a
 // recall back by it (server/memory/domain/loom_output.py), so it stays as written.
 const RECALL_HEADER = "Loom recall for this prompt:";
@@ -316,8 +342,9 @@ export function recalledDataBlock(text, { shared = true } = {}) {
 
 /** The sections of a pack the prompt gets, each with text. The memory planes follow
  *  memory's own verdict: none when it abstains or its retrieval_confidence is under
- *  `minConfidence`. The verdict is on the memories printed, so a memories section
- *  that cites none (the line for a name a person marked not an entity) gates nothing.
+ *  `minConfidence`. The verdict is on the rows memory's search printed. A memories
+ *  section that cites none (the line for a name a person marked not an entity)
+ *  gates nothing.
  *  Past-session turns are matched by words and carry no confidence: they come when
  *  the pack counts a turn that matched (`lexical_hits`), which an older server does
  *  not send. The taken-up namespaces' rows come with their text, whatever
@@ -326,9 +353,13 @@ export function recalledDataBlock(text, { shared = true } = {}) {
 export function acceptedSections(res, minConfidence = 0.5) {
   const accepted = new Set();
   if (!res || !Array.isArray(res.blocks)) return accepted;
-  const memory = res.section_meta?.memories;
+  const { memories, decisions } = res.section_meta || {};
+  // Both entries carry the verdict of the one search behind them. The decisions entry
+  // has it also when the memories entry is absent or holds only the not-an-entity
+  // lines; an older server's has none.
+  const verdict = decisions?.abstain !== undefined ? decisions : memories;
   const memoryTrusted =
-    !memory?.citations?.length || (!memory.abstain && Number(memory.retrieval_confidence ?? 0) >= minConfidence);
+    !verdict?.citations?.length || (!verdict.abstain && Number(verdict.retrieval_confidence ?? 0) >= minConfidence);
   const turnsMatched = Number(res.section_meta?.conversations?.lexical_hits) > 0;
   for (const b of res.blocks) {
     if (!String(b.rendered || "").trim()) continue;
@@ -665,9 +696,9 @@ function turnsPart(block, seen, fits) {
 
 /**
  * Render the recall records the session has not seen, in pack order (the
- * taken-up namespaces' rows after the home planes), inside the
- * recalled-data block under one header line: at most `cap` planes, each under
- * its plane label unless memories answer alone, the memories under what a
+ * taken-up namespaces' rows after the home planes, under their own tag), inside the
+ * recalled-data block under one header line: each plane under its plane
+ * label unless memories answer alone, the memories under what a
  * line with no writer means when one shows the reader's own write (partText), and whole
  * records, each added while the text stays within `maxChars` (a record that
  * does not fit is left out, never cut between the others). A block's only
@@ -681,8 +712,6 @@ function turnsPart(block, seen, fits) {
  * and the file (filePointer), and counts as shown. A decision, a procedure, a
  * fix record stated in one line (promptRecord) and a record no longer than
  * that line are never left.
- * `cap` counts the memory planes of the home namespace only: the taken-up
- * namespaces' rows follow them under their own tag, in the room they leave.
  * `accepted` names the sections to render (acceptedSections). The past-session
  * turns follow the records in the room they leave (turnsPart). A memories
  * block with no record, the line for each name of the prompt a person marked
@@ -698,7 +727,6 @@ export function renderRecall(
   res,
   seen,
   {
-    cap = 3,
     maxChars = DEFAULT_MAX_CHARS,
     holds = () => false,
     defer = () => "",
@@ -722,15 +750,12 @@ export function renderRecall(
   const parts = [];
   let first = null; // the first record a prompt would get, for when none fits
   let notes = null; // the lines of a memories block with no record
-  let planes = 0; // the home namespace's planes added, which `cap` counts
   // The pack puts the taken-up rows right after the memories: they fill the room the
   // home planes leave instead, so a team row never takes a home decision's place.
   const blocks = res.blocks || [];
   const home = blocks.filter((b) => b.section !== TAKEN_UP_SECTION);
   for (const b of [...home, ...blocks.filter((b) => b.section === TAKEN_UP_SECTION)]) {
     if (!RECORD_SECTIONS.includes(b.section) || !accepted.has(b.section)) continue;
-    const counted = b.section !== TAKEN_UP_SECTION;
-    if (counted && planes >= cap) continue;
     const { lead, cites, items } = blockItems(b);
     const memories = b.section === "memories";
     // A memories block of lines alone (one for each name of the prompt a person marked
@@ -770,10 +795,7 @@ export function renderRecall(
       shown(own);
       if (record.whole && record.cite) whole.push(record.cite);
     }
-    if (part.lines.length) {
-      parts.push(part);
-      if (counted) planes += 1;
-    }
+    if (part.lines.length) parts.push(part);
   }
   if (!parts.length && first) {
     const { text, cites, key, ...part } = first;
@@ -804,7 +826,9 @@ export function renderRecall(
  * section of their own of at most 300 tokens beside `token_budget`. `query` is the
  * search text, the prompt unless the caller gives another (the hook drops a history
  * cue's phrases). With `historyCue` the server needs one rare word of it in a turn
- * instead of two. */
+ * instead of two. `includeVocabulary` asks for the server's team vocabulary decision
+ * (lib/vocabulary.mjs), less the terms `vocabularySeen` holds, matched over
+ * `vocabularyQuery` when the search text is not the prompt. */
 export function recallBody(
   scope,
   payload,
@@ -817,6 +841,9 @@ export function recallBody(
     sections = MEMORY_SECTIONS,
     historyCue = false,
     query = prompt,
+    includeVocabulary = false,
+    vocabularySeen = [],
+    vocabularyQuery,
   } = {},
 ) {
   const sessionId = String(payload?.session_id || payload?.sessionId || "").trim();
@@ -825,7 +852,7 @@ export function recallBody(
     namespace: scope.namespace,
     agent: scope.agent,
     // Redacted like every text the plugin sends (search_trace_log may keep it).
-    query: redactHead(query || "", 2000).slice(0, 2000),
+    query: sentQuery(query),
     mode: "task",
     token_budget: budget,
     top_k: topK,
@@ -845,14 +872,41 @@ export function recallBody(
   // How long the hook waits: the server answers with the sections that finished
   // by three quarters of it, where a slower pack would be dropped whole.
   if (deadlineMs > 0) body.deadline_ms = deadlineMs;
+  if (includeVocabulary) {
+    body.include_vocabulary = true;
+    if (vocabularySeen.length) body.vocabulary_seen = vocabularySeen;
+    if (vocabularyQuery !== undefined) body.vocabulary_query = sentQuery(vocabularyQuery);
+  }
   return body;
 }
 
-export function recallPayload(text) {
+export function recallPayload(text, event = "UserPromptSubmit") {
   return {
     hookSpecificOutput: {
-      hookEventName: "UserPromptSubmit",
+      hookEventName: event,
       additionalContext: String(text || ""),
     },
   };
+}
+
+/** The search text of a subagent's recall: the prompts of the parent's Agent
+ *  (or Task) calls of `agentType` that have no result yet, in the parent
+ *  transcript's `objs`. The host starts a subagent after its call is written
+ *  and writes the result after the start. Calls started together share the
+ *  query, each redacted and cut to an equal part of the QUERY_CHARS
+ *  characters the recall sends: the event does not say which call the subagent runs. "" for none. */
+export function subagentQuery(objs, agentType) {
+  const pending = new Map();
+  for (const obj of objs) {
+    const content = obj?.message?.content;
+    for (const b of Array.isArray(content) ? content : []) {
+      const type = b?.input?.subagent_type || "general-purpose";
+      if (b?.type === "tool_use" && (b.name === "Agent" || b.name === "Task") && type === agentType) {
+        if (typeof b.input.prompt === "string") pending.set(b.id, b.input.prompt);
+      } else if (b?.type === "tool_result") pending.delete(b.tool_use_id);
+    }
+  }
+  // Redacted before the cut, so a secret the cut splits is still matched whole.
+  const each = Math.floor((QUERY_CHARS - Math.max(0, pending.size - 1)) / Math.max(1, pending.size));
+  return [...pending.values()].map((prompt) => redactHead(prompt, each).slice(0, each)).join("\n");
 }

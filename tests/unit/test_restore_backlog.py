@@ -14,7 +14,7 @@ import pytest
 
 from server.core import pg
 from server.memory.app import restore_reconcile
-from server.memory.domain.content_keys import seal_row
+from server.memory.domain.sealed_memory import seal_row
 from server.memory.store import pg_journal, pg_memory, restore_backlog
 from server.memory.store.conflict_resolver import OWED_MARK
 from server.memory.store.rows import EMBEDDING_PERSISTED_COLS, MEMORY_PERSISTED_COLS
@@ -185,17 +185,17 @@ def test_the_copies_leave_out_a_revision_parked_owing_its_memory_row() -> None:
         )
 
 
-def test_a_sealed_row_is_opened_with_its_key_and_a_plain_one_passes_as_written() -> None:
+def test_each_row_is_opened_with_its_key_and_a_plain_one_is_refused() -> None:
     key = bytes(range(32))
     plain = b'{"value": "plain", "org": "o"}'
     sealed = json.dumps(seal_row({"value": "secret", "org": "o"}, key)).encode()
-    data = plain + b"\x1f\n" + sealed + b"\x1f" + key.hex().encode() + b"\n"
-    first, second = restore_backlog._opened(data).splitlines()
-    assert first == plain
-    assert json.loads(second) == {"value": "secret", "org": "o"}
-    assert restore_backlog._opened(plain + b"\x1f\n") == plain + b"\n"
+    line = sealed + b"\x1f" + key.hex().encode() + b"\n"
+    first, second = restore_backlog._opened(line + line).splitlines()
+    assert json.loads(first) == json.loads(second) == {"value": "secret", "org": "o"}
     with pytest.raises(RuntimeError, match="without its content key"):
         restore_backlog._opened(sealed + b"\x1f-\n")
+    with pytest.raises(RuntimeError, match="stored plain"):
+        restore_backlog._opened(plain + b"\x1f" + key.hex().encode() + b"\n")
 
 
 def test_namespaces_are_batched_whole_by_rows_and_by_the_parameters_bytes(
@@ -383,17 +383,13 @@ def test_heads_that_serve_no_document_retire_their_vectors_a_batch_at_a_time(
     ) -> None:
         sent.append((table, select, params["batch"], kw["parts_of"]))
 
-    async def writers(
-        org: str, ns: str, keys: list[str], *, memory_type: str, durable: bool
-    ) -> list[Any]:
-        assert durable
-        return [("k1", "a", "u", "-")] if memory_type == "decision" else []
-
     async def tombstone(org: str, ns: str, keys: list[str], **kw: Any) -> None:
-        sent.append(("records", org, ns, keys, kw["schema"], kw["live"]))
+        # The writers that keep their records are the heads Postgres holds, which the
+        # retirement reads itself.
+        assert "live" not in kw
+        sent.append(("records", org, ns, keys, kw["schema"]))
 
     monkeypatch.setattr(restore_backlog, "_insert", insert)
-    monkeypatch.setattr(pg_memory, "live_kind_writers", writers)
     monkeypatch.setattr(restore_backlog, "tombstone_kind_records", tombstone)
     params = {"unsearchable": ["x"]}
     retired = restore_backlog._retire(_Retire(), batches, params, "stamps")  # type: ignore[arg-type]
@@ -406,8 +402,8 @@ def test_heads_that_serve_no_document_retire_their_vectors_a_batch_at_a_time(
         ("entity_vectors", entity, batches[0], entities),
         ("memory_embeddings", tombstones, batches[1], docs),
         ("entity_vectors", entity, batches[1], entities),
-        ("records", "o", "a", ["k1", "k2"], "decision", [("k1", "a", "u", "-")]),
-        ("records", "o", "a", ["k3"], "hypothesis", []),
+        ("records", "o", "a", ["k1", "k2"], "decision"),
+        ("records", "o", "a", ["k3"], "hypothesis"),
     ]
     assert "h.version AS version" in tombstones and "WHERE e.version < h.version" in tombstones
     assert "e.org AS org, now() AS tombstoned_at" in entity

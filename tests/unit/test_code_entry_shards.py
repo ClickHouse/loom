@@ -24,7 +24,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from server.code.app.index import compiler_tier, entry_lock, mirrors, shards
+from server.code.app.index import compiler_tier, entry_lock, mirrors, repo_registry, shards
 from server.code.app.index import ingest_pass as ingest_worker
 from server.code.workers.scip_py_delta import CodeScipPyDeltaResult
 from server.core import election_fence, leases, pg
@@ -201,10 +201,12 @@ async def test_an_operator_tier_run_in_a_workers_pod_runs_every_entry(
     assert rows.sent == []
 
 
-def test_the_code_workers_that_read_an_entrys_mirror_are_sharded() -> None:
+def test_the_sharded_workers_read_an_entrys_mirror_or_claim_a_shard_groups_jobs() -> None:
     from server.workers.registry import _WORKERS
 
     assert {w.name for w in _WORKERS if w.sharded} == {
+        "code_paths_apply",  # claims the `code_paths` jobs of its shard group's namespaces
+        "ontology_code_refs",
         "code_ingest",
         "code_scip_delta",
         "code_scip_ts_delta",
@@ -523,15 +525,22 @@ async def test_the_sweep_removes_the_mirror_and_checkouts_of_an_entry_not_kept(
     root = tmp_path / "repos"
     monkeypatch.setattr(settings, "code_repos_root", str(root))
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
-    kept, gone = (
-        repo_config(
-            org="o",
-            namespace=f"code-{n}",
-            git_dir=str(root / f"o__{n}.git"),
-            scip_checkout_dir=str(root / f"checkout-code-{n}"),
-        )
-        for n in ("kept", "gone")
+    kept = repo_config(
+        org="o",
+        namespace="code-kept",
+        git_dir=str(root / "o__kept.git"),
+        scip_checkout_dir=str(root / "checkout-code-kept"),
     )
+    # The entry of a registry row: the row names the same mirror and checkout. Its remote
+    # decides its repository's key: the port is in the key and not in the name.
+    row = {
+        "org": "o",
+        "namespace": "code-gone",
+        "repo": "git.example/acme/gone",
+        "git_remote": "https://git.example:8443/acme/gone.git",
+        "active": True,
+    }
+    gone = repo_registry.row_to_config(row)
     for path in (kept.git_dir, gone.git_dir, kept.scip_checkout_dir, gone.scip_checkout_dir):
         os.makedirs(path)
         os.utime(path, (time.time() - 3600, time.time() - 3600))
@@ -540,7 +549,7 @@ async def test_the_sweep_removes_the_mirror_and_checkouts_of_an_entry_not_kept(
 
     class _Repo:
         async def registry_rows(self) -> list[dict[str, Any]]:
-            return [{"org": "o", "namespace": "code-gone", "repo": "o/gone", "active": True}]
+            return [row]
 
     async def long_unkept(entries: list[Any]) -> list[Any]:
         return [c for c in entries if c.namespace == "code-gone"]
@@ -550,7 +559,8 @@ async def test_the_sweep_removes_the_mirror_and_checkouts_of_an_entry_not_kept(
     monkeypatch.setattr(repos, "config_error_count", lambda: 0)
     monkeypatch.setattr(shards, "long_unkept", long_unkept)
     removed = {os.path.basename(p) for p in await mirrors.sweep()}
-    assert removed == {"o__gone.git", "checkout-code-gone", "checkout-code-gone.python"}
+    checkout = os.path.basename(gone.scip_checkout_dir)
+    assert removed == {os.path.basename(gone.git_dir), checkout, f"{checkout}.python"}
 
 
 @pytest.mark.asyncio

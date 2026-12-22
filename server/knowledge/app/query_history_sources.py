@@ -15,15 +15,14 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
-import aiohttp
-from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
+from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import lease_writes, leases
+from server.core import lease_writes, leases, remote_ch
 from server.core.ch import get_client
 from server.core.ch_errors import error_code
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ErasureRunningError, OverloadedError, ValidationError
-from server.core.schema.preflight import AUTH_FAILED
+from server.core.listed_names import quoted_scope
 from server.core.secrets_at_rest import resealed, seal, unseal
 from server.knowledge.api.models_query_history import (
     QueryHistoryAddInput,
@@ -75,19 +74,13 @@ def _probe_refusal(e: DatabaseError | TimeoutError) -> str | None:
     """The sentence for a probe failure the caller corrects, None for any other. It is
     read from the driver's exception type and ClickHouse's code, and its words are fixed:
     the driver's text names the account and the address, and can hold a credential."""
-    if isinstance(e, TimeoutError):  # the probe's own deadline on the connection or a read
-        return _UNREACHABLE
-    if e.code in AUTH_FAILED:
-        return "the source refused the login"
-    if e.code == _UNKNOWN_TABLE:
+    match remote_ch.failure(e):
+        case "auth":
+            return "the source refused the login"
+        case "unreachable":
+            return _UNREACHABLE
+    if isinstance(e, DatabaseError) and e.code == _UNKNOWN_TABLE:
         return "the source has no readable query log"
-    # The driver raises OperationalError from its transport's error for an address with
-    # no route, a refused or dropped connection, a failed TLS handshake and a timeout. A
-    # proxy's status and the source's own states have no such cause.
-    if isinstance(e, OperationalError) and isinstance(
-        e.__cause__, aiohttp.ClientConnectionError | TimeoutError
-    ):
-        return _UNREACHABLE
     return None
 
 
@@ -269,8 +262,8 @@ async def reseal_registry(*, dry_run: bool, ch: Any) -> tuple[int, list[str]]:
             if not (dry_run or await _write(row, started, ch=ch)):
                 # `--check` counts the row until the erasure deletes it.
                 raise ErasureRunningError(
-                    f"an erasure of {org}/{namespace} may still run, or the erasure ledger "
-                    "could not be read; reseal again once it finishes"
+                    f"an erasure of {quoted_scope(org, namespace)} may still run, or the "
+                    "erasure ledger could not be read; reseal again once it finishes"
                 )
             count += 1
     return count, lost

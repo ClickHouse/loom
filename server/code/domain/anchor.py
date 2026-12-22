@@ -81,6 +81,14 @@ class Definition:
     own_hash: str = ""
     # a container's (member name, member fingerprint), source order (`Prints.members`)
     member_prints: tuple[tuple[str, str], ...] = ()
+    # a container's direct members, each its name and head, in source order
+    # (`Prints.member_heads`); '' for a leaf
+    members_sig: str = ""
+    # the line naming each of those members, stripped: what a reviewer reads of them
+    member_lines: tuple[str, ...] = ()
+    # the print of its heads as a vocabulary ref compares them (`Prints.head`): `sig_hash`
+    # but for a Go type, whose `sig_hash` covers the fields or methods it lists
+    head_hash: str = ""
 
 
 @dataclass(frozen=True)

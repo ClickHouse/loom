@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { Agent } from "./agent.js";
 import { LoomClient } from "./client.js";
 import { AuthError, BackendUnavailable, IdempotentConflict, LoomError } from "./errors.js";
+import { OP_BY_NAME } from "./generated/ops.js";
 import {
   type AddOptions,
   bodySha256,
@@ -250,6 +251,12 @@ describe("writing a publication", () => {
     await refused(pub.complete(), /after its parts/);
     await refused(pub.write("knowledge.search", { query: "q" }, { part: "read" }), /idempotent write op/);
     await refused(pub.write("assistant.ask", { question: "q" }, { part: "ask" }), /idempotent write op/);
+    // Idempotent and not read-only, but the server keeps no answer of a keyed call, so a
+    // resend of the part would run again instead of replaying.
+    for (const op of ["org.create", "knowledge.source.worker_resources"] as const) {
+      expect(OP_BY_NAME[op]).toMatchObject({ idempotent: true, readOnly: false, replays: false });
+      await refused(pub.write(op, { name: "n" }, { part: op }), /the server replays/);
+    }
     await refused(pub.add("guide/a", "alpha", { part: "" }), /1 to 512/);
     await refused(pub.add("guide/a", "alpha", { part: "\u{1D11E}".repeat(513) }), /1 to 512/);
     expect(fake.sent).toEqual([]);

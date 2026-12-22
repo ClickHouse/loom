@@ -42,14 +42,11 @@ def vector(values: Iterable[Any], width: int | None) -> list[float]:
     return vec
 
 
-def retrying() -> AsyncRetrying:
-    """`embedding_retry_attempts` attempts, backoff capped at `embedding_retry_max_wait_s`."""
+def retrying(upstream: str) -> AsyncRetrying:
+    """Retries of one call to `upstream` within `embedding_retry_total_s`."""
     from server.settings import settings
 
-    return _retry.retrying(
-        attempts=settings.embedding_retry_attempts,
-        max_wait_s=settings.embedding_retry_max_wait_s,
-    )
+    return _retry.retrying(total_s=settings.embedding_retry_total_s, upstream=upstream)
 
 
 class _TokenEncoder(Protocol):
@@ -96,9 +93,9 @@ def check_size(
 
 
 # Who sends an input that is cut to the embedder's limit rather than refused past it.
-# "knowledge" is a document window or a search's sentence window of one, sized in
-# characters rather than the embedder's tokens.
-CutPath = Literal["query", "memory", "code", "tracker", "conversation", "knowledge"]
+# "span" is a search's sentence window of a stored chunk, which a chunk stored under another
+# embedder or window setting can pass. A document window fits by construction: never cut.
+CutPath = Literal["query", "memory", "code", "tracker", "conversation", "span"]
 
 
 def input_token_limit(embedder: object) -> int | None:
@@ -202,13 +199,13 @@ def split_cached(
     the process cache where it can be, `misses` are the `(index, text)` pairs
     left for the provider."""
     from server.embedding._cache import batch_key, lookup
-    from server.observability.genai import request_org
+    from server.observability.genai import cache_org
 
     results: list[list[float] | None] = [None] * len(texts)
     misses: list[tuple[int, str]] = []
     hits: list[str] = []
-    org = request_org()
-    if not org:  # no org to scope by: nothing is shared
+    org = cache_org()
+    if not org:  # no org to scope by, or private work: nothing is shared
         return results, list(enumerate(texts)), hits
     for i, t in enumerate(texts):
         cached = lookup(batch_key(model, t, org))
@@ -225,10 +222,10 @@ def store(
 ) -> None:
     """Put one validated provider vector in its batch slot and the process cache."""
     from server.embedding._cache import batch_key, keep
-    from server.observability.genai import request_org
+    from server.observability.genai import cache_org
 
     results[index] = vec
-    if org := request_org():
+    if org := cache_org():
         keep(batch_key(model, text, org), vec)
 
 

@@ -36,7 +36,7 @@ def _revoke_subject(monkeypatch: pytest.MonkeyPatch, cutoff: int | None) -> None
     every token, or those issued before `cutoff`."""
     from server.auth import revocation
 
-    async def _revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def _revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return cutoff is None or issued_at < cutoff
 
     monkeypatch.setattr(revocation, "subjects_revoked", _revoked)
@@ -316,7 +316,7 @@ def test_a_failed_revocation_read_leaves_the_credential_for_the_retry(
     the store is back; the exchange that succeeds uses it up."""
     from server.auth import revocation
 
-    async def _down(subjects: list[str], *, issued_at: int) -> bool:
+    async def _down(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         raise RuntimeError("replica away")
 
     c = _client()
@@ -1039,7 +1039,7 @@ def test_a_code_exchange_is_refused_for_a_subject_revoked_since(
 ) -> None:
     from server.auth import revocation
 
-    async def _revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def _revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return True
 
     monkeypatch.setattr(revocation, "subjects_revoked", _revoked)
@@ -1055,7 +1055,7 @@ def test_an_unreadable_revocation_store_mints_nothing_and_keeps_the_code(
 
     real = revocation.subjects_revoked
 
-    async def _down(subjects: list[str], *, issued_at: int) -> bool:
+    async def _down(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         raise RuntimeError("replica away")
 
     c = _client()
@@ -1087,7 +1087,7 @@ def test_an_exchange_issues_its_tokens_at_the_time_before_its_revocation_read(
     now = {"t": float(before)}
     monkeypatch.setattr(time, "time", lambda: now["t"])
 
-    async def _slow(subjects: list[str], *, issued_at: int) -> bool:
+    async def _slow(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         now["t"] += 100  # the read takes 100 s on the fake clock
         return False
 
@@ -1296,3 +1296,77 @@ def test_every_token_answer_says_this_build_keeps_sessions() -> None:
     ]
     assert [r.status_code for r in answers] == [200, 400, 400, 503]
     assert all(r.headers.get(oauth.SESSIONS_HEADER) == "1" for r in answers)
+
+
+@pytest.mark.parametrize("agent", ["", "a1"])
+def test_a_bots_tokens_carry_its_narrowing_flags_and_an_unflagged_bots_none(
+    monkeypatch: pytest.MonkeyPatch, agent: str
+) -> None:
+    """Fails when a flagged bot's token, an agent's of its trust too, leaves its flags out
+    and is served wider, when a row-only attribute enters the claim, or when an unflagged
+    bot's token gains a claim a build before the flags would not read."""
+    from server.auth import agents, bot_flags, machines, revocation
+    from server.auth.jwt import verify_token
+
+    async def _roles(_bot: Any) -> list[tuple[str, str]]:
+        return [("n", "writer")]
+
+    async def _granted(_bot: Any, _agent: str, roles: list[tuple[str, str]]) -> Any:
+        return roles
+
+    monkeypatch.setattr(revocation, "subjects_revoked", AsyncMock(return_value=False))
+    monkeypatch.setattr(machines, "live_roles", _roles)
+    monkeypatch.setattr(agents, "with_grants", _granted)
+    monkeypatch.setattr(oauth.audit, "emit", AsyncMock(return_value=""))
+    now = int(time.time())
+
+    def claims_of(bot: dict[str, Any]) -> dict[str, Any]:
+        issued = asyncio.run(oauth._machine_tokens(bot, now, now + 3600, {"by": "key"}, agent))
+        return dict(jwt.decode(issued["access_token"], options={"verify_signature": False}))
+
+    plain = {"name": "triage", "org": "o"}
+    assert "bot_flags" not in claims_of(plain)
+    assert "bot_flags" not in claims_of(
+        {**plain, "reads_as": ["support"], "delegation": "consented"}
+    )
+    flagged = {
+        **plain,
+        "grants_only": 1,
+        "reads_as": ["support"],
+        "redirect_uris": ["https://bot.example.com/back"],
+    }
+    claims = claims_of(flagged)
+    assert claims["bot_flags"] == {"grants_only": True, "grants_only_max_role": "viewer"}
+    issued = asyncio.run(oauth._machine_tokens(flagged, now, now + 3600, {"by": "key"}, agent))
+    assert verify_token(issued["access_token"]).bot_flags == bot_flags.BotFlags(grants_only=True)
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_a_read_only_bots_token_is_read_with_every_namespace_at_viewer(
+    monkeypatch: pytest.MonkeyPatch, read_only: bool
+) -> None:
+    """Fails when a read-only bot's token, or one of its agent's, is read with a role above
+    viewer anywhere, its agent's own namespace included, or another bot's token is capped."""
+    from server.auth import agents, machines, revocation
+    from server.auth.jwt import verify_token
+
+    async def _roles(_bot: Any) -> list[tuple[str, str]]:
+        return [("team", "admin"), ("docs", "writer")]
+
+    async def _granted(_bot: Any, _agent: str, roles: list[tuple[str, str]]) -> Any:
+        return [*roles, ("lent", "writer")]
+
+    monkeypatch.setattr(revocation, "subjects_revoked", AsyncMock(return_value=False))
+    monkeypatch.setattr(machines, "live_roles", _roles)
+    monkeypatch.setattr(agents, "with_grants", _granted)
+    monkeypatch.setattr(oauth.audit, "emit", AsyncMock(return_value=""))
+    now = int(time.time())
+    bot = {"name": "fleet", "org": "o", "read_only": int(read_only)}
+    issued = asyncio.run(
+        oauth._machine_tokens(bot, now, now + 3600, {"by": "key"}, "a1", own="fleet-a1")
+    )
+    claims = jwt.decode(issued["access_token"], options={"verify_signature": False})
+    roles = {"fleet-a1": "writer", "team": "admin", "docs": "writer", "lent": "writer"}
+    assert claims.get("bot_flags") == ({"read_only": True} if read_only else None)
+    read = dict(verify_token(issued["access_token"]).ns_roles)
+    assert read == (dict.fromkeys(roles, "viewer") if read_only else roles)

@@ -4,6 +4,7 @@
 import { LONG_CALL_MS, post } from "../api";
 import type { CheckSummary, CodeId, RequestOpts, RunDecision, RunSummaryWire } from "../api";
 import type { TierHealth } from "../lib/tierHealth";
+import type { SourceCardSummary } from "./catalog";
 
 // ---------------------------------------------------------------------------
 // Code plane (server/code/api/). Every input extends _CodeIdentity:
@@ -135,7 +136,7 @@ export interface CodeRepoDocuments {
   auto_anchor_exclude?: string[];
   /** How a body-only change of the code marks a section. */
   body_marks?: "demote" | "label";
-  /** The id in the documents' addresses; "" when the remote names no host, owner and name,
+  /** The id in the documents' addresses; "" when the entry names no host, owner and name,
    *  and then the documents cannot be turned on. */
   repo_id?: string;
   /** Whether `code.repo.set_documents` admits the caller on the trunk: admin there by a grant
@@ -143,6 +144,20 @@ export interface CodeRepoDocuments {
   can_enable?: boolean;
   /** What turning the documents on does, worded by the server. */
   enable_effects?: string;
+  // Where the documents go and how their links and facets read; a server without them
+  // sends none, and the form shows no such fields.
+  /** The collection the option writes the documents into; "" for the trunk code namespace,
+   *  and when the caller cannot read it (then `namespace` is "" and `count` 0 too). */
+  collection?: string;
+  link_strip_prefix?: string;
+  link_extension?: string;
+  link_index_names?: string[];
+  path_tag_segments?: number;
+  /** `collection_unavailable` while the collection takes no documents. */
+  unavailable?: string;
+  /** A collection the option no longer names may still hold documents the pass wrote there;
+   *  the repository can be removed once the documents are off and this is false. */
+  leaving?: boolean;
 }
 
 export interface CodeRepoAddResult {
@@ -330,7 +345,7 @@ export async function setCodeRepoSource(
 
 /** The option as stored: the server trims the globs, and stores its default glob (every
  *  `.md` file) when none is sent. */
-export interface CodeRepoSetDocumentsResult extends CodeRepoAnchorOptions {
+export interface CodeRepoSetDocumentsResult extends CodeRepoAnchorOptions, CodeRepoPlacement {
   org: string;
   namespace: string;
   enabled: boolean;
@@ -338,6 +353,28 @@ export interface CodeRepoSetDocumentsResult extends CodeRepoAnchorOptions {
   link_template: string;
   /** The fields the server did not read: a build a release behind names the anchor options. */
   ignored_args?: string[];
+  /** The document set's card as stored, with this call's lint advice; an older server
+   *  answers none. */
+  card?: SourceCardSummary | null;
+}
+
+/** The card of the repository's document set, each sent only when changed: its description
+ *  ("" clears it) and its tags ([] clears them). An unset one keeps the stored value. */
+export interface CodeRepoCardFields {
+  description?: string;
+  tags?: string[];
+}
+
+/** Where the documents go and how `{doc_path}` and the `path:` facets read; each is sent
+ *  only where the server serves it, and an unset one keeps the stored value. */
+export interface CodeRepoPlacement {
+  /** A collection of the org the caller administers; "" for the trunk code namespace. */
+  collection?: string;
+  link_strip_prefix?: string;
+  /** `keep`, "" or `.ext`. */
+  link_extension?: string;
+  link_index_names?: string[];
+  path_tag_segments?: number;
 }
 
 /** The repository's anchor options; each is sent only when set, and an unset one keeps the
@@ -352,7 +389,9 @@ export interface CodeRepoAnchorOptions {
 export async function setCodeRepoDocuments(
   org: string,
   namespace: string,
-  option: { enabled: boolean; paths: string[]; link_template: string } & CodeRepoAnchorOptions,
+  option: { enabled: boolean; paths: string[]; link_template: string } & CodeRepoAnchorOptions &
+    CodeRepoPlacement &
+    CodeRepoCardFields,
 ): Promise<CodeRepoSetDocumentsResult> {
   return post<CodeRepoSetDocumentsResult>("/v1/code.repo.set_documents", { org, namespace, ...option });
 }
@@ -431,6 +470,10 @@ export interface CodeIndexStatus extends Omit<CodeRepoSummary, "indexed_at"> {
   path_prefixes: string[];
   state: Record<string, { value: string; detail: string; updated_at: string }>;
   workers: Record<string, CodeWorkerStatus>;
+}
+
+export async function codeIndexStatus(id: CodeId, opts: RequestOpts = {}): Promise<CodeIndexStatus> {
+  return post<CodeIndexStatus>("/v1/code.index_status", id, opts.signal);
 }
 
 export async function codeRefresh(

@@ -13,19 +13,25 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from server.auth.aliases import lowered
+from server.auth.authz import CachedGate
 from server.auth.grant_claims import admins_change, grant_change
+from server.auth.jwt import AuthInfo
 from server.auth.sharing import collection_kind, is_collection, owns_personal
 from server.core import pg, pg_mirrors, pg_registry
 from server.core.ch import get_client, own_write_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.core.listed_names import quoted_name
+from server.core.principals import is_public
 from server.identity.api.models import (
+    NamespaceAccessibleEntry,
     NamespaceCancelRequestInput,
     NamespaceCancelRequestOutput,
     NamespaceJoinInput,
     NamespaceJoinOutput,
     NamespaceLeaveInput,
     NamespaceLeaveOutput,
+    NamespaceListAccessibleInput,
+    NamespaceListAccessibleOutput,
     NamespaceListMineInput,
     NamespaceListMineOutput,
     NamespaceMarkSeenInput,
@@ -35,13 +41,14 @@ from server.identity.api.models import (
 )
 from server.identity.app import namespace as _registry
 from server.identity.app import namespace_kinds
+from server.identity.app.grants import public_reserved
 from server.identity.app.invites import tell_admins
 from server.identity.app.namespace_classification import RESTRICTED, config_classification
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.grants import GrantRole, GrantState
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
-from server.operations.base import Role, grant_rank
+from server.operations.base import GRANT_ROLES, GrantRoleStr, Role, grant_rank
 
 
 def _refuse_outside_role_map(op: str, org: str, namespace: str) -> None:
@@ -84,7 +91,8 @@ async def handle_namespace_join(
     join decides over every live row of the caller's, stored under any of their spellings
     (`_caller_rows`), and writes over one of them rather than file a second one under the
     spelling they signed in by: a row that already holds a request, which a new request
-    replaces, then the highest active grant, then the row spelled as the caller.
+    replaces, then the highest active grant, then the row spelled as the caller. A join
+    that would write over a row stored under the reserved subject `public` is refused.
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.
@@ -251,9 +259,15 @@ async def _join(
     standing = await _standing(input, ch, mine, held_role, gated=gated, now=now)
     if standing is not None:
         return standing, None
+    if is_public(subject):
+        # A row an account made before `public` was reserved holds under that handle.
+        raise public_reserved(
+            f"your row on {quoted_name(input.namespace)} is held under the reserved name "
+            "public, so the join writes no grant over it"
+        )
 
     if gated:
-        pending_admins = await _list_namespace_admins(ch, input.org, input.namespace)
+        pending_admins = await list_namespace_admins(ch, input.org, input.namespace)
         if restricted and not pending_admins:
             # A request no namespace admin can decide waits on the org's admins, but no org
             # authority reaches a restricted namespace: refused, not filed to wait unseen.
@@ -352,7 +366,7 @@ async def _join(
         status="active",
         requested_role=asked,
         pending_admins=(
-            await _list_namespace_admins(ch, input.org, input.namespace) if asked else []
+            await list_namespace_admins(ch, input.org, input.namespace) if asked else []
         ),
         joined_at=now,
     ), None
@@ -381,7 +395,7 @@ async def _standing(
             status="active",
             requested_role=asked,
             pending_admins=(
-                await _list_namespace_admins(ch, input.org, input.namespace) if asked else []
+                await list_namespace_admins(ch, input.org, input.namespace) if asked else []
             ),
             joined_at=now,
         )
@@ -392,7 +406,7 @@ async def _standing(
             role=held_role or input.role,
             status="pending",
             requested_role=input.role,
-            pending_admins=await _list_namespace_admins(ch, input.org, input.namespace),
+            pending_admins=await list_namespace_admins(ch, input.org, input.namespace),
             joined_at=now,
         )
     return None
@@ -421,10 +435,18 @@ async def _inherited_role(input: NamespaceJoinInput, subject: str) -> GrantRole 
     return cast(GrantRole, role.name.lower()) if role is not None else None
 
 
-async def _list_namespace_admins(ch: Any, org: str, namespace: str) -> list[str]:
+async def list_namespace_admins(ch: Any, org: str, namespace: str) -> list[str]:
     """Return the subjects who can approve a pending grant on this
     (org, namespace). Used to tell the requester who they're waiting
     on. Excludes pending rows — only active admins can approve."""
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            "SELECT subject FROM loom.namespace_grants"
+            f" WHERE org = $1 AND namespace = $2 AND role = 'admin' AND {LIVE_GRANT}",
+            org,
+            namespace,
+        )
+        return [r["subject"] for r in rows]
     rows = await ch.query_all(
         """
         SELECT subject FROM loom.namespace_grants FINAL
@@ -727,7 +749,7 @@ _MEMBERSHIP_SQL = f"""{_GRANT_ROWS}
 
 # The most auto-registered rows of one owner a list reads.
 # ponytail: a fixed cap; page the owned rows if one person ever owns more.
-_OWNED_CAP = 500
+_OWNED_CAP = 500  # not a setting: past it the owned rows need paging, not a larger cap
 
 # With the caller's own auto-registered rows (`owned`): a first write names its owner and
 # grants nothing, so a person who signs in after it holds no grant there. The owner is
@@ -750,6 +772,69 @@ _MEMBERSHIP_OWNED_SQL = f"""
 """
 
 
+# `_MEMBERSHIP_SQL`'s grants and directory rows on the Postgres heads; the visits that clear
+# `is_new` stay in ClickHouse and are matched in `_pg_membership_rows`.
+_PG_GRANT_ROWS = """
+    SELECT g.namespace, g.role, g.status, g.pending_role, g.pending_since,
+           g.granted_at AS joined_at, g.granted_by, g.subject,
+           coalesce(n.visibility, 'private') AS visibility, coalesce(n.kind, '') AS kind,
+           coalesce(n.title, '') AS title, coalesce(n.description, '') AS description,
+           coalesce(n.owner_email, '') AS owner_email, coalesce(n.tags, '{}') AS tags,
+           coalesce(n.classification, 'standard') AS classification, 0 AS owned
+    FROM loom.namespace_grants AS g
+    LEFT JOIN loom.namespaces AS n ON n.org = g.org AND n.namespace = g.namespace
+    WHERE g.org = $1 AND lower(g.subject) = ANY($2) AND g.revoked_at IS NULL
+      AND coalesce(n.active, true)
+"""
+_PG_MEMBERSHIP_SQL = f"{_PG_GRANT_ROWS} ORDER BY g.granted_at DESC"
+# `_MEMBERSHIP_OWNED_SQL` on the heads.
+_PG_MEMBERSHIP_OWNED_SQL = f"""
+    {_PG_GRANT_ROWS}
+    UNION ALL
+    (SELECT namespace, '' AS role, 'active' AS status, NULL AS pending_role,
+            NULL AS pending_since, NULL AS joined_at, NULL AS granted_by, NULL AS subject,
+            visibility, kind, title, description, owner_email, tags, classification,
+            1 AS owned
+     FROM loom.namespaces
+     WHERE org = $1 AND {pg_registry.exactly("owner_email", "$3")} AND $4 = ANY(tags) AND active
+     LIMIT {_OWNED_CAP})
+    ORDER BY owned, joined_at DESC
+"""
+
+
+async def _pg_membership_rows(
+    ch: Any, org: str, subjects: list[str], *, owner: str = ""
+) -> list[dict[str, Any]]:
+    """`_membership_rows` under Postgres: the grant rows, and with `owner` its rows, from
+    the heads, then the newest visit to each namespace under any of `subjects` from
+    ClickHouse, as its statement reads them."""
+    from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
+
+    if owner:
+        args = (org, lowered(subjects), owner, AUTO_REGISTER_TAG)
+        rows = await pg.fetch_rows(_PG_MEMBERSHIP_OWNED_SQL, *args)
+    else:
+        rows = await pg.fetch_rows(_PG_MEMBERSHIP_SQL, org, lowered(subjects))
+    if not rows:
+        return []
+    visits = await ch.query_all(
+        """
+        SELECT namespace, max(last_seen_at) AS last_seen_at
+        FROM loom.namespace_visits FINAL
+        WHERE org = {org:String} AND subject IN {visitors:Array(String)}
+        GROUP BY namespace
+        """,
+        params={"org": org, "visitors": list(dict.fromkeys(subjects))},
+    )
+    seen = {str(v["namespace"]): v["last_seen_at"] for v in visits}
+    for r in rows:
+        granted_by, subject = r.pop("granted_by"), r.pop("subject")
+        last = seen.get(str(r["namespace"]))
+        new = not r["owned"] and granted_by != subject
+        r["is_new"] = int(new and (last is None or last < r["joined_at"]))
+    return rows
+
+
 def _kind(configured: dict[str, str], namespace: str, kind: object) -> str:
     """A namespace's kind: its directory row's, else a configured repository's (`code`,
     from `configured_kinds`), else the one its name's reserved prefix gives (`collection`
@@ -766,6 +851,8 @@ async def _membership_rows(
     `subjects` — one person's aliases, or a token's creator's. With `owner`, after them, a
     row (`owned = 1`, no role) for each live auto-registered namespace that names that
     owner, in the same read."""
+    if pg.enabled():
+        return await _pg_membership_rows(ch, org, subjects, owner=owner)
     from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 
     subs = lowered(subjects)
@@ -872,8 +959,15 @@ async def handle_namespace_list_mine(
     # theirs as much as one under the login handle: the gate reads both,
     # so this list names both — else the dashboard would refuse a namespace
     # the server serves.
+    from server.auth.context import current_auth, named_claims
+
+    auth = current_auth()
     subjects = await subject_aliases(input.org, caller, ch=ch)
-    fetched = await _membership_rows(ch, input.org, subjects, owner=caller)
+    # With sign-in off no owned row is read: a single-user server's first write grants its
+    # user admin, so the namespace is among the grant rows, and `namespace.get` offers
+    # nothing to complete either.
+    owner = caller if auth is not None else ""
+    fetched = await _membership_rows(ch, input.org, subjects, owner=owner)
     owned_rows = [r for r in fetched if r.get("owned")]
     grant_rows = _one_per_namespace([r for r in fetched if not r.get("owned")])
     # the configured kinds, and each grant a token inherits when `_inherited_rows` asks
@@ -885,7 +979,7 @@ async def handle_namespace_list_mine(
         needs_admins = {r["namespace"] for r in grant_rows if r.get("pending_role")}
         admins_by_ns: dict[str, list[str]] = {}
         for ns in needs_admins:
-            admins_by_ns[ns] = await _list_namespace_admins(ch, input.org, ns)
+            admins_by_ns[ns] = await list_namespace_admins(ch, input.org, ns)
 
         out_rows: list[_MineEntry] = [
             _MineEntry(
@@ -906,9 +1000,7 @@ async def handle_namespace_list_mine(
         ]
 
         from server.auth.authz import live_claims
-        from server.auth.context import current_auth, named_claims
 
-        auth = current_auth()
         if auth is not None:
             # A soft-deleted namespace a sign-in names for its take-back is no membership,
             # as its grant row is none: the picker never offers it.
@@ -964,6 +1056,48 @@ async def handle_namespace_list_mine(
         )
 
 
+async def handle_namespace_list_accessible(
+    input: NamespaceListAccessibleInput,
+) -> NamespaceListAccessibleOutput:
+    """List readable namespaces and the token's highest role in each.
+
+    A scoped token may hold fewer permissions than its subject.
+    A wildcard token may reach namespaces the list does not enumerate.
+
+    A failed role lookup fails the request: the token's roles are
+    required to answer it.
+    """
+    from server.auth.context import current_auth, resolve_my_namespaces
+    from server.core.errors import AuthInsufficientError
+    from server.core.naming import present
+
+    auth = current_auth()
+    if auth is None:
+        raise AuthInsufficientError("namespace.list_accessible requires authentication")
+
+    namespaces = await resolve_my_namespaces(input.org)
+    wildcard_role = _wildcard_role(auth, input.org)
+    gate = CachedGate(auth, input.org)
+
+    if wildcard_role is not None and auth.write_namespaces:
+        seen = set(namespaces)
+
+        for ns in auth.write_namespaces:
+            if not present(ns) or ns == "*" or ns in seen:
+                continue
+
+            if await gate.admits(ns, Role.VIEWER):
+                namespaces.append(ns)
+                seen.add(ns)
+
+    roles = await _resolve_held_roles(gate, namespaces)
+
+    return NamespaceListAccessibleOutput(
+        rows=[NamespaceAccessibleEntry(namespace=ns, role=role) for ns, role in roles.items()],
+        wildcard_role=wildcard_role,
+    )
+
+
 def asks_token_role(auth: Any, role: str, status: str) -> bool:
     """Whether list_mine answers the token's own role on a row of `role` and `status`: a
     `jwt` row, and every row but a pending one of a token scoped per namespace (`ns_roles`)
@@ -1007,31 +1141,50 @@ async def _completes_registration(
     ]
 
 
-async def _held_roles(auth: Any, org: str, namespaces: list[str]) -> dict[str, str] | None:
+def _wildcard_role(auth: AuthInfo, org: str) -> GrantRoleStr | None:
+    from server.auth.context import flat_star_claim
+
+    if not flat_star_claim(auth) or not auth.can_access(org, "*"):
+        return None
+
+    if auth.can_write(org, "*"):
+        if auth.has_role(Role.ADMIN):
+            return "admin"
+        if auth.has_role(Role.WRITER):
+            return "writer"
+
+    return "viewer" if auth.has_role(Role.VIEWER) else None
+
+
+async def _resolve_held_roles(gate: CachedGate, namespaces: list[str]) -> dict[str, GrantRoleStr]:
+    from server.auth.directory import repositories_read_once
+
+    held: dict[str, GrantRoleStr] = {}
+    # one registry read answers a platform admin's checks of the rows no grant covers
+    with repositories_read_once(namespaces):
+        for ns in namespaces:
+            for role in reversed(GRANT_ROLES):
+                if await gate.admits(ns, Role[role.upper()]):
+                    held[ns] = role
+                    break
+    return held
+
+
+async def _held_roles(
+    auth: AuthInfo, org: str, namespaces: list[str]
+) -> dict[str, GrantRoleStr] | None:
     """For each of `namespaces` the gate admits the token at, the highest of admin, writer
     and viewer it admits; a namespace it admits at none (a restricted one, a collection no
     grant reaches) is left out. None when the gate could not answer, noted: the list answers
     without."""
-    from server.auth.authz import CachedGate
-    from server.auth.directory import repositories_read_once
-
-    gate = CachedGate(auth, org)
-    held: dict[str, str] = {}
     try:
-        # one registry read answers a platform admin's checks of the rows no grant covers
-        with repositories_read_once(namespaces):
-            for ns in namespaces:
-                for role in (Role.ADMIN, Role.WRITER, Role.VIEWER):
-                    if await gate.admits(ns, role):
-                        held[ns] = role.name.lower()
-                        break
+        return await _resolve_held_roles(CachedGate(auth, org), namespaces)
     except Exception as e:  # noqa: BLE001 — the list answers without the token roles
         logging.getLogger(__name__).warning(
             "namespace.list_mine: token roles unread (%s); none served", e
         )
         degradations.partial("namespace.list_mine", "token_roles_unread", e)
         return None
-    return held
 
 
 async def _say_review_counts(org: str, rows: list[_MineEntry]) -> None:
@@ -1040,7 +1193,6 @@ async def _say_review_counts(org: str, rows: list[_MineEntry]) -> None:
     of each count. A viewer row is asked too: a writer grant on an ancestor collection or
     a group's grant may reach it. Every other row keeps None, as each row does when a read
     fails, noted."""
-    from server.auth.authz import CachedGate
     from server.auth.context import current_auth
     from server.auth.directory import repositories_read_once
     from server.knowledge.app import drafts

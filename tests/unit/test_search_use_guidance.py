@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from server.core.seal import SEALED
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
@@ -14,6 +15,7 @@ from server.memory.app import search_pages
 from server.memory.app.search import guidance
 from server.memory.store import pg_memory, reads
 from server.memory.store.rows import IDENTITY_COLUMNS
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 _INPUT = MemorySearchInput(org="o", namespace="n", query="deploy")
 _KEY = ("o", "n", "a", "u", "s", "notes/deploy")
@@ -64,7 +66,7 @@ async def test_search_and_page_project_same_exact_authorized_revision(
     assert hit.use_guidance is not None and hit.use_guidance.review == "human"
     wire = hit.model_dump()
     assert (wire["agent"], wire["user_id"], wire["session_id"]) == ("a", "u", "s")
-    parked = search_pages._parked(hit)
+    parked = search_pages.parked_row(hit)
     assert "use_guidance" not in parked
     parked["use_guidance"] = hit.use_guidance.model_dump()
     round_trip = search_pages.unparked(parked)
@@ -92,7 +94,7 @@ async def test_parked_hit_refreshes_cached_code_state(
     hit.code_changed_since = "commit-a"  # the page-one state, since moved or unreadable
     hit.code_moved = [CodeLink(code_namespace="c", path="old.py", state="moved")]
     await guidance.attach_search_guidance(_INPUT, [hit], snapshot_only=True)
-    parked = search_pages.unparked(search_pages._parked(hit))
+    parked = search_pages.unparked(search_pages.parked_row(hit))
     assert parked is not None
     assert await guidance.attach_search_guidance(_INPUT, [parked], parked=True) == [parked]
     assert parked.use_guidance is not None and parked.use_guidance.freshness.code == state
@@ -121,7 +123,7 @@ async def test_a_parked_hit_that_names_a_file_and_shows_no_link_reads_unlinked(
     hit.content_excerpt = "the deploy step is in server/deploy.py"
     hit.code_state = "unlinked"
     await guidance.attach_search_guidance(_INPUT, [hit], snapshot_only=True)
-    stored = search_pages._parked(hit)
+    stored = search_pages.parked_row(hit)
     assert stored["code_state"] == ""
     parked = search_pages.unparked(stored)
     assert parked is not None and parked.code_state == "unlinked"
@@ -205,25 +207,39 @@ async def test_unavailable_current_evidence_cannot_reuse_a_parked_approval(
     assert await guidance.attach_search_guidance(_INPUT, [hit], parked=True) == []
 
 
+_PROCEDURE = '{"quarantined": {}}'
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("procedure_fields", [None, '{"quarantined": {}}'])
+@pytest.mark.parametrize(
+    ("stored", "procedure_fields"),
+    [
+        ({"memory_type": "semantic", "value": "a fact"}, None),
+        ({"memory_type": "procedural", "value_json": _PROCEDURE}, _PROCEDURE),
+    ],
+)
 async def test_postgres_guidance_projection_decodes_sparse_defaults(
     monkeypatch: pytest.MonkeyPatch,
+    stored: dict[str, Any],
     procedure_fields: str | None,
 ) -> None:
     async def fetch(query: str, *params: Any) -> list[dict[str, Any]]:
-        assert params[:6] == tuple([part] for part in _KEY)
-        assert "value" not in params[6]
-        assert "c.row->>'memory_type' = 'procedural'" in query
+        assert params == tuple([part] for part in _KEY)
+        # the head's stored row, sparse and sealed, beside its typed columns; a head that is
+        # no procedure comes without its ciphertext and its key
+        row = sealed({"source_class": "asserted", "requires_review": 0, **stored})
+        procedural = stored["memory_type"] == "procedural"
+        if not procedural:
+            del row[SEALED]
         return [
             {
                 **dict(zip(IDENTITY_COLUMNS, _KEY, strict=True)),
                 "memory_id": "m",
                 "version": 42,
                 "content_sha256": "c" * 64,
-                # the head's own fields the read asked for, beside its typed columns
-                "row": {"source_class": "asserted", "requires_review": 0},
-                "procedure_fields": procedure_fields,
+                "procedural": procedural,
+                "row": row,
+                "content_key": CONTENT_KEY if procedural else None,
             }
         ]
 
@@ -236,6 +252,7 @@ async def test_postgres_guidance_projection_decodes_sparse_defaults(
     assert heads[_KEY]["source_trace"] == ""
     assert heads[_KEY]["tags"] == []
     assert "value" not in heads[_KEY]
+    # A procedure's whole body, opened, for the classifier.
     assert heads[_KEY].get("procedure_fields") == procedure_fields
 
 
@@ -273,7 +290,7 @@ async def test_parked_hit_rejects_replacement_with_same_version(monkeypatch):
     monkeypatch.setattr(guidance, "guidance_heads", heads)
     hit = _hit()
     await guidance.attach_search_guidance(_INPUT, [hit], snapshot_only=True)
-    parked = search_pages.unparked(search_pages._parked(hit))
+    parked = search_pages.unparked(search_pages.parked_row(hit))
     assert parked is not None
     head.update(content_sha256="b" * 64, verified_sha256="b" * 64)
     assert await guidance.attach_search_guidance(_INPUT, [parked], parked=True) == []
@@ -288,7 +305,7 @@ async def test_a_tail_hit_keeps_its_served_digest_when_the_first_read_timed_out(
     monkeypatch.setattr(guidance, "guidance_heads", slow)
     hit = _hit()
     await guidance.attach_search_guidance(_INPUT, [hit])
-    parked = search_pages.unparked(search_pages._parked(hit))
+    parked = search_pages.unparked(search_pages.parked_row(hit))
     assert parked is not None and parked._guidance_content_sha256 == "a" * 64
 
     async def heads(keys):
@@ -319,7 +336,7 @@ async def test_a_shared_hit_is_dropped_when_its_head_is_no_longer_current(
     hit._row_identity = ("_shared", "-", "-")
     # The live pass records the served digest; a parked page restores it.
     assert await guidance.attach_search_guidance(_INPUT, [hit]) == [hit]
-    served = search_pages.unparked(search_pages._parked(hit)) if parked else hit
+    served = search_pages.unparked(search_pages.parked_row(hit)) if parked else hit
     assert served is not None
     heads["row"] = dict(head, **change)
     assert await guidance.attach_search_guidance(_INPUT, [served], parked=parked) == []
@@ -341,7 +358,7 @@ async def test_unchanged_superseded_anchor_hit_survives_a_handle_only_continuati
     hit.source = "anchor"
     hit.status = "superseded"
     await guidance.attach_search_guidance(served, [hit], snapshot_only=True)
-    parked = search_pages.unparked(search_pages._parked(hit))
+    parked = search_pages.unparked(search_pages.parked_row(hit))
     assert parked is not None and parked.status == "superseded"
     assert await guidance.attach_search_guidance(_INPUT, [parked], parked=True) == [parked]
     # A hit parked without its status (the anchor pool did not select it) is dropped.
@@ -401,7 +418,7 @@ async def test_key_match_superseded_hit_survives_a_handle_only_continuation(
     (hit,) = ctx.all_hits
     assert hit.status == "superseded"
     await guidance.attach_search_guidance(served, [hit], snapshot_only=True)
-    parked = search_pages.unparked(search_pages._parked(hit))
+    parked = search_pages.unparked(search_pages.parked_row(hit))
     assert parked is not None and parked.status == "superseded"
     assert await guidance.attach_search_guidance(_INPUT, [parked], parked=True) == [parked]
 
@@ -442,7 +459,7 @@ async def test_parked_hit_keeps_review_when_a_metadata_write_advances_the_versio
     monkeypatch.setattr(guidance, "guidance_heads", heads)
     hit = _hit()
     await guidance.attach_search_guidance(_INPUT, [hit], snapshot_only=True)
-    parked = search_pages.unparked(search_pages._parked(hit))
+    parked = search_pages.unparked(search_pages.parked_row(hit))
     assert parked is not None
     head["version"] += 2
     assert await guidance.attach_search_guidance(_INPUT, [parked], parked=True) == [parked]
@@ -533,7 +550,7 @@ async def test_a_live_shared_hit_stays_served_without_guidance_when_a_newer_head
     hit = _hit()
     hit._row_identity = ("_shared", "-", "-")
     assert await guidance.attach_search_guidance(_INPUT, [hit]) == [hit]
-    served = search_pages.unparked(search_pages._parked(hit)) if parked else hit
+    served = search_pages.unparked(search_pages.parked_row(hit)) if parked else hit
     assert served is not None
     heads["row"] = {"version": 43, "content_sha256": "b" * 64}
     # A parked page keeps a fact body only while its head still serves it, as for a private row.

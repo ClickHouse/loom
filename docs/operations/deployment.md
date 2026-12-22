@@ -347,10 +347,14 @@ back.
   finish for every feed repository with a sealed credential before removing the previous
   root ([GitHub feed](../features/tracker/github-feed.md#with-a-sealed-token)). Each
   `loom secrets reseal` refuses while a model change is pending: let a rebuild finish, and
-  retry or discard a failed one in Admin › Models first. The keyring commands and
-  `loom mint-token` refuse to run with any other root secret than the one recorded;
-  `/v1/health` (`keyring_root_mismatch`, `signing_keys_unsealable`) and `loom doctor`
-  (`signing_keyring`) flag a process that holds another.
+  retry or discard a failed one in Admin › Models first. Under the Postgres authority it
+  also refuses, `--dry-run` and `--check` included, until the upgrade's first boot or
+  `loom migrate` has copied the signing keys, the sessions' refresh grants and the model
+  provider configurations into Postgres, so the upgrade that copies them publishes no root
+  change ([the full stop from 1.4](./upgrades.md#the-full-stop-from-14)). The keyring
+  commands and `loom mint-token` refuse to run with any other root secret than the one
+  recorded; `/v1/health` (`keyring_root_mismatch`, `signing_keys_unsealable`) and
+  `loom doctor` (`signing_keyring`) flag a process that holds another.
 - **`LOOM_PLATFORM_ADMINS`.** Tokens and grants carry only `viewer`, `writer` or
   `admin` on namespaces. A login handle promotes that password account; an email
   promotes only an OIDC sign-in whose provider verified it (a self-signup email never
@@ -722,15 +726,15 @@ so a deployment that never does needs none of this. ClickHouse loads an index's 
 graph to search it, and builds graphs on its own thread pool. Both are server settings
 of ClickHouse (`config.xml`), not of Loom:
 
-| ClickHouse server setting                            | Default | What to give it                                                                                                                                                              |
-| ---------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `vector_similarity_index_cache_size`                 | 5 GiB   | Room for every graph that is served. Loom fills at most 80% of it, refuses `hnsw` for a namespace whose graph would not fit, and stops serving an index that no longer fits. |
-| `max_build_vector_similarity_index_thread_pool_size` | 16      | The threads that build graphs during merges. More threads shorten a build and take CPU from queries while it runs.                                                           |
+| ClickHouse server setting                            | Default | What to give it                                                                                                                                                                                 |
+| ---------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vector_similarity_index_cache_size`                 | 5 GiB   | Room for every graph that is served. The vector index memory budget is 80% of it unless set; Loom refuses `hnsw` for a namespace whose graph would not fit and holds a build that grew past it. |
+| `max_build_vector_similarity_index_thread_pool_size` | 16      | The threads that build graphs during merges. More threads shorten a build and take CPU from queries while it runs.                                                                              |
 
-`knowledge.vector_search_status` answers the bytes one namespace's graph takes
-(`memory_bytes`, and `estimate.memory_bytes` before it is built). The memory is the
-ClickHouse server's: size its memory limit for the cache beside what queries use. Read
-both with:
+`knowledge.vector_search_status` answers the bytes one namespace's graphs take loaded
+(`memory_bytes`, `observed` or from the block model, and `estimate.memory_bytes` before
+it is built). The memory is the ClickHouse server's: size its memory limit for the cache
+beside what queries use. Read both with:
 
 ```sql
 SELECT name, value FROM system.server_settings
@@ -738,9 +742,13 @@ WHERE name IN ('vector_similarity_index_cache_size',
                'max_build_vector_similarity_index_thread_pool_size')
 ```
 
-`LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` (4) caps the indexed namespaces of
-one org, and `0` turns the index off for the deployment: no server writes or reads an
-index and the index build drops every index's storage.
+`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` (unset: 80% of the cache) bounds the loaded bytes
+of every graph of the deployment, and `0` turns every index off: no server writes or
+reads an index and the index builds drop every index's storage.
+`LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX` (1.0) bounds one org's share of it, and
+`LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` (2) and `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG`
+(1) the builds running at once ([the memory
+budget](../features/document-vector-search.md#the-vector-index-memory-budget)).
 `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` (200,000) is the size a namespace needs before
 its administrator may set `hnsw`. The index needs the `knowledge_vector_index` worker,
 and `hnsw` is refused while a replica runs a ClickHouse release older than 26.8.66.20,
@@ -756,8 +764,8 @@ build `ready`) and run document searches over them that reach every replica: (c)
 misses of those searches on each replica that holds graph parts, so on a cell with no ready
 document index, or with such a replica that has no read since its start or in the window,
 the run exits 2, which says only that the cell cannot be measured yet. Run the whole check
-on a cell whose memory index is on, after a day of traffic, before setting
-`LOOM_MEMORY_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` above 0 on other cells. Like the recall
+on a cell whose memory index is on, after a day of traffic, before setting memory
+namespaces to `hnsw` on other cells. Like the recall
 tool above, it runs from a clone at the deployed version with the deployment's `LOOM_*`
 environment and sends only reads. It reads each system table on every replica of
 `LOOM_CH_CLUSTER`, and every replica must answer; a server that does not know the cluster is
@@ -768,12 +776,12 @@ uv run python -P -m scripts.gates.p1h_check --documents
 uv run python -P -m scripts.gates.p1h_check --prometheus <url> --prometheus-job <job>
 ```
 
-| Check                                      | What it reads                                                                                                                                                                                                                                                 | Pass line                                                                                                                           |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| (a) ready indexes a build pass covers      | the age of each `ready` build row in `loom.memory_vector_state`, leaving out the orgs the build refuses (suspended or deleting), and each `memory_vector_index` pass in `loom.worker_status`, beside the count of indexed namespaces                          | every ready stamp within 600 s, and no pass cut at the worker's 420 s deadline                                                      |
-| (b) merge cost                             | the CPU of each merge of `loom.memory_vectors` in `system.part_log`, beside each replica's `max_build_vector_similarity_index_thread_pool_size`; recorded with it, the new parts each writer's inserts made and the index inserts that failed                 | each merge into 51,100 rows or more within 25% of 19.64 CPU-s × (rows / 51,100) ^ 1.22-1.33, the cost measured on 3,072-dim vectors |
-| (c) cache fit                              | each replica's `vector_similarity_index_cache_size`, `VectorSimilarityIndexCacheBytes` and start (`uptime()`), the `VectorSimilarityIndexCacheMisses` of document searches and of the memory build's statements, and the builds failed with `cache_too_small` | no replica misses more than once per graph part since its start, and no `cache_too_small` build                                     |
-| (d) the window after an erasure or a purge | the time from each indexed namespace's newest erasure reset or purge request in the window to the ready row of the build that answered it, `loom.vector_index.builds` by reason from Prometheus, and the build's and the merges' CPU                          | none: recorded                                                                                                                      |
+| Check                                      | What it reads                                                                                                                                                                                                                                              | Pass line                                                                                                                           |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| (a) ready indexes a build pass covers      | the age of each `ready` build row in `loom.memory_vector_state`, leaving out the orgs the build refuses (suspended or deleting), and each `memory_vector_index` pass in `loom.worker_status`, beside the count of indexed namespaces                       | every ready stamp within 600 s, and no pass cut at the worker's 420 s deadline                                                      |
+| (b) merge cost                             | the CPU of each merge of `loom.memory_vectors` in `system.part_log`, beside each replica's `max_build_vector_similarity_index_thread_pool_size`; recorded with it, the new parts each writer's inserts made and the index inserts that failed              | each merge into 51,100 rows or more within 25% of 19.64 CPU-s × (rows / 51,100) ^ 1.22-1.33, the cost measured on 3,072-dim vectors |
+| (c) cache fit                              | each replica's `vector_similarity_index_cache_size`, `VectorSimilarityIndexCacheBytes` and start (`uptime()`), the `VectorSimilarityIndexCacheMisses` of document searches and of the memory build's statements, and the builds held for the memory budget | no replica misses more than once per graph part since its start, and no held build                                                  |
+| (d) the window after an erasure or a purge | the time from each indexed namespace's newest erasure reset or purge request in the window to the ready row of the build that answered it, `loom.vector_index.builds` by reason from Prometheus, and the build's and the merges' CPU                       | none: recorded                                                                                                                      |
 
 `--documents` runs (c) over `loom.chunk_vectors` alone. A replica that keeps its graphs
 misses once on each part whose graph it loads, so (c) bounds its misses by the graph parts
@@ -781,15 +789,15 @@ it holds plus the parts with a graph that the window's part events name; one who
 drops graphs misses again on every read. A start empties a replica's cache, so (c) counts
 each replica's reads from its start, and says so for one that started within the window; a
 replica that holds graph parts and has no read since its start or in the window leaves (c)
-not measured. The bytes each cache holds are printed, not judged: a loaded graph weighs more
-than its bytes on disk, and an outdated part's graph stays held until ClickHouse removes the
-part. The build's `cache_too_small` check counts the bytes on disk, so it can call ready a
-graph the cache cannot hold: (c) then fails on its misses, and the cell needs a larger
-`vector_similarity_index_cache_size`. Under the Postgres authority, each failed index insert
-in (b) left a delivery owed to the delivery worker. In (d), the build that answers an
-erasure begins within 900 s of it (two passes to the worker's deadline and an interval), and
-the one that answers a purge within an audit period more; when the newest build began later
-than that, the window's end is reported as unknown.
+not measured. The bytes each cache holds are printed, not judged: an outdated part's graph
+stays held until ClickHouse removes the part. The budget counts each graph at its loaded
+bytes; a cache shared with other indexes, or a budget set above the cache, can still drop
+graphs: (c) then fails on its misses, and the cell needs a larger
+`vector_similarity_index_cache_size` or a smaller budget. Under the Postgres authority,
+each failed index insert in (b) left a delivery owed to the delivery worker. In (d), the
+build that answers an erasure begins within 900 s of it (two passes to the worker's
+deadline and an interval), and the one that answers a purge within an audit period more;
+when the newest build began later than that, the window's end is reported as unknown.
 
 The logs are read over the last 24 hours (`--hours`). The tool exits 0 when every check
 passed or was recorded, 1 when one failed, and 2 when one could not be measured: nothing to
@@ -879,6 +887,50 @@ Read what you need from a table, then run its statement. ClickHouse refuses to d
 table larger than `max_table_size_to_drop` (50 GB by default): end that table's
 statement with `SETTINGS max_table_size_to_drop = 0`.
 
+### Analyst queries apart from serving
+
+`insights.query` statements and SQL-surface reads scan wide and can hold ClickHouse's
+threads that memory reads and writes need. Three settings keep them apart:
+
+| Variable                  | Default | Set it to                                                                                         |
+| ------------------------- | ------- | ------------------------------------------------------------------------------------------------- |
+| `LOOM_CH_PROFILE_ANALYST` | unset   | A settings profile of your own that the analyst and SQL-surface profiles inherit first.           |
+| `LOOM_CH_ANALYST_HOST`    | unset   | A second compute that shares the serving one's storage and access entities.                       |
+| `LOOM_CH_PROFILE_LIVE`    | unset   | A settings profile every [live ClickHouse](../guides/live-clickhouse-registration.md) user holds. |
+
+Create the profile as a ClickHouse admin, with the workload and priority your scheduler
+uses, and name it on every replica:
+
+```sql
+CREATE SETTINGS PROFILE analyst_work SETTINGS workload = 'analyst', priority = 5;
+```
+
+```bash
+LOOM_CH_PROFILE_ANALYST=analyst_work
+```
+
+The next write of the analyst's entities (a boot, a probe's repair or `loom ch-setup`)
+puts it first in the analyst's main profile, and the next `loom sql-access grant` puts it
+first in the two SQL-surface profiles; Loom's own pins and caps come after it and win. The
+name is a ClickHouse identifier, never one of Loom's own profiles (`loom_analyst`,
+`loom_analyst_caps`, `loom_sql_surface`, `loom_sql_surface_views`), which the server
+refuses at start. Every replica holds the same value: a replica with another rewrites the
+profile to its own. A profile that does not exist, or that pins a setting against one of
+Loom's (a `CONST` Loom cannot override), fails the write and leaves `insights.query`
+unavailable, named by `loom doctor`, until the profile is fixed.
+
+`LOOM_CH_ANALYST_HOST` sends every statement run as the analyst to that host, on the
+serving connection's port, user and TLS, and keeps every other statement on
+`LOOM_CH_HOST`. On ClickHouse Cloud that is a second compute group of the same service.
+Point SQL-surface clients at the same host. While the host does not answer,
+`insights.query` answers 503 (`BACKEND_UNAVAILABLE`, or `OVERLOADED` until a probe reaches
+the host), which a client retries; Loom never runs the analyst's statements on the serving
+compute in its place. When the host refuses the analyst's login while the serving
+ClickHouse accepts it, `loom doctor` names `LOOM_CH_ANALYST_HOST`: the host must share the
+serving one's access entities. When both refuse it, the probe writes the analyst user
+again, as it does without the setting. Loom Lite (`LOOM_STORAGE=chdb`) refuses the
+setting.
+
 ## Providers
 
 For ready-to-use configurations and the distinction between agent subscriptions and
@@ -909,9 +961,10 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   `embedding_dim_mismatch` problem.
 - **Local embedder.** The image includes it and the default model's files (`bge-small`),
   pinned to one revision and checked by sha256 at build and at load, so a server with no
-  network embeds. The image keeps them in `/app/models`, outside `/app/var`, which the
-  Helm chart mounts its cache volume over. The stack's `env.example` embeds with it. A
-  file that does not match its pin is refused.
+  network embeds ([run with no network](run-with-no-network.md) gives the settings and
+  the copy of a model directory). The image keeps them in `/app/models`, outside
+  `/app/var`, which the Helm chart mounts its cache volume over. The stack's
+  `env.example` embeds with it. A file that does not match its pin is refused.
 - **Another local alias.** `local:bge-base` and `local:minilm` are fetched at their pinned
   revision into `LOOM_LOCAL_EMBEDDING_MODEL_DIR` on the first embed, which needs network.
   In the image that directory is in the container's own layer, so a recreated container
@@ -921,7 +974,101 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   (`cache.ephemeral.dataSourceRef`). The variable moves every alias, `bge-small` too, so
   a pod set this way fetches `bge-small` instead of using the copy the image carries;
   leave it at `/app/models` to embed with `bge-small` and no network. The files come from
-  `huggingface.co` directly, with no mirror setting.
+  `huggingface.co` directly, with no mirror setting. A file it answers 429 or 503 for is
+  asked for twice more, after its `Retry-After` (at most 10 s), else after 1 s and 2 s;
+  any other error fails the fetch at once.
+- **Local reranker.** `LOOM_LOCAL_RERANKERS` lists the `builtin:local` aliases the
+  deployment serves: `jina-v1-tiny` by default, `jina-v1-tiny,jina-v1-turbo` for both, or
+  none when empty. A request or namespace naming another gets a 422 naming the setting,
+  and a code or knowledge search default naming one stops startup; a live change of the
+  knowledge default naming one is refused, and a stored override a replica cannot run is
+  ignored there. Without fastembed (the `local-embedder` extra, which the image has), a
+  request naming `builtin:local` gets a 422, a server refuses to start with either
+  default naming it, and a live change of the knowledge default to it is logged once as
+  not used; a script that only reads the settings, run from a clone with no extras, still
+  loads them. A namespace row stored before its alias left the list, or naming
+  `builtin:local` without fastembed, searches as with no reranker (no wider pool, no
+  unmatched rows) and says so in `degraded`, with no model loaded. The image carries
+  `jina-v1-tiny` (134 MB of files), beside `bge-small`: it reranks with no network,
+  under the chart's read-only root filesystem and behind a gateway with no egress. The
+  larger alias, `jina-v1-turbo` (153 MB), is fetched at its pinned revision into
+  `LOOM_LOCAL_EMBEDDING_MODEL_DIR/rerank/jina-v1-turbo/` when a search first names it,
+  which needs network and a directory the server can write. To serve it under the chart,
+  add it to `LOOM_LOCAL_RERANKERS` and either build an image from Loom's that runs
+  `python -m server.embedding.local_models fetch-reranker jina-v1-turbo` with
+  `LOOM_LOCAL_EMBEDDING_MODEL_DIR=/app/models`, or set that variable to a directory
+  under `/app/var` as for another local embedding model above (every local model is then
+  fetched there). `fetch-reranker` checks each file's hash and runs the model once. While
+  a model loads, and for a minute after its load failed, each search keeps its fused
+  order at once and names the reason in `degraded`.
+- **Local reranker memory and CPU.** Each web process loads its own copy of each alias a
+  search has named. Measured on one machine, a process's resident memory grew by about
+  175 MB when `jina-v1-tiny` loaded (205 MB for `jina-v1-turbo`) and peaked about 75 MB
+  higher while it scored 30 candidates of 300 to 800 characters one at a time, as a
+  process with up to six threads does; with more threads it scores them four at a time,
+  which peaked about 155 MB higher on dense text. ONNX Runtime keeps that working
+  memory. Multiply by `LOOM_WEB_WORKERS` and the aliases in use. Text dense in tokens
+  costs more than prose: hashes and symbols run to a token every character or two, and
+  code is denser than prose too. The aliases share a tokenizer that reads about seven
+  dashes a token (27 for a table rule of 190), so docs with tables cost less than prose.
+  On one thread, as in a pod of two CPUs and two web workers, `jina-v1-tiny` took 1.0 s
+  for 30 excerpts of 300 characters of prose and 0.8 s for docs with tables, 2.4 s and
+  1.8 s for knowledge.search's 30 of 800, and 6.3 s with every excerpt at the 512-token
+  limit its tokenizer files state; `jina-v1-turbo` takes about one and a half times as
+  long (9.4 s at that limit), and four threads under a third of the time. So on one
+  thread `jina-v1-turbo` cannot score 30 mostly dense excerpts within knowledge.search's
+  8 s rerank timeout. The first search after the alias loads stops before a candidate it
+  expects to end past it, with as few as about 25 scored, and later ones score the head
+  the last inference's rate fits. Either names `partly_reranked` in `degraded`. A
+  candidate slower than expected can still pass the timeout, and the search then serves
+  its fused order and names `rerank:local: input_order_kept (TimeoutError)` in
+  `degraded`. That timeout is knowledge.search's own deadline, so it counts no provider
+  failure there. Memory search counts one, as code.search does unless its `deadline_ms`
+  cuts the stage first, which names `rerank cut at the deadline` in `partial_reason`
+  instead. To score every candidate, give each web process more threads (fewer web
+  workers per pod, or more CPUs) or raise `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.
+- **Local reranker turns.** A process runs one inference at a time over at most the
+  first 30 candidates, on its share of the CPUs (the CPUs divided by
+  `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search from another org
+  than the running inference's takes the wait from a waiter of the running org. A
+  search's deadline is its rerank timeout counted from the rerank's call, or, in
+  `code.search`, what the request's `deadline_ms` (`LOOM_CODE_SEARCH_DEADLINE_MS` when
+  it sends none) leaves the rerank stage when that is sooner. Once the alias has run in
+  the process, a search scores only as many of its first candidates as the last
+  inference's speed says will finish in time, and an inference that runs slower stops
+  between batches with the scores it has. A search that finds the slot taken keeps its
+  fused order and names `busy` in `degraded` at once when another search holds the wait
+  and it may not take it, or when the last inference's rate says not even its first
+  candidate would finish, after the running one, before its deadline or a fixed cut of
+  its caller's less 500 ms, or, for a search of another org than the running
+  inference's, when its wait would end before the running inference should; a waiting
+  search does the same when its time runs out. A search that finds the slot free scores
+  at least its first candidate, unless the time spent before it, such as a store read,
+  left too little for even that, where the time from the rerank's call to its end would
+  have been enough; it then names
+  `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`, or
+  `cut spent before inference` when its caller's cut set the end, or, when
+  `code.search`'s deadline set the end, only
+  `rerank scored no candidate in the time left` in `partial_reason`. None of these
+  counts a provider failure. To have searches score more of their candidates, give each
+  web process more CPUs (memory and CPU, above), or raise
+  `LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S` (`LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` for
+  `knowledge.search`) or, for a `code.search` over several namespaces,
+  `LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS`. A `code.search` that names its rerank in
+  `partial_reason` needs a longer `deadline_ms`, or `LOOM_CODE_SEARCH_DEADLINE_MS`, and
+  not a longer rerank timeout. The rules for each check are in
+  [local reranker turns](../architecture/llm-architecture.md#local-reranker-turns).
+  - **A short head.** A search that scores fewer than the candidates it reads keeps the
+    rest in fused order and names `rerank:local: partly_reranked (first K of N scored)`
+    in `degraded`, whether its rerank timeout or a caller's fixed cut, such as a
+    fan-out's timeout, set its end. One exception is a `code.search` head that its
+    deadline shortened, the end it set coming before the rerank timeout and any fixed
+    cut, in one namespace or several. That head is the request's budget at work, named
+    in `partial_reason` (`rerank first 12 of 30 scored`) and not in `degraded`. A
+    `context.pack` section's share of the pack's `deadline_ms` is a request deadline
+    too, but a head it shortens is `partly_reranked`: memory search has no `partial` to
+    name it in, and the section finishes, so nothing else would say the head is short.
+    No answer with a short head is cached.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,
   `fake*` → fake), else from the key present (`OPENAI_API_KEY`, then
@@ -1037,7 +1184,7 @@ Each is off until configured; `.env.example` has a commented block for each.
 | Area                     | Start with                                                                                                         | Read                                                                                                        |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
 | Code index               | `LOOM_CODE_REPO` or `LOOM_CODE_REPOS_JSON`, `LOOM_MCP_CODE_TOOLS`                                                  | [Repositories](../features/code-index/repositories.md), [code-index operations](./code-index-operations.md) |
-| Tracker records          | `LOOM_TRACKER_ORG`, `LOOM_TRACKER_SOURCES_JSON`, `LOOM_TRACKER_CREDENTIALS_JSON`                                   | [Tracker](../features/tracker/overview.md)                                                                  |
+| Tracker records          | `LOOM_TRACKER_SOURCES_JSON` (an `org` per namespace), `LOOM_TRACKER_CREDENTIALS_JSON`                              | [Tracker](../features/tracker/overview.md)                                                                  |
 | Telemetry                | `LOOM_OTEL_EXPORTER`: `ch` (the `otel_*` tables), `otlp` (a collector); empty picks `otlp` when an endpoint is set | [Telemetry](../features/observability/telemetry.md)                                                         |
 | Erasure in other systems | `LOOM_LANGFUSE_URL`, `LOOM_CLICKSTACK_DATABASE` and their credentials                                              | [Retention and erasure](../features/memory/retention-and-erasure.md)                                        |
 
@@ -1159,9 +1306,10 @@ LOOM_DEFAULT_NAMESPACE=local   # optional
 ```
 
 A call that names none resolves to `LOOM_DEFAULT_NAMESPACE` in org `LOOM_SELF_SIGNUP_ORG`
-(default `dev`): on MCP for every op but `code.*`; over HTTP, for a call with no token,
-the org on every op but `code.*` and `tracker.*`, and the namespace on the everyday memory
-and search ops ([which ops](../reference/http-api.md#request)). The server provisions it
+(default `dev`): on MCP for every op but `code.*` and `tracker.*` (a tracker op takes
+the org, never the namespace); over HTTP, for a call with no token, the org on every op
+but `code.*`, and the namespace on the everyday memory and search ops
+([which ops](../reference/http-api.md#request)). The server provisions it
 at boot as a real namespace with an admin grant, so it stays administrable if auth is
 turned on later. Changing the setting leaves the previous namespace's memories in place
 but out of view (the boot log names them).
@@ -1319,15 +1467,16 @@ serve` refuses to start with the settings set.
 
 The repository [`Dockerfile`](../../Dockerfile) builds the server image every rung uses:
 
-| Stage              | Produces                                                                                                                                                                            |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `py-builder`       | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                              |
-| `local-models`     | `bge-small`'s pinned files, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`)                                                               |
-| `frontend-builder` | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                             |
-| `go-builder`       | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                       |
-| `node-builder`     | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                     |
-| `jvm-builder`      | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                  |
-| runtime            | Python 3.12, non-root user `loom` (uid/gid 999), `git`, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models` |
+| Stage               | Produces                                                                                                                                                                                                   |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `py-builder`        | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                                                     |
+| `local-models`      | the pinned files of `bge-small` and of the `jina-v1-tiny` reranker, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`, `fetch-reranker jina-v1-tiny`)               |
+| `frontend-builder`  | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                                                    |
+| `go-builder`        | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                                              |
+| `node-builder`      | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                                            |
+| `jvm-builder`       | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                                         |
+| `pg-repack-builder` | `pg_repack` 1.5.3's client, which erasures and purges under the Postgres authority run ([content keys](../architecture/storage-authority.md#content-keys))                                                 |
+| runtime             | Python 3.12, non-root user `loom` (uid/gid 999), `git`, `pg_repack` and libpq, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models` |
 
 The runtime exposes 7777, has a built-in `/v1/health/ready` healthcheck (10 s interval,
 over HTTPS when `LOOM_TLS_CERT_FILE` is in its environment), and
@@ -1356,9 +1505,9 @@ changed).
 
 Every release publishes a multi-arch image (linux/amd64 and linux/arm64) to
 `ghcr.io/clickhouse/loom`, tagged `X.Y.Z`, `X.Y` and, for a stable release, `latest`.
-Both images (`loom` and `loom-extractor`, below) include build provenance and an SBOM, and
-carry a keyless signature from the release workflow (a release published before the workflow
-signed carries none). Check one with cosign 3 or later:
+Every image (`loom`, `loom-extractor` and `loom-transcriber`, below) includes build
+provenance and an SBOM, and carries a keyless signature from the release workflow (a release
+published before the workflow signed carries none). Check one with cosign 3 or later:
 
 ```bash
 cosign verify ghcr.io/clickhouse/loom:X.Y.Z \
@@ -1395,6 +1544,14 @@ builds it from the checkout. The stacks that bring their own ClickHouse
 colours) run none: point `LOOM_DOCUMENT_EXTRACTOR_URL` and
 `LOOM_DOCUMENT_EXTRACTOR_TOKEN` at an extractor you run, or the server reports every
 format unavailable.
+
+The transcriber, the same Dockerfile's `stt` target, turns audio and video into timed
+transcripts with its bundled models, or sends the speech of each file to an
+OpenAI-compatible transcription endpoint you name. It is published as
+`ghcr.io/clickhouse/loom-transcriber` with the same tags, runs as uid 10001, listens on 8790
+and answers `/healthz` once its startup check has transcribed a bundled clip. The Helm chart
+runs it when `transcriber.enabled` is set ([Kubernetes](kubernetes.md#transcriber)); the
+compose stack does not.
 
 The matching GitHub Release carries `loom-stack.tar.gz`, its SHA-256 file, and
 `install.sh`. The bundle is the supported source-free laptop deployment: it contains

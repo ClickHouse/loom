@@ -34,13 +34,14 @@ from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.grant_cache import GrantMap
 from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
 from server.erasure.app import handlers as erasure
+from server.identity.api.models import NamespaceRegisterInput
 from server.identity.app import conversation_logging, instance_transfers
 from server.identity.app import namespace as namespace_app
 from server.identity.app import namespace_classification as classification
 from server.identity.app import orgs as org_admin
 from server.insights.api.models_usage import UsageMonthInput
 from server.insights.app import admin_routes, usage
-from server.knowledge.app import conversations, sources
+from server.knowledge.app import catalog_admin, conversations, sources
 from server.memory.api.models_copy_rules import (
     MemoryCopyRuleDeleteInput,
     MemoryCopyRuleRunInput,
@@ -737,6 +738,7 @@ NOTED_WHERE_READ: dict[str, Callable[[AuthInfo, str], Any]] = {
     "recording switch": lambda a, ns: _set_logging(ns),
     "repository group edit": lambda a, ns: _group_edit(ns),
     "part-written session delete": lambda a, ns: _delete_session(ns),
+    "source card update": lambda a, ns: catalog_admin._require_card_admin(HOME, ns),
 }
 # A caller that cannot read an inbox's owner namespace is told no inbox is there.
 _INBOX_UNSEEN = frozenset({"inbox poster", "coverage watch, the owner", "inbox watch"})
@@ -766,7 +768,8 @@ def off_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         registry_sources, "find", lambda org, name: SimpleNamespace(namespaces={name: {}})
     )
-    monkeypatch.setattr("server.tracker.domain.sources.source_origin", lambda name: "db")
+    monkeypatch.setattr("server.tracker.domain.sources.key_for", lambda org, name: f"{org}/{name}")
+    monkeypatch.setattr("server.tracker.domain.sources.source_origin", lambda key: "registry")
     # Every replica serves copy rules, a claim is always free and every rule read finds
     # `_RULE`; an inbox's owner namespace is its name.
     monkeypatch.setattr(copy_rules, "fleet_at", AsyncMock(return_value=True))
@@ -852,6 +855,14 @@ NOTE_SITES: dict[str, Callable[[AuthInfo], Any]] = {
     "restricted namespace update": lambda a: namespace_app.require_admin_of_existing(
         {"classification": "restricted"}, HOME, "personal", a.subject, visibility=None
     ),
+    "namespace restriction": lambda a: _auth_on(
+        lambda: namespace_app.admit_restrict(
+            NamespaceRegisterInput(
+                org=HOME, namespace="personal", owner_email=a.subject, classification="restricted"
+            ),
+            {"kind": "memory"},
+        )
+    ),
     "index refusal over MCP, a read": lambda a: mcp_call.forbidden_result(
         OPERATIONS_BY_NAME["code.search"], PermissionError("refused"), a, HOME, CLOSED
     ),
@@ -930,6 +941,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     "server/identity/app/instance_transfers.py:_admin": ("instance transfer",),
     "server/identity/app/orgs.py:_admin": ("org administration",),
     "server/insights/app/usage.py:handle_usage_month": ("usage month",),
+    "server/identity/app/namespace.py:admit_restrict": ("namespace restriction",),
     "server/identity/app/namespace.py:require_admin_of_existing": (
         "namespace update",
         "restricted namespace update",
@@ -940,6 +952,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
         "admin route in another org",
         "admin route acting in another org",
     ),
+    "server/knowledge/app/catalog_admin.py:_require_card_admin": ("source card update",),
     "server/knowledge/app/sources.py:_require_registrant_or_operator": ("assigned source removal",),
     "server/knowledge/app/sources.py:_require_source_admin": ("shared source sync",),
     "server/memory/app/blacklist.py:_require_scope_authority": ("global blacklist pattern",),

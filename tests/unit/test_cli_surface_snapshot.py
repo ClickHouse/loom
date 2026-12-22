@@ -43,7 +43,7 @@ from loom import cli as sdk_cli
 from pydantic_core import PydanticUndefined
 
 from server import cli
-from server.cli import app
+from server.cli import _entrypoint
 from server.cli.login import SDK_COMMANDS
 from server.settings import settings
 
@@ -62,8 +62,8 @@ class _Captured(Exception):
 
 def _build_parser(monkeypatch: pytest.MonkeyPatch, home: Path) -> argparse.ArgumentParser:
     # Defaults read from the environment (`serve --host`, `--base-url`,
-    # `--token`, ...) or from settings (`--org` = tracker_org) at build time
-    # are pinned at their declared fallbacks, whatever the shell or CI sets.
+    # `--token`, ...) or from settings at build time are pinned at their
+    # declared fallbacks, whatever the shell or CI sets.
     for var in [k for k in os.environ if k.startswith("LOOM_")]:
         monkeypatch.delenv(var, raising=False)
     # `--server-url` defaults read ~/.loom/config.json: an empty home.
@@ -74,7 +74,7 @@ def _build_parser(monkeypatch: pytest.MonkeyPatch, home: Path) -> argparse.Argum
     monkeypatch.setenv("COLUMNS", "100")
     monkeypatch.setenv("LINES", "50")
     monkeypatch.setenv("NO_COLOR", "1")  # 3.14 argparse colours help on a tty
-    monkeypatch.setattr(app, "_load_dotenv_like_the_container", lambda: None)
+    monkeypatch.setattr(_entrypoint, "_load_dotenv_like_the_container", lambda: None)
 
     def _capture(self: argparse.ArgumentParser, *_a: Any, **_k: Any) -> Any:
         raise _Captured(self)

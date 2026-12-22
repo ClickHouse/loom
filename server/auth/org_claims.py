@@ -19,6 +19,7 @@ import logging
 import time
 from datetime import UTC, datetime
 from typing import Any, Protocol
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
@@ -32,6 +33,7 @@ from server.core.errors import (
     LoomServerError,
     WrongCellError,
 )
+from server.core.naming import sent_name_refusal
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -352,7 +354,9 @@ async def _checked(form: dict[str, str], address: str) -> org_admins.Claimable |
     if await _failed_by_address.blocked(address):
         return _page("<h2>Too many tries from here</h2><p>Try again in 15 minutes.</p>", 429)
     org, claim, email = (form.get(k, "").strip() for k in ("org", "claim", "email"))
-    found = await org_directory().claimable(org) if org else None
+    # An org name past the bound a call may send is no org's: the directory is not asked.
+    named = bool(org) and not sent_name_refusal("org", org)
+    found = await org_directory().claimable(org) if named else None
     claim_email = email if found is not None and found.binds_email else ""
     if found is None or not found.admits(claim, claim_email):
         await _failed_by_address.record(address)
@@ -650,7 +654,13 @@ async def _claimed_by(org: str, subject: str, *, password: bool) -> Response:
         subject={"org": org, "namespace": subject},
     )
     if password:
-        done = "<p>Sign in at this address with your account name or email and your password.</p>"
+        # The sign-in names the default org unless told: the link names this one.
+        shown = html.escape(org)
+        done = (
+            f'<p><a href="/?org={html.escape(quote(org, safe=""))}">Sign in to {shown}</a> with '
+            "your account name or email and your password. The link fills in the Org field of "
+            "the sign-in.</p>"
+        )
     else:
         done = '<p><a href="/me?sign_in=sso">Sign in</a> with your identity provider.</p>'
     return _page(f"<h2>Org {html.escape(org)} is yours</h2>{done}")
@@ -711,7 +721,7 @@ async def _redeem_for_email(
     the org it names, so only the claimed org's accounts are read: one elsewhere does not
     block the redeem."""
     from server.auth import identity_index, jit, scim, sso_links
-    from server.auth.login import resolve_identity_for_email
+    from server.auth.login import handle_refusal, resolve_identity_for_email
     from server.auth.revocation import subjects_revoked
     from server.core.ch import own_write_reads
 
@@ -738,8 +748,10 @@ async def _redeem_for_email(
             )
         # The checks a sign-in makes: an offboarded person's account can still be active,
         # and a subject that cannot sign in gets no org admin row either.
-        if await subjects_revoked([subject], issued_at=int(time.time())) or (
-            await scim.refuses_subject(subject, org=org, verified_email=ident)
+        if (
+            handle_refusal(subject)
+            or await subjects_revoked([subject], issued_at=int(time.time()), org=org)
+            or await scim.refuses_subject(subject, org=org, verified_email=ident)
         ):
             return _page(
                 "<h2>This account cannot sign in</h2><p>Nothing was spent: the claim still "

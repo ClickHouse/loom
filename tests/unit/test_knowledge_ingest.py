@@ -30,8 +30,10 @@ from server.core.errors import (
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
+    ValidationError,
 )
 from server.core.pg import PostgresUnavailableError
+from server.erasure.domain.scopes import ERASED
 from server.knowledge.api.models_knowledge import (
     KnowledgeIngestCancelInput,
     KnowledgeIngestInput,
@@ -125,6 +127,9 @@ class _Embedder:
 
     def __init__(self, world: World) -> None:
         self.world = world
+
+    def count_tokens(self, text: str) -> int:
+        return len(text) // 4 + 1
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
         if self.world.fail_embed is not None:
@@ -687,6 +692,27 @@ def test_a_second_ingest_is_the_next_revision_and_reuses_identical_vectors(world
     assert world.embedded == [], "the same inputs under the same model reuse their vectors"
 
 
+def test_an_ingest_reads_stored_vectors_at_its_own_address_once_it_holds_a_document(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.app import vector_reuse
+
+    seen: list[tuple[Any, ...]] = []
+    reusing = vector_reuse.embed_reusing
+
+    async def recorded(*args: Any, **kwargs: Any) -> Any:
+        seen.append((*args[:2], kwargs["source_uris"], kwargs["copies_of"], kwargs["path"]))
+        return await reusing(*args, **kwargs)
+
+    monkeypatch.setattr(vector_reuse, "embed_reusing", recorded)
+    _run(world, _ingest(world, _upload(world)))
+    _run(world, _ingest(world, _upload(world)))
+    # A new source's address holds no live chunk, so the first ingest reads none; both
+    # name it as the address whose copies a mirror would read.
+    uri = "repo://retention.sql"
+    assert seen == [("o", "ns", [], [uri], "ingest"), ("o", "ns", [uri], [uri], "ingest")]
+
+
 def test_an_extractor_that_cannot_be_reached_leaves_the_job_to_retry(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -731,6 +757,42 @@ def test_a_file_that_cannot_be_published_fails_with_its_code(
     job = world.job(job_id)
     assert job is not None and job["error_code"] == code
     assert world.documents == [] and world.chunks == []
+
+
+def test_a_version_a_keep_out_entry_holds_fails_suppressed_and_publishes_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload is published at an address a person erasure erased whole
+    while its text writes one of the person's forms, or when a text that writes none is
+    held. The entry is read by the address's hash alone."""
+    from server.erasure.app import speaker_entries
+    from server.erasure.domain import speaker_match as sm
+    from server.erasure.domain.person_hash import person_hash
+    from server.knowledge.app.removal_audit import address_sha256
+
+    at = address_sha256("repo://retention.sql")
+    entry = sm.SuppressionEntry(
+        entry_id="sx_7", erasure_id="er_7", reference="",
+        person=sm.HashedPerson("o", frozenset(), frozenset(), frozenset()),
+        retitle_later=False, retitled=frozenset(), selected={}, kept_titles=frozenset(),
+        decision_reach=None, include_naming_decisions=None, state="active",
+        added=frozenset({at}), forms=frozenset({person_hash("o", "form", "ana@acme.com")}),
+    )  # fmt: skip
+    reads: list[str] = []
+
+    async def erased_whole_at(org: str, ns: str, address: str) -> tuple[sm.SuppressionEntry, ...]:
+        reads.append(address)
+        return (entry,) if address == at else ()
+
+    monkeypatch.setattr(speaker_entries, "erased_whole_at", erased_whole_at)
+    named = b"-- raw events, owned by ana@acme.com\nSELECT 1;\n"
+    job_id = _ingest(world, _upload(world, named))
+    assert _run(world, job_id) == "failed"
+    job = world.job(job_id)
+    assert job is not None and job["error_code"] == "suppressed"
+    assert "sx_7" in job["error_message"] and "ana" not in job["error_message"]
+    assert world.documents == [] and world.chunks == [] and reads == [at]
+    assert _run(world, _ingest(world, _upload(world))) == "ready"
 
 
 def test_an_incomplete_extraction_publishes_as_partial_when_allowed(world: World) -> None:
@@ -793,6 +855,18 @@ def test_an_ingest_of_a_repositorys_document_is_refused_at_submit(world: World) 
     with pytest.raises(DocumentLockedError) as e:
         _ingest(world, _upload(world), source_uri=REPO_DOC)
     assert (e.value.status_code, e.value.extra["reason"]) == (423, "mirrored_from_repository")
+    assert len(world.jobs) == jobs
+
+
+def test_an_ingest_of_a_new_document_at_a_card_address_is_refused_at_submit(
+    world: World,
+) -> None:
+    """Fails when a new document is queued at an address `knowledge.get` reads as a
+    catalogue card's: the call answers 422 and no job is written."""
+    jobs = len(world.jobs)
+    with pytest.raises(ValidationError) as e:
+        _ingest(world, _upload(world), source_uri="catalog://ns/handbook")
+    assert (e.value.status_code, e.value.extra["reason"]) == (422, "card_address")
     assert len(world.jobs) == jobs
 
 
@@ -1037,11 +1111,13 @@ def test_a_pending_job_cancels_at_once_and_a_running_one_before_it_publishes(wor
     running = _ingest(world, _upload(world))
     real_vectors = ingest_run._vectors
 
-    async def cancel_while_embedding(job: dict[str, Any], inputs: list[str]) -> Any:
+    async def cancel_while_embedding(
+        job: dict[str, Any], inputs: list[str], embedder: Any, **kw: Any
+    ) -> Any:
         await ingest.handle_knowledge_ingest_cancel(
             KnowledgeIngestCancelInput(org="o", namespace="ns", ingestion_id=running)
         )
-        return await real_vectors(job, inputs)
+        return await real_vectors(job, inputs, embedder, **kw)
 
     ingest_run._vectors = cancel_while_embedding  # type: ignore[assignment]
     try:
@@ -1614,6 +1690,24 @@ def test_a_publish_whose_retirement_failed_records_its_anchors(
     assert recorded == [("knowledge.ingest", d["version"]) for d in world.documents]
 
 
+def test_each_published_version_counts_its_windows_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The windows of a version whose row is in are counted once, by its class, also
+    when the retirement after its row failed."""
+    from server.observability import metrics
+
+    counted: list[tuple[str, int]] = []
+    monkeypatch.setattr(metrics, "record_knowledge_windows", lambda *a: counted.append(a))
+    first = _ingest(world, _upload(world))
+    assert _run(world, first) == "ready"
+    world.fail_retire_older = RuntimeError("a defect")
+    second = _ingest(world, _upload(world))
+    assert _run(world, second) == "ready"
+    chunks = [world.job(j)["chunks"] for j in (first, second)]  # type: ignore[index]
+    assert counted == [("code", n) for n in chunks] and all(chunks)
+
+
 def test_a_failed_retirement_is_reported_with_its_own_cause_chain(
     world: World, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1996,6 +2090,25 @@ def test_a_write_between_the_revision_and_the_claim_fails_the_publish(world: Wor
     assert world.retired == [job["doc_version"]]
 
 
+def test_a_publish_stores_no_name_an_erasure_replaced_after_it_read_the_source(
+    world: World,
+) -> None:
+    """Fails when the publish builds its row over the source as it read it before its
+    claim: a user erasure writes `<erased>` over a name in place, at the same version, so
+    the row would store the erased name again."""
+    _run(world, _ingest(world, _upload(world)))
+    world.documents[-1]["hidden_visible_by"] = "human:ana@example.com"
+
+    def an_erasure_rewrites(rows: Any) -> None:
+        world.chunks.extend(rows)
+        world.documents[-1]["hidden_visible_by"] = ERASED
+
+    world.on_chunks = an_erasure_rewrites
+    assert _run(world, _ingest(world, _upload(world))) == "ready"
+    published = world.documents[-1]
+    assert (published["revision"], published["hidden_visible_by"]) == (2, ERASED)
+
+
 def test_the_publish_reads_the_source_under_its_claim_as_an_own_write(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2353,6 +2466,11 @@ def _first_block_past_the_source(artifact: dict[str, Any]) -> None:
     artifact["blocks"][0]["locator"] = {"line_start": 1, "line_end": 10_000}
 
 
+def _a_block_marked_with_a_screen_reason(artifact: dict[str, Any]) -> None:
+    block = next(b for b in artifact["blocks"] if b["type"] != "heading")
+    block.setdefault("attrs", {})["hidden_text"] = {"reason": "secret_held", "place": "line 1"}
+
+
 def _gzipped(response: Any) -> Any:
     import gzip
 
@@ -2396,6 +2514,8 @@ def _fault(name: str, w: World, monkeypatch: pytest.MonkeyPatch, settings_overri
         _extract_answers(monkeypatch, _artifact_edited(_second_block_parent))
     elif name == "locator past the source":
         _extract_answers(monkeypatch, _artifact_edited(_first_block_past_the_source))
+    elif name == "block marked with a screen reason":
+        _extract_answers(monkeypatch, _artifact_edited(_a_block_marked_with_a_screen_reason))
     elif name == "compressed answer":
         _extract_answers(monkeypatch, _gzipped)
     elif name == "no extractor configured":
@@ -2428,6 +2548,7 @@ FAULTS = [
     ("artifact out of contract", "invalid_artifact"),
     ("block under a missing parent", "invalid_artifact"),
     ("locator past the source", "invalid_artifact"),
+    ("block marked with a screen reason", "invalid_artifact"),
     ("compressed answer", "retries_exhausted"),
     ("no extractor configured", "format_unavailable"),
     ("bucket fails the original's read", "retries_exhausted"),
@@ -2681,7 +2802,7 @@ def test_under_postgres_a_run_that_lost_its_job_retires_nothing_of_the_run_that_
     so that version stays."""
     job_id = _ingest(world, _upload(world))
 
-    async def taken_meanwhile(job: dict[str, Any], inputs: list[str]) -> Any:
+    async def taken_meanwhile(job: dict[str, Any], inputs: list[str], *_: Any, **__: Any) -> Any:
         taker = world.held[job_id]
         taker["token"] += 1
         taker["row"] = {**taker["row"], "doc_version": 777}  # the taker's chunk version
@@ -2877,7 +2998,7 @@ def test_under_postgres_each_pass_reads_the_queue_of_the_org_past_the_last_one(
 
     monkeypatch.setattr(pg_jobs, "due", held)
     monkeypatch.setattr(ingestions, "due", projected)
-    monkeypatch.setattr(ingest_jobs, "_last_org", "")
+    monkeypatch.setattr(ingest_jobs, "_last_org", {})
     for _ in range(3):
         asyncio.run(ingest_jobs.due(8, stale_after_s=1, refused=[]))
     # An org with nothing to offer leaves the cursor where it was.

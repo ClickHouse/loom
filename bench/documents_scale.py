@@ -43,6 +43,15 @@ corpus's model, a provider's, and every leg's searches spend on it:
 
     PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size full \\
         --leg permissioned --corpus encyclopedia-1536 --corpus-dir <dir>
+
+The `analyst-isolation` leg (`bench/documents_scale_analyst.py`) measures the semantic
+search while `insights.query` saturates a separate analyst compute: it needs a server
+with `LOOM_CH_ANALYST_HOST` set, and a URL of each compute, which reaches every replica of
+its cluster `default` (a server with no such cluster takes one URL per node):
+
+    PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size full \\
+        --leg analyst-isolation --serving-ch-url https://loom:<password>@<serving>:8443 \\
+        --analyst-ch-url https://loom:<password>@<analyst>:8443
 """
 
 from __future__ import annotations
@@ -72,15 +81,19 @@ from bench.scale_load import (
     EMBED_DIM,
     EMBED_MODEL,
     MONTH_S,
+    LoopResult,
     _env,
     _error_code,
     _pct,
     _save,
+    call_outcome,
     ch_client,
     flush_logs,
     op_reads,
     open_loop,
+    open_loop_at,
     own_stores,
+    schedule,
 )
 
 if TYPE_CHECKING:
@@ -101,6 +114,8 @@ MAX_IN_FLIGHT = 128
 LIVE_VERSION = 3  # a document's live version; 1 and 2 are its retired ones
 RETIRED_AGE_S = 400 * 86400
 DATED_SPAN_S = 36 * MONTH_S
+# A date filter's lower bound, halfway back through the dated times.
+DATED_SINCE = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(BASE_TS - DATED_SPAN_S // 2))
 GRANULE = 8192  # loom.chunks and loom.chunk_supersessions index granularity
 # 37 syllables: three of them spell each of 37^3 = 50,653 words.
 SYLLABLES = [c + v for c in "bdfgklmn" for v in "aeiou"][:37]
@@ -113,6 +128,7 @@ PURGE_WORKER = "knowledge_retired_purge"
 # and the next follows five minutes later: eight passes in all.
 PURGE_DRAIN_S = 2 * 3600
 UPLOAD_OP = "knowledge.source.worker.put"
+BULK_ADD = "knowledge.bulk_add"
 
 
 @dataclass(frozen=True)
@@ -228,6 +244,7 @@ CHUNK_COLUMNS = {
     "hidden_reason": "''",
     "hidden_passage": "''",
     "hidden": "0",
+    "embed_last_error": "''",
 }
 
 
@@ -515,6 +532,10 @@ class Run:
     load: dict[str, Any]
     tokens: Tokens = field(default_factory=Tokens)
     permissioned: Permissioned = field(default_factory=Permissioned)
+    # Clients of the serving compute and of the analyst compute (`--serving-ch-url`,
+    # `--analyst-ch-url`), whose replicas' query logs the analyst leg reads.
+    serving_ch: tuple[Any, ...] = ()
+    analyst_ch: tuple[Any, ...] = ()
 
 
 Reads = dict[str, Any]
@@ -651,6 +672,7 @@ def measure_case(run: Run, case: Case, rate: float) -> dict[str, Any]:
         "failed": dict(errors),
         "p50_ms": round(_pct(lat, 0.50), 1),
         "p95_ms": round(_pct(lat, 0.95), 1),
+        "p99_ms": round(_pct(lat, 0.99), 1),
         "clickhouse": op_reads(run.ch, SEARCH, t0, t1, len(bodies)),
         "statement": statement_reads(run.ch, case.statement, t0, t1),
         "host_load_1m": round(os.getloadavg()[0], 1),
@@ -746,20 +768,23 @@ def auth_on(base_url: str) -> bool:
     return httpx.post(f"{base_url}/v1/{SEARCH}", json=body, timeout=120).status_code == 401
 
 
+def bearer(org: str, role: str) -> dict[str, str]:
+    """The header of a `role` of `org` over every namespace, signed with the key
+    `bench_tokens` loaded."""
+    from server.auth.jwt import mint_token
+
+    token = mint_token(f"bench-{role}", org, ["*"], [role], ttl_seconds=TOKEN_TTL_S)
+    return {"Authorization": f"Bearer {token}"}
+
+
 def bench_tokens(base_url: str) -> Tokens:
     """The run's tokens: none with auth off, else an admin of the org and a platform
     admin, signed with the key of this checkout's `.env`."""
     if not auth_on(base_url):
         return Tokens()
     from server.auth import keyring
-    from server.auth.jwt import mint_token
 
     keyring.load_for_offline_mint()
-
-    def bearer(org: str, role: str) -> dict[str, str]:
-        token = mint_token(f"bench-{role}", org, ["*"], [role], ttl_seconds=TOKEN_TTL_S)
-        return {"Authorization": f"Bearer {token}"}
-
     return Tokens(ops=bearer(ORG, "admin"), admin=bearer("*", "platform_admin"))
 
 
@@ -860,10 +885,6 @@ def _needle(chunks: Callable[[Shape], int]) -> Callable[[Run], str]:
     return draw
 
 
-def _dated_since(run: Run) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(BASE_TS - DATED_SPAN_S // 2))
-
-
 def _alter_dated_at(action: str) -> Callable[[Run], str]:
     def setup(run: Run) -> str:
         run.ch.command(
@@ -933,13 +954,13 @@ CASES: dict[str, tuple[Case, ...]] = {
         Case(
             "date-filter, column not stored",
             NS_A,
-            extra=(("since", _dated_since),),
+            extra=(("since", DATED_SINCE),),
             setup=_alter_dated_at("CLEAR"),
         ),
         Case(
             "date-filter, column stored",
             NS_A,
-            extra=(("since", _dated_since),),
+            extra=(("since", DATED_SINCE),),
             setup=_alter_dated_at("MATERIALIZE"),
         ),
     ),
@@ -1025,6 +1046,68 @@ def upload(run: Run, _keep: Keep) -> dict[str, Any]:
     }
 
 
+def backfill_batch(
+    rng: random.Random, i: int, size: int, addresses: int | None = None
+) -> dict[str, Any]:
+    """Call `i` of a back-fill: `knowledge.bulk_add` with `replace` of `size` documents of
+    `CHUNKS_PER_DOC` chunks of drawn words into `backfill`, at the addresses from
+    `i * size` on, wrapped at `addresses` when set."""
+
+    def text() -> str:
+        return "\n\n".join(query_text(rng, WORDS_PER_CHUNK) for _ in range(CHUNKS_PER_DOC))
+
+    first = i * size
+    numbers = (first + j for j in range(size))
+    return {
+        "org": ORG,
+        "namespace": NS_BACKFILL,
+        "replace": True,
+        "entries": [
+            {"source_uri": f"{LARGEST}doc{n % addresses if addresses else n}", "content": text()}
+            for n in numbers
+        ],
+    }
+
+
+async def backfill_writer(
+    http: httpx.AsyncClient,
+    rng: random.Random,
+    docs_per_s: float,
+    seconds: float,
+    *,
+    batch: int = 20,
+    addresses: int | None = None,
+    answered: Callable[[str, float], None] | None = None,
+    stop: asyncio.Event | None = None,
+    max_in_flight: int = MAX_IN_FLIGHT,
+) -> LoopResult:
+    """A back-fill at `docs_per_s` documents a second for `seconds`, open loop: calls of
+    `backfill_batch` of `batch` documents each on `http`, which carries the server and the
+    writer's token, at most `max_in_flight` at once. `addresses` wraps the addresses, so
+    most calls replace documents an earlier one wrote; None writes new ones.
+    `answered(outcome, ms)` gets each call's outcome (`scale_load.call_outcome`, or the
+    transport error's name) and its time. Call `i`'s body is drawn in a thread, so drawing
+    it delays no other send of the event loop, from a generator of its own seeded by `i`
+    and one draw of `rng`: the bodies follow from `rng` whatever order the threads run
+    in. Once `stop` is set no further call starts."""
+    note = answered or (lambda _outcome, _ms: None)
+    seed = rng.getrandbits(64)
+
+    async def write(i: int) -> None:
+        drawn = random.Random(f"{seed}:{i}")
+        body = await asyncio.to_thread(backfill_batch, drawn, i, batch, addresses)
+        t = time.perf_counter()
+        try:
+            r = await http.post(f"/v1/{BULK_ADD}", json=body)
+        except httpx.HTTPError as e:
+            note(type(e).__name__, (time.perf_counter() - t) * 1000)
+            return
+        note(call_outcome(r), (time.perf_counter() - t) * 1000)
+
+    times = schedule([(seconds, docs_per_s / batch)])
+    return await open_loop_at(times, max_in_flight, write, span_s=seconds, stop=stop)
+
+
 def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
     """Ten minutes of `knowledge.bulk_add` with `replace` at the op's rate class beside
     one semantic search a second: the search's p95 against twice its bar, the most active
@@ -1032,7 +1115,7 @@ def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
     after the end without an OPTIMIZE (bar 30)."""
     from server.core.ratelimit import DEFAULT_LIMITS, op_class_for
 
-    rate = DEFAULT_LIMITS[op_class_for("knowledge.bulk_add")].rate
+    rate = DEFAULT_LIMITS[op_class_for(BULK_ADD)].rate
     seconds = 2 * run.seconds  # both rates' time: ten minutes by default
     stop = threading.Event()
     failed: Counter[str] = Counter()
@@ -1042,22 +1125,9 @@ def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
         while not stop.wait(1.0):
             peak.append(_most_parts(sampler))
 
-    def body(i: int, entries: int = 20) -> dict[str, Any]:
-        # 2,000 addresses, so most calls replace documents an earlier call wrote.
-        def text() -> str:
-            return "\n\n".join(query_text(run.rng, WORDS_PER_CHUNK) for _ in range(CHUNKS_PER_DOC))
-
-        uris = [f"{LARGEST}doc{(i * 20 + j) % 2000}" for j in range(entries)]
-        return {
-            "org": ORG,
-            "namespace": NS_BACKFILL,
-            "replace": True,
-            "entries": [{"source_uri": u, "content": text()} for u in uris],
-        }
-
     probe = httpx.post(
-        f"{run.base_url}/v1/knowledge.bulk_add",
-        json=body(0, 1),
+        f"{run.base_url}/v1/{BULK_ADD}",
+        json=backfill_batch(run.rng, 0, 1),
         timeout=120,
         headers=run.tokens.ops,
     )
@@ -1065,20 +1135,20 @@ def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
         return {"not_built": "the build ignores replace"}
     peak = [_most_parts(run.ch)]
 
-    async def write(http: httpx.AsyncClient, i: int) -> None:
-        try:
-            r = await http.post("/v1/knowledge.bulk_add", json=body(i))
-        except httpx.HTTPError as e:
-            failed[type(e).__name__] += 1
-            return
-        if r.status_code != 200:
-            failed[f"{r.status_code}:{_error_code(r)}"] += 1
+    def write_failed(outcome: str, _ms: float) -> None:
+        if outcome != "ok":
+            failed[outcome] += 1
+
+    rng = random.Random(run.rng.random())  # the writer's own: the search draws from run.rng
 
     async def writes() -> None:
         async with httpx.AsyncClient(
             base_url=run.base_url, timeout=120, headers=run.tokens.ops
         ) as http:
-            await open_loop(int(rate * seconds), rate, MAX_IN_FLIGHT, lambda i: write(http, i))
+            # 2,000 addresses, so most calls replace documents an earlier call wrote.
+            await backfill_writer(
+                http, rng, 20 * rate, seconds, addresses=2000, answered=write_failed
+            )
 
     writer = threading.Thread(target=lambda: asyncio.run(writes()), daemon=True)
     watcher = threading.Thread(target=sample, daemon=True)
@@ -1121,10 +1191,19 @@ def permissioned(run: Run, keep: Keep) -> dict[str, Any]:
     return permissioned_leg(run, keep)
 
 
+def analyst_isolation(run: Run, keep: Keep) -> dict[str, Any]:
+    """Search with insights.query saturating a separate analyst compute
+    (`bench/documents_scale_analyst.py`)."""
+    from bench.documents_scale_analyst import analyst_isolation as leg
+
+    return leg(run, keep)
+
+
 SPECIAL: dict[str, Callable[[Run, Keep], dict[str, Any]]] = {
     "upload": upload,
     "backfill": backfill,
     "permissioned": permissioned,
+    "analyst-isolation": analyst_isolation,
 }
 LEGS = (
     "semantic",
@@ -1140,6 +1219,7 @@ LEGS = (
     "purge",
     "backfill",
     "permissioned",
+    "analyst-isolation",
 )
 
 
@@ -1243,6 +1323,13 @@ def _permissioned(args: argparse.Namespace, corpus: CorpusSpec | None) -> Permis
     )
 
 
+def _ch_at(url: str) -> Any:
+    """A client of the ClickHouse replica `url` names."""
+    import clickhouse_connect
+
+    return clickhouse_connect.get_client(dsn=url, settings={"max_execution_time": 0})
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     p.add_argument("--size", choices=tuple(SIZES), required=True)
@@ -1251,6 +1338,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--base-url", help="the server under test; default: LOOM_BASE_URL")
     p.add_argument("--seconds", type=float, default=300, help="seconds at each rate")
     p.add_argument("--out", help="default: bench/out/documents_scale/<size>.json")
+    g = p.add_argument_group("the analyst-isolation leg")
+    g.add_argument(
+        "--serving-ch-url",
+        action="append",
+        default=[],
+        help="the serving compute, as http(s)://user:password@host:port; it reaches every "
+        "replica of its cluster `default`: repeat it for each node of a server with none",
+    )
+    g.add_argument(
+        "--analyst-ch-url",
+        action="append",
+        default=[],
+        help="the analyst compute (LOOM_CH_ANALYST_HOST), as above",
+    )
     _permissioned_args(p)
     args = p.parse_args(argv)
     env = _env(args.env)
@@ -1299,6 +1400,8 @@ def main(argv: list[str] | None = None) -> int:
         result.setdefault("load", {}),
         tokens,
         options,
+        tuple(_ch_at(url) for url in args.serving_ch_url),
+        tuple(_ch_at(url) for url in args.analyst_ch_url),
     )
     missed = run_legs(run, legs, out, result)
     print(f"--size {shape.name}: {missed} rows missed a bar; wrote {out}")

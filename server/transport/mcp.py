@@ -42,8 +42,9 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request, Response
 
+from server.auth import bot_flags
 from server.auth.context import caller_org
-from server.core import admission, ratelimit, request_tail, request_work
+from server.core import admission, per_item_scope, ratelimit, request_tail, request_work
 from server.core.admission import ServerBusyError
 from server.core.errors import LoomServerError, RateLimitedError, classified
 from server.core.listed_names import quoted_name, shown_name
@@ -59,7 +60,7 @@ from server.operations.base import Operation
 from server.operations.toolsets import resolve_toolset, toolset_parts
 from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
-from server.transport.arg_check import unencodable_identity
+from server.transport.arg_check import unservable_name
 from server.transport.assistant_call import set_answer_run
 from server.transport.mcp_auth import (
     _echo_request_id,
@@ -110,6 +111,7 @@ from server.transport.mcp_op import (
     LOOM_OP_TOOL_NAME,
     REQUEST_ID_ERROR,
     TOOLS_BY_NAME,
+    envelope_of,
     invalid_request_id,
     op_of,
     private_op_name,
@@ -140,6 +142,12 @@ from server.transport.mcp_tools import (
     lists_follow_code_scope,
     plugin_listing,
     tools_follow_loading_header,
+)
+from server.transport.reply_budget import (
+    CONNECTION_REFUSAL,
+    InvalidConnectionParam,
+    bind_connection,
+    connection_reply_chars,
 )
 
 log = logging.getLogger(__name__)
@@ -379,6 +387,9 @@ async def _dispatch_request(
             classify_tool_errors(_with_op_detail(called, op)), _client_name_to_agent(client_name)
         )
 
+    if method in ("prompts/get", "resources/read") and auth and bot_flags.refuses(auth):
+        return _grants_only_err(req_id)
+
     if method == "prompts/get":
         return await _get_prompt(req_id, params, auth, client_name, toolset, schema_profile)
 
@@ -391,6 +402,14 @@ async def _dispatch_request(
         return await _read_resource(req_id, params, auth, toolset, schema_profile)
 
     return _err(req_id, METHOD_NOT_FOUND, f"Method not found: {quoted_name(method)}")
+
+
+def _grants_only_err(req_id: Any) -> dict[str, Any]:
+    """A grants-only bot's refusal of a prompt or a resource, which serve memory routing
+    and the caller's profile: the HTTP routes' 403 `grants_only`, counted alike."""
+    refused = bot_flags.route_refusal(transport="mcp")
+    said = {"code": "AUTH_INSUFFICIENT", "message": str(refused), "reason": refused.reason}
+    return _err(req_id, SERVER_ERROR, str(refused), classified(said, 403))
 
 
 async def _list_result(
@@ -528,6 +547,8 @@ async def _dispatch_batch(
                 responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))
                 continue
             request_work.begin()
+            # A prompt or resource read after a tool call reads under no per-item scope.
+            per_item_scope.clear()
             method = (shown_name(req.get("method")) or "") if isinstance(req, dict) else ""
             with request_tail.publication_group() as publication:
                 with otel.traced("mcp.batch.entry", rpc_method=method, batch_index=i):
@@ -598,7 +619,10 @@ def _initialize_refusal(req: dict[str, Any], auth: Any) -> dict[str, Any] | None
     if limited is None or limited.allowed:
         return None
     wait = gates.retry_after_s(limited)
-    return _busy_answer(req, RateLimitedError("initialize rate limit exceeded", retry_after_s=wait))
+    refused = RateLimitedError(
+        "initialize rate limit exceeded", retry_after_s=wait, tier=limited.tier
+    )
+    return _busy_answer(req, refused)
 
 
 def _opened_session(req: dict[str, Any], auth: Any, session_id: str | None) -> str:
@@ -626,7 +650,7 @@ def _early_refused(
     req: dict[str, Any], op: Operation | None, auth: Any, error: LoomServerError
 ) -> dict[str, Any]:
     """A `tools/call` refused at its early rate charge, for its org's in-flight slots, or
-    for an identity field UTF-8 cannot encode: a tool result at once, with no server-side
+    for a name no gate may read (`unservable_name`): a tool result at once, with no server-side
     wait (the entry holds a process slot, and sleeping refusals would fill the pool),
     ledgered with the token's identity and no body."""
     emit_token_refusal(_tool_name(req, op), auth, error_code=error.code)
@@ -661,13 +685,16 @@ async def _charged_call(
 ) -> dict[str, Any] | None:
     """A `tools/call` takes its early rate charge and its org's slot before the routing
     and the screen read or write anything (a refusal row, a grant read, a branch lookup).
-    Charged and holding its slot, a call whose identity field UTF-8 cannot encode is
-    refused before either reads the field."""
+    Charged and holding its slot, a call whose identity field UTF-8 cannot encode, or whose
+    org or namespace name is past its bound (`unservable_name`), is refused before either
+    reads the field, in the op's arguments and in the keys of a `loom_op` call itself."""
     op, args = op_of(req)
     charge = gates.charge_call(op.name if op is not None else "", auth, args)
     if charge.refused:
         name = _tool_name(req, op)
-        error = RateLimitedError(f"{name} rate limit exceeded", retry_after_s=charge.retry_after_s)
+        error = RateLimitedError(
+            f"{name} rate limit exceeded", retry_after_s=charge.retry_after_s, tier=charge.tier
+        )
         return _early_refused(req, op, auth, error)
     with ExitStack() as slots:
         slots.enter_context(ratelimit.charged(charge))
@@ -676,9 +703,10 @@ async def _charged_call(
                 slots.enter_context(gates.tenant_slot(auth, None))
             except RateLimitedError as e:
                 return _early_refused(req, op, auth, e)
-        unencodable = unencodable_identity(args)
-        if unencodable is not None:
-            return _early_refused(req, op, auth, unencodable)
+        # `loom_op`'s own keys too: on an assistant connection the screen reads them.
+        unservable = unservable_name(args) or unservable_name(envelope_of(req))
+        if unservable is not None:
+            return _early_refused(req, op, auth, unservable)
         return await routed()
 
 
@@ -797,6 +825,20 @@ async def _with_startup_recall(
     return answer
 
 
+def _bound_connection(request: Request, req: dict[str, Any], method: str) -> dict[str, Any] | None:
+    """Bind the connection's `?reply_chars=` for the request. A malformed value refuses a
+    tool call, whose reply it would bound, as invalid params; any other method runs with no
+    connection value."""
+    try:
+        chars = connection_reply_chars(request.query_params)
+    except InvalidConnectionParam:
+        if method == "tools/call":
+            return _err(req.get("id"), INVALID_PARAMS, CONNECTION_REFUSAL)
+        chars = None
+    bind_connection(chars)
+    return None
+
+
 def attach(app: FastAPI) -> None:
     router = APIRouter()
 
@@ -852,11 +894,11 @@ def attach(app: FastAPI) -> None:
                 return _token_refused(request, response, payload, e)
             # Open mode falls back to no-auth rather than 401 (so bridges
             # with mis-templated headers still work). Warn-log it — silent
-            # fallback to the single-user sentinel is baffling to debug.
+            # fallback to no-auth is baffling to debug.
             log.warning(
                 "mcp: bearer verification failed in open mode "
-                "(falling back to no-auth, request will resolve "
-                "as the single-user sentinel): %s",
+                "(falling back to no-auth: the request runs without "
+                "a principal): %s",
                 e,
             )
             auth = None
@@ -884,6 +926,8 @@ def attach(app: FastAPI) -> None:
             client_name = _resolve_client_name(req, _mcp_runs.caller_session(auth, session_id))
             # One read of the selectors, so routing, the screen and the call agree.
             listing = _listing_params(request)
+            if (refused := _bound_connection(request, req, method)) is not None:
+                return refused
             set_answer_run(answer_run_of(request, listing["toolset"], auth))
             set_claimed_run(claimed_run_of(request, listing["toolset"]))
             if method != "tools/call":
@@ -975,7 +1019,8 @@ def attach(app: FastAPI) -> None:
             response.status_code = 429
             response.headers["Retry-After"] = str(wait)
             msg = f"MCP session end rate limit exceeded (retry in {wait}s)"
-            return classified({"error": msg, "code": "RATE_LIMITED", "retry_after_s": wait}, 429)
+            refused = {"error": msg, "code": "RATE_LIMITED", "retry_after_s": wait, "tier": rl.tier}
+            return classified(refused, 429)
         session_id = session_id_of(request.headers.get("mcp-session-id"))
         closed = await _mcp_runs.close_session(
             session_id, org, _mcp_runs.subject_of(auth), pinned_user(auth)

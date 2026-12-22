@@ -33,6 +33,8 @@ verdict:
                 not a null result; outside it the run is under-powered (more
                 n). Under `DEFAULT_BAND_PP` the reason says the band was not
                 measured for the run and sorts the distance as neither.
+  A verdict of several parts is the worst of theirs (`worst`): withheld, then
+  fail, unresolved and pass.
   An item unusable in either arm leaves both denominators, and the excluded
   count prints with every result (`printed_lines`).
 * Few clusters — the percentile bootstrap undercovers with a handful of
@@ -50,6 +52,10 @@ verdict:
   `J = TPR − FPR`; the corrected delta is `Δ/J` and its interval carries the
   calibration set's own sampling variance (delta method), so the gate uses a
   variance-corrected threshold.
+* `parity_thresholds` — the parity replay's coverage and retrieval thresholds,
+  which live in the SDK package (`loom.parity.thresholds`), for a bench that
+  gates on them itself; `baseline_replay` gates through `loom.parity.report`,
+  which reads the same module.
 * `judged_set_size` — the questions a gate at a margin needs under a judge of
   Youden's J, `ceil(12250 / (margin_pp² · J²))`: 250 at a 7-point margin and
   490 at 5 with a perfect judge. No gate runs under a judge below
@@ -64,12 +70,14 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, ClassVar, Final, Literal
+from types import ModuleType
+from typing import Any, ClassVar, Final, Literal, get_args
 
 try:
     from bench.bootstrap import (
@@ -106,6 +114,12 @@ SIGN_FLIP_ALPHA = 0.025
 
 # The verdicts a judged gate gives. Records store them as plain strings.
 Verdict = Literal["pass", "fail", "unresolved", "withheld"]
+VERDICTS: Final[tuple[Verdict, ...]] = get_args(Verdict)
+# A verdict of several parts is the worst of theirs, in this order (`worst`).
+WORST_FIRST: Final[tuple[Verdict, ...]] = ("withheld", "fail", "unresolved", "pass")
+# The exit code of a run by its gating comparison's verdict. 3 and not 1 for a gate with
+# no verdict: a caller tells "the comparison failed" from "the run could not say".
+GATE_EXIT: Final[dict[Verdict, int]] = {"pass": 0, "fail": 1, "unresolved": 3, "withheld": 3}
 # No gate runs under a judge whose measured Youden J is below this.
 JUDGE_J_FLOOR: Final = 0.6
 # n · margin² · J² for a paired binary non-inferiority test at a discordance
@@ -541,6 +555,16 @@ def _small_sample_line(small: Mapping[str, Any]) -> str:
     return f"  few clusters (G={g}): {test} | {t}"
 
 
+def worst(verdicts: Iterable[str]) -> Verdict:
+    """The worst of `verdicts` (`WORST_FIRST`); `pass` of none. A string outside
+    `VERDICTS` raises."""
+    given = set(verdicts)
+    unknown = given - set(VERDICTS)
+    if unknown:
+        raise ValueError(f"not a verdict: {sorted(unknown)}")
+    return next((v for v in WORST_FIRST if v in given), "pass")
+
+
 def verdict_for(
     delta_pp: float,
     lb_pp: float,
@@ -579,6 +603,20 @@ def verdict_for(
         "unresolved",
         f"{stated}, outside the measured ±{band_pp:.1f} pp null band — under-powered; raise n",
     )
+
+
+def parity_thresholds() -> ModuleType:
+    """The parity replay's coverage and retrieval thresholds, which live in the SDK package
+    (`loom.parity.thresholds`), for a bench that gates on them itself: the replay harness
+    gates through `loom.parity.report`, which reads the same module, so every gate on a
+    replay uses one copy. Imported on first use, so a bench that never asks imports no
+    SDK."""
+    try:
+        from loom.parity import thresholds
+    except ModuleNotFoundError:  # `python bench/<runner>.py` without the SDK installed
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk" / "python"))
+        from loom.parity import thresholds
+    return thresholds
 
 
 def paired_gate(
@@ -1084,6 +1122,7 @@ __all__ = [
     "DEFAULT_BAND_PP",
     "DEFAULT_FAILURE_LIMIT",
     "FEW_CLUSTERS",
+    "GATE_EXIT",
     "GATE_REPEATS",
     "GateResult",
     "JUDGE_J_FLOOR",
@@ -1093,7 +1132,9 @@ __all__ = [
     "SEARCH_MEASUREMENT_FIELDS",
     "SIGN_FLIP_ALPHA",
     "ScoreGateResult",
+    "VERDICTS",
     "Verdict",
+    "WORST_FIRST",
     "WithheldResult",
     "add_gate_arguments",
     "agreement",
@@ -1111,8 +1152,10 @@ __all__ = [
     "normalize_label",
     "paired_gate",
     "paired_score_gate",
+    "parity_thresholds",
     "parse_calibration",
     "printed_lines",
     "split_labels",
     "verdict_for",
+    "worst",
 ]

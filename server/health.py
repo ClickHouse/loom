@@ -21,11 +21,12 @@ from fastapi.responses import Response
 from server import __version__, boot
 from server.core.errors import shown_unauthenticated
 from server.operations.capabilities import SCHEMA_VERSION
-from server.settings import settings
+from server.settings import OUTBOUND_HOSTS_MODE_SETTING, settings
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
     from server.identity.domain.read_scope import ReadFilters
+    from server.observability.egress import EgressRefusal
 
 log = logging.getLogger(__name__)
 
@@ -52,10 +53,23 @@ async def _otel_unindexed_for_health(ch_ok: bool) -> tuple[str, ...] | None:
         return None
 
 
+async def _egress_for_health(ch_ok: bool) -> tuple[tuple[EgressRefusal, ...], bool]:
+    """The last hour's calls to unlisted hosts across replicas, and whether enforce waits
+    for a process without the check, each read at most once a minute and neither raising;
+    neither is read while ClickHouse is down."""
+    from server.observability import egress
+
+    if not ch_ok:
+        return (), False
+    return await egress.refusals_for_health(), await egress.egress_state() == "pending"
+
+
 async def _platform_admin(request: Request) -> AuthInfo | None:
     """The caller's auth when its bearer token verifies as a platform admin's, who reads
-    each code-index entry that is not restricted. No token, or one that does not
-    verify, is an anonymous caller (None): `/v1/health` refuses no one."""
+    each code-index entry that is not restricted. No token, one that does not verify, or
+    a grants-only bot's, which no route outside the op endpoint serves, is an anonymous
+    caller (None): `/v1/health` refuses no one."""
+    from server.auth import bot_flags
     from server.auth.bearer import bearer_token
     from server.auth.jwt import TokenError, authenticate_token
     from server.operations.base import Role
@@ -67,7 +81,9 @@ async def _platform_admin(request: Request) -> AuthInfo | None:
         info = await authenticate_token(token)
     except TokenError:
         return None
-    return info if info.has_role(Role.PLATFORM_ADMIN) else None
+    if bot_flags.refuses(info) or not info.has_role(Role.PLATFORM_ADMIN):
+        return None
+    return info
 
 
 def _health_provider_fields(
@@ -76,6 +92,7 @@ def _health_provider_fields(
     *,
     ch_error: str | None = None,
     platform_admin: bool = False,
+    egress: tuple[tuple[EgressRefusal, ...], bool] | None = None,
 ) -> dict[str, object]:
     """The provider block of `/v1/health` plus the shared problem list and the
     `status` derived from it.
@@ -95,15 +112,18 @@ def _health_provider_fields(
     from server.code.app.index import ingest_trigger, tier_health
     from server.code.app.index.sandbox import LAYOUT_REFUSED, layout_refusal, sandbox_state
     from server.code.domain.index.repos import known_repo_count
+    from server.core import key_rewrite
     from server.core.ch import reader_user_error, reader_user_state
     from server.core.vectors import codes_state
     from server.embedding.embedder import effective_embedding_dim, embedder_is_fake
-    from server.insights.app import provider_runtime
-    from server.insights.app.analysis import analysis_state
+    from server.insights.app import provider_runtime, sql_surface_pg
+    from server.insights.app.analysis import analysis_state, doc_set_form
     from server.knowledge.app import anchor_lag, extractors
+    from server.llm import endpoint_posture
     from server.llm.client import llm_is_fake
     from server.memory.app import code_link_lag, event_coverage_gaps
     from server.observability import audit, provider_health
+    from server.observability import egress as _egress
     from server.observability import instance as _instance
     from server.observability.problems import HealthState, collect_problems, derive_status
     from server.workers import leader as _leader
@@ -116,9 +136,11 @@ def _health_provider_fields(
     lease = _leader.current()
     analysis_ok, analysis_error, analysis_fix = analysis_state()
     assistant_ok, assistant_error = assistant_state()
-    from server.core import deployment_config, rmt_carry
+    from server.core import deployment_config, rmt_carry, settings_overrides
     from server.insights.app import provider_barrier
 
+    # The gauge passes no read: the last one stands.
+    egress_refusals, egress_pending = egress or (_egress.last_refusals(), _egress.last_pending())
     problems = collect_problems(
         settings,
         HealthState(
@@ -146,8 +168,10 @@ def _health_provider_fields(
             analysis_ok=analysis_ok,
             analysis_error=analysis_error,
             analysis_fix=analysis_fix,
+            analysis_doc_set_form=doc_set_form(),
             assistant_ok=assistant_ok,
             assistant_error=assistant_error,
+            sql_surface_closed=sql_surface_pg.closed(),
             oauth_signin_state_full=signin_claims.full(),
             # The device starts' bound is sign-in state's: reported above.
             auth_attempts_full=tuple(
@@ -164,7 +188,16 @@ def _health_provider_fields(
             document_anchors_behind=anchor_lag.behind(),
             audit_dropped=audit.stats()["by_event_type"],
             extractor_hidden_text_missing=extractors.hidden_text_missing(),
+            pg_repack_unusable=key_rewrite.unusable(),
             out_of_date_gaps=event_coverage_gaps.gaps(),
+            model_endpoints_seen=endpoint_posture.observed(),
+            # A host is deployment detail: only a platform admin's answer names it.
+            endpoint_names="hosts" if platform_admin else "none",
+            egress_refusals=egress_refusals,
+            # The hosts a deployment calls are its operator's to read.
+            egress_names="hosts" if platform_admin else "none",
+            egress_pending=egress_pending,
+            egress_mode_ignored=settings_overrides.ignored(OUTBOUND_HOSTS_MODE_SETTING),
         ),
     )
     return {
@@ -442,6 +475,7 @@ async def health(
         await _otel_unindexed_for_health(ch_ok),
         ch_error=ch_error,
         platform_admin=platform_admin,
+        egress=await _egress_for_health(ch_ok),
     )
     if platform_admin:
         # the answer names entries a caller without the token may not read

@@ -357,10 +357,6 @@ describe("LibraryPassages", () => {
     expect(screen.getByRole("list", { name: "Passages found" })).toBeInTheDocument();
     expect(screen.queryByText(/Not accepted/)).toBeNull();
 
-    vi.mocked(searchKnowledge).mockRejectedValue(refusal("ORDER_RECENT_NEEDS_LEXICAL", "Set search_mode to lexical"));
-    await find();
-    await within(filterRow()).findByRole("radiogroup", { description: "Set search_mode to lexical." });
-
     vi.mocked(searchKnowledge).mockRejectedValue(refusal("DATE_RANGE_EMPTY", "until is earlier than since"));
     await find();
     const range = within(within(filterRow()).getByRole("group", { name: "Dates searched" }));
@@ -729,6 +725,28 @@ describe("LibraryPassages", () => {
     await waitFor(() => expect(document.activeElement).toBe(rows[90]));
   });
 
+  // Fails when Show more keeps asking past a lowered `search_top_k_max`, or shows its refusal
+  // instead of the server's most.
+  it("asks for the server's most when Show more is refused past its setting, then offers no more", async () => {
+    const limited = new ApiError({
+      status: 422,
+      code: "VALIDATION_FAILED",
+      message: "top_k: 20 sent, at most 15 (setting search_top_k_max).",
+      detail: { reason: "limit_exceeded", field: "top_k", setting: "search_top_k_max", limit: 15, sent: 20 },
+    });
+    vi.mocked(searchKnowledge)
+      .mockResolvedValueOnce({ results: page(10) })
+      .mockRejectedValueOnce(limited)
+      .mockResolvedValueOnce({ results: page(15) });
+    const { user } = await openAndFind("events");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("The best 10 passages"));
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("The best 15 passages"));
+    expect(vi.mocked(searchKnowledge).mock.calls.map((call) => call[2])).toEqual([10, 20, 15]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
   it("keeps the hits on screen when Show more fails", async () => {
     const page = Array.from({ length: 10 }, (_, i) => ({ ...HIT, chunk_idx: i }));
     vi.mocked(searchKnowledge)
@@ -875,6 +893,31 @@ describe("LibraryPassages", () => {
       );
     }
     for (const row of rows) expect(row).not.toHaveTextContent("not syncing");
+  });
+
+  // Fails when a passage of an archived source reads like a current one, in the badge, in
+  // its tooltip or in the name a screen reader announces, or when a current one is badged.
+  it("badges a passage of an archived source with its date and replacements", async () => {
+    const archived = {
+      next_step: "recheck_source",
+      reasons: ["source_archived"],
+      lifecycle: { status: "archived", archived_on: "2026-01-31", preferred: ["docs/new-wiki"] },
+    };
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [
+        { ...HIT, chunk_idx: 0, use_guidance: archived },
+        { ...HIT, chunk_idx: 1, use_guidance: { ...archived, lifecycle: { status: "current" } } },
+      ],
+    });
+    const { user } = await openAndFind("events");
+    const [old, current] = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
+    expect(within(old).getByRole("button", { name: OPENS })).toHaveAccessibleName(
+      /, Archived on 2026-01-31\. Use docs\/new-wiki\.$/,
+    );
+    expect(current).not.toHaveTextContent("Archived");
+    expect(await axeViolations(document.body)).toEqual([]);
+    await user.hover(within(old).getByText("Archived"));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Archived on 2026-01-31. Use docs/new-wiki.");
   });
 
   // Fails when a title or a source name reaches the page as markup, or a stored link the

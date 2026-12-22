@@ -21,12 +21,15 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from server.core.content_tag import CONTENT
 from server.core.webhook_secrets import (
     WEBHOOK_SECRET_PREFIX,
     webhook_secret_org_prefix,
     webhook_secret_ref_ok,
 )
 from server.knowledge.api.models_knowledge import NamedNamespaces
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyChars
 from server.tasks.domain.states import BlockedOn, Disclosure, PolicyMode, TaskStatus
 
 # The long-poll ceiling: a pull or an updates read may hold this long.
@@ -61,14 +64,14 @@ class TaskPayload(BaseModel):
     priority: int
     disclosure: Disclosure
     status: TaskStatus
-    reason: str = ""
+    reason: Annotated[str, CONTENT] = ""
     blocked_on: str = ""
     not_before: datetime | None = None
     resume_at: datetime | None = None
     deadline: datetime | None = None
     defer_count: int = 0
     title: str
-    brief: dict[str, Any] = Field(default_factory=dict)
+    brief: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     from_agent: str
     from_subject: str = ""
     origin: str = ""
@@ -77,7 +80,7 @@ class TaskPayload(BaseModel):
     attempt: int = 0
     fence: int = 0
     lease_until: datetime | None = None
-    outcome: dict[str, Any] = Field(default_factory=dict)
+    outcome: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     last_actor: str = ""
     created_at: datetime
     updated_at: datetime
@@ -95,9 +98,9 @@ class TaskEventPayload(BaseModel):
     agent: str = ""
     fence: int = 0
     version: int = 0
-    reason: str = ""
-    patch: dict[str, Any] = Field(default_factory=dict)
-    note: str = ""
+    reason: Annotated[str, CONTENT] = ""
+    patch: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
+    note: Annotated[str, CONTENT] = ""
     ts: datetime
 
 
@@ -106,7 +109,7 @@ class InboxPayload(BaseModel):
     inbox: str
     owner_agent: str
     owner_namespace: str
-    description: str = ""
+    description: Annotated[str, CONTENT] = ""
     posters: list[str] = Field(default_factory=list)
     accept_disclosure: list[str] = Field(default_factory=list)
     default_lease_seconds: int
@@ -141,7 +144,7 @@ class PolicyPayload(BaseModel):
 # ============================================================
 
 
-class InboxRegisterInput(_Caller):
+class InboxRegisterInput(_Caller, PerItemInput):
     """``namespace`` is the owner namespace (the caller must be its admin)."""
 
     # The inbox name, unique in the org; registering an existing name edits its settings.
@@ -200,7 +203,7 @@ class InboxRegisterOutput(BaseModel):
     created: bool
 
 
-class InboxListInput(_Caller):
+class InboxListInput(_Caller, ReplyChars, PerItemInput):
     """Inboxes the caller may see: those owned by ``namespace`` (the
     authorized namespace) plus, with ``mine_everywhere``, every inbox in the
     org the caller may post to: one whose owner namespace the caller can write,
@@ -279,7 +282,7 @@ class InboxPolicySetOutput(BaseModel):
     removed: bool = False
 
 
-class InboxPolicyListInput(_Caller):
+class InboxPolicyListInput(_Caller, ReplyChars):
     # The inbox whose rules to list; one the caller cannot read answers 404.
     inbox: str
 
@@ -294,7 +297,7 @@ class InboxPolicyListOutput(BaseModel):
 # ============================================================
 
 
-class TaskCreateInput(_Caller):
+class TaskCreateInput(_Caller, PerItemInput):
     """``namespace`` is the poster's own namespace; ``inbox`` the target."""
 
     # The target inbox; one the caller may neither post to nor read answers 404.
@@ -342,7 +345,7 @@ class TaskCreateOutput(BaseModel):
     next: str = ""
 
 
-class TaskAcceptInput(_Caller):
+class TaskAcceptInput(_Caller, PerItemInput):
     # The `triage` task to accept; its poster may not accept it (403).
     task_id: str
     # Optional edits the approver makes while accepting.
@@ -366,7 +369,7 @@ class TaskOutput(BaseModel):
 # ============================================================
 
 
-class TaskPullInput(_Caller):
+class TaskPullInput(_Caller, PerItemInput):
     """``namespace`` is the inbox's owner namespace; the caller must be a
     writer there. ``status`` = ``triage`` returns review items to the owner
     without claiming them (the bot's own triage pass)."""
@@ -398,7 +401,7 @@ class TaskPullOutput(BaseModel):
     note: str = ""
 
 
-class TaskClaimInput(_Caller):
+class TaskClaimInput(_Caller, PerItemInput):
     # The `todo` task to claim; one whose `not_before` is still ahead answers 409.
     task_id: str
     # Lease length; None uses the inbox's `default_lease_seconds`.
@@ -414,38 +417,38 @@ class TaskFenceInput(_Caller):
     fence: int = Field(ge=0)
 
 
-class TaskHeartbeatInput(TaskFenceInput):
+class TaskHeartbeatInput(TaskFenceInput, PerItemInput):
     # Extend the lease this many seconds from now; None uses the inbox default.
     lease_seconds: int | None = Field(default=None, ge=30, le=86_400)
 
 
-class TaskProgressInput(TaskFenceInput):
+class TaskProgressInput(TaskFenceInput, PerItemInput):
     # Progress text recorded on a `progress` event; the lease is not extended.
     note: str = Field(min_length=1, max_length=8000)
 
 
-class TaskDeferInput(TaskFenceInput):
+class TaskDeferInput(TaskFenceInput, PerItemInput):
     # Why the task is parked; stored on the row and the event.
     reason: str = Field(min_length=1, max_length=2000)
     # When the sweeper returns it to `todo`; None parks it until `task.resume`.
     resume_at: datetime | None = None
 
 
-class TaskBlockInput(TaskFenceInput):
+class TaskBlockInput(TaskFenceInput, PerItemInput):
     # Why the task cannot proceed; stored on the row and the event.
     reason: str = Field(min_length=1, max_length=2000)
     # Who must act: `sender` (the poster may then unblock it), `human` or `external`.
     blocked_on: BlockedOn = "human"
 
 
-class TaskCompleteInput(TaskFenceInput):
+class TaskCompleteInput(TaskFenceInput, PerItemInput):
     # The result as a JSON object, stored on the task.
     outcome: dict[str, Any] = Field(default_factory=dict)
     # Free text stored on the `done` event.
     note: str = Field(default="", max_length=8000)
 
 
-class TaskFailInput(TaskFenceInput):
+class TaskFailInput(TaskFenceInput, PerItemInput):
     # Why it failed; stored on the row and the event.
     reason: str = Field(min_length=1, max_length=2000)
     # Any partial result as a JSON object, stored on the task.
@@ -457,7 +460,7 @@ class TaskFailInput(TaskFenceInput):
 # ============================================================
 
 
-class TaskReasonInput(_Caller):
+class TaskReasonInput(_Caller, PerItemInput):
     """A transition anyone entitled may make, with a reason; ``fence`` is
     required only when the caller is the current owner of an in_progress task."""
 
@@ -471,7 +474,7 @@ class TaskReasonInput(_Caller):
     fence: int | None = None
 
 
-class TaskResumeInput(_Caller):
+class TaskResumeInput(_Caller, PerItemInput):
     """A deferred task back to ``todo`` now, ahead of its ``resume_at``."""
 
     # The `deferred` task to return to `todo`.
@@ -480,14 +483,14 @@ class TaskResumeInput(_Caller):
     note: str = Field(default="", max_length=4000)
 
 
-class TaskUnblockInput(_Caller):
+class TaskUnblockInput(_Caller, PerItemInput):
     # The `blocked` task to return to `todo`.
     task_id: str
     # Free text stored on the `unblocked` event.
     note: str = Field(default="", max_length=4000)
 
 
-class TaskUpdateInput(_Caller):
+class TaskUpdateInput(_Caller, PerItemInput):
     """Edit the brief. ``if_match_version`` must equal the current row's
     version or the write is refused with the current row (409)."""
 
@@ -523,7 +526,7 @@ class TaskUpdateOutput(BaseModel):
     conflict: bool = False
 
 
-class TaskReassignInput(_Caller):
+class TaskReassignInput(_Caller, PerItemInput):
     # The unfinished task to move; it is cancelled in its current inbox.
     task_id: str
     # The destination; the caller must be able to post to it (as for task.create), it
@@ -546,7 +549,7 @@ class TaskReassignOutput(BaseModel):
 # ============================================================
 
 
-class TaskGetInput(_Caller):
+class TaskGetInput(_Caller, ReplyChars, PerItemInput):
     # The task to read.
     task_id: str
 
@@ -558,7 +561,7 @@ class TaskGetOutput(BaseModel):
     task: TaskPayload | None = None
 
 
-class TaskListInput(_Caller):
+class TaskListInput(_Caller, ReplyChars, PerItemInput):
     """Tasks in ``inbox`` (owner side) or, with ``posted_by_me``, the tasks
     the caller posted anywhere in the org."""
 
@@ -590,12 +593,12 @@ class TaskListInput(_Caller):
 
 class TaskListOutput(BaseModel):
     # One object per task, by priority then age unless `newest_first`.
-    tasks: list[dict[str, Any]]
+    tasks: Annotated[list[dict[str, Any]], CONTENT]
     # True when more tasks matched than `limit`.
     truncated: bool
 
 
-class TaskCountsInput(_Caller):
+class TaskCountsInput(_Caller, ReplyChars, PerItemInput):
     # Count one inbox; None counts every inbox owned by `namespace`.
     inbox: str | None = None
     # Also count the open questions of these namespaces, at most 20, in one read; a
@@ -641,7 +644,7 @@ class TaskCountsOutput(BaseModel):
     question_namespaces_read: list[str] = Field(default_factory=list)
 
 
-class TaskHistoryInput(_Caller):
+class TaskHistoryInput(_Caller, ReplyChars, PerItemInput):
     # The task whose events to read.
     task_id: str
     # At most this many events, 1-1000, oldest first.
@@ -655,7 +658,7 @@ class TaskHistoryOutput(BaseModel):
     events: list[TaskEventPayload]
 
 
-class TaskUpdatesInput(_Caller):
+class TaskUpdatesInput(_Caller, ReplyChars, PerItemInput):
     """The sender's cursor: events on tasks this caller posted (or, with
     ``inbox``, every event in an inbox the caller owns) after ``since_seq``."""
 

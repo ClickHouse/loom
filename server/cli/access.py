@@ -196,6 +196,11 @@ def _cmd_mint_token(args: argparse.Namespace) -> int:
             return 1
         # Keyring reads can wait; signing must use a current accepting view too.
         await check_acceptance(orgs=(args.org,))
+        if not args.platform_admin and "org_admin" in args.roles:
+            refused = await _org_admin_refusal(args.org, args.subject)
+            if refused:
+                print(f"  ✗ {refused}", file=sys.stderr)
+                return 1
         minted = await _mint_token(args)
         if isinstance(minted, int):
             return minted
@@ -434,6 +439,25 @@ def _platform_admin_refusal(args: argparse.Namespace) -> str | None:
         return "--platform-admin never mints an agent's token (sa:<trust>:<agent>)"
     if args.namespace_role:
         return "--platform-admin mints a flat token: pass no --namespace-role"
+    return None
+
+
+async def _org_admin_refusal(org: str, subject: str) -> str | None:
+    """Why `--roles org_admin` cannot mint for `subject` in `org`, or None: the role
+    administers the token's org, so it goes only to a subject holding a live org admin row
+    there, the row a sign-in reads."""
+    from server.core import org_admins
+    from server.core.cell import ORG_FREE
+
+    if org in ORG_FREE:
+        return f"a token of org {org!r} administers no org: pass --org <the org they administer>"
+    if not org_admins.kept():
+        return "this deployment keeps no org admins (Postgres with no router): no org_admin to mint"
+    if not await org_admins.is_admin(org, subject):
+        return (
+            f"{subject} is not an org admin of {org}: make them one first (the dashboard's "
+            "Users → Make org admin, or org.admin.add), then mint again"
+        )
     return None
 
 
@@ -814,7 +838,12 @@ def _print_revocations(rows: list[dict[str, Any]], *, as_json: bool) -> int:
         f"{'jti / sub':<40} {'revoked_at':<20} {'expires_at':<20} "
         f"{'issued_before':<20} revoked_by  reason"
     )
-    marks = {"cutoff": "cutoff→", "scim": "scim→", "org_admin": "org_admin→"}
+    marks = {
+        "cutoff": "cutoff→",
+        "scim": "scim→",
+        "org_admin": "org_admin→",
+        "org_scim": "org_scim→",
+    }
     for r in rows:
         before = r.get("issued_before")
         org = f"{r['org']}/" if r.get("org") else ""
@@ -901,8 +930,10 @@ def _add_mint_token_parser(sub: Any) -> None:
         "--roles",
         nargs="+",
         default=["writer"],
-        choices=["viewer", "writer", "admin"],
-        help="Roles the token grants (default writer).",
+        choices=["viewer", "writer", "admin", "org_admin"],
+        help="Roles the token grants (default writer). org_admin is minted only for a "
+        "subject that already is an org admin of --org (the dashboard's Users → Make org "
+        "admin, or org.admin.add).",
     )
     p_mint.add_argument(
         "--platform-admin",
@@ -948,7 +979,7 @@ def _add_mint_token_parser(sub: Any) -> None:
         default=None,
         metavar="PATH",
         help="Write the token to PATH (default ~/.loom/token — the file the "
-        "SDK, `loom import-*`, `loom okf` and the Claude Code hooks read) "
+        "SDK, `loom export`, `loom import`, `loom import-*` and the Claude Code hooks read) "
         "with mode 0600, creating ~/.loom as 0700, and print the path "
         "instead of the token.",
     )

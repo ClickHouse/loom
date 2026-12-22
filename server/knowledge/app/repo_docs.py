@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, TypedDict
 from server.code.domain.index.repo_documents import KIND_TAG
 from server.core.background import gather_or_cancel
 from server.core.diagnostics import private_work
+from server.core.read_envelope import CoverageNotes
 from server.core.ttl_cache import TtlCache
 from server.knowledge.api.models_knowledge import (
     KnowledgeListInput,
@@ -28,7 +29,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchOutput,
     _SearchHit,
 )
-from server.knowledge.app import source_publication
+from server.knowledge.app import hit_copies, lexical_leg, source_publication
 from server.observability import degradations
 from server.settings import settings
 
@@ -36,10 +37,11 @@ log = logging.getLogger("loom.repo_docs")
 
 
 if TYPE_CHECKING:
-    from server.knowledge.app.knowledge_search import CheckedSearch, SearchRequest
+    from server.knowledge.app.knowledge_search import CheckedSearch, SearchRequest, SearchScope
     from server.knowledge.app.source_access import ReadPlan
     from server.knowledge.app.source_list_proofs import ListProofs
     from server.knowledge.app.source_search_proofs import SearchProofs
+    from server.knowledge.domain.hit_folding import CopyKey
 
 
 @dataclasses.dataclass(frozen=True)
@@ -190,38 +192,90 @@ class RepoSearch:
                 for hit in self.extra.output.results
             ]
         )
-        output = _merge_output(self.base.output, extra, int(self.request.base.input.top_k))
-        selected = {id(hit) for hit in output.results}
-        self._base_used = self.base.metadata_uses_mirrors or any(
-            id(hit) in selected for hit in self.base.output.results
+        output, sources = _merge_output(
+            self.base.output,
+            extra,
+            self.request.base.input,
+            base_seen=self.base.output._seen_copies,
+            extra_seen=frozenset() if self.extra is None else self.extra.output._seen_copies,
         )
-        self._extra_used = any(id(hit) in selected for hit in extra)
+        if self.extra is not None:
+            # A new slot: this property is read again, and the base output's slot must not grow.
+            output = output.model_copy()
+            output._coverage_notes = CoverageNotes.joined(
+                self.base.output._coverage_notes, self.extra.output._coverage_notes
+            )
+            # A repository ranking that read a sample leaves the merged answer incomplete.
+            output._lexical = lexical_leg.first_path([output._lexical, self.extra.output._lexical])
+            # Both searches take the same literal fields: they differ only when one's
+            # literal leg failed.
+            if self.extra.output._literal == "dropped":
+                output._literal = "dropped"
+            # The archived hits the repository leg's `lifecycle` left out count as the
+            # base's do, and each option it served otherwise is named once.
+            output._archived_trimmed += self.extra.output._archived_trimmed
+            output._no_created_at += self.extra.output._no_created_at
+            output.applied = output.applied + [
+                a for a in self.extra.output.applied if a not in output.applied
+            ]
+        used = {id(hit) for hit in sources}
+        self._base_used = self.base.metadata_uses_mirrors or any(
+            id(hit) in used for hit in self.base.output.results
+        )
+        self._extra_used = any(id(hit) in used for hit in extra)
         return output
 
 
+def repo_input(input: KnowledgeSearchInput, repo_namespace: str) -> KnowledgeSearchInput:
+    """The search of `repo_namespace`'s documents that joins the search `input` asks for,
+    leaving out the refs it leaves out and folding copies as it does; a parked page reads
+    the repository's document refs under its filters."""
+    return KnowledgeSearchInput(
+        org=input.org,
+        namespace=repo_namespace,
+        query=input.query,
+        top_k=max(1, min(int(input.top_k), 20)),
+        namespace_scope="this",
+        # The repository's documents join a search whatever tags it asks for, but never
+        # one carrying a tag the caller left out, nor one dated outside its window or its
+        # literal filters.
+        exclude_tags=list(input.exclude_tags),
+        since=input.since,
+        until=input.until,
+        date=input.date,
+        contains=input.contains,
+        contains_whole=input.contains_whole,
+        match=input.match,
+        uri_prefix=list(input.uri_prefix),
+        literal=input.literal,
+        # A model reranker would outlast this additive leg's deadline.
+        rerank="none",
+        lifecycle=input.lifecycle,
+        exclude=list(input.exclude),
+        dedupe=input.dedupe,
+        collapse_documents=input.collapse_documents,
+    )
+
+
 async def resolve_repo_search(
-    input: KnowledgeSearchInput, *, repo_namespace: str
+    input: KnowledgeSearchInput, *, repo_namespace: str, scope: SearchScope | None = None
 ) -> RepoSearchRequest:
+    """The search `input` asks for, over `scope` when given (`resolve_search`), and the
+    search of `repo_namespace`'s documents that joins it. They do not join a search with
+    a source filter, since they belong to no source, nor one ordered by date: ranked by
+    relevance and past its cursor, they would break its order and come back on every
+    page."""
     from server.knowledge.app.knowledge_search import resolve_search
 
     input = input.model_copy(deep=True)
-    base = await resolve_search(input)
+    base = await resolve_search(input, scope=scope)
     extra = None
     deadline = asyncio.get_running_loop().time() + settings.knowledge_repo_docs_timeout_s
-    if repo_namespace and input.query.strip():
+    joins = not (input.sources or input.kinds) and input.order != "recent"
+    if repo_namespace and input.query.strip() and joins:
         try:
             async with asyncio.timeout_at(deadline):
-                extra = await resolve_search(
-                    KnowledgeSearchInput(
-                        org=input.org,
-                        namespace=repo_namespace,
-                        query=input.query,
-                        top_k=max(1, min(int(input.top_k), 20)),
-                        namespace_scope="this",
-                        # A model reranker would outlast this additive leg's deadline.
-                        rerank="none",
-                    )
-                )
+                extra = await resolve_search(repo_input(input, repo_namespace))
         except Exception:  # noqa: BLE001 — an additive scope failure leaves the base search intact
             degradations.partial("knowledge", "repo_docs_dropped")
             log.info("repo docs search did not answer")
@@ -269,24 +323,29 @@ async def run_repo_search(request: RepoSearchRequest, plan: ReadPlan) -> RepoSea
         return RepoSearch(request, base, extra, degradations.hold(legs))
 
 
-def merge_hits(base: list[_SearchHit], extra: list[_SearchHit], top_k: int) -> list[_SearchHit]:
-    """One knowledge list: both legs' hits, one per (namespace, document,
-    chunk), by fused score, then similarity, the noise sections last (`noise_last`)."""
-    from server.knowledge.app.knowledge_search import noise_last
+def merge_hits(base: list[_SearchHit], extra: list[_SearchHit]) -> list[_SearchHit]:
+    """One knowledge list, uncut: both legs' hits, one per (namespace, document, chunk),
+    the literal matches first, then by fused score, then similarity, the noise sections
+    last (`noise_last`) but never ahead of a literal match (`literal_first`)."""
+    from server.knowledge.app.knowledge_search import literal_first, noise_last
 
     seen: set[tuple[str, str, int]] = set()
     out: list[_SearchHit] = []
     for h in sorted(
         [*base, *extra],
-        key=lambda x: (x.score, x.similarity),
+        key=lambda x: ("literal" in x.matched_by, x.score, x.similarity),
         reverse=True,
     ):
-        key = (h.namespace, h.source_uri, h.chunk_idx)
+        key = _key(h)
         if key in seen:
             continue
         seen.add(key)
         out.append(h)
-    return noise_last(out)[: max(1, int(top_k))]
+    return literal_first(noise_last(out))
+
+
+def _key(hit: _SearchHit) -> tuple[str, str, int]:
+    return (hit.namespace, hit.source_uri, hit.chunk_idx)
 
 
 async def knowledge_with_repo_docs(
@@ -306,20 +365,40 @@ async def knowledge_with_repo_docs(
 
 
 def _merge_output(
-    base: KnowledgeSearchOutput, extra: list[_SearchHit], top_k: int
-) -> KnowledgeSearchOutput:
-    from server.knowledge.app.knowledge_search import noise_last
+    base: KnowledgeSearchOutput,
+    extra: list[_SearchHit],
+    input: KnowledgeSearchInput,
+    *,
+    base_seen: frozenset[CopyKey],
+    extra_seen: frozenset[CopyKey],
+) -> tuple[KnowledgeSearchOutput, list[_SearchHit]]:
+    """The base search's answer `base` with the repository's hits `extra` merged in, the
+    copies across the two served as `input` asks (`hit_copies.serve_joined`), and the
+    hits of both it serves, whose searches' proofs the answer holds. Each search left out
+    the copies of the hits it saw; a hit sharing what a hit the other search saw shares
+    with its copies (`base_seen`, `extra_seen`: each search's `_seen_copies`) is left out
+    here, and not replaced: each search cut its page to `top_k` before the merge, so the
+    page can hold fewer."""
+    from server.knowledge.app.knowledge_search import literal_first, noise_last
 
-    if not extra:
-        return base
-    picked = merge_hits(list(base.results), extra, top_k)
-    if base.reranked_by:
+    own = hit_copies.drop_seen(base.results, (), extra_seen) if extra_seen else base.results
+    extra = hit_copies.drop_seen(extra, (), base_seen) if base_seen else extra
+    if not extra and len(own) == len(base.results):
+        return base, base.results
+    top_k = max(1, int(input.top_k))
+    merged = merge_hits(own, extra) if extra else own
+    if extra and base.reranked_by:
         # Scores select repository hits; the base reranker's order stays intact.
-        listed = {(h.namespace, h.source_uri, h.chunk_idx) for h in base.results}
-        repo = [h for h in picked if (h.namespace, h.source_uri, h.chunk_idx) not in listed]
-        results = noise_last([*base.results[: top_k - len(repo)], *repo])
-        return base.model_copy(update={"results": results})
-    return base.model_copy(update={"results": picked})
+        listed = {_key(h) for h in own}
+        repo = [h for h in merged[:top_k] if _key(h) not in listed]
+        page = literal_first(noise_last([*own[: top_k - len(repo)], *repo]))
+        on_page = {id(h) for h in page}
+        merged = [*page, *(h for h in merged if id(h) not in on_page)]
+    results, sources = hit_copies.serve_joined(input, merged)
+    output = base.model_copy(
+        update={"results": results, "dedupe_collapsed": hit_copies.folds(results)}
+    )
+    return output, sources
 
 
 class RepoDoc(TypedDict):

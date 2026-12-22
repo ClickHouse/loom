@@ -18,12 +18,12 @@ import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Set
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import FrameType
-from typing import Any, cast
+from typing import Any, Final, cast
 
 import clickhouse_connect
 from clickhouse_connect.driver.asyncclient import AsyncClient
@@ -37,6 +37,7 @@ from server.core.ch_errors import (
     TIMEOUT_EXCEEDED_CODE,
     TOO_MANY_BYTES_CODE,
     TOO_MANY_ROWS_CODE,
+    UNFINISHED_CODE,
     UNKNOWN_DATABASE_CODE,
     UNKNOWN_TABLE_CODE,
     WIDTH_MISMATCH_CODE,
@@ -55,9 +56,10 @@ from server.core.ch_statement_text import capture_statement, statement_digest, s
 from server.core.ch_target import connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
+from server.core.slots import acquire_slot
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
-from server.core.tenant_pool import TenantPool, current_key, share_reserve
+from server.core.tenant_pool import TenantPool, current_key, no_reserve, share_reserve
 from server.core.traffic_context import traffic_class_var
 from server.settings import settings
 
@@ -128,6 +130,13 @@ def query_tag(tag: str) -> Iterator[None]:
         yield
     finally:
         query_tag_var.reset(token)
+
+
+def query_step_tag(step: str) -> AbstractContextManager[None]:
+    """`query_tag` with `step` after the current tag, for the block only: the query log
+    tells a step's statements from the rest of its request, and the operation and the
+    request id stay first, where `insights.store.usage_measures` reads them."""
+    return query_tag(f"{current_query_tag()} {step}".lstrip())
 
 
 # The ClickHouse `quota_key` of the current read: `<org>:<subject>` for a verified
@@ -494,6 +503,88 @@ def decision_reads() -> Iterator[None]:
         decision_reads_var.reset(token)
 
 
+# The writes of a governance removal (`governance_journal.removal`). Each insert is a quorum
+# insert: acknowledged once a majority of the table's replicas hold it. Its wait ends past
+# Keeper's default session timeout (30 s), by when a replica that died without a clean
+# shutdown has lost its `is_active` node; a quorum the replicas cannot form is retried once
+# with the active ones (`QUORUM_RETRY_CODES`: TOO_FEW_LIVE_REPLICAS, UNKNOWN_STATUS_OF_INSERT,
+# TIMEOUT_EXCEEDED), the same block under the same deduplication token. Parallel quorum
+# inserts, so concurrent removals into one table do not refuse each other.
+# not a setting: it must outlast Keeper's session timeout, which `is_active` follows
+QUORUM_TIMEOUT_MS: Final = 35_000
+QUORUM_SETTINGS: Final[dict[str, Any]] = {
+    "insert_quorum": "auto",
+    "insert_quorum_parallel": 1,
+    "insert_quorum_timeout": QUORUM_TIMEOUT_MS,
+}
+QUORUM_RETRY_CODES: Final = frozenset({285, 319, 159})
+# A mutation sent with `mutations_sync = 2` (or `lightweight_deletes_sync = 2`) raises
+# UNFINISHED with this text only once every active replica applied it; the replicated log
+# carries it to the inactive one when it returns. Inside the scope that answers as done.
+INACTIVE_REPLICAS_TEXT: Final = "some replicas are inactive"
+quorum_writes_var: ContextVar[bool] = ContextVar("ch_quorum_writes", default=False)
+_MUTATION_RE = re.compile(
+    LEADING_COMMENTS
+    + r"(?:ALTER\s+TABLE\s+(\S+)(?:\s+ON\s+CLUSTER\s+\S+)?\s+(?:UPDATE|DELETE)\b"
+    + r"|DELETE\s+FROM\s+(\S+))",
+    re.IGNORECASE,
+)
+_ACTIVE_REPLICAS = (
+    "SELECT max(active_replicas) AS n FROM system.replicas "
+    "WHERE database = {db:String} AND table = {table:String}"
+)
+# table -> when its last inactive-replica warning was logged (`time.monotonic()`).
+_INACTIVE_WARNED: dict[str, float] = {}
+
+
+@contextmanager
+def quorum_writes() -> Iterator[None]:
+    """Every insert in this block is a quorum insert, and a mutation every active replica
+    applied answers as done while a replica is down."""
+    token = quorum_writes_var.set(True)
+    try:
+        yield
+    finally:
+        quorum_writes_var.reset(token)
+
+
+def _mutation_table(sql: str) -> str | None:
+    """The table an `ALTER TABLE … UPDATE|DELETE` or a lightweight `DELETE FROM` names."""
+    m = _MUTATION_RE.match(sql)
+    return (m.group(1) or m.group(2)) if m else None
+
+
+def _applied_by_active_replicas(sql: str, e: BaseException) -> bool:
+    """Whether `e` is a removal mutation's UNFINISHED that every active replica applied,
+    inside a `quorum_writes()` scope. Logs one warning per table a minute, naming no
+    replica."""
+    if not quorum_writes_var.get() or error_code(e) != UNFINISHED_CODE:
+        return False
+    if INACTIVE_REPLICAS_TEXT not in str(e) or (table := _mutation_table(sql)) is None:
+        return False
+    now = time.monotonic()
+    if now - _INACTIVE_WARNED.get(table, -60.0) >= 60.0:
+        _INACTIVE_WARNED[table] = now
+        log.warning(
+            "removal mutation on %s applied by every active replica; an inactive replica "
+            "applies it when it returns",
+            table,
+        )
+    return True
+
+
+def _written_rows(result: Any) -> int:
+    """The `written_rows` of a statement's summary (`X-ClickHouse-Summary`); 0 without
+    one (a fake, or a driver that answers none)."""
+    summary = getattr(result, "summary", None)
+    if not isinstance(summary, dict):
+        return 0
+    try:
+        return int(summary.get("written_rows") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 # Every statement belongs to a class with its own deadline.
 # `read` is a SELECT-shaped statement (30 s), `write` an INSERT or a
 # lightweight UPDATE (60 s), `ddl` a mutation, table DDL, OPTIMIZE or SYSTEM
@@ -545,9 +636,17 @@ _attempt_check: ContextVar[Callable[[], None] | None] = ContextVar("ch_attempt_c
 
 @contextmanager
 def checked_attempts(check: Callable[[], None]) -> Iterator[None]:
-    """Run `check` before every attempt of each insert and statement the block sends; what
-    it raises ends the call without sending that attempt."""
-    token = _attempt_check.set(check)
+    """Run `check` before every attempt of each insert and statement the block sends, after
+    the check of a block around this one; what either raises ends the call without sending
+    that attempt."""
+    outer = _attempt_check.get()
+
+    def both() -> None:
+        if outer is not None:
+            outer()
+        check()
+
+    token = _attempt_check.set(both)
     try:
         yield
     finally:
@@ -677,9 +776,11 @@ class _Waiting:
             self.count -= 1
 
 
-# No pool slot within ch_pool_wait_ms, or no share slot within the class deadline;
+# No pool slot within ch_pool_wait_ms, or no share slot within the class deadline; no slot
+# of the analyst client (`AnalystCHClient`), kept out of the serving pool's gauges;
 # ClickHouse short of the server's or the user's memory.
 _POOL_REFUSALS = _Refusals()
+_ANALYST_REFUSALS = _Refusals()
 _SHORT_OF_MEMORY = _Refusals()
 # Statements waiting for a pool slot, and for a share slot.
 _POOL_WAITING = _Waiting()
@@ -1280,40 +1381,22 @@ def driver_params(params: dict[str, Any] | None) -> dict[str, Any]:
     return sent
 
 
-def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
-    """The 503 for a statement refused before it was sent, counted in `overloaded_total` and
-    on the request, with a log line when one is due."""
-    since = _POOL_REFUSALS.count()
+def _refusal(
+    op_name: str, why: str, message: str, refusals: _Refusals = _POOL_REFUSALS
+) -> OverloadedError:
+    """The 503 for a statement refused before it was sent, counted in `refusals` (the serving
+    pool's `overloaded_total` unless named) and on the request, with a log line when one is
+    due."""
+    since = refusals.count()
     request_work.note_ch_refused()
     if since is not None:
         log.warning(
-            "ch %s: %s; %d refused by the pool or its share since the last line — 503 OVERLOADED",
+            "ch %s: %s; %d refused by this gate since the last line — 503 OVERLOADED",
             op_name,
             why,
             since,
         )
     return OverloadedError(message, retry_after_s=_POOL_RETRY_AFTER_S)
-
-
-async def acquire_slot(slots: asyncio.Semaphore, what: str, **extra: Any) -> None:
-    """One of `slots`, or 503 OVERLOADED after `ch_pool_wait_ms`. Each caller
-    (ClickHouse streams, the document bucket's streams and transfers, knowledge.grep)
-    passes slots of its own and names them in `what` for the error, which carries
-    `extra` (a `reason`)."""
-    wait_ms = int(settings.ch_pool_wait_ms)
-    if wait_ms <= 0:
-        await slots.acquire()
-        return
-    try:
-        await asyncio.wait_for(slots.acquire(), timeout=wait_ms / 1000.0)
-    except TimeoutError:
-        from server.core.errors import OverloadedError
-
-        raise OverloadedError(
-            f"every {what} of this process is busy; retry shortly",
-            retry_after_s=_POOL_RETRY_AFTER_S,
-            **extra,
-        ) from None
 
 
 # A JSON string stays a string. With these on (ClickHouse's default) text parsed into the
@@ -1760,9 +1843,11 @@ class CHClient:
     ):
         """Run `fn` under the slot gate and the class deadline, with the
         retry ladder: a transient network failure is retried exactly once on
-        a fresh connection (every INSERT carries a deduplication token, so a
-        retried batch lands once); a replica-bound server error gets up to two
-        more connections; a class deadline and every other error raise at once."""
+        a fresh connection (an INSERT carries a deduplication token, so a
+        retried batch lands once, unless it is an `INSERT … SELECT` whose retry
+        selects again what is left, `execute(dedup=False)`); a replica-bound server
+        error gets up to two more connections; a class deadline and every other
+        error raise at once."""
         self._ensure_state()
         key = current_key()
         claim = await self._hold_best_effort(op_name, key)
@@ -1834,8 +1919,9 @@ class CHClient:
 
     async def _retry_ladder(self, op_name: str, fn, *, cls: str):  # type: ignore[no-untyped-def]
         """`_attempts`, with a 241 against the server's or the user's memory (shared by
-        every query) answered as a retryable 503, whichever attempt met it. A statement's
-        own cap is the caller's (`_raise_if_caller_cap`)."""
+        every query), or an awaited mutation's 341 quoting one, answered as a retryable
+        503, whichever attempt met it. A statement's own cap is the caller's
+        (`_raise_if_caller_cap`)."""
         try:
             return await self._attempts(op_name, fn, cls=cls)
         except Exception as e:
@@ -1944,11 +2030,16 @@ class CHClient:
         return [dict(zip(result.column_names, row, strict=False)) for row in result.result_rows]
 
     async def query_columns(
-        self, sql: str, params: dict[str, Any] | None = None
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        *,
+        external_data: ExternalData | None = None,
     ) -> tuple[list[str], list[str], list[tuple[Any, ...]]]:
         """A SELECT's column names, column type names and rows, for a statement
-        whose columns the caller does not know (two columns may share a name)."""
-        result = await self._select("query_columns", sql, params)
+        whose columns the caller does not know (two columns may share a name).
+        `external_data` sends tables in the request's body (`query_all`)."""
+        result = await self._select("query_columns", sql, params, external_data=external_data)
         types = [t.name for t in result.column_types]
         return list(result.column_names), types, [tuple(r) for r in result.result_rows]
 
@@ -2032,36 +2123,67 @@ class CHClient:
         *,
         settings: dict[str, Any] | None = None,
         external_data: ExternalData | None = None,
-    ) -> None:
-        """Execute a non-returning statement (INSERT, ALTER, DDL). The class
-        deadline follows the leading keyword. A raw INSERT
+        form_params: bool = False,
+        dedup: bool = True,
+    ) -> int:
+        """Execute a non-returning statement (INSERT, ALTER, DDL) and return the rows it
+        wrote as the server's summary counts them, its materialized views' rows included
+        (0 for an answer without a summary). The class deadline follows the leading
+        keyword. A raw INSERT
         gets a deduplication token from its text and parameters, so the
-        driver's retry after a peer close cannot land it twice. `settings` are
+        driver's retry after a peer close cannot land it twice. With `dedup=False` it
+        gets none, for an `INSERT … SELECT` whose retry selects again what a cut attempt
+        left, where a token, which names each block by its index, would drop the
+        retry's first blocks as the cut attempt's whatever they hold. `settings` are
         this statement's own ClickHouse settings. Large typed batches can use
         `external_data` instead of oversized HTTP parameter fields. Each attempt of an
         INSERT starts only before the request's write deadline (`write_deadline`), and
         each attempt of any statement only once the block's check passes
-        (`checked_attempts`)."""
+        (`checked_attempts`). Inside `quorum_writes()`, a mutation's UNFINISHED that names
+        inactive replicas returns: every active replica applied it.
+
+        The parameters ride the URL, which ClickHouse caps at `http_max_uri_size` (1 MiB)
+        percent-encoded, so a CJK character takes 9 bytes of it. For a statement under
+        128 KiB, `form_params` sends parameters past 4 KiB in all as form fields in the body
+        instead, each up to `http_max_field_value_size` (`ch_params.text` cuts a longer
+        string); the driver keeps a longer statement's parameters in the URL."""
         bound = driver_params(params)  # refused before the schema guard and the pool slot
         settings = await _guard_statement(sql, None, settings)
+        from server.core import governance_journal
+
+        governance_journal.observe_statement(sql)
         cls = statement_class(sql)
         inserts = _leading_keyword(sql) == "INSERT"
         extra: dict[str, Any] | None = dict(settings) if settings else None
         if inserts:
             # Refused before the schema guard and the pool slot; each attempt checks again.
             write_deadline.check("a ClickHouse insert")
+        if inserts and dedup:
             token = insert_dedup_token(
                 "sql", [sql], [{sql: sorted((params or {}).items())}], uuid.uuid4().hex
             )
             extra = dedup_settings(token, extra)
 
-        async def _q() -> None:
+        async def _q() -> int:
             _check_attempt()
             if inserts:
                 write_deadline.check("a ClickHouse insert")
             payload: dict[str, Any] = (
                 {"external_data": external_data} if external_data is not None else {}
             )
+            if form_params:
+                # `command` keeps every parameter in the URL; `raw_query` moves them to
+                # the body once they pass 4 KiB. It answers the body alone, with no
+                # summary, so the rows the statement read and wrote reach neither the
+                # request's work nor its `ch.*` span: accepted for the rare statement
+                # that needs form fields.
+                await self._statement_client().raw_query(
+                    sql,
+                    parameters=bound,
+                    settings=statement_settings(sql, extra, cls=cls),
+                    **payload,
+                )
+                return 0
             res = await self._statement_client().command(
                 sql,
                 parameters=bound,
@@ -2069,9 +2191,16 @@ class CHClient:
                 **payload,
             )
             note_result_summary(res)
+            return _written_rows(res)
 
         await self._guard_schema("execute", sql, cls)
-        await self._with_retry("execute", _q, cls=cls)
+        try:
+            written: int = await self._with_retry("execute", _q, cls=cls)
+        except Exception as e:  # only a removal mutation's UNFINISHED returns
+            if not _applied_by_active_replicas(sql, e):
+                raise
+            return 0
+        return written
 
     async def insert(
         self,
@@ -2095,10 +2224,14 @@ class CHClient:
         `required_columns` must occur in every row and every INSERT attempt;
         they are never projected away when cached or live schema is behind. Each attempt
         starts only before the request's write deadline (`write_deadline`) and once the
-        block's check passes (`checked_attempts`)."""
+        block's check passes (`checked_attempts`). Inside `quorum_writes()` the batch is a
+        quorum insert (`QUORUM_SETTINGS`) unless `settings` names its own quorum."""
         if not rows:
             return
         settings = await _guard_statement("", table, settings)
+        from server.core import governance_journal
+
+        governance_journal.observe_insert(table, rows)
         # Refused before the reads and the bookkeeping it makes for the rows; each attempt
         # checks again.
         write_deadline.check("a ClickHouse insert")
@@ -2211,6 +2344,10 @@ class CHClient:
         required_columns: frozenset[str] = frozenset(),
     ) -> None:
         _validate_required_insert_columns(table, rows, required_columns)
+        # A removal's insert is a quorum insert, unless its caller asked for a quorum.
+        quorum = quorum_writes_var.get() and "insert_quorum" not in (settings or {})
+        if quorum:
+            settings = {**(settings or {}), **QUORUM_SETTINGS}
         columns = list(rows[0].keys())
         project_onto_table = table in PROJECTED_TABLES
         if project_onto_table:
@@ -2326,7 +2463,17 @@ class CHClient:
             note_result_summary(res)
 
         async def _run() -> None:
-            await self._with_retry("insert", _q, cls="write")
+            nonlocal settings
+            try:
+                await self._with_retry("insert", _q, cls="write")
+            except Exception as e:  # only a quorum insert's quorum error retries
+                if not quorum or error_code(e) not in QUORUM_RETRY_CODES:
+                    raise
+                # Once, with a quorum of the replicas active now: the same block and token,
+                # so a block that reached its quorum before the error lands once.
+                active = await self._active_replicas(table)
+                settings = {**(settings or {}), "insert_quorum": max(active, 1)}
+                await self._with_retry("insert", _q, cls="write")
 
         try:
             await _run()
@@ -2334,8 +2481,13 @@ class CHClient:
             from server.core.errors import LoomServerError
 
             # The re-describe ladder below re-runs the INSERT; never for a
-            # refused slot, a cut deadline or an attempt check that refuses.
-            if isinstance(e, LoomServerError) or error_code(e) == WIDTH_MISMATCH_CODE:
+            # refused slot, a cut deadline, an attempt check that refuses or a quorum
+            # its retry could not form.
+            if (
+                isinstance(e, LoomServerError)
+                or error_code(e) == WIDTH_MISMATCH_CODE
+                or (quorum and error_code(e) in QUORUM_RETRY_CODES)
+            ):
                 raise
             _check_attempt()
             _validate_required_insert_columns(table, rows, required_columns)
@@ -2371,6 +2523,12 @@ class CHClient:
                 observe(table, rows)
             except Exception:
                 log.debug("ch insert observer %r failed", observe, exc_info=True)
+
+    async def _active_replicas(self, table: str) -> int:
+        """How many replicas of `table` are active; 0 for a table that is not Replicated."""
+        db, name = split_table(table)
+        row = await self.query_one(_ACTIVE_REPLICAS, {"db": db, "table": name})
+        return int(row["n"] or 0) if row else 0
 
     async def _live_column_types(self, table: str) -> dict[str, str] | None:
         """`{column: type}` of `table` from the per-process cache, filled by
@@ -2516,6 +2674,86 @@ class ExternalCHClient(CHClient):
         self._client = client
 
 
+def _analyst_slots() -> int:
+    """The analyst client's slots and connections: the users' statements, which
+    insights.query holds each process to `ch_analysis_max_concurrent`, and one for the
+    probe's statement."""
+    return int(settings.ch_analysis_max_concurrent) + 1
+
+
+_ANALYST_UNREACHABLE = (
+    "the ClickHouse compute LOOM_CH_ANALYST_HOST names did not answer; retry shortly"
+)
+
+
+class AnalystCHClient(CHClient):
+    """The client of the compute insights.query runs on when LOOM_CH_ANALYST_HOST names
+    one: the deployment's database and access entities on other replicas. Statements run
+    as the analyst (`as_analyst`); the connection's own user only opens the driver."""
+
+    def __init__(self, host: str) -> None:
+        super().__init__()
+        serving = connection_kwargs()
+        # The serving client's name with a suffix: system.query_log tells the two apart.
+        self._analyst_connection = {
+            **serving,
+            "host": host,
+            "client_name": f"{serving['client_name']} analyst",
+        }
+        # No tenant reserve: insights.query holds each org to its own cap before a
+        # statement takes a slot, and the pool holds every statement it admits.
+        self._slots = TenantPool(_analyst_slots, reserve=no_reserve)
+        self._share_slots = None
+        self._failed_connects = 0
+
+    async def connect(self) -> None:
+        # No schema or vector probe: the serving client ran them against the same storage.
+        self._client = await _make_driver(
+            self._analyst_connection, connector_limit=_analyst_slots()
+        )
+        self._connection_config = self._analyst_connection
+        self._disconnecting = False
+
+    async def _acquire_slot(self, op_name: str, key: str, *, retry: bool = False) -> bool:
+        """One of this client's slots, waited for up to `ch_pool_wait_ms` as a serving one
+        is, or 503 OVERLOADED. Its statements run on the other compute, so they stay out
+        of the serving pool's counts: its room (`pool_has_room`), its gauges and its
+        refusals, which `_ANALYST_REFUSALS` counts and logs."""
+        del retry  # no bulk share: the analyst client has none
+        pool = self._slots
+        wait_ms = int(settings.ch_pool_wait_ms)
+        if pool is None or wait_ms <= 0:
+            return False
+        if not await pool.enter(wait_ms / 1000.0, key):
+            raise _refusal(
+                op_name,
+                f"no analyst slot within {wait_ms} ms (limit {pool.size()}, in use {pool.in_use})",
+                f"all {pool.size()} of this process's connections to the analyst compute "
+                "(LOOM_CH_ANALYST_HOST) are busy; retry shortly",
+                _ANALYST_REFUSALS,
+            )
+        return True
+
+    def _release_slot(self, key: str) -> None:
+        if self._slots is not None:
+            self._slots.give(key)
+
+    async def connect_once(self) -> None:
+        """Connect unless connected. A failed connect answers 503, and so does every caller
+        queued behind it, at once, instead of each trying the host again in turn."""
+        failed = self._failed_connects
+        async with self._reconnect_lock:
+            if self.connected:
+                return
+            if self._failed_connects != failed:
+                raise BackendUnavailableError(_ANALYST_UNREACHABLE)
+            try:
+                await self.connect()
+            except Exception as e:
+                self._failed_connects += 1
+                raise BackendUnavailableError(_ANALYST_UNREACHABLE) from e
+
+
 def describe_cache_clear() -> None:
     """Forget every cached column type. A test hook: nothing in the server
     calls it, so a column added under a running process reaches that table's
@@ -2530,3 +2768,26 @@ _ch = CHClient()
 
 def get_client() -> CHClient:
     return _ch
+
+
+_analyst: AnalystCHClient | None = None
+
+
+async def analyst_client() -> CHClient:
+    """The analyst compute's client, connected on first use; the serving client when
+    LOOM_CH_ANALYST_HOST is empty. A failed connect answers 503: insights.query never
+    falls back to the serving compute, whose load the separate compute keeps off."""
+    global _analyst
+    if not settings.ch_analyst_host:
+        return _ch
+    if _analyst is None:
+        _analyst = AnalystCHClient(settings.ch_analyst_host)
+    if not _analyst.connected:
+        await _analyst.connect_once()
+    return _analyst
+
+
+async def disconnect_analyst_client() -> None:
+    """Close the analyst compute's client at shutdown, when one was connected."""
+    if _analyst is not None and _analyst.connected:
+        await _analyst.disconnect()
