@@ -356,7 +356,8 @@ class _OntologyRef(BaseModel):
     signature_now: Annotated[str, CONTENT] = ""
     # change "members" or "columns" (the signature did not change): the line naming each
     # direct member or column at the baseline and now, or a Markdown section's lines
-    # around the change, at most 30 each.
+    # around the change (with no baseline to read, none before and its lines now from
+    # their start), at most 30 each.
     members_before: Annotated[list[str], CONTENT] = Field(default_factory=list)
     members_now: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # When the ref took this state.

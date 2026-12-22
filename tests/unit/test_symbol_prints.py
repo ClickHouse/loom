@@ -107,7 +107,10 @@ _HEREDOC = (
     "    public $limit = array( 1, 2 );\n\n    public function f( $a ) {\n        return $a;\n"
     "    }\n}\n"
 )
-_COUNTER = "public class Counter {\n    public int Next() => i++ + j;\n}\n"
+_COUNTER = (
+    "public class Counter {\n    public int Next() => i++ + j;\n"
+    "    public int Prev() => i - -1;\n}\n"
+)
 # an operator before a sign, which no lexer here joins into one operator
 _LIMITS = 'syntax = "proto2";\n\nmessage Limits {\n  optional int32 floor = 1 [default = -1];\n}\n'
 # `>` before a sign, which no lexer here joins with it, and `%`, which PostgreSQL does
@@ -219,6 +222,7 @@ _EDITS = [
     ("db/v.sql", "'a ,", "'a,", _OWN),  # the line a string opens on
     ("n.php", "array( 1, 2 )", "array( 1, 3 )", _OWN),
     ("N.cs", "i++ + j", "i + ++j", _BODY),  # two operators, not `i+++j` either way
+    ("N.cs", "i - -1", "i --1", _BODY),  # `-` joins a sign after it: `--` is one operator
     # a child's body edited: the container's own print keeps
     ("a.proto", "int32 qty = 1;", "int64 qty = 1;", _BODY),
     ("A.cs", "closed = true;", "closed = reason != null;", _BODY),
@@ -434,7 +438,7 @@ _PINNED = {
     "A.kt": "bd89376ab78d2a9c",
     "C.cs": "f9b6b5786d4af7e8",
     "G.cs": "637033a82f5c97ad",
-    "N.cs": "efeb014e0d22db9d",
+    "N.cs": "e2c459f9fd7abffe",
     "O.cs": "a66f4a147d7e5536",
     "R.kt": "c684b7a40bf9c91c",
     "RO.kt": "a3cd9fbad30596bd",

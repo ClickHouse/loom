@@ -146,10 +146,12 @@ def _scanner(syntax: CommentSyntax) -> re.Pattern[str]:
 _SCANNERS: Final = {language: _scanner(s) for language, s in COMMENT_SYNTAX.items()}
 _OPERATORS: Final = frozenset("-+*/%=<>!&|^~?.")
 _SIGNS: Final = frozenset("-+")
-# the operator characters no language here joins with a sign after them into one
-# operator: `x = -1` is `x=-1`, while `- -1` is not `--1` and PostgreSQL reads `%-` and
-# `?-` as one operator each. PostgreSQL reads `!=-1` as one operator too, which it has
-# not got, so a statement edited between that and `!= -1` reads unchanged
+# the operator characters that join no operator with a sign after them, but in the cases
+# below: `x = -1` is `x=-1`, while `- -1` is not `--1` and PostgreSQL reads `%-` and `?-`
+# as one operator each. PostgreSQL joins a sign to any operator that holds one of
+# ~ ! @ # % ^ & | ` ? (`!=`, `@>`, `~=`), into one it has not got, so a statement edited
+# between `!= -1` and `!=-1` reads unchanged, as does HCL's `<<-EOT` heredoc opener
+# edited to `<< -EOT`
 _BEFORE_SIGN: Final = frozenset("=<>*/")
 # over the lines before they are folded, so a string ends at its line: a string, and
 # whitespace with punctuation on either side of it, which `_kept` drops unless it is

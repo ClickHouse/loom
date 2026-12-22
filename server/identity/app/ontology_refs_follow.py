@@ -273,21 +273,24 @@ class OntologyRefs:
         return section_lines(found[1], found[0].lines, language(path)) if found else None
 
     async def _member_lists(
-        self, r: RefRow, base: tuple[str, str, str], now: tuple[str, str, str]
+        self, r: RefRow, base: tuple[str, str, str], now: tuple[str, str, str], *, newest: bool
     ) -> tuple[list[str], list[str]]:
         """What a reviewer compares of a members or columns change, at `base` (the
         baseline's commit, path and name) and `now`: the direct members, the baseline's
         kept from the first such change until the baseline moves. A Markdown section's
         are its lines around their difference, which depends on both texts, so its
-        baseline is read again at each change. When it cannot be, a row that lists the
-        change it was flagged at keeps it, and one that lists none lists the section at
-        head from its start, as a container lists its members at head."""
+        baseline is read again at each change. When it cannot be, the lists the row
+        holds stay while they show its newest change (`newest`). Lists of an older change
+        would show text from before the commit the ref names, so after a later change, as
+        with none held, the section is listed at `now` from its start, as a container
+        lists its members at head."""
         if r["symbol_kind"] != "section":
-            return r["members_before"] or await self._members(*base), await self._members(*now)
-        before = await self._section_lines(*base)
-        if before is None and r["members_before"]:
+            before = r["members_before"] or await self._members(*base)
+            return before, await self._members(*now)
+        lines = await self._section_lines(*base)
+        if lines is None and newest and (r["members_before"] or r["members_now"]):
             return r["members_before"], r["members_now"]
-        return around_change(before or [], await self._section_lines(*now) or [])
+        return around_change(lines or [], await self._section_lines(*now) or [])
 
     @staticmethod
     def _material(r: RefRow, a: Prints, b: Prints) -> bool:
@@ -470,9 +473,11 @@ class OntologyRefs:
         else:
             fields |= {"last_change_commit": "", "members_before": [], "members_now": []}
         if shown == "changed" and fields["change_kind"] in ("members", "columns"):
-            # the members moved and the head did not: show them, not two equal heads
+            # the members moved and the head did not: show them, not two equal heads. The
+            # row's lists show its newest change unless this pass stamped a later one
             at_head = (head, link.path, link.qualified_name)
-            lists = await self._member_lists(r, (bc, bp, bn), at_head)
+            newest = "last_change_commit" not in fields
+            lists = await self._member_lists(r, (bc, bp, bn), at_head, newest=newest)
             fields["members_before"], fields["members_now"] = lists
         new = ref_row(r, follows=r["version"], **fields)
         if not relinked:
@@ -711,8 +716,12 @@ async def _rehashed(subject: OntologyRefs, r: RefRow, at: str) -> dict[str, Any]
         if kind in ("members", "columns") and (
             not r["members_before"] or r["symbol_kind"] == "section"
         ):
+            # the re-hash keeps the row's newest change
             lists = await subject._member_lists(
-                r, (at, bp, base.qualified_name), (read_at, read_path, checked.qualified_name)
+                r,
+                (at, bp, base.qualified_name),
+                (read_at, read_path, checked.qualified_name),
+                newest=True,
             )
             fields["members_before"], fields["members_now"] = lists
     else:

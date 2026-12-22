@@ -6,8 +6,9 @@ renamed or embedded read Changed, with the members or the signatures before and 
 the commit of the change; a definition renamed on a lane without a grammar reads Renamed,
 or Unresolved for a small one under an unrelated name, and a reformat there is quiet; a
 Markdown section reads Changed with its lines around the change, read again against its
-baseline at each change (when that has left the mirror, the lists it holds stay, and one
-holding none lists its lines at head); a ref whose code comes back leaves the stale
+baseline at each change (when that has left the mirror, the lists it holds stay until a
+later change, after which, as when it holds none, it lists its lines at head); a ref
+whose code comes back leaves the stale
 states with nothing left over; a file ref is never Changed; and rows printed under other
 rules are printed again without a flag (a checked text gone with a rewrite reads as the
 baseline, and a change the older rules read settles as these read it), or baselined at
@@ -590,15 +591,29 @@ async def test_a_markdown_section_changed_again_lists_its_newest_change(
         ["- step 39", "The end."],
         ["- step 39", "The last line."],
     )
-    # a baseline that cannot be read again keeps the lists the row holds
-    commit, path, name = anchor_follow.baseline_source(ref_row(again))
+    # a baseline that cannot be read again keeps the lists the row holds while they show
+    # its newest change: a reflow is none
+    _, path, name = anchor_follow.baseline_source(ref_row(again))
     table.put(ref_row(again, baseline_commit="f" * 40, baseline_path=path, baseline_name=name))
-    c3 = repo.commit({"r.md": GUIDE.replace("The end.", "The final line.")})
+    reflowed = GUIDE.replace("The end.", "The last line.").replace("accepted for", "accepted\nfor")
+    c3 = repo.commit({"r.md": reflowed})
     kept, _ = await _followed(table, c2, c3)
-    assert (kept["shown_state"], kept["members_before"], kept["members_now"]) == (
-        "changed",
+    assert (kept["last_change_commit"], kept["members_before"], kept["members_now"]) == (
+        c2,
         again["members_before"],
         again["members_now"],
+    )
+    # a later change: its lists would need the baseline, and the held ones show the text
+    # before it, so the section is listed at head from its start
+    c4 = repo.commit({"r.md": GUIDE.replace("Read this first.", "Read this before anything.")})
+    later, _ = await _followed(table, c3, c4)
+    head = ["Read this before anything.", "## Refunds", "Refunds are accepted for 30 days."]
+    head += ["## Holds", _HOLD_HEAD, _HOLD_TAIL]
+    steps = [f"- step {i}" for i in range(MEMBERS_MAX - len(head))]
+    assert (later["last_change_commit"], later["members_before"], later["members_now"]) == (
+        c4,
+        [],
+        head + steps,
     )
 
 
@@ -607,7 +622,8 @@ async def test_a_markdown_section_whose_baseline_left_the_mirror_lists_its_lines
 ) -> None:
     """A current section whose baseline commit has left the mirror holds no lists to keep:
     a change lists the section at head from its start, as a container lists its members
-    at head, and not two empty lists under a Changed state."""
+    at head, and not two empty lists under a Changed state. Those lists stay until a
+    later change, though none of them is the baseline's."""
     c0 = repo.commit({"r.md": GUIDE})
     row = await _baselined(table, c0, "r.md", "Guide", kind="section", def_kind="leaf")
     _, path, name = anchor_follow.baseline_source(ref_row(row))
@@ -619,6 +635,15 @@ async def test_a_markdown_section_whose_baseline_left_the_mirror_lists_its_lines
     head += [_HOLD_HEAD, _HOLD_TAIL]
     steps = [f"- step {i}" for i in range(MEMBERS_MAX - len(head))]
     assert (changed["members_before"], changed["members_now"]) == ([], head + steps)
+    # a reflow of a listed line is no new change: read again, the lists would split it
+    reflowed = GUIDE.replace("The end.", "The last line.").replace("accepted for", "accepted\nfor")
+    c2 = repo.commit({"r.md": reflowed})
+    kept, _ = await _followed(table, c1, c2)
+    assert (kept["last_change_commit"], kept["members_before"], kept["members_now"]) == (
+        c1,
+        [],
+        head + steps,
+    )
 
 
 async def test_a_graphql_reformat_is_quiet(table: RefsTable, repo: _Repo) -> None:
@@ -766,9 +791,15 @@ async def test_a_change_version_1_of_the_prints_read_settles_as_this_build_reads
     from server.settings import settings
 
     async def container_lists(
-        self: OntologyRefs, r: RefRow, base: tuple[str, str, str], now: tuple[str, str, str]
+        self: OntologyRefs,
+        r: RefRow,
+        base: tuple[str, str, str],
+        now: tuple[str, str, str],
+        *,
+        newest: bool,
     ) -> tuple[list[str], list[str]]:
-        return r["members_before"] or await self._members(*base), await self._members(*now)
+        before = r["members_before"] or await self._members(*base)
+        return before, await self._members(*now)
 
     monkeypatch.setattr(settings, "code_sql_statement_records", True)
     c0 = repo.commit({path: text})
