@@ -63,14 +63,19 @@ async def _describe_new_chunks(
     card_source: tuple[Any, str, str, str, str] | None = None,
 ) -> dict[int, str]:
     """LLM descriptions for the function/class chunks about to be inserted (index ->
-    description); nothing without a client or under LOOM_LLM_PROVIDER=none. `card_source`
-    is (repo, org, ns, model, path): the file's orientation card is read for the
-    `questions` prompt."""
+    description); nothing without a client, and under LOOM_LLM_PROVIDER=none only what the
+    round's prefetch answered. `card_source` is (repo, org, ns, model, path): the file's
+    orientation card is read for the `questions` prompt."""
     from server.settings import settings
 
     descriptions: dict[int, str] = {}
-    # A pass builds its client once, so a `none` applied mid-pass is read here, per file.
-    if llm is None or settings.llm_disabled():
+    if llm is None:
+        return descriptions
+    # the round's prefetched answers, keyed by the exact call
+    hints = getattr(card_source[0], "describe_hints", None) if card_source else None
+    # A pass builds its client once: after a `none` applied mid-pass a file makes no call
+    # (`_describe_chunk`), and one with no answer from its round reads no card either.
+    if not hints and settings.llm_disabled():
         return descriptions
     card = await _card_for(*card_source, True) if card_source else ""
     targets = [(i, c) for i, c in enumerate(to_insert) if c.kind in _DESCRIBE_KINDS]
@@ -79,9 +84,6 @@ async def _describe_new_chunks(
     # is not the sum of its chunks' LLM round trips. Same prompts, same index → description
     # mapping.
     gate = asyncio.Semaphore(describe_concurrency())
-
-    # the round's prefetched answers, keyed by the exact call
-    hints = getattr(card_source[0], "describe_hints", None) if card_source else None
 
     async def _one(chunk: Chunk) -> str:
         async with gate:
@@ -166,6 +168,10 @@ async def _describe_chunk(llm: Any, chunk: Chunk, *, card: str = "", hints: Any 
         hit = hints.get(describe_key(prompt))
         if hit is not None:
             return str(hit)
+    from server.settings import settings
+
+    if settings.llm_disabled():
+        return ""  # a client built before a `none` applied mid-pass sends nothing
     system, user, max_tokens = prompt
     try:
         res = await llm.complete(system, user, max_tokens=max_tokens)

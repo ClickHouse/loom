@@ -548,7 +548,7 @@ agent is the only model or where the server may not send content to one:
 
 ```dotenv
 LOOM_LLM_PROVIDER=none
-# Delete any LOOM_LLM_MODEL line: a model beside none refuses to start.
+# Delete any LOOM_LLM_MODEL line: the server refuses to start with one beside none.
 ```
 
 The embedder stays as configured, and the rerankers that are not an LLM, a namespace's

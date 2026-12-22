@@ -190,6 +190,31 @@ def test_a_round_under_none_makes_no_call_with_the_pass_client(
     assert not any(r["context_description"] for r in chunk_rows)
 
 
+def test_a_none_applied_mid_round_sends_no_queued_call_and_keeps_the_answer_it_had(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The round's first call applies `none`: no queued call is sent, in the prefetch or
+    in a file, and the file is served the one answer its round had, the other chunks
+    keeping structural context."""
+    monkeypatch.setattr(settings, "code_ingest_round_model_concurrency", 1)
+
+    class _AppliesNone(_LLM):
+        async def complete(self, system: str, user: str, max_tokens: int = 1024, **kw: Any) -> Any:
+            monkeypatch.setattr(settings, "llm_provider", "none")
+            return await super().complete(system, user, max_tokens, **kw)
+
+    llm, repo = _AppliesNone(), _Repo()
+    asyncio.run(_round(repo, llm, _Emb()))
+    assert len(llm.calls) == 1
+    chunk_rows = [r for t, rows in repo.inserts if t == "code_chunks" for r in rows]
+    by_scope = {r["scope"]: r for r in chunk_rows}
+    (answered,) = llm.calls
+    assert by_scope[answered]["context_description"] == f"describes {answered}"
+    others = {"f", "g", "h"} - {answered}
+    assert others <= set(by_scope)
+    assert {by_scope[s]["context_source"] for s in others} == {"structural"}
+
+
 def test_a_text_the_round_did_not_embed_is_embedded_by_the_file() -> None:
     emb = _Emb()
     asyncio.run(_round(_Repo(), _LLM(), emb, embed=False))

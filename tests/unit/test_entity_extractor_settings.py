@@ -178,7 +178,9 @@ async def test_a_pass_starts_no_call_in_the_second_half_of_its_deadline(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("when", ["between groups", "during a call", "during the switch read"])
+@pytest.mark.parametrize(
+    "when", ["in the first call", "in a call leaving values out", "at the switch read"]
+)
 async def test_rows_that_none_reaches_mid_pass_are_deferred_not_failed(
     monkeypatch: pytest.MonkeyPatch,
     wired: dict[str, Any],
@@ -201,12 +203,12 @@ async def test_rows_that_none_reaches_mid_pass_are_deferred_not_failed(
 
     class _AppliesNone(_Model):
         async def complete(self, system: str, user: str, **kw: Any) -> Any:
-            if when != "during the switch read":
+            if when != "at the switch read":
                 switch_to_none()
             return await super().complete(system, user, **kw)
 
     # The answer to the first call leaves out its first five values.
-    left_out = {str(i) for i in range(1, 6)} if when == "during a call" else set()
+    left_out = {str(i) for i in range(1, 6)} if when == "in a call leaving values out" else set()
     model = _AppliesNone(
         answer=lambda reply: json.dumps({k: v for k, v in reply.items() if k not in left_out})
     )
@@ -224,14 +226,18 @@ async def test_rows_that_none_reaches_mid_pass_are_deferred_not_failed(
         reads.append(org)
         if len(reads) > 1:
             raise customer.SwitchUnread("the model-call switch could not be read")
-        if when == "during the switch read":
+        if when == "at the switch read":
             switch_to_none()
         return False
 
     monkeypatch.setattr(customer, "switched_off", switched_off)
     result = await ee.run_pass()
-    answered = {"between groups": 10, "during a call": 5, "during the switch read": 0}[when]
-    assert len(model.calls) == (0 if when == "during the switch read" else 1)
+    answered = {
+        "in the first call": 10,
+        "in a call leaving values out": 5,
+        "at the switch read": 0,
+    }[when]
+    assert len(model.calls) == (0 if when == "at the switch read" else 1)
     assert result.deferred == 30 - answered and not result.failures
     assert len(wired["applied"]) == answered and len(reads) == 1
     assert {it["memory_key"] for it in wired["applied"]} == {

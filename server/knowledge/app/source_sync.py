@@ -163,6 +163,7 @@ from server.core.errors import (
     ChecksRequiredError,
     HoldsUnreadableError,
     LegalHoldError,
+    LLMDisabledError,
     OverloadedError,
     QuotaExceededError,
     ValidationError,
@@ -4475,10 +4476,11 @@ class _Mined:
     # The first failed document's reason.
     error: str = ""
     # Why the turn left documents for a later pass (`over_cap`, `held:<code>`,
-    # `pass_bound`).
+    # `pass_bound`, `no_model`).
     deferred: str = ""
-    # What stops the whole leg: `held:<code>` for a hold on every org's calls, or
-    # `stopped` when the pass was stopped mid-write.
+    # What stops the whole leg: `held:<code>` for a hold on every org's calls, `no_model`
+    # for LOOM_LLM_PROVIDER=none applied mid-leg, or `stopped` when the pass was stopped
+    # mid-write.
     stop: str = ""
     # The run stopped writing because the source's lease was lost: this source's turn
     # ends with nothing recorded, and the leg goes on to the next source.
@@ -4684,6 +4686,11 @@ async def _extract_all(
     may_write: Callable[[], bool],
 ) -> None:
     for doc in todo:
+        if settings.llm_disabled():
+            # LOOM_LLM_PROVIDER=none applied mid-pass: the rest waits, as at the leg's
+            # start, with no try spent and no later source mined
+            mined.deferred = mined.stop = "no_model"
+            return
         if not _time_for_one(run):
             result.cut_on(run.cut_by() or CUT_TIME)
             mined.deferred = "pass_bound"
@@ -4721,11 +4728,16 @@ async def _extract_one(
     read_s = _read_deadline(run) - time.monotonic()
     try:
         report = await asyncio.create_task(_mine(src, uri, _read_deadline(run), may_write))
+    except LLMDisabledError:
+        report = None  # its client refused under a `none` applied since the leg's check
     except Exception as e:  # noqa: BLE001 — one document's failure must not stop the others
         log.warning("knowledge_source_sync: mining %s failed: %s", uri, e)
         mined.tries += 1
         _extract_failed(mined, uri, revision, f"failed:{type(e).__name__}")
         return True
+    if report is None or (report.error and settings.llm_disabled()):
+        mined.deferred = mined.stop = "no_model"  # a wait, not a try: the document is unmined
+        return False
     if report.held is not None or report.write_stopped:
         # A wait, not a try: the document stays unmined, what it wrote stays, and the
         # counts of the last turn that tried one stand.

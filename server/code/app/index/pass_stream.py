@@ -220,6 +220,9 @@ class CommitStream:
             self.index = len(self.commits)
             return False
         finally:
+            if self._ctx.get("describe") and settings.llm_disabled():
+                # the pass's client describes nothing after a `none` applied mid-pass
+                self.result.note = "describe skipped: LOOM_LLM_PROVIDER=none"
             emit_worker_cost_event_for(
                 org=org,
                 namespace=ns,

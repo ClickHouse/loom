@@ -14,6 +14,7 @@ from server.code.domain.anchor import Definition
 from server.code.domain.declaration import fingerprint_version
 from server.core import pg
 from server.core.datetimes import naive_utc_now
+from server.core.errors import LLMDisabledError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.llm import customer
 from server.memory.app import code_link_judge, code_renames
@@ -229,6 +230,9 @@ async def _revise(
             link = await _judge(claim, a, texts, head, budget, writer=str(row.get("actor") or ""))
         except customer.HOLDS:
             out.due.add(key)  # held, not failed: due with no backoff stamp
+            continue
+        except LLMDisabledError:
+            out.due.add(key)  # refused under a `none` applied mid-pass: due, as held
             continue
         except Exception as e:  # noqa: BLE001 — a failed judgement leaves its link due
             result.errors.append(f"judge {org}/{row['mid']}: {e}")

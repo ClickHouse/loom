@@ -361,6 +361,27 @@ async def test_three_failures_stop_the_calls(assist: _Assist) -> None:
     assert [o["memory_id"] for o in row["metadata"]["opinions"]] == [_id(6), _id(3)]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["after a call", "at a call"])
+async def test_none_applied_during_the_calls_ends_them_with_no_provider(
+    assist: _Assist, when: str
+) -> None:
+    """LOOM_LLM_PROVIDER=none applied after the first call answered, read by the gate
+    before the next, or at a call, whose client refuses: the calls end as `no_provider`,
+    with no failure noted. Fails when the gate reads no provider or the refusal counts as
+    a model error."""
+    from server.core.errors import LLMDisabledError
+
+    assist.proposals = [_proposal(n) for n in range(1, 6)]
+    if when == "after a call":
+        assist.model.after = lambda n: setattr(assist, "no_model", "LOOM_LLM_PROVIDER=none")
+    else:
+        assist.model.script = [LLMDisabledError("LOOM_LLM_PROVIDER=none")]
+    row = await assist.tick()
+    assert (_model_of(row), assist.model.asked()) == (("no_provider", 1), [1])
+    assert assist.failures == []
+
+
 def _unanswered(*numbers: int, revision: int = 3) -> list[dict[str, Any]]:
     """What a pass row stores of the proposals it took up and has no opinion on."""
     return [

@@ -1018,10 +1018,10 @@ and the background workers still call models.
 
 `LOOM_LLM_PROVIDER=none` runs no server-side LLM job: the coding agent, or the operator's
 own pipeline, is the only model in the loop. It is never inferred. It takes no model, so
-`LOOM_LLM_MODEL` stays unset (a set one refuses the load, naming the variable), and the
-per-job model settings build no client: `Settings.provider_of` answers `none` for any
-model. The embedding model, and the dashboard's Ask AI on `LOOM_ASSISTANT_PROVIDER`, are
-apart from it. Embeddings, the rerankers that are not an LLM (`builtin:cohere`, an
+`LOOM_LLM_MODEL` stays unset (the settings load refuses a set one, naming the variable),
+and the per-job model settings build no client: `Settings.provider_of` answers `none` for
+any model. The embedding model, and the dashboard's Ask AI on `LOOM_ASSISTANT_PROVIDER`,
+are apart from it. Embeddings, the rerankers that are not an LLM (`builtin:cohere`, an
 endpoint, and `builtin:local`, a cross-encoder in the server process) and a namespace's
 `classify_endpoint` still run. Each but a local embedder and `builtin:local` sends its
 text to the service it names. Audio and video transcription runs too
@@ -1032,8 +1032,8 @@ transcriber whose backend is `openai_compatible` sends the media on to a remote 
 model, and the server sends it media only while `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`
 is set (unset, its jobs fail `stt_unpriced`). With no route for an audio or video format
 or media type (the keys `audio` and `video`, or one such as `audio/mpeg`), or with
-`LOOM_KNOWLEDGE_TRANSCRIBE_ENABLED=false`, no media is sent
-([transcription jobs](document-extraction.md#transcription-jobs)).
+`LOOM_KNOWLEDGE_TRANSCRIBE_ENABLED=false`, no media is sent ([transcription
+jobs](document-extraction.md#transcription-jobs)).
 
 The three client factories (`get_llm_client`, `get_llm_client_for_model`,
 `get_llm_client_without_fallback`) raise `LLMDisabledError`, 409 `LLM_DISABLED` (category
@@ -1101,6 +1101,14 @@ was:
 | `query_history`         | No failure is recorded, and the definition draft keeps no claim.                                                                                                                                                                                                                                                                                                                                |
 | `entity_extractor`      | No further group starts, and the rows no call answered wait for a later pass, counted as deferred, not failed.                                                                                                                                                                                                                                                                                  |
 | `code_ingest`           | The pass goes on indexing, and a file whose descriptions had not started gets structural context in place of a description, as in a pass begun under `none`.                                                                                                                                                                                                                                    |
+| `knowledge_source_sync` | The document whose model was refused, and every later one, waits as at the leg's start (`no_model`), with no try spent, and no later source is mined.                                                                                                                                                                                                                                           |
+| `code_pr_decisions`     | The PR whose model was refused, and every later one, waits `no_model`, with no attempt counted.                                                                                                                                                                                                                                                                                                 |
+| `curator`               | The model step ends as `no_provider`, with no failure noted.                                                                                                                                                                                                                                                                                                                                    |
+| `memory_code_links`     | A refused judgement leaves its link due with no backoff stamp, as a held call does.                                                                                                                                                                                                                                                                                                             |
+
+A capture (`memory.set_from_messages`) whose extraction asked its model before `none` took
+effect writes what it extracted without the durability check, which fails open, as with no
+verifier model.
 
 A code-index purge does not wait on `code_summary` while it is held: a card or tombstone
 that a pass begun before `none` took effect still writes to the namespace being erased
