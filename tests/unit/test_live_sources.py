@@ -22,6 +22,8 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 from server.auth import authz, fail_closed, machines
+from server.auth.context import current_auth, current_auth_var
+from server.auth.jwt import AuthInfo
 from server.core import lease_writes, leases, request_work
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import (
@@ -52,6 +54,7 @@ from server.live.domain import checks
 from server.live.domain.model import LegFailure, Limits, SourceRow
 from server.live.store import remote_clickhouse, sources
 from server.live.store import specs as spec_store
+from server.memory.app.provenance import writer_actor
 from server.observability import audit
 from server.settings import settings
 from tests.fixtures.live.engine import Hang, ScriptedEngine
@@ -920,6 +923,53 @@ async def test_a_card_kept_while_the_holds_are_unreadable_is_named_apart(
         "from search: 1 kept under a legal hold and 1 kept while the legal holds could not be "
         "read."
     )
+
+
+async def test_a_removes_card_deletes_run_as_the_cards_writer_and_audit_its_caller(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the `knowledge.delete` row of a card an applied remove deletes names the
+    cards writer, which asked for none of them, rather than the admin who sent the remove,
+    or when the delete itself runs as anyone but the cards writer, which the lock
+    requires. A cards run, which carries no caller, is audited as the cards writer."""
+    stored = ["live-card:events:db.events", "live-card:events:db.users"]
+    deleted_as: list[tuple[str, object]] = []
+    audited: list[tuple[str, str]] = []
+
+    async def page(org: str, ns: str, prefix: str) -> dict[str, Any]:
+        return {uri: object() for uri in stored}
+
+    async def delete(body: Any, **_: Any) -> Any:
+        deleted_as.append((writer_actor(), current_auth()))
+        return SimpleNamespace(deleted=True)
+
+    async def emit(event: str, *, actor: str, subject: Any = None, **_: Any) -> None:
+        if event == "knowledge.delete":
+            audited.append((subject["source_uri"], actor))
+
+    monkeypatch.setattr(cards, "retire_registration", _RETIRE_REGISTRATION)
+    monkeypatch.setattr(cards, "_stored", page)
+    monkeypatch.setattr(writes, "handle_knowledge_delete", delete)
+    monkeypatch.setattr(audit, "emit", emit)
+    store.seed(credential_enc="")
+    admin = AuthInfo(
+        subject="admin@example.com",
+        org="acme",
+        namespaces=("team",),
+        roles=("admin",),
+        is_service_account=False,
+    )
+    bound = current_auth_var.set(admin)
+    try:
+        done = await handlers.handle_remove(_remove(apply=True))
+    finally:
+        current_auth_var.reset(bound)
+    assert (done.removed, done.cards_retired) == (True, 2)
+    assert deleted_as == [(LIVE_CARDS_ACTOR, None)] * 2
+    assert sorted(audited) == [(uri, "human:admin@example.com") for uri in stored]
+    audited.clear()
+    assert await cards._retire("acme", "team", stored[0]) == cards.Retirement(retired=1)
+    assert audited == [(stored[0], LIVE_CARDS_ACTOR)]
 
 
 async def test_a_remove_waits_for_no_cards_step_past_its_bound(

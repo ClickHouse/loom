@@ -120,11 +120,12 @@ An applied `live.source.remove` retires every document under the source's card p
 keeps stays, and `cards_kept` counts it, as it counts one kept while the holds could not
 be read, which the `summary` names apart; a dry run counts those it would retire and keep.
 Once the hold is released, an applied `live.source.remove` of the name retires the card,
-though no source holds the name any more. A card whose text the namespace's screen policy
-refuses, as for a secret, is left out and tried again at the next change, as is one whose
-text a required regression suite holds until an admin records passing results for it, and
-a new card while the org holds all the documents its limit allows; the source's other
-cards are still written.
+though no source holds the name any more. A card in which the deployment's secret policy
+(`knowledge_secret_policy_default`, when set to `refuse`) finds a credential is left out
+and tried again at the next change, as is one whose text a required regression suite holds
+until an admin records passing results for it, and a new card while the org holds all the
+documents its limit allows; the source's other cards are still written. Under the default
+policy, `redact`, a card is written with the credential masked.
 
 A call the source refuses for a name it no longer knows answers a `rewrite` with
 `class: "unknown_identifier"`; when a table held that name at the last check, the rewrite's

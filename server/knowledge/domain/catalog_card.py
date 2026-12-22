@@ -639,15 +639,13 @@ INDEX_MARKER_TYPE = "refresh"
 # embedding at its bound, or left tombstones past their keep. The next pass takes it again.
 # The `name` column holds it because a marker row stands for no card and has no card name.
 INDEX_INCOMPLETE = "incomplete"
-# The cards a `catalog://` address reads: a source's, and those a registered provider adds.
+# The types of a catalogue card: a source's, a repository set's, and a live source's
+# registration, which a registered provider adds.
 CardType = Literal["source", "repository_set", "registration"]
-# A provider's card is addressed under its type, so a source and a live source of one
-# name each keep an address of their own; a source's card is addressed bare.
-_ADDRESS_TYPES: dict[str, CardType] = {
-    "": "source",
-    "repository_set": "repository_set",
-    "registration": "registration",
-}
+# The cards a `catalog://` address reads: a source's, addressed bare, and a provider's,
+# addressed under its type, so a source and a live source of one name each keep an address
+# of their own. A repository set's card has none: no reader serves it at an address.
+_ADDRESS_TYPES: dict[str, CardType] = {"": "source", "registration": "registration"}
 # A sentence ends at '.', '!' or '?' before white space, or at a line break.
 _SENTENCE_END_RE = re.compile(r"[.!?](?=\s)|\n")
 
@@ -726,7 +724,7 @@ def card_uri(namespace: str, card: str, card_type: CardType = "source") -> str:
 
 def parse_card_uri(uri: str) -> CardAddress | None:
     """The card a card address names as `card_uri` writes it; None for any other text, an
-    address in another spelling or of a type no card has included."""
+    address in another spelling or of a type no address reads included."""
     if not uri.startswith(CARD_URI_SCHEME):
         return None
     namespace, slash, rest = uri.removeprefix(CARD_URI_SCHEME).partition("/")

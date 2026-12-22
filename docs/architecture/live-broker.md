@@ -821,9 +821,10 @@ changes queues its value reads, and then under the registration's own claim
 (`live.cards/<org>/<namespace>/<name>`, 60 s of work): a step reads the head again, leaves
 a removed or refused registration as it is, and writes or retires at most 8 cards that
 differ from the stored ones. A run retires only the documents the cards writer wrote under
-the prefix. A card the knowledge plane refuses, such as one in which the namespace's
-screen policy reads a secret, one whose text a required regression suite holds until an
-admin records passing results for it (409 `CHECKS_REQUIRED`), or a new card while the org
+the prefix. A card the knowledge plane refuses, such as one in which the deployment's
+secret policy (`knowledge_secret_policy_default`, when set to `refuse`) finds a credential
+(422 `SECRET_REFUSED`), one whose text a required regression suite holds until an admin
+records passing results for it (409 `CHECKS_REQUIRED`), or a new card while the org
 holds all the documents its limit allows under the Postgres authority (409
 `QUOTA_EXCEEDED`, which leaves revisions open), is logged by its error's class and not
 tried again in the run, so the cards after it are still written; the next run tries it
@@ -853,19 +854,21 @@ write or retirement still waits on its publication to ClickHouse, which its read
 cards would miss, and retires every document under the name's prefix, four at a time,
 whoever wrote it: the prefix is the source's, which the lock keeps every other writer from
 changing, and the admin's remove is the request that deletes what is there, such as a
-document an earlier build let another writer put there. For a live source it then writes
-the tombstone under the namespace's claim, waiting up to 5 s for it, which a retirement
-never holds. The answer's `cards_retired` counts the cards retired. A card a legal hold
-keeps stays and is counted in `cards_kept`, as is one kept while the holds could not be
-read, which the `summary` names apart. A failed retirement, or a tombstone refused after
-it (the namespace's claim still held, an erasure of the namespace), fails the remove,
-which may be sent again, and schedules a cards run, which writes the cards of the source
-that still serves again. A remove of a name no source holds retires what is left under it:
-a card a released hold kept, or one an earlier build's remove left. A dry run counts the
-documents under the prefix and those a legal hold would keep (all of them while the holds
-cannot be read, as the delete then refuses), so its `summary`, `cards_retired` and
-`cards_kept` say what the applied remove would. The op's client timeout is 180 s, and its
-latency budget 170 s.
+document an earlier build let another writer put there. Each delete runs as the cards
+writer, which the lock requires, so the tombstone revision names it, and its
+`knowledge.delete` audit row names the admin who sent the remove; a run's retirement names
+the cards writer in both. For a live source it then writes the tombstone under the
+namespace's claim, waiting up to 5 s for it, which a retirement never holds. The answer's
+`cards_retired` counts the cards retired. A card a legal hold keeps stays and is counted
+in `cards_kept`, as is one kept while the holds could not be read, which the `summary`
+names apart. A failed retirement, or a tombstone refused after it (the namespace's claim
+still held, an erasure of the namespace), fails the remove, which may be sent again, and
+schedules a cards run, which writes the cards of the source that still serves again. A
+remove of a name no source holds retires what is left under it: a card a released hold
+kept, or one an earlier build's remove left. A dry run counts the documents under the
+prefix and those a legal hold would keep (all of them while the holds cannot be read, as
+the delete then refuses), so its `summary`, `cards_retired` and `cards_kept` say what the
+applied remove would. The op's client timeout is 180 s, and its latency budget 170 s.
 
 `LiveCards` is the catalogue's provider of live sources (`catalog.register_provider`): a
 card of type `registration` per live registration, read in three statements whatever

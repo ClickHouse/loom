@@ -38,7 +38,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import AsyncIterator, Collection, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
@@ -46,7 +46,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 from clickhouse_connect.datatypes.registry import get_from_name
 
 from server.auth import machines
-from server.auth.context import current_auth, current_auth_var
+from server.auth.context import current_auth
 from server.core import leases
 from server.core.background import (
     bounded_gather,
@@ -75,7 +75,7 @@ from server.live.domain.model import Operation, SourceRow
 from server.live.store import remote_clickhouse, specs
 from server.live.store.specs import ActiveOp
 from server.llm import customer
-from server.memory.domain.provenance import pipeline_actor
+from server.memory.app.provenance import acting_as, writer_actor
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -154,20 +154,6 @@ def _removing(org: str, ns: str, name: str) -> str:
     """The mark of an applied remove waiting for the cards claim, which a cards run yields
     to before its next step."""
     return f"live.cards.removing/{org}/{ns}/{name}"
-
-
-@contextlib.contextmanager
-def _as_cards_writer() -> Iterator[None]:
-    """Writes in the block are the cards writer's: `LIVE_CARDS_ACTOR`, and no caller,
-    whose token a run never carries anyway."""
-    from server.knowledge.domain.sources import LIVE_CARDS_ACTOR
-
-    bound = current_auth_var.set(None)
-    try:
-        with pipeline_actor(LIVE_CARDS_ACTOR):
-            yield
-    finally:
-        current_auth_var.reset(bound)
 
 
 # ---- value reads
@@ -272,7 +258,8 @@ class CardsRefresh:
     written: int
     retired: int
     # The addresses whose write the knowledge plane refused, such as a card in which the
-    # namespace's screen policy reads a secret: the stored card, if any, stays as it is.
+    # deployment's secret policy (`knowledge_secret_policy_default`, when set to `refuse`)
+    # finds a credential: the stored card, if any, stays as it is.
     refused: tuple[str, ...]
     # Changes left past the step's limit: the next step makes them.
     more: bool
@@ -321,9 +308,11 @@ class Retirement(NamedTuple):
 
 
 async def _retire(org: str, ns: str, uri: str) -> Retirement:
-    """Deleting the card at `uri` as the cards writer, with the audit row the transport
-    writes for `knowledge.delete`. A legal hold keeps it, as do holds that cannot be
-    read."""
+    """Deleting the card at `uri` as the cards writer, which the lock requires, with the
+    audit row the transport writes for `knowledge.delete`. The row names who asked for the
+    delete: the caller of an applied remove, which may delete a card another writer
+    stored, and the cards writer in a run, which carries no caller. A legal hold keeps the
+    card, as do holds that cannot be read."""
     from server.core.errors import HoldsUnreadableError, LegalHoldError
     from server.core.pg_lease import PublicationPending
     from server.knowledge.api.models_knowledge import KnowledgeDeleteInput
@@ -332,7 +321,7 @@ async def _retire(org: str, ns: str, uri: str) -> Retirement:
     from server.observability import audit
 
     try:
-        with _as_cards_writer():
+        with acting_as(LIVE_CARDS_ACTOR):
             out = await writes.handle_knowledge_delete(
                 KnowledgeDeleteInput(org=org, namespace=ns, source_uri=uri),
                 review_route=LIVE_CARDS_REVIEW_ROUTE,
@@ -351,7 +340,7 @@ async def _retire(org: str, ns: str, uri: str) -> Retirement:
             "knowledge.delete",
             org=org,
             namespace=ns,
-            actor=LIVE_CARDS_ACTOR,
+            actor=writer_actor(LIVE_CARDS_ACTOR),
             subject={"source_uri": uri},
         )
     return Retirement(retired=int(deleted))
@@ -448,7 +437,7 @@ async def refresh_schema_cards(
     for address in step:
         card = want[address]
         try:
-            with _as_cards_writer(), contextlib.suppress(PublicationPending):
+            with acting_as(LIVE_CARDS_ACTOR), contextlib.suppress(PublicationPending):
                 # No caller reads the answer, so the write runs no duplicate read.
                 await writes.handle_knowledge_upsert(
                     KnowledgeUpsertInput(

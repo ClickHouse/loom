@@ -13516,6 +13516,7 @@ in ClickHouse as before.
      inactive namespace, `tests/unit/test_catalog_leg.py` that the pass visits it, and
      the mixed-version gate checks that N-1 answers `search.query` without a `catalog`
      section and a `catalog://` address as `found: false` (`catalog_section_across`).
+
 613. **Who wrote a passage and how its writer knows it** (`331_provenance_columns.sql`;
      `ifc.PROVENANCE_MIGRATION`): the migration adds `author_kind` to `loom.documents`,
      `loom.chunks`, `loom.knowledge_ingestions` and `loom.document_drafts`,
