@@ -540,6 +540,23 @@ stored `enforce` out, because its own listing and allowlist do not admit it, rai
 ([a stored mode a process leaves out](../architecture/security.md#a-stored-mode-a-process-leaves-out);
 [rolling upgrades](../architecture/rolling-upgrades.md), rule 600).
 
+## Rerank endpoint credentials
+
+A URL in `LOOM_RERANK_ENDPOINTS_JSON` that carries userinfo, a query string or a fragment
+stops the server at startup, naming the entry and never the URL. Move the credential into
+`LOOM_RERANK_ENDPOINT_TOKENS_JSON` (`{URL: token}`, the endpoint's URL without the
+credential, sent as `Authorization: Bearer <token>`) and strip it from the URL in the
+rollout that deploys this release; an endpoint that reads its key only from the query
+string sits behind a proxy that takes a bearer token. An older replica keeps its
+environment, the credential in the URL included, until it is replaced. The URL map is no
+longer a secret: listings, the dashboard and the setting audit show it. The check refuses
+userinfo, a query string and a fragment, but a key in the URL's path passes it: move such
+a key into `LOOM_RERANK_ENDPOINT_TOKENS_JSON` too, behind a proxy that takes a bearer
+token when the endpoint reads it only from the path. Add an endpoint live
+(`loom settings set rerank_endpoints_json`) only once every replica runs this release: an
+older one does not adopt the override and refuses the name
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 624).
+
 ## Tracker audiences
 
 A restricted tracker namespace reads only the private rows its declared audience reaches,
@@ -554,6 +571,43 @@ newer one serves only declared audiences. For a registered source, a namespace a
 declares the audience (`tracker.source.set_audience`) once every replica runs the new
 release: an older replica that rewrites the source's row (a rotate or a mapping change)
 drops the audience, and the namespace then serves nothing until it is declared again.
+
+## Branches take their trunk's readers
+
+A repository branch is read by whoever reads its trunk unless it is classified differently,
+its join rule is stricter, or its `inherits_trunk_access` is false
+([branch inheritance](../architecture/branch-inheritance.md)). Migration
+`339_branch_inheritance.sql` adds the column, and under the Postgres memory authority
+`145_code_repos_inheritance.sql` adds it to the head, with `146_namespaces_code.sql`
+indexing the code namespaces the authorization gate's snapshot reads. Every branch
+registered before the upgrade reads as undecided, which keeps its own readers. The
+code-repos refresher then decides each one once: false for a restricted branch and for one
+whose join rule is stricter than its trunk's, true for the rest.
+
+No process applies inheritance until every live process runs migration 339
+(`machines.fleet_at`): during the rollout a branch reads as before, and `code.repos` shows
+`inheritance: from_upgrade` for each branch that will take its trunk's readers once the
+rollout completes. The refresher decides at most 32 branches a pass, so before the last
+old replica stops, wait until `code.repos` lists no branch with
+`inheritance_blocked_by: undecided`: a branch still undecided then takes its trunk's
+readers as soon as it is decided, without being listed `from_upgrade` first. Then review
+the `from_upgrade` list. For a branch that must keep its own readers:
+
+- added from the Repositories page, give it a join rule stricter than its trunk's, or
+  another classification, with `code.repo.set_access`; it keeps its index and lists
+  `inheritance_blocked_by: join_policy` or `classification`. Removing the branch and
+  adding it again with `code.repo.add_branch` and `inherits_trunk_access: false` also
+  works, but `code.repo.remove` retires the namespace and erases its links, sources and
+  memories, and `code.repo.add_branch` needs a platform admin;
+- configured in `LOOM_CODE_REPOS_JSON`, set `"inherits_trunk_access": false` on its
+  entry before the upgrade. An entry on a branch other than `master` or `main` that is its
+  repository's trunk takes `"trunk": true`, and so does one of a repository's entries on
+  `master` and `main` when it has both: with two candidates it has no trunk.
+
+A value other than true or false for either key skips the entry, logged and counted in
+`loom.code.repos_config_errors`. A rollback to a build without migration 339 stops
+inheritance at each process's next registry read; the column and the decided values stay
+for the next upgrade.
 
 ## Tracker bindings per org
 
@@ -2212,6 +2266,23 @@ check: it refuses these bots' tokens with a 503 or refuses a grants-only bot's c
 and a newer replica still serving reads every role of a read-only bot's token that build
 issues at viewer ([rolling upgrades](../architecture/rolling-upgrades.md), rules 598 and
 600).
+
+Before rolling back to a build older than the release that issues delegation tokens, set
+`auth_delegation_enabled` to false and wait 15 minutes, the longest a delegation token
+lives whatever `auth_delegation_token_ttl_s` was when it was minted. With the setting off,
+the newer build refuses every delegation token on each request and mints none, so once the
+last one has expired no older build sees one: it would serve such a token as the person's
+own, without the bot's checks ([rolling upgrades](../architecture/rolling-upgrades.md),
+rule 627). The consents and the bots' refresh grants keep: turn the setting on again once
+the newer build serves alone.
+
+Before rolling back to a build older than the release that binds bot tokens to a proof key,
+set `auth_sender_constrained_tokens` to `off` and wait until the bound tokens have expired:
+the longest `max_access_token_s` of a bot that sends DPoP proofs (at most a day), and
+`auth_delegation_token_ttl_s`. With the setting off, the newer build binds no new token,
+and the older build would serve a bound token as a bearer token, without its proof
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 629). Bots keep working
+across the rollback: they get bearer tokens again.
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).

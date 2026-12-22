@@ -880,17 +880,23 @@ def test_query_tokens_drop_line_references() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("held", ["switched_off", "unread"])
+@pytest.mark.parametrize("held", ["switched_off", "unread", "refused", "deferred"])
 async def test_a_held_vector_leg_answers_the_refusal_not_a_degraded_answer(
     monkeypatch, held
 ) -> None:
+    """A call the switch holds, or one the gateway refused (403) or deferred (503) for its
+    identity, is the request's answer: only a call held for its endpoint leaves the leg out."""
+    from server.core.errors import ModelCallDeferred, ModelCallRefused
     from server.llm import customer
 
-    error = (
-        customer.ModelCallsDisabled("model calls are switched off for org 'clickhouse'")
-        if held == "switched_off"
-        else customer.SwitchUnread("the model-call switch could not be read")
-    )
+    error = {
+        "switched_off": customer.ModelCallsDisabled(
+            "model calls are switched off for org 'clickhouse'"
+        ),
+        "unread": customer.SwitchUnread("the model-call switch could not be read"),
+        "refused": ModelCallRefused("the agent is over its budget"),
+        "deferred": ModelCallDeferred("too many of the agent's requests in progress"),
+    }[held]
     s = _Src(item=_item())
     monkeypatch.setattr(tsrc, "tracker_source", lambda org, ns: s)
 

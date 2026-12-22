@@ -387,7 +387,10 @@ def _probe(
     probe = catalog_probe.parse_probe(ran[1]) if ran else None
     if ran and probe and probe.examples_sha256 == catalog_probe.examples_sha256(summary.examples):
         card.probe = ProbeView(
-            ran_at=as_aware_utc(ran[0]), failing=probe.failing, examples=list(probe.results)
+            ran_at=as_aware_utc(ran[0]),
+            failing=probe.failing,
+            examples=list(probe.results),
+            hit_at_1=probe.hit_at_1,
         )
     if src.access == NAMESPACE_ACCESS and (listed := rows.get((src.source_id, "fields"))):
         seen = catalog_probe.parse_seen(listed[1])
@@ -1356,7 +1359,7 @@ async def contract_incidents(
     first (`catalog_store.contract_incidents`): a source removed since its last refresh,
     or one of a deactivated namespace, which no pass refreshes, is none, and is left out
     before the rows are cut to `limit`. A failing probe's detail is its line, such as
-    "1 of 3 examples found nothing". The sources are read without their secrets,
+    "1 of 3 examples failed". The sources are read without their secrets,
     items or options (`coverage_sources_in`)."""
     rows = await catalog_store.contract_incidents(org, scope=scope, scope_params=scope_params)
     if not rows:

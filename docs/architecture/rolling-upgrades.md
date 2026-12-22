@@ -323,6 +323,20 @@ in ClickHouse as before.
     way `loom docs cat --reply-chars` prints the pages it read, names the character it
     stopped at and exits 2. N-1 still refuses a `lines` range of more than 2,000 lines,
     so `loom docs cat -n` asks for 2,000 lines a call. Nothing is stored.
+    A cut reply's `cut.next` that replays the call carries `reply_offset`,
+    `reply_item_offset` and `reply_set`. N-1 never names such a continuation, so nothing
+    it sends depends on N, but one N built that lands on N-1 is answered from the start,
+    with the fields named in `ignored_args`: the SDKs raise `NotAppliedError` rather than
+    read the first page again, and an MCP agent reads `ignored_args`. A past-time
+    `knowledge.get` `next` also names its unit in `reply_unit`, which N-1 names in
+    `ignored_args` as it serves the read from the start, and N-1 refuses a past-time
+    `chars` continuation with `PAST_TIME_UNSUPPORTED`, as it refuses `chars` at a past
+    time. `conversation.search`'s `page` is named in `ignored_args` there, so N-1 runs
+    the search again and answers its first hits; the SDKs raise `NotAppliedError`. A
+    `memory.search` page parked by a cut is in the stored page format N-1 serves, but
+    N-1 does not read its `reply_cut` key: it writes a `memory_served_daily` row for each
+    hit it serves from that page, which the first call already recorded. Nothing stored
+    needs undoing: the parked pages expire with their TTL.
     `memory.set_from_messages`'s `proposed` and `expire_offered_before` do not hold on an
     N-1 replica, which names them in `ignored_args`, serves the capture's facts as before
     and expires nothing; an N-1 worker that replays a request N queued with them ignores
@@ -13938,7 +13952,223 @@ in ClickHouse as before.
      `tests/unit/test_mcp_person_fields.py` check N's refusals; the mixed-version gate
      does not check this rule.
 
-624. **The compiler tiers a head's tree calls for** (`tree_producers` in
+624. **The knowledge section's reranker, and an endpoint's shape, timeout and token** (no
+     migration; wire and configuration change). N's `search.query` takes `rerank`; N-1
+     names it in `ignored_args` and reranks the knowledge section with the deployment's
+     default. Both builds read `LOOM_RERANK_ENDPOINTS_JSON` in its `{name: url}` form. N-1
+     does not read `LOOM_RERANK_ENDPOINT_OPTIONS_JSON` or
+     `LOOM_RERANK_ENDPOINT_TOKENS_JSON` and logs them as unknown, so they may be set
+     before or during the rollout; an N-1 replica posts Loom's own request with no bearer
+     token under its op's timeout, so an endpoint that takes only the common shape, or
+     only with its token, serves N replicas alone until the rollout ends. N refuses at
+     startup a URL in the map that carries userinfo, a query string or a fragment: move
+     the credential into `LOOM_RERANK_ENDPOINT_TOKENS_JSON`, keyed by the endpoint's URL,
+     and strip it from the URL in the rollout that deploys N (an endpoint that reads its
+     key only from the query string sits behind a proxy that takes a bearer token). An N-1
+     replica keeps its environment until it is replaced. N stores live overrides of the
+     URL map and the options, which N-1 reads only at startup and does not adopt: an
+     endpoint added live is a name N-1 refuses with a 422, so add one live only once every
+     replica runs N, and set it in the environment before then. The coverage leg's
+     `rerank.words` and the ledger keys `out_rerank_endpoint`, `out_rerank_state` and
+     `out_rerank_reason` are N's alone, keys of the row's existing map with no DDL.
+     Nothing is stored for a rerank, so erasure is unchanged. The mixed-version gate
+     checks that every build serves a `search.query` naming `rerank`, that N takes it and
+     that a base build that does not know it names it in `ignored_args`
+     (`search_rerank_across`).
+
+625. **A term preview's relation fields** (no migration; wire change: `inverse`,
+     `direction`, `authority_class`, `from_types`, `to_types` and `attributes` on
+     `namespace.try_ontology`'s `entry`): N builds from them the relation verb a register
+     would store and checks the aliases it would serve, the seed relation's for one left
+     with every relation field at its default. N-1 refuses an `entry` that holds one of
+     them with 422 `VALIDATION_FAILED`, as an unknown key, and renders nothing. N's term
+     dialog sends them only for a relation whose graph rules the person changed, so while
+     N-1 serves, such an edit can show the preview's failure in place of the line; the
+     save is not affected, and a refusal of it still shows on its field. Nothing is
+     stored, so a rollback leaves nothing behind. `tests/unit/test_namespace_try_ontology.py`
+     and `frontend/src/flows/TermDialog.test.tsx` check N's side; the mixed-version gate
+     does not check this rule.
+
+626. **`search.query` runs the literal passes by default** (no migration; nothing
+     stored; a default change on `search.query`). N serves a `search.query` that sends
+     no `literal` as `literal: "auto"`: the query's identifiers run as whole-identifier
+     passes over the documents, their hits rank first, and the similarity floor keeps a
+     knowledge hit that its words or a key matched. N-1 serves the same call as `off`, so
+     while both builds serve, one call can rank and floor its knowledge section otherwise
+     on each replica; a call that sends `literal` is served as it asks by every build
+     that knows the field. `knowledge.search` keeps `off` on both builds. A
+     `search.query` ordered by date runs no literal passes, and N asks its knowledge
+     search for `off` there unless the request sent `literal`, so a listing that sends
+     none cuts the cursor N-1 cuts for it and its pages continue on either build (rule
+     560). N's knowledge-gap rule for `search.query` counts as an answer the three kinds
+     of knowledge hit `knowledge.search` counts, a close hit, a literal match or an
+     exact-key match, and holds a close hit to the request's `min_similarity` by its own
+     similarity, not by the copies folded into it, so a match by words alone under the
+     floor answers nothing. N-1 counts every served knowledge hit as an answer. So for a
+     call that sends no `literal`, N records no miss where a literal or exact-key match
+     under the floor answers and N-1, which runs no passes and floors those hits, records
+     one; for a call that sends `literal: "auto"`, N records a miss where N-1 counted a
+     match by words under the floor as an answer; and for a call with `dedupe` on, the
+     default of `search.query`, whatever its `literal`, N records a miss where the only
+     knowledge hit is under the floor and served because a copy folded into it clears
+     the floor, which N-1 counted as an answer. While both builds serve, the miss counts
+     follow the replica that served each call; a miss is stored in the same shape by
+     both. A rollback needs no step. `tests/unit/test_loom_search_literal.py` checks
+     N's default and the listing's cursor, `tests/unit/test_knowledge_gaps.py` the gap
+     rule, and the mixed-version gate does not check this rule.
+
+627. **A bot exchanges a person's consent for tokens that read as them once every process
+     checks them** (`336_delegation_gate.sql`, no statement; `consent.DELEGATION_MIGRATION`).
+     N mints delegation tokens: `sub` and `creator` the person, `act` the bot,
+     `delegation_id` and the token's parent the consent, and `ceiling_bound`. N-1 knows no
+     `act`: it would serve such a token as the person's own child token, without the bot's
+     and the person's checks on every request. So N answers a bot's code redemption and
+     token exchange at `/oauth/token` with 503 `temporarily_unavailable` and
+     `Retry-After: 30`, before it reads the bot's key proof, until `machines.fleet_at` says
+     every live process runs migration 336; then, with `auth_delegation_enabled` off, with
+     `unauthorized_client`. N-1 answers both as its own grants and refuses them: the code is
+     in none of its stores and a refresh grant is no workload token. A refresh grant is a
+     signed artifact with no row, and the consent row decides each exchange, so a rollback
+     strands nothing: it first turns `auth_delegation_enabled` off and waits 15 minutes,
+     the longest a delegation token lives whatever `auth_delegation_token_ttl_s` says
+     (`consent.TOKEN_TTL_MAX_S`), as `docs/operations/upgrades.md` says, since N refuses
+     every delegation token while the setting is off. `tests/unit/test_consent_exchange.py`
+     checks the gate; the mixed-version gate checks the 503 while N-1 serves and the answer
+     once it stops.
+
+628. **Catalogue card reads and card hit addresses** (no migration; wire change on
+     `search.query`). N's `knowledge.get` of a card's `catalog://` address from its
+     start leaves a `catalog_card` read receipt, which N-1 does not write, and N's
+     `catalog` section counts the caller's own such receipts when
+     `search_catalog_usage_prior_weight` is above 0. The setting starts at 0, so nothing
+     reads them until an operator sets it, which waits until every replica runs N:
+     before then only N's reads are counted, which lifts fewer cards and admits none.
+     N's card hits carry `source_uri`, `ref` and `matched_by`, which a client of N-1
+     does not find. N filters the `catalog` section by `sources` and `kinds`, where N-1
+     skips it (`filtered_out`), and takes either with `catalog` as the one section that
+     honours them, which N-1 refuses with 422 `sources_without_section`; `catalog` in
+     `sections` is rule 612's change. N takes a card hit's ref in `exclude`, which N-1
+     reads as a memory key and so serves the card. A cut N parks lists a dropped card hit
+     by its card in the version 3 list, beside the call's arguments, which N-1 validates;
+     N-1 counts such a ref in `withheld.changed_since_page` and serves the other refs. A
+     rollback leaves three things behind: N's `catalog_card` receipts in
+     `loom.read_receipts`, which N-1 does not read and which retention and the erasure of
+     a namespace or a user remove; the `out_catalog_hits` key on N's `loom.agent_events`
+     rows, which N-1 does not read; and N's parked card refs, which N-1 counts as above
+     until their lists expire after `search_page_ttl_s`.
+     `tests/unit/test_catalog_section.py`, `tests/unit/test_loom_search_plan.py` and
+     `tests/unit/test_parked_refs.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+629. **A bot's token is bound to its proof key once every process checks the binding**
+     (`337_sender_constrained_gate.sql`, no statement; `dpop.SENDER_CONSTRAINED_MIGRATION`).
+     N mints a token with a `cnf.jkt` claim, answered as `token_type: DPoP`, when a bot
+     sends a DPoP proof to `/oauth/token` and `auth_sender_constrained_tokens` is `on`. N
+     serves such a token only under `Authorization: DPoP` with a proof of that key. N-1
+     ignores `cnf` and would serve the token as a bearer token, so N binds only once
+     `machines.fleet_at` says every live process runs migration 337 (read at most every
+     30 s); until then it ignores the DPoP header and answers a bearer token. N-1 reads
+     `Authorization: DPoP` as a malformed header and refuses it, which only a bound token
+     sends. N-1 answers 404 to `POST /v1/auth/security-events`, which a transmitter retries.
+     N remembers each session-revoked event it handled under a `security-event:` key of the
+     sign-in state, which N-1 neither writes nor reads; the key expires a day after the
+     event and is swept as any other. A rollback first turns `auth_sender_constrained_tokens` off and waits until every bound
+     token has expired (the longest of the bots' `max_access_token_s`, at most a day, and
+     `auth_delegation_token_ttl_s`), as `docs/operations/upgrades.md` says.
+     `tests/unit/test_oauth_dpop.py` checks the gate; the mixed-version gate does not check
+     this rule.
+
+630. **Card example questions** (no migration; wire change on `knowledge.source.update`
+     `examples[].expected_call` and `examples[].expected_property`, and on the
+     `knowledge.catalog` part `probe`: `hit_at_1` and each example's `card_rank`): N
+     stores an example's expected call and property in the card's `examples` JSON beside
+     its question, leaving out each one it leaves null, so an example without them keeps
+     the bytes rule 544's build wrote. That build reads each stored entry by the keys it
+     knows, so it runs an N example as a search for its question, and refuses an update
+     whose example carries either key with 422, its example model being closed, and
+     stores nothing. N reads the keys inside an expected call and property the same way,
+     so a later build may add one there and N runs the example by the part it knows. A
+     later build may also add an argument to one of the four ops: N's probe reads an
+     example whose call sets one as `unknown` (`unknown_argument`), which flags nothing,
+     as N serves that call over HTTP and names the key in `ignored_args`; a value only a
+     later build's op takes reads `call_refused:VALIDATION_FAILED` on N, as N's HTTP
+     refusal of it would. An example's probe digest leaves out the fields at their
+     default, so both builds share the probe rows of an example with neither key, while
+     each takes the other's row of an example with one for a row of other examples: until
+     the fleet runs N, such a card's examples run again at each pass of either build, and
+     its probe shows the result of the build that wrote the newest row, which the next N
+     probe settles. N's probe rows add keys and no value N-1 does not parse (it ignores
+     `hit_at_1` and `card_rank`); N reads N-1's rows with both null, so Hit@1 is null
+     until N probes the card. An N-1 update that sends `examples` replaces the list
+     without the new keys, as for any admin field. No fleet gate is possible: nothing is
+     migrated. `tests/unit/test_catalog_card_examples.py` and
+     `tests/unit/test_catalog_probe.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+631. **A bot's own quota and a rate limiter that fails** (`338_agent_spend_by_bot.sql`;
+     the runtime override kind `ratelimit.subject`; the setting `ratelimit_on_error`; the
+     `ops.incidents` kind `admission`):
+     - The migration changes only the query of `loom.agent_spend_hourly_refresh`, adding a
+       grouping set that writes a bot's hourly spend as scope `b` rows. The output columns
+       do not change, so it is a plain `MODIFY QUERY` with no view cutover and no pause. A
+       refresh running across the change folds with the old query and writes its mark,
+       and the next folds after that mark with the new one, so no row is counted twice.
+       N-1's budget readers select scopes `n` and `u`, so their figures do not change. The
+       `b` rows start at the migration, so a bot's daily cost reads low for its first day.
+     - N stores a bot's quota as a `ratelimit.subject` override. N-1's `adopt` reads only
+       the namespace and org kinds and ignores the row, so a call served by an N-1
+       replica draws only the org and subject tiers and no daily cost is checked. The
+       quota binds on every call once every replica runs N.
+     - N's `ratelimit.set` takes `{org, subject, …}` without `op_class`. N-1 requires
+       `op_class`, so such a body that reaches an N-1 replica answers 422
+       `VALIDATION_FAILED` and stores nothing; set quotas once the rollout ends, or retry
+       until an N replica answers. N-1's `bots.list` carries no `quota`, and the
+       dashboard hides the Quota column for that answer.
+     - A limiter that raises refuses the call with 503 on N under the default
+       `ratelimit_on_error: refuse`, and is admitted on N-1, so during the roll the same
+       failure is refused or admitted by the build of the replica that answers. N-1 does
+       not know the setting: it ignores an override of it and refuses a change of it, so
+       the setting is set through an N replica. To keep N-1's behaviour across the roll,
+       set it to `admit` as the first N replica serves and back once the rollout ends.
+     - N lists an `admission` entry in `ops.incidents` for its own process's limiter
+       errors; N-1 lists none, so the entry comes and goes as polls reach either build.
+       The Python, TypeScript, Go and Ruby clients read the kind as a plain value, and the
+       Rust crate reads a kind it does not know as `Unknown`.
+     - A rollback leaves the view writing scope `b` rows, which no older build reads and
+       the table's 2-day TTL removes, and leaves the `ratelimit.subject` rows and any
+       `ratelimit_on_error` override, which an older build ignores and N adopts again.
+
+     `tests/unit/test_spend_rollup_bot_scope.py` checks that the migration changes only
+     the query and that the existing readers name their scopes; the mixed-version gate
+     checks that a quota N stores refuses the bot's call on N and that N-1 serves the same
+     bot's calls.
+
+632. **A repository branch takes its trunk's readers once every process applies it**
+     (`339_branch_inheritance.sql`, `pg_migrations/145_code_repos_inheritance.sql`;
+     `inheritance.INHERITANCE_MIGRATION`): the migrations add
+     `loom.code_repos.inherits_trunk_access`, 0 no, 1 yes and 2 undecided, which a row
+     written before the column, or by a build that does not know it, reads. N-1 reads no
+     branch through its trunk. N decides each undecided branch once in the code-repos
+     refresher, never before it serves, but reads a branch through its trunk only once
+     `machines.fleet_at` says every live process runs migration 339, asked at each
+     registry read; until then both builds answer every read as N-1 does, and `code.repos`
+     lists such a branch `from_upgrade`. N-1's writers of an existing row copy it whole
+     (`upsert_access`, `deactivate_code_repo`'s `INSERT … SELECT *`, the Postgres head's
+     update of named columns), so a value N stored survives them; a branch N-1 adds reads
+     2, and N decides it. Under the Postgres authority only the head is read for the
+     column: an N-1 mirror sender delivers a row without it, so the ClickHouse mirror holds
+     2 for that row until its next delivery. A pass of the decider writes at most 32
+     decisions, so a branch can still be undecided once the fleet runs N; it takes its
+     trunk's readers when N decides it 1, and the upgrade steps wait for `code.repos` to
+     list none `undecided` before the last N-1 process stops. A rollback to N-1 turns
+     inheritance off at each N process's next registry read, which is narrower, and the
+     stored values apply again at the next upgrade ([branch inheritance](branch-inheritance.md)).
+     `tests/unit/test_inheritance_decide.py`, `tests/unit/test_branch_inheritance_directory.py`
+     and `tests/integration/test_branch_inheritance.py` check N's side; the mixed-version
+     gate checks the refusal while N-1 serves, N-1's copy, N's decision and the read once
+     N-1 stops.
+
+633. **The compiler tiers a head's tree calls for** (`tree_producers` in
      `code_index_state`; no migration): each of N's writers of `git_head` publishes the
      row before it moves the head to a commit, from that commit's tree in the mirror,
      with a digest of the entry's prefixes and denylist settings, and keeps the entry of
@@ -13966,11 +14196,11 @@ in ClickHouse as before.
      `tests/unit/test_code_coverage_watch.py` checks the ordering N-1 writes in and that a
      delivery N-1 made stands; the mixed-version gate does not check this rule.
 
-625. **The compiler tiers an entry excludes** (`scip_excluded_producers` of an entry in
+634. **The compiler tiers an entry excludes** (`scip_excluded_producers` of an entry in
      `LOOM_CODE_REPOS_JSON`, and `loom.code_repos.scip_excluded_producers`, migration
-     `336_code_repo_excluded_producers.sql` and, under the Postgres authority, the same
+     `340_code_repo_excluded_producers.sql` and, under the Postgres authority, the same
      column on the repository registry's head, Postgres migration
-     `145_code_repo_excluded_producers.sql`): N never runs an excluded tier. N's
+     `147_code_repo_excluded_producers.sql`): N never runs an excluded tier. N's
      `code.repo.add_branch` writes the source entry's list into the branch's row, and N
      reads it back into the branch's entry. N-1 ignores the key and never reads the column.
      For an entry that names a producer, N-1 runs that tier and its
@@ -13997,7 +14227,7 @@ in ClickHouse as before.
      add's list, the registry read and the copy; the mixed-version gate does not check
      this rule.
 
-626. **A commit that left the branch keeps the index unsettled** (`abandoned_slice` in
+635. **A commit that left the branch keeps the index unsettled** (`abandoned_slice` in
      `code_index_state`; no migration): where N's ingest pass finds the slice cursor of a
      commit it will not resume (the branch moved back to the watermark or past the
      commit, or a watermark reset), it adds that cursor to `abandoned_slice` before it
@@ -14145,6 +14375,22 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   base build stops, this build stores its writer's kind and the class, and the base
   build, started again, reads that text (`provenance_waits_for_the_fleet`, rule 613;
   skipped where the base build has the migration);
+- a bot quota this build stores (`daily_requests: 1`) refuses the bot's second call on
+  this build with a 429 `bot_daily_requests`, and a base build that does not read the
+  override kind serves every call of the bot (`bot_quota_across`, rule 631; skipped where
+  the base build carries the bot quota);
+- while a base build without the delegation gate serves, this build answers a bot's
+  delegation code redemption and token exchange with a 503 `temporarily_unavailable` and
+  a 30-second retry, and once the base build stops answers both `unauthorized_client`, as
+  delegation is off (`delegation_waits_for_the_fleet`, rule 627; skipped where the base
+  build has the gate);
+- while a base build without branch inheritance serves, each build serves a trunk's reader
+  the trunk and refuses them a branch stored to take its readers; the base build's
+  `code.repo.set_access` on that branch keeps its stored value, a branch row written
+  without the column, as the base build adds one, is decided by this build, and once the
+  base build stops this build serves the reader the branch
+  (`branch_inheritance_waits_for_the_fleet`, rule 632; skipped where the base build has
+  the migration);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

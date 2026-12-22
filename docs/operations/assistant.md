@@ -99,6 +99,20 @@ cost bounds in the [configuration reference](../reference/configuration.md).
 The namespace's assistant share and concurrency limit still apply. Real model
 verification spends budget and needs its owner's authorization.
 
+A request that carries a [turn key](../architecture/assistant.md#turn-keys) is refused
+with a 409 while an answer with the same key from the same caller runs, and for
+`LOOM_ASSISTANT_TURN_KEY_WINDOW_S` seconds (default 3600, 60 to 86400, a live setting)
+after it completes. The window is capped at the 24 hour lifetime of an idempotency row.
+`loom.assistant.duplicate_turns` counts the refused repeats by `state`, and
+`loom.assistant.turn_key_unchecked` the answers that ran because the claim store could not
+answer. A steady rate of the second means the lease store or `loom.idempotency` is
+failing its reads, and repeats run as separate answers until it recovers:
+
+```promql
+sum by (state) (increase(loom_assistant_duplicate_turns_total[1h]))
+sum(increase(loom_assistant_turn_key_unchecked_total[10m])) > 0
+```
+
 Helm's `assistant.nativeEnabled: true` sets the server switch. Put provider credentials in
 the existing release Secret and model settings in `env` or `settingsFile`. Compose
 uses the server's existing environment. No extra database or assistant service is

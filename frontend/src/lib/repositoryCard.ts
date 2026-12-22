@@ -1,4 +1,4 @@
-import type { CodeRepoSummary } from "../api";
+import type { CodeRepoSummary, InheritanceBlockedBy } from "../api";
 import { creatorJoins, joinState, joinsThroughCreator, type JoinState } from "./joinActions";
 import {
   feedUnfilled,
@@ -343,6 +343,47 @@ interface PrimaryAction {
 function codeTarget(code: CodeFacet, st: JoinState): CodeRepoSummary | undefined {
   if (branchState(code.primary, code.delegated) === st) return code.primary;
   return code.branches.find((b) => branchState(b, code.delegated) === st);
+}
+
+/** Why a branch keeps its own readers, as its inheritance line ends. */
+const KEEPS_OWN_BECAUSE: Record<Exclude<InheritanceBlockedBy, "">, string> = {
+  field: "set not to take them",
+  undecided: "waits for the code-repos refresher to decide it",
+  classification: "classified differently",
+  join_policy: "stricter join rule",
+  unknown: "could not be read; reload",
+  several_trunks: "more than one entry could be the repository's trunk",
+  newer_trunk: "its trunk was added after it",
+};
+
+/** `field` with no value set: a restricted operator entry the rule gives false. */
+const RESTRICTED_BY_RULE = "restricted, and not set to take them";
+
+/**
+ * The line a branch row shows about its trunk's readers, or null on a trunk and on a row
+ * the server sent no inheritance for.
+ */
+export function inheritanceLine(
+  b: Pick<CodeRepoSummary, "inheritance" | "inheritance_blocked_by" | "inherits_trunk_access">,
+): string | null {
+  switch (b.inheritance) {
+    case "inherits":
+      return "Takes the trunk's readers";
+    case "from_upgrade":
+      return "Will take the trunk's readers once the upgrade completes";
+    case "off": {
+      const blocked = b.inheritance_blocked_by;
+      const why =
+        blocked === "field" && b.inherits_trunk_access == null
+          ? RESTRICTED_BY_RULE
+          : blocked
+            ? KEEPS_OWN_BECAUSE[blocked]
+            : "";
+      return why ? `Keeps its own readers: ${why}` : "Keeps its own readers";
+    }
+    default:
+      return null;
+  }
 }
 
 /**

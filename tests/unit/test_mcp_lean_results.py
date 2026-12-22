@@ -1144,3 +1144,45 @@ def test_an_expired_page_is_a_tool_error_that_names_the_search_again(
     assert answer["isError"] is True
     assert answer["content"] == [{"type": "text", "text": PAGE_EXPIRED_TEXT}]
     assert answer["structuredContent"]["abstain_code"] == "page_expired"
+
+
+def test_a_catalogue_hit_read_by_its_address_drops_the_default_read() -> None:
+    """Fails when a catalogue hit keeps `evidence`, or the `next` that reads the card at
+    its own address where the reader was told a hit without `next` is read by its
+    address; or drops that `next` elsewhere; or drops the home namespace with no `next`
+    to name it. The text line names the card's address."""
+    uri = "catalog://alice/chat"
+    read = {"op": "knowledge.get", "arguments": {"source_uri": uri, "namespace": "alice"}}
+    hit = {
+        "type": "source",
+        "name": "chat",
+        "namespace": "alice",
+        "kind": "slack",
+        "state": "current",
+        "source_uri": uri,
+        "ref": "card:" + "a" * 24,
+        "matched_by": ["meaning"],
+        "evidence": "discovery",
+        "next": read,
+    }
+    payload = {**copy.deepcopy(PAYLOAD), "catalog": {"results": [hit]}}
+    by_address = lean_search_result(copy.deepcopy(payload), {}, "alice")["catalog"]["results"]
+    assert by_address == [{k: v for k, v in hit.items() if k not in ("evidence", "next")}]
+    kept = lean_search_result(copy.deepcopy(payload), {}, "alice", reads_by_address=False)
+    [lean_hit] = kept["catalog"]["results"]
+    assert lean_hit["next"] == read and "namespace" not in lean_hit
+    assert mcp_tools._catalog_hit_line(hit).endswith(f"[source: alice/chat] (slack, current) {uri}")
+
+
+def test_a_search_records_how_many_catalogue_hits_it_served() -> None:
+    """Fails when the op ledger's `out_catalog_hits` is not the number of catalogue hits
+    a `search.query` answer served, or is recorded for an answer with no catalogue
+    section or for another op."""
+    from server.observability.event_args import project_result
+
+    served = {"memory": {"results": []}, "catalog": {"results": [{}, {}]}}
+    assert project_result(served, op_name="search.query")["out_catalog_hits"] == "2"
+    empty = {"catalog": {"results": []}}
+    assert project_result(empty, op_name="search.query")["out_catalog_hits"] == "0"
+    assert "out_catalog_hits" not in project_result({"memory": {}}, op_name="search.query")
+    assert "out_catalog_hits" not in project_result(served, op_name="knowledge.search")

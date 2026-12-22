@@ -231,14 +231,17 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `LOOM_PGCH_DSN=postgres://app:appdev@127.0.0.1:5433/app` beside the `LOOM_CH_*` of that
   ClickHouse. It skips without them. Remove the container afterwards
   (`docker rm -f -v loom-pgch`, or your `LOOM_PGCH_CONTAINER`).
-- `tests/integration/test_assistant_history.py` and
-  `tests/integration/test_assistant_options.py` ask the assistant a question, so those
+- `tests/integration/test_assistant_history.py`,
+  `tests/integration/test_assistant_options.py` and
+  `tests/integration/test_assistant_turn_keys.py` ask the assistant a question, so those
   cases run only with `LOOM_TEST_ASSISTANT_OFFLINE=1` in pytest's environment: the
   caller's statement that the server answers with its offline provider, which calls no
   model. Start that server with `LOOM_AUTH_REQUIRED=true`, `LOOM_ASSISTANT_ENABLED=true`
   and `LOOM_ASSISTANT_PROVIDER=fake`. Without the switch those cases skip; with it, a
   server that answers with another model fails them. CI's isolation gates part runs them
-  against its auth-on server, which runs the assistant on its offline provider.
+  against its auth-on server, which runs the assistant on its offline provider, and the
+  `integration-postgres` isolation profile runs the turn key file against its own, where
+  a completed answer's marker is a Postgres row.
 - `tests/integration/test_cross_principal_leakage.py` keeps a core list of reads it must
   exercise with a well-formed body. Among them are `namespace.inventory`,
   `namespace.audit`, `mentor.brief`, `curator.status` and `facts.path`, each with a

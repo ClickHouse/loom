@@ -8,19 +8,20 @@ cross-cutting tables); handlers are dispatch+adapt only.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, Final
 from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from server.auth import authz
+from server.auth import authz, machines
 from server.auth.authz import unwielded_note
 from server.clients._http import new_client
-from server.core import pg
+from server.core import bot_quota, pg
 from server.core.ch import set_query_tag
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -749,13 +750,16 @@ async def admin_budget_set(input: BudgetSetInput) -> BudgetSetOutput:
 async def admin_ratelimit_set(
     input: RatelimitSetInput, info: Annotated[Any, Depends(require_admin)] = None
 ) -> RatelimitSetOutput:
-    """Install a per-(namespace|org) rate-limit override.
+    """Install a per-(namespace|org) rate-limit override, or a bot's own quota.
 
-    Body shapes (exactly one of namespace / org, plus op_class):
+    Body shapes (exactly one of namespace / org, plus op_class, or org with subject):
       {namespace, op_class, capacity, rate}     — install
       {namespace, op_class, clear: true}        — remove
       {org,       op_class, capacity, rate}     — install (org-tier)
       {org,       op_class, clear: true}        — remove (org-tier)
+      {org, subject, rate_per_s?, burst?, daily_requests?, daily_cost_usd?}
+                                                — install a bot's own quota
+      {org, subject, clear: true}               — remove it
 
     A namespace override names no org: it applies to the namespace of that name in every
     org. It is installed or removed with auth off, or by a caller every org of the
@@ -776,6 +780,22 @@ async def admin_ratelimit_set(
                 "code": "VALIDATION_FAILED",
                 "message": "exactly one of `namespace` or `org` required",
             },
+        )
+    if input.subject is not None:
+        return await _set_bot_quota(input, info, org)
+    if any(getattr(input, f) is not None for f in _QUOTA_FIELDS):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "VALIDATION_FAILED",
+                "message": "`rate_per_s`, `burst`, `daily_requests` and `daily_cost_usd` "
+                "set a bot's quota and need `subject`",
+            },
+        )
+    if not input.op_class:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "VALIDATION_FAILED", "message": "op_class required"},
         )
     if org:
         # A cell sets limits only for an org it holds, after the gate's subject check.
@@ -862,6 +882,58 @@ async def admin_ratelimit_set(
             "rate": input.rate,
         }
     )
+
+
+# A bot quota's fields, and the bounds in force with none, which a governance record
+# compares with.
+_NO_QUOTA: Final = dataclasses.asdict(bot_quota.DEFAULT)
+_QUOTA_FIELDS: Final = tuple(_NO_QUOTA)
+
+
+async def _set_bot_quota(input: RatelimitSetInput, info: Any, org: str) -> RatelimitSetOutput:
+    """Install or remove the bot's own quota (`server.core.bot_quota`), in the org the body
+    names, which must hold the bot."""
+    from server.core import runtime_overrides as ro
+    from server.core.ratelimit import get_limiter
+
+    if not org or input.op_class or input.capacity is not None or input.rate is not None:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "VALIDATION_FAILED",
+                "message": "`subject` takes `org` and the quota fields only",
+            },
+        )
+    await admit_org(info, org, "set a bot quota for")
+    name = str(input.subject).removeprefix("sa:")
+    bot = await machines.get(name, active_only=False)
+    if bot is None or bot["org"] != org:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "NOT_FOUND", "message": f"no bot {name!r} in org {org!r}"},
+        )
+    key = (org, name)
+    out: dict[str, Any] = {"ok": True, "scope": "subject", "key": name, "op_class": ""}
+    out["subject"] = machines.subject(name)
+    if input.clear:
+        await ro.clear(ro.RATELIMIT_SUBJECT, key, default=_NO_QUOTA)
+        get_limiter().set_bot_quota(org, name, None)
+        return RatelimitSetOutput.model_validate({**out, "cleared": True})
+    sent = {f: getattr(input, f) for f in _QUOTA_FIELDS if getattr(input, f) is not None}
+    quota = bot_quota.parse_quota(sent)
+    if quota is None:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "VALIDATION_FAILED",
+                "message": "a bot quota sets at least one bound: rate_per_s, daily_requests "
+                "or daily_cost_usd above 0 (burst only with rate_per_s); clear=true removes it",
+            },
+        )
+    value = quota.stored()
+    await ro.put(ro.RATELIMIT_SUBJECT, key, value, default=_NO_QUOTA)
+    get_limiter().set_bot_quota(org, name, quota)
+    return RatelimitSetOutput.model_validate({**out, **value})
 
 
 @admin_router.post("/v1/admin/tenant_quota.set")

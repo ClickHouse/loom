@@ -7,6 +7,7 @@ naming `new-wiki` and B's `handbook` as its replacements."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -27,6 +28,13 @@ OLD, NEW = "old-wiki", "new-wiki"
 
 @pytest_asyncio.fixture
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    """`router`, for the test."""
+    async with router(monkeypatch) as client:
+        yield client
+
+
+@contextlib.asynccontextmanager
+async def router(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     """The real operations, gates, handlers and request tail, over HTTP and MCP, on a
     server that requires a token, in this process, beside this process's ClickHouse
     client; every replica runs this build's migrations."""

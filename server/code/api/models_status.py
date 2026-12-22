@@ -12,14 +12,14 @@ from server.code.api.models_common import _CodeIdentity
 from server.code.domain.event_coverage import EventCoverage
 from server.core.content_tag import CONTENT
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 # ============================================================
 # code.index_status
 # ============================================================
 
 
-class CodeIndexStatusInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeIndexStatusInput(_CodeIdentity, ReplyResume, PerItemInput):
     # A merge commit (7–40 hex) to check against every tier. The answer rides
     # `commit_coverage`: `ready` once the fast tier and every compiler tier the entry
     # runs have reached it; a tier before its first run counts only while this entry can
@@ -284,7 +284,7 @@ class CodeIndexStatusOutput(BaseModel):
 # ============================================================
 
 
-class CodeCoverageInput(_CodeIdentity, ReplyChars):
+class CodeCoverageInput(_CodeIdentity, ReplyResume):
     pass
 
 
@@ -389,7 +389,7 @@ class CodeCoverageOutput(BaseModel):
 # ============================================================
 
 
-class CodeIndexErrorsInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeIndexErrorsInput(_CodeIdentity, ReplyResume, PerItemInput):
     # At most this many files, newest first (1..1000).
     limit: int = Field(default=100, ge=1, le=1000)
 
@@ -414,7 +414,7 @@ class CodeIndexErrorsOutput(BaseModel):
 # ============================================================
 
 
-class CodeRecentCommitsInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeRecentCommitsInput(_CodeIdentity, ReplyResume, PerItemInput):
     # At most this many commits, newest ingest first (1..100).
     limit: int = Field(default=20, ge=1, le=100)
 
