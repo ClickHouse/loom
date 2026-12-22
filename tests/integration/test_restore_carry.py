@@ -1429,7 +1429,7 @@ async def test_a_split_backup_s_rows_of_a_deleted_value_go_whatever_holds_its_ke
     assert statuses == [f"would issue, {rows}", f"issued, {rows}", skipped]
 
 
-@pytest.mark.parametrize("memory_type", ["semantic", "meeting-notes"])
+@pytest.mark.parametrize("memory_type", ["semantic", "meeting-notes", ""])
 async def test_a_delete_carried_over_an_older_head_keeps_a_later_write_s_rows(
     control_plane_url: str,
     mint_test_token: Any,

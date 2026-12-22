@@ -1819,11 +1819,14 @@ def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> N
     assert delete_marks.restore_carry_delete(exact) == (10, 4)
     assert delete_marks.restore_carry_copied(exact) == 3
     # A type is any string: one that holds what the trace is read by reads back whole.
-    odd = {"meeting-notes", "a,b", "x@y/z", "50%"}
+    odd = {"meeting-notes", "a,b", "x@y/z", "50%", ""}
     named = delete_marks.restore_carry_trace(_iso(NOW), 10, None, 1, deleted, odd)
     assert delete_marks.restore_carry_delete(named) == (10, None)
     assert delete_marks.restore_carry_copied(named) == 1
     assert delete_marks.restore_carry_removed(named) == (AFTER, odd)
+    empty = delete_marks.restore_carry_trace(_iso(NOW), 10, None, 1, deleted, {""})
+    assert empty == f"restore-carry:{_iso(NOW)}@10/1/{DELETED_AT}/"
+    assert delete_marks.restore_carry_removed(empty) == (AFTER, {""})
     unnamed = f"restore-carry:{_iso(NOW)}"
     for malformed in (
         unnamed,
@@ -1835,8 +1838,9 @@ def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> N
         f"{unnamed}@10/1",
         f"{unnamed}@10/1/",
         f"{unnamed}@10/1/{DELETED_AT}",
-        f"{unnamed}@10/1/{DELETED_AT}/",
         f"{unnamed}@10/1/x/semantic",
+        f"{unnamed}@10/1/{DELETED_AT}/semantic,semantic",
+        f"{unnamed}@10/1/{DELETED_AT}/meeting%2dnotes",
     ):
         assert delete_marks.restore_carry_delete(malformed) is None, malformed
         assert delete_marks.restore_carry_copied(malformed) is None, malformed

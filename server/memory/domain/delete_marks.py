@@ -28,7 +28,8 @@ carries, the version of the delete it carries, for a memory.delete_version the v
 checked, the version of the copy's head it was written over, whose text it holds, the
 time of the delete in Unix seconds, and the types of the rows it removed, which bound
 what its carry retired:
-`restore-carry:<export time>@<version>[:<checked>]/<head version>/<time>/<type>[,...]`.
+`restore-carry:<export time>@<version>[:<checked>]/<head version>/<time>/<types>`, each
+type percent-encoded and the types joined by `,`.
 A later apply of the record finishes what the tombstone left, a redaction of that head's
 version scrubs the tombstone with it, and a later export reads the tombstone as that
 delete, at that time and of those types, whatever value, version, time and type it
@@ -120,8 +121,13 @@ def restore_carry_trace(
     percent-encoded, so none holds the `@`, `/` or `,` the trace is read by."""
     carried = f"{int(version)}" if checked is None else f"{int(version)}:{int(checked)}"
     at = int(deleted_at.replace(tzinfo=UTC).timestamp())
-    named = ",".join(quote(t, safe="") for t in sorted(types))
-    return f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}/{int(copied)}/{at}/{named}"
+    return f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}/{int(copied)}/{at}/{_named(types)}"
+
+
+def _named(types: Iterable[str]) -> str:
+    """`types` as a trace names them: each percent-encoded, sorted, joined by `,`. The
+    empty type is a type too, named by nothing between its commas."""
+    return ",".join(quote(t, safe="") for t in sorted(types))
 
 
 class _Carried(NamedTuple):
@@ -144,14 +150,13 @@ def _carried_parts(trace: str | None) -> _Carried | None:
     copied, timed, at = copied.partition("/")
     at, typed, named = at.partition("/")
     version, colon, checked = carried.partition(":")
-    parts = named.split(",")
     if not (sep and slash and timed and typed and version.isdigit() and copied.isdigit()):
         return None
     if (colon and not checked.isdigit()) or not at.isdigit():
         return None
-    types = frozenset(unquote(t) for t in parts)
-    if not all(parts) or {quote(t, safe="") for t in types} != set(parts):
-        return None  # each type as `restore_carry_trace` encodes it
+    types = frozenset(unquote(t) for t in named.split(","))
+    if named != _named(types):
+        return None  # each type as `restore_carry_trace` names it
     return _Carried(int(version), int(checked) if colon else None, int(copied), int(at), types)
 
 
