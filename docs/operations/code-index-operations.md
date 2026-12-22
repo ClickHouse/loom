@@ -492,7 +492,8 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
   indexes a sample, which writes no first watermark and never moves a `queued` entry on.
   A sample takes the first files of a full run's order, headers first, so a full run or
-  the worker resumes the cursor it leaves.
+  the worker resumes the cursor a stopped sample leaves. A sample that runs to its end
+  clears its cursor.
   A run of the whole tree moves a `queued` entry, or one the worker's first index left
   `indexing`, to `embedding` before it writes the watermark (a worker slice that was
   already under way can write `indexing` after it; the next full run settles it), then
@@ -597,14 +598,18 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   once the pass has run to its end with every write landed, so a resumed run, or a rerun
   after an interrupted pass, still runs it. A `--limit` sample never clears it: its pass
   resolved the sample's files only, so the next full run runs the whole pass. A file
-  that fails in the pass, or in that second resolution, is named on stderr and counted
+  whose parse fails in the pass is skipped and keeps its edges, as the index phase kept
+  it. Any other file that fails in the pass, or in that second resolution, is named on stderr and counted
   in `errors`, once for each of the index phase, the pass and the rounds of the second
   resolution it fails in. It does not keep the pass owed, whatever made it fail (its own content, or a read that timed out) and also when
   the errors make the command exit 1. A full rerun runs the pass again, as
   `--edges-second-pass` does on any run; a rerun with `--no-edges-second-pass` skips it.
   The `code_ingest` worker's first index of a self-service entry ends with the same pass,
   so both builders store the same edges for a commit, but for the confidence of a few
-  inherited calls (see `--workers` above). It records the pass under the same key, so
+  inherited calls (see `--workers` above) and for the edges that bind to rows of a tree
+  a force-push dropped, which stay live until content reconciliation retires them
+  ([symbols and edges](../architecture/code-index-architecture.md#symbols-and-edges)).
+  It records the pass under the same key, so
   before the watermark either builder finishes what the other left: a run without
   `--commit` that resumes the worker's first index indexes the commit the worker pinned
   while the branch contains it, and the commit walk indexes what landed since; after a
