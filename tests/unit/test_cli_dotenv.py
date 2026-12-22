@@ -263,7 +263,7 @@ def test_an_export_in_another_letter_case_wins_over_the_file(
     assert held == ["shell"] and os.environ["ZZ_DOTENV_A"] == "file"
 
 
-@pytest.mark.parametrize("flag", ["1", "True", "yes"])
+@pytest.mark.parametrize("flag", ["1", "True", "t", "yes", "Y"])
 def test_python_dotenv_disabled_copies_nothing(
     cwd: Path, monkeypatch: pytest.MonkeyPatch, flag: str
 ) -> None:
@@ -290,7 +290,7 @@ def test_a_value_the_file_fills_from_another_takes_the_environments_first(
     assert os.environ["ZZ_DOTENV_B"] == "shell"
 
 
-def test_a_name_the_file_repeats_in_another_case_keeps_its_first_spelling_on_windows(
+def test_a_name_the_file_repeats_in_another_case_keeps_its_first_spelling_on_windows_and_a_loom_name_every_one(
     cwd: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Where the environment reads a name in any letter case, `load_dotenv` sets its first
