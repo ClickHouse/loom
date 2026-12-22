@@ -460,22 +460,17 @@ export async function readRepositorySetCard(
   return read.pages.flatMap((p) => p.repository_sets).find((c) => c.name === tag) ?? null;
 }
 
-/** One source's clocks and mode (which carries its tier), for its Overview; null when the
- *  server sends no card of it. */
-export async function readCardClocks(
+/** One source's card holding only `fields`: its Overview's clocks and mode (which carries
+ *  its tier), its Contract's mode advice. Null when the server sends no card of it. */
+export async function readSourceCard(
   scope: Scope,
   name: string,
+  fields: readonly string[],
   opts: { signal?: AbortSignal } = {},
 ): Promise<CatalogCard | null> {
   const page = await post<KnowledgeCatalogOutput>(
     "/v1/knowledge.catalog",
-    {
-      org: scope.org,
-      namespace: scope.namespace,
-      sources: [name],
-      fields: ["clocks", "mode"],
-      include_items: false,
-    },
+    { org: scope.org, namespace: scope.namespace, sources: [name], fields, include_items: false },
     opts.signal,
   );
   return page.sources.find((c) => c.name === name && !c.continued) ?? null;

@@ -1996,7 +1996,7 @@ they are. The worker splits a `seq/` or `rescan/` key at its first `/`
 (`state_keys.scope_of`). A key whose first part it writes for no org names no scope. The
 worker does not read it and deletes it once that part names no live org, and a namespace
 erasure deletes the one that joins the org's and the erased namespace's names as they are
-([rolling upgrades](rolling-upgrades.md), rule 652).
+([rolling upgrades](rolling-upgrades.md), rule 653).
 
 A pass reads its generations once, inside `pg.durable_transaction()`, leaving out policy
 scopes and deleted orgs, and writes no cursor above them, so no failover takes back a seq a

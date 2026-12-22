@@ -3831,16 +3831,18 @@ async def _mark_removed(src: KnowledgeSource, at: datetime) -> None:
         log.warning("a removed source in %s not marked: %s", src.org, type(e).__name__)
 
 
-async def mark_removal_done(src: KnowledgeSource, at: datetime) -> None:
+async def mark_removal_done(src: KnowledgeSource, at: datetime, *, wait_s: float) -> None:
     """The governance pass's link repair left removed `src` holding no item, under its
     turn lease: `done_at` on the removal's mark, so later passes skip it. Under the
-    namespace's sources lease, as every sync-state write; nothing when the state no
-    longer carries this source's mark."""
-    async with sources_lease(src.org, src.namespace):
+    namespace's sources lease, as every sync-state write, waiting up to `wait_s` for it
+    (OVERLOADED past that); nothing when the state no longer carries this source's
+    mark."""
+    async with sources_lease(src.org, src.namespace, wait_s=wait_s):
         state = await _read_state(src)
-        if domain.removal_mark(state.get("detail", ""), src.source_id) is None:
+        detail = domain.json_object(state.get("detail", ""))
+        if domain.removal_mark(detail.get(domain.REMOVAL_MARK), src.source_id) is None:
             return
-        mark = domain.json_object(state["detail"])[domain.REMOVAL_MARK]
+        mark = detail[domain.REMOVAL_MARK]
         await _update_state(src, state, {domain.REMOVAL_MARK: {**mark, "done_at": at.isoformat()}})
 
 

@@ -12,7 +12,12 @@ a catalogue card the reader is shown beside a field a card refuses
 they fit beside what the rest take as deferred items; the first is served, a page of it
 when it is long (its own `cut.next` reads on), or the call is refused, and the rest
 answer `deferred: true`, read by the answer's `cut.next`. A deferred item read in a batch
-keeps nothing of its read: its publication proofs are dropped with it.
+keeps nothing of its read: its publication proofs are dropped with it. With `fresh`
+(`fresh_reads`) and no budget, each item is read once with it. Under a budget the items
+are chosen by their reads without it, each holding the room its read with it takes, and
+only those served are read again with it, each under that room: an item the answer
+defers is not read from its source, and only a served read keeps its proofs. Every read
+with `fresh` of a call starts at once, so each source read has the whole of its time.
 The handler of one read is passed in (`read_one`), so this module imports nothing of
 it."""
 
@@ -20,11 +25,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Sequence
-from typing import Any, Final
+from functools import partial
+from typing import Any, Final, NamedTuple
 
 from server.code.domain import units
 from server.core import request_tail
 from server.core.errors import ReplyBudgetTooSmallError
+from server.core.escaped_text import escaped_len
 from server.core.read_envelope import Cut, NextCall, ReplyBudget, budget_share, current_budget
 from server.identity.app import policy_gate
 from server.identity.app.restricted_access import named_namespaces
@@ -35,13 +42,16 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeGetInput,
     KnowledgeGetOutput,
 )
+from server.knowledge.app import fresh_reads
 from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
 from server.memory.domain import prompt_fence
 from server.observability.budget_shape import note_budget_shape
 from server.operations.reply_shape import REPLY_CHARS_WIRE_MAX
 
 OP: Final = "knowledge.get"
-# not a setting: the reads one call runs side by side; the ClickHouse pool bounds the total
+# not a setting: the reads one call runs side by side; the ClickHouse pool bounds the total.
+# The reads with `fresh` of a call, at most `knowledge_fetch_fresh_max_items`, all run at
+# once.
 _ITEM_READS_AT_ONCE: Final = 8
 # The budget shape of a call of several documents (`OP_SHAPE_BUDGETS_P99_MS`).
 ITEMS_SHAPE: Final = "items"
@@ -61,9 +71,22 @@ _SHARE_GIVEN_BACK: Final = (
 ReadOne = Callable[[KnowledgeGetInput], Awaitable[KnowledgeGetOutput]]
 
 
-def item_input(input: KnowledgeGetInput, item: FetchItem) -> KnowledgeGetInput:
+class Read(NamedTuple):
+    """An item's answer and what keeps the publication proofs its read retained, called
+    once the answer is served."""
+
+    answer: FetchItemOut
+    keep_proofs: Callable[[], None]
+
+
+ReadItem = Callable[[FetchItem], Awaitable[Read]]
+
+
+def item_input(
+    input: KnowledgeGetInput, item: FetchItem, *, fresh: bool = False
+) -> KnowledgeGetInput:
     """The read of one document `item` names: the call with the item's address, namespace
-    and range in place of its list."""
+    and range in place of its list, read from its source too with `fresh`."""
     return input.model_copy(
         update={
             "items": None,
@@ -71,6 +94,7 @@ def item_input(input: KnowledgeGetInput, item: FetchItem) -> KnowledgeGetInput:
             "namespace": _namespace(input, item),
             "lines": item.lines,
             "chars": item.chars,
+            "fresh": fresh,
         }
     )
 
@@ -101,8 +125,9 @@ async def handle_items(
     from server.knowledge.app import catalog_fetch  # the catalogue imports this module
 
     # In the request's own context: a shape an item's read notes in its gathered task is
-    # lost to the transport.
-    note_budget_shape(ITEMS_SHAPE)
+    # lost to the transport. A call with `fresh` waits on its sources, priced as a read
+    # of one document with it is.
+    note_budget_shape(fresh_reads.FRESH_SHAPE if input.fresh else ITEMS_SHAPE)
     items = input.items or []
     readable = await authorize_items(
         input.org, {_namespace(input, item) for item in items} - {input.namespace}
@@ -112,48 +137,131 @@ async def handle_items(
         if _namespace(input, item) in readable:
             await catalog_fetch.check_shown(item_input(input, item))
 
-    async def one(item: FetchItem) -> tuple[FetchItemOut, Callable[[], None]]:
-        """The item's answer, and what keeps the publication proofs its read retained,
-        called once the item is served."""
+    async def one(item: FetchItem, *, fresh: bool = False) -> Read:
+        """The item's answer, read from its source too with `fresh`, and what keeps the
+        publication proofs its read retained."""
         with request_tail.publication_group() as publication:
             namespace = _namespace(input, item)
             if namespace not in readable:
-                return _missing(item.source_uri, namespace, keep), publication.commit
-            answer = await read_one(item_input(input, item))
-            return _as_item(answer, namespace), publication.commit
+                return Read(_missing(item.source_uri, namespace, keep), publication.commit)
+            answer = await read_one(item_input(input, item, fresh=fresh))
+            return Read(_as_item(answer, namespace), publication.commit)
 
     budget = current_budget()
-    held, room = 0, None
-    if budget.chars is not None:
-        held = _held(input, items, budget)
-        room = budget.chars - held
-    served: list[FetchItemOut] = []
+    if budget.chars is None:  # nothing is deferred: each item is read once
+        at_once = len(items) if input.fresh else _ITEM_READS_AT_ONCE
+        served = await _a_few_at_a_time(partial(one, fresh=input.fresh), items, at_once)
+    else:
+        served = await _fitted(input, items, budget, one, partial(one, fresh=True))
+    for read in served:
+        read.keep_proofs()
+    return _answer(input, [read.answer for read in served], items[len(served) :], budget)
+
+
+async def _fitted(
+    input: KnowledgeGetInput,
+    items: Sequence[FetchItem],
+    budget: ReplyBudget,
+    read: ReadItem,
+    read_fresh: ReadItem,
+) -> list[Read]:
+    """The reads of the first `items` that fit `budget`, in order. Each is read by `read`
+    under what the budget leaves beside the rest held as deferred, with its page's margin
+    given back, so a page of a long first item fits. With `fresh`, each holds the room its
+    read with it takes (`_room_with_fresh`), and those served are then read again by
+    `read_fresh` (`_read_fresh`), its proofs in place of its first read's."""
+    assert budget.chars is not None  # the caller reads every item once without a budget
+    held = _held(input, items, budget)
+    room = budget.chars - held
+    served: list[Read] = []
+    sizes: list[int] = []
     used = 0
-    # Each item is read under what the budget leaves beside the rest held as deferred, with
-    # its page's margin given back, so a page of a long first item fits.
-    with budget_share(None if room is None else room + _SHARE_GIVEN_BACK):
+    with budget_share(room + _SHARE_GIVEN_BACK):
         for start in range(0, len(items), _ITEM_READS_AT_ONCE):
             chunk = items[start : start + _ITEM_READS_AT_ONCE]
-            for read in await asyncio.gather(*map(one, chunk), return_exceptions=True):
-                if isinstance(read, ReplyBudgetTooSmallError) and served:
+            for got in await asyncio.gather(*map(read, chunk), return_exceptions=True):
+                if isinstance(got, ReplyBudgetTooSmallError) and served:
                     break  # a later item no page of which fits waits for its own call
-                if isinstance(read, BaseException):
-                    raise _widened(read, held, budget)
-                answer, keep_proofs = read
-                if room is not None:  # measured under a budget alone
-                    size = _sent_size(answer, fenced=budget.fences_copied_text)
-                    if used + size > room:
-                        if served:
-                            break
-                        # A first item with no text to page (a missing one, `fields`
-                        # without `content`) is served whole or not at all.
-                        raise _too_small(held + size, budget)
-                    used += size
-                keep_proofs()
-                served.append(answer)
+                if isinstance(got, BaseException):
+                    raise _widened(got, held, budget)
+                size = _sent_size(got.answer, fenced=budget.fences_copied_text)
+                if not served and size > room:
+                    # A first item with no text to page (a missing one, `fields` without
+                    # `content`) is served whole or not at all.
+                    raise _too_small(held + size, budget)
+                if input.fresh:
+                    size = _room_with_fresh(got.answer, size)
+                if served and used + size > room:
+                    break
+                served.append(got)
+                sizes.append(size)
+                used += size
             if len(served) < start + len(chunk):
                 break  # an item did not fit: it and the rest are deferred
-    return _answer(input, served, items[len(served) :], budget)
+    if not input.fresh:
+        return served
+    return await _read_fresh(read_fresh, items, served, _grants(sizes, room), held, budget)
+
+
+def _room_with_fresh(answer: FetchItemOut, size: int) -> int:
+    """The reply room the read with `fresh` of a found item takes, given `answer`, its read
+    without it, which takes `size`: for a page cut to the budget, what the page planner
+    held beside its text, the text and `FRESH_CHARS`, less the margin its read is given
+    back, so the read serves the same text; for any other, `size` and `FRESH_CHARS`."""
+    if not answer.found:
+        return size
+    if answer._beside_page is None:  # no page cut to a budget: no text, or no budget
+        return size + fresh_reads.FRESH_CHARS
+    text = escaped_len(answer.content or "")
+    return answer._beside_page + text + fresh_reads.FRESH_CHARS - _SHARE_GIVEN_BACK
+
+
+def _grants(sizes: Sequence[int], room: int) -> list[int]:
+    """The room each served item's read with `fresh` may take, given `sizes`, what each
+    held: its own, and for the first, served whatever it takes, also the room the others
+    leave."""
+    grants = list(sizes)
+    if sizes:
+        grants[0] = min(sizes[0] + max(room - sum(sizes), 0), room)
+    return grants
+
+
+async def _read_fresh(
+    read: ReadItem,
+    items: Sequence[FetchItem],
+    served: Sequence[Read],
+    grants: Sequence[int],
+    held: int,
+    budget: ReplyBudget,
+) -> list[Read]:
+    """Each found item of `served` read again with `fresh` (`read`), all at once, each
+    under its grant, which holds what that read takes. A later item whose read no longer
+    fits (its document rewritten since its first read) and those after it are deferred;
+    a first one that does not is refused as a first item that does not fit is."""
+    jobs = zip(items, served, grants, strict=False)
+    reads = await asyncio.gather(*(_again(read, *job) for job in jobs), return_exceptions=True)
+    out: list[Read] = []
+    for again, grant in zip(reads, grants, strict=True):
+        if isinstance(again, ReplyBudgetTooSmallError) and out:
+            break
+        if isinstance(again, BaseException):
+            raise _widened(again, held, budget)
+        size = _sent_size(again.answer, fenced=budget.fences_copied_text)
+        if size > grant:
+            if out:
+                break
+            raise _too_small(held + size, budget)
+        out.append(again)
+    return out
+
+
+async def _again(read: ReadItem, item: FetchItem, first: Read, grant: int) -> Read:
+    """`first`, the read of `item` without `fresh`; for a found item, its read with it, under
+    at most `grant` of the reply, its page's margin given back as to the first read."""
+    if not first.answer.found:
+        return first
+    with budget_share(grant + _SHARE_GIVEN_BACK):
+        return await read(item)
 
 
 def _sent_size(answer: FetchItemOut, *, fenced: bool) -> int:
@@ -233,12 +341,13 @@ def carried_arguments(input: KnowledgeGetInput) -> dict[str, Any]:
 
 
 def _next_call(input: KnowledgeGetInput, rest: Sequence[FetchItem]) -> NextCall:
-    """The call that reads `rest`: the same call with them as its items."""
+    """The call that reads `rest`: the same call with them as its items, and `fresh` when
+    it was sent, so each deferred item is read from its source once it is served."""
     items = [item.model_dump(exclude_none=True) for item in rest]
-    return NextCall(
-        op=OP,
-        arguments={"namespace": input.namespace, "items": items, **carried_arguments(input)},
-    )
+    arguments = {"namespace": input.namespace, "items": items, **carried_arguments(input)}
+    if input.fresh:
+        arguments["fresh"] = True
+    return NextCall(op=OP, arguments=arguments)
 
 
 def _held(input: KnowledgeGetInput, items: Sequence[FetchItem], budget: ReplyBudget) -> int:
@@ -273,3 +382,13 @@ def _too_small(min_reply_chars: int, budget: ReplyBudget) -> ReplyBudgetTooSmall
         narrow=_ITEMS_NARROW,
         hints=_ITEMS_HINTS,
     )
+
+
+async def _a_few_at_a_time[A, T](
+    run: Callable[[A], Awaitable[T]], args: Sequence[A], at_once: int
+) -> list[T]:
+    """`run` over `args` in order, `at_once` side by side."""
+    out: list[T] = []
+    for i in range(0, len(args), at_once):
+        out.extend(await asyncio.gather(*map(run, args[i : i + at_once])))
+    return out
