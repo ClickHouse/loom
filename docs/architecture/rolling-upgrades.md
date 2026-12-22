@@ -13982,7 +13982,7 @@ in ClickHouse as before.
      and `frontend/src/flows/TermDialog.test.tsx` check N's side; the mixed-version gate
      does not check this rule.
 
-622. **The route format an ingest job is queued with**
+626. **The route format an ingest job is queued with**
      (`336_ingestion_failure_class_route_format.sql`; additive column). N queues each
      ingest job with `route_format`, the format its run routes it by
      (`job_routes.route_format`; '' for a job no extractor service takes), as a
