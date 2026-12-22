@@ -14742,7 +14742,14 @@ in ClickHouse as before.
      target, and that no delta applied since retired, stay, reading stale as the fast
      tier's rows of it are gone, until N's next full run of the module, which retires
      each file of it with rows that its target lacks, or a window N runs that adds the
-     file back, as after a full-run retry on N-1 alone. N's
+     file back, as after a full-run retry on N-1 alone. N writes the key only while it
+     holds the tier's rows lease (`scip_rows:`), and keeps a `""` it finds there for a
+     module it would run from a commit. N-1 writes the key from the map it read, holding
+     no such lease, just before its move, so where no `code_tier:go` lease keeps the two
+     builds' passes apart (the ClickHouse authority), an N-1 pass that overlaps one of N's
+     can drop a module N owes in full, or bring back one N built and dropped: the module
+     then runs from its old base, and the rows of a later build can read as current after
+     a window that puts that base back, as with two overlapping N-1 passes. N's
      harness builds a module whose own `go.mod` or `go.sum` a window changed, a module or
      workspace file it reads that the checkout tracks as a link counting as changed where
      the window changed a path the link's read passes, or where that read leaves the
