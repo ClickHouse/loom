@@ -45,6 +45,7 @@ cannot read it fails with a message. This module turns the oracle into:
 from __future__ import annotations
 
 import argparse
+import bisect
 import contextlib
 import importlib
 import json
@@ -2119,9 +2120,9 @@ def sources_moved_for(
     whether it moves an alias the workspace rewrite writes into the configs of the
     members (`scip_ts_paths.py`) through a file it adds or deletes, the manifests' fields
     left as they are (`exports_moved` reads those). Without the rewrite (not `paths`) the
-    compiler resolves a package a
-    member reaches through a link in node_modules (`_linked`) by the importing file's
-    conditions, so the window moves an import of such a package alone, where it adds or
+    compiler resolves a package a member reaches through a link in node_modules, in or
+    above a directory of its files or below one (`_Links.reaching`), by the importing
+    file's conditions, so the window moves an import of such a package alone, where it adds or
     deletes a file the compiler can take for one of its entries or changes a link on the
     way to one (`_resolution_moved`), `src/index.ts` or `src/index.d.ts` beside the `src/index.js`
     of a `require` export the rewrite does not read among them. The rewrite maps a
@@ -2136,7 +2137,7 @@ def sources_moved_for(
     two differ. A config the rewrite cannot read (`scip_ts_paths.in_effect`) it
     leaves as it is, as it does a project a config references (`_references`) that is not
     one it patches, so the compiler resolves a package such a config reaches through a
-    link from its own directory as it does without the rewrite. So does a config the
+    link as it does without the rewrite. So does a config the
     rewrite patches, for an entry it can resolve through a link (`_through_link`): one
     with no source at an end of the window, or a subpath below an entry of a pattern
     export, which it never aliases; one an alias in effect for the config takes, its own
@@ -2205,13 +2206,13 @@ def sources_moved_for(
     # can resolve through a link (`_through_link`), with the directory and the options in
     # effect of each config it patches
     linked: dict[Path, frozenset[str] | None] = {}
-    patching: dict[Path, list[tuple[Path, Any, int]]] = {}
+    patching: dict[Path, list[tuple[frozenset[Path], Any, int]]] = {}
     # the packages configs reach by their own name (`_self_named`), with the projects of
     # those configs by the suffixes each tries (None where unknown) and whether it reads an
     # output path as its source (`_emitted`)
     named: dict[Path, tuple[tuple[str, Path, dict[str, Any]], dict[_Tries, set[str]]]] = {}
     # of those, the ones a link in a `node_modules` inside them, or in or above their own
-    # directory or that of a config they hold innermost, leads back to (`_linked`)
+    # directory or that of a config they hold innermost, leads back to (`_Links`)
     linked_back: set[Path] = set()
     # one number for each set of alias keys and suffixes the patched configs have
     shapes: dict[tuple[frozenset[str], tuple[str, ...]], int] = {}
@@ -2221,7 +2222,7 @@ def sources_moved_for(
     suffixes: dict[Path, set[str]] = {}
     unknown: set[Path] = set()
     bare: set[Path] = set()
-    held: dict[str, frozenset[str] | None] = {}  # what each `node_modules` lists (`_linked`)
+    links = _Links(root, tree.linking, packages)  # what each `node_modules` leads to
     patched = {
         config_file
         for config, config_file, _project in configs
@@ -2236,17 +2237,8 @@ def sources_moved_for(
         for pkg in scopes
         if (pkg[0] and pkg[2].get("exports") is not None) or isinstance(pkg[2].get("imports"), dict)
     ]
-    # the directories inside each package that hold a `node_modules` (`package_tree`),
-    # and whether a link from one of them, or from the package's own directory or one
-    # above it, leads back to the package (`_linked`), read once for every config that
-    # reaches it
-    inner: dict[Path, list[Path]] = {}
-    for linking in tree.linking:
-        for parent in linking.parents:
-            if parent in by_dir:
-                inner.setdefault(parent, []).append(linking)
-            if parent == root:
-                break
+    # whether a link in a `node_modules` inside each package, or in or above its own
+    # directory, leads back to it (`_Links`), read once for every config that reaches it
     links_back: dict[Path, bool] = {}
     # each of `configs`, and each config a reference of one reaches, which the indexer
     # builds under its own options and the rewrite patches only where it is one of them
@@ -2265,11 +2257,14 @@ def sources_moved_for(
             shape = (frozenset(options.paths or ()), options.tried)
             shape_id = shapes.setdefault(shape, len(shapes))
         holder = rewrite.owner(config, seen)
+        elsewhere = _included_elsewhere(config, config_file, root)
+        # the packages a file of the config can resolve through a link (`_Links`)
+        reaching = links.reaching(config, elsewhere)
         # each package the config reaches by its own name: by its `exports` and `imports`,
         # or through a link alone (True), which the compiler reads by every entry
         reached: dict[Path, tuple[tuple[str, Path, dict[str, Any]], bool]] = {}
         if options is None or options.package_scoped:
-            for top in (config, *_included_elsewhere(config, config_file, root)):
+            for top in (config, *elsewhere):
                 for pkg in _self_named(top, rewrite.owner(top, scoped), fielded):
                     reached[pkg[1]] = (pkg, False)
         # a file of the holder, or of a package the config reaches by its own name, whose
@@ -2283,11 +2278,9 @@ def sources_moved_for(
             if not pkg[0]:
                 continue
             if pkg_dir not in links_back:
-                origins = (pkg_dir, *inner.get(pkg_dir, ()))
-                links_back[pkg_dir] = any(_linked(root, o, pkg[0], pkg_dir, held) for o in origins)
-            if links_back[pkg_dir] or (
-                pkg_dir == holder and _linked(root, config, pkg[0], holder, held)
-            ):
+                inside = pkg_dir in links.within([pkg_dir])
+                links_back[pkg_dir] = inside or pkg_dir in links.up(str(pkg_dir))
+            if links_back[pkg_dir] or (pkg_dir == holder and holder in reaching):
                 linked_back.add(pkg_dir)
                 reached.setdefault(pkg_dir, (pkg, True))
         for pkg_dir, (pkg, by_link) in reached.items():
@@ -2298,13 +2291,13 @@ def sources_moved_for(
         for pkg in seen:
             if pkg[1] == holder or pkg[1] not in real:  # a stub exports nothing
                 continue
-            if left and not _linked(root, config, pkg[0], pkg[1], held):
+            if left and pkg[1] not in reaching:
                 continue
             aliased[pkg[1]] = pkg
             if left:
                 linked[pkg[1]] = None
             else:
-                patching.setdefault(pkg[1], []).append((config, options, shape_id))
+                patching.setdefault(pkg[1], []).append((reaching, options, shape_id))
                 if "" not in options.tried:
                     bare.add(pkg[1])
             suffixes.setdefault(pkg[1], {""}).update(own or ())
@@ -2318,7 +2311,7 @@ def sources_moved_for(
     by_name = frozenset(
         project for pkg, reaching in moving if pkg[1] in naming for project in reaching
     )
-    reach = _Reach(aliased, linked, patching, suffixes, unknown, bare, held)
+    reach = _Reach(aliased, linked, patching, suffixes, unknown, bare)
     moved = _aliased_moved(root, rewrite, reach, at_base, added | deleted, relinked)
     return SourcesMoved(moved, by_name)
 
@@ -2329,16 +2322,15 @@ class _Reach(NamedTuple):
     link with the keys of the entries it resolves so (None for each), the configs the
     rewrite patches that take each, with their options and shape numbers, the module
     suffixes of the configs that take each, the packages a config of unknown suffixes
-    takes, those a config with no empty suffix takes, and what each `node_modules` lists
-    (`_linked`)."""
+    takes, and those a config with no empty suffix takes; each config the rewrite patches
+    with the packages a file of it can resolve through a link (`_Links.reaching`)."""
 
     aliased: dict[Path, tuple[str, Path, dict[str, Any]]]
     linked: dict[Path, frozenset[str] | None]
-    patching: dict[Path, list[tuple[Path, Any, int]]]
+    patching: dict[Path, list[tuple[frozenset[Path], Any, int]]]
     suffixes: dict[Path, set[str]]
     unknown: set[Path]
     bare: set[Path]
-    held: dict[str, frozenset[str] | None]
 
 
 def _aliased_moved(
@@ -2353,7 +2345,7 @@ def _aliased_moved(
     relinks `relinked` moves an alias the rewrite writes or the resolution of a package a
     config reaches through a link (`reach`, `sources_moved_for`)."""
     aliased, linked, suffixes, bare = reach.aliased, reach.linked, reach.suffixes, reach.bare
-    patching, unknown, held = reach.patching, reach.unknown, reach.held
+    patching, unknown = reach.patching, reach.unknown
     if relinked and aliased:
         read = _ReadPaths()
         asked: list[Path] = []
@@ -2371,9 +2363,7 @@ def _aliased_moved(
     }
     for pkg_dir, takers in patching.items():
         if pkg_dir not in linked and (
-            keys := _taken_through_links(
-                root, rewrite, aliased[pkg_dir], mapped[pkg_dir], takers, held
-            )
+            keys := _taken_through_links(rewrite, aliased[pkg_dir], mapped[pkg_dir], takers)
         ):
             linked[pkg_dir] = keys
     reached = [(aliased[pkg_dir], keys) for pkg_dir, keys in linked.items()]
@@ -2846,32 +2836,30 @@ def _spec_path(entry: str, declared: Path, config: Path) -> tuple[Path, str]:
 
 
 def _taken_through_links(
-    root: Path,
     rewrite: Any,
     package: tuple[str, Path, dict[str, Any]],
     mapped: tuple[dict[str, Path], dict[str, Path]],
-    takers: list[tuple[Path, Any, int]],
-    held: dict[str, frozenset[str] | None],
+    takers: list[tuple[frozenset[Path], Any, int]],
 ) -> frozenset[str]:
     """The keys of the entries of `package` (`scip_ts_paths.export_entries`, of the module
     `rewrite`), which `mapped` maps at the head and at the base of a window
-    (`package_sources`), that one of `takers`, the directory, the options in effect and
-    the number of the alias keys and suffixes of each config the rewrite patches that
-    takes it, resolves through a link (`_through_link`) that leads it there (`_linked`,
-    reading each `node_modules` once into `held`). Configs whose alias keys and suffixes
-    match share one `_through_link` answer; one whose answer adds no key to those counted
-    needs no link read."""
+    (`package_sources`), that one of `takers`, the packages a file of it can resolve
+    through a link (`_Links.reaching`), the options in effect and the number of the alias
+    keys and suffixes of each config the rewrite patches that takes it, resolves through
+    a link (`_through_link`) that leads it there. Configs whose alias keys and suffixes
+    match share one `_through_link` answer."""
     name, pkg_dir, data = package
     every = {key for key, _target in rewrite.export_entries(data)}
     found: dict[int, frozenset[str]] = {}
     keys: set[str] = set()
-    for config, options, shape in takers:
+    for reaching, options, shape in takers:
+        if pkg_dir not in reaching:
+            continue
         if shape not in found:
             found[shape] = _through_link(rewrite, name, data, *mapped, options)
-        if found[shape] - keys and _linked(root, config, name, pkg_dir, held):
-            keys |= found[shape]
-            if keys >= every:
-                break
+        keys |= found[shape]
+        if keys >= every:
+            break
     return frozenset(keys)
 
 
@@ -3005,34 +2993,92 @@ def _linked_below(root: Path, tops: Iterable[Path]) -> set[str]:
     return names
 
 
-def _linked(
-    root: Path,
-    config: Path,
-    name: str,
-    pkg_dir: Path,
-    held: dict[str, frozenset[str] | None],
-) -> bool:
-    """Whether the compiler can resolve the package `name` from a file of the config in
-    `config` to `pkg_dir` with no `paths` alias: a `node_modules/<name>` in that
-    directory or one above it, up to the checkout `root`, leads there. A nearer entry can
-    take the import first, as one that holds the package's types does, while the compiler
-    passes over one that holds none; reading any entry on the way up rebuilds more, never
-    less. `held` keeps what each `node_modules` on the way, or its scope directory, lists
-    (`_listed`), so a name it does not list, which leads nowhere, is passed over
-    unresolved."""
-    at: Path | None = None
-    plain = all(part not in ("", ".", "..") for part in name.split("/"))
-    holder, _, leaf = f"node_modules/{name}".rpartition("/")
-    directory, top = str(config), str(root)
-    while True:
-        listed = _listed(os.path.join(directory, holder), held) if plain else None
-        if listed is None or leaf in listed:
-            at = at or pkg_dir.resolve()
-            if Path(directory, "node_modules", name).resolve() == at:
-                return True
-        if directory == top or (parent := os.path.dirname(directory)) == directory:
-            return False
-        directory = parent
+class _Links:
+    """The packages of the checkout a `node_modules` leads to by their names, each
+    directory's read once (`at`): a `node_modules/<name>` that resolves to the directory of
+    the package with that name. The compiler resolves a file's import of a package's name
+    with no `paths` alias through the `node_modules` of the file's own directory or of one
+    above it, up to the checkout `root`. A nearer entry can take the import first, as one
+    that holds the package's types does, while the compiler passes over one that holds
+    none; reading every entry on the way up rebuilds more, never less. `linking` is each
+    directory the walk of the package scopes found a `node_modules` in
+    (`scip_ts_paths.package_tree`), one of which a file of a config can lie below
+    (`within`). Each `node_modules`, or its scope directory, is listed once (`_listed`),
+    so a name it does not list, which leads nowhere, is passed over unresolved."""
+
+    def __init__(
+        self, root: Path, linking: Iterable[Path], packages: list[tuple[str, Path, dict[str, Any]]]
+    ) -> None:
+        self.root = str(root)
+        self.linking = sorted(map(str, linking))
+        # each name, with the package directory it names by the directory it resolves to
+        self.named: dict[str, dict[Path, Path]] = {}
+        for name, pkg_dir, _data in packages:
+            self.named.setdefault(name, {})[pkg_dir.resolve()] = pkg_dir
+        # each name by the directory below a `node_modules` that lists it, `@x` for `@x/lib`,
+        # with its last part there; and those no plain path spells, resolved as they stand
+        self.groups: dict[str, dict[str, str]] = {}
+        self.odd: list[str] = []
+        for name in self.named:
+            if all(part not in ("", ".", "..") for part in name.split("/")):
+                group, _, leaf = name.rpartition("/")
+                self.groups.setdefault(group, {})[leaf] = name
+            else:
+                self.odd.append(name)
+        self.held: dict[str, frozenset[str] | None] = {}
+        self.read: dict[str, frozenset[Path]] = {}
+        self.above: dict[str, frozenset[Path]] = {}
+
+    def at(self, directory: str) -> frozenset[Path]:
+        """The packages the `node_modules` in `directory` leads to by their names."""
+        if (found := self.read.get(directory)) is None:
+            modules = os.path.join(directory, "node_modules")
+            names = list(self.odd)
+            if _listed(modules, self.held) != frozenset():  # one that is there, or unknown
+                for group, leaves in self.groups.items():
+                    listed = _listed(os.path.join(modules, group) if group else modules, self.held)
+                    names += (
+                        leaves.values()
+                        if listed is None
+                        else map(leaves.get, leaves.keys() & listed)
+                    )
+            out = {
+                pkg_dir
+                for name in names
+                if (pkg_dir := self.named[name].get(Path(modules, name).resolve())) is not None
+            }
+            found = self.read[directory] = frozenset(out)
+        return found
+
+    def up(self, directory: str) -> frozenset[Path]:
+        """The packages the `node_modules` in `directory`, or in one above it up to the
+        checkout's root, leads to by their names: those a file in `directory` can
+        resolve through a link."""
+        if (found := self.above.get(directory)) is None:
+            parent = os.path.dirname(directory)
+            further = parent != directory and directory != self.root
+            found = self.at(directory) | (self.up(parent) if further else frozenset())
+            self.above[directory] = found
+        return found
+
+    def within(self, directories: Iterable[Path]) -> frozenset[Path]:
+        """The packages a `node_modules` in one of `directories`, or below one, leads to
+        by their names (`linking`): those a file below it can resolve through a link."""
+        out: set[Path] = set()
+        for directory in map(str, directories):
+            low = bisect.bisect_left(self.linking, directory)
+            high = bisect.bisect_left(self.linking, directory + chr(ord(os.sep) + 1))
+            for linking in self.linking[low:high]:
+                if linking == directory or linking.startswith(directory + os.sep):
+                    out |= self.at(linking)
+        return frozenset(out)
+
+    def reaching(self, config: Path, elsewhere: Iterable[Path]) -> frozenset[Path]:
+        """The packages a file of the config in `config`, whose files can also lie in
+        `elsewhere` (`_included_elsewhere`), can resolve through a link: from a
+        `node_modules` in or above one of those directories, or below one."""
+        tops = [config, *elsewhere]
+        return self.within(tops).union(*(self.up(str(top)) for top in tops))
 
 
 def _listed(directory: str, held: dict[str, frozenset[str] | None]) -> frozenset[str] | None:

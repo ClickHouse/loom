@@ -1117,9 +1117,13 @@ memory the workers process has. The full index of such a tree takes about an hou
   those configs' projects, not every member, and the config check then counts it: every
   member the window rebuilds converts whole, and with no member list, where the configs
   read are the checkout's `tsconfig.json`, with a `package.json` beside it or not, and
-  each package's, the whole workspace. Without the rewrite only a
-  package a `node_modules/<name>` in a member's directory or above it leads to counts,
-  and the compiler resolves it by the importing file's conditions, so the window moves
+  each package's, the whole workspace. Without the rewrite only a package a
+  `node_modules/<name>` leads to counts, in or above a member's directory or a directory
+  its `include` or `files` reach outside it, or below one of those, as pnpm links a
+  package into the `node_modules` of each package that depends on it, since the
+  compiler resolves a file's import from the file's own directory up; each
+  `node_modules` is read once for every config. The compiler resolves such a package by
+  the importing file's conditions, so the window moves
   its imports where it adds or deletes a file the compiler can take for one of the
   package's entries, or changes a link on the way to one: of each export target under
   every condition, and of its `types`, `typings`, `module`, `main` and `index`, each where
@@ -1129,7 +1133,7 @@ memory the workers process has. The full index of such a tree takes about an hou
   with no `exports` names no entry. The rewrite leaves a config whose `extends` chain it
   cannot follow as it is, and patches no project a config references unless it patches
   that project's config too, while the indexer builds such a project under its own
-  options, so a package such a config or project reaches through a link from its own
+  options, so a package such a config or project reaches through a link from a file's
   directory counts as it does without the rewrite. So does a package a config the rewrite
   patches reaches through a link, for an entry the compiler can resolve through that link:
   one with no source at an end of the window, or a subpath below an entry of a pattern

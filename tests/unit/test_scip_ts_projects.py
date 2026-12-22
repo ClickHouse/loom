@@ -3253,32 +3253,68 @@ def test_a_package_is_linked_by_any_node_modules_entry_on_the_way_up(
 ) -> None:
     """Without the paths rewrite the compiler can resolve `@x/lib` from `packages/app`
     through a `node_modules/@x/lib` in its directory or above it that leads to
-    `packages/lib`: the root's link counts whatever lies nearer, a dangling link or a copy
-    of a published version the compiler may pass over for want of types, and a nearer
-    copy alone does not."""
+    `packages/lib` (`_Links.up`): the root's link counts whatever lies nearer, a dangling
+    link or a copy of a published version the compiler may pass over for want of types,
+    and a nearer copy alone does not. Each `node_modules`, and its `@x`, is listed once."""
     root, lib = tmp_path.resolve(), tmp_path.resolve() / "packages/lib"
-    app = root / "packages/app"
+    app, other = root / "packages/app", root / "packages/other"
     _write(lib, "package.json", json.dumps({"name": "@x/lib"}))
+    packages: list[tuple[str, Path, dict[str, Any]]] = [
+        ("@x/lib", lib, {}),
+        ("@x/other", other, {}),
+    ]
     (app / "node_modules/@x").mkdir(parents=True)
-    assert _MOD._linked(root, app, "@x/lib", lib, {}) is False
+    assert _MOD._Links(root, [app], packages).up(str(app)) == frozenset()
     (root / "node_modules/@x").mkdir(parents=True)
     (root / "node_modules/@x/lib").symlink_to("../../packages/lib")
     (app / "node_modules/@x/lib").symlink_to("../../missing")
     listed: list[str] = []
     listdir = os.listdir
     monkeypatch.setattr(os, "listdir", lambda path: listed.append(path) or listdir(path))
-    held: dict[str, frozenset[str] | None] = {}
-    assert _MOD._linked(root, app, "@x/lib", lib, held) is True
-    assert _MOD._linked(root, app, "@x/other", lib, held) is False
-    assert _MOD._linked(root, root / "packages/web", "@x/lib", lib, held) is True
-    # each `node_modules/@x` on the way is listed once for the window: app's and the root's,
-    # and those of `packages/web` and `packages`, which do not exist
-    assert len(listed) == len(set(listed)) == 4
+    links = _MOD._Links(root, [root, app], packages)
+    assert links.up(str(app)) == {lib}
+    assert links.up(str(root / "packages/web")) == {lib}
+    assert listed and len(listed) == len(set(listed))
     (app / "node_modules/@x/lib").unlink()
     _write(app, "node_modules/@x/lib/package.json", json.dumps({"name": "@x/lib"}))
-    assert _MOD._linked(root, app, "@x/lib", lib, {}) is True
+    assert _MOD._Links(root, [root, app], packages).up(str(app)) == {lib}
     (root / "node_modules/@x/lib").unlink()
-    assert _MOD._linked(root, app, "@x/lib", lib, {}) is False
+    assert _MOD._Links(root, [root, app], packages).up(str(app)) == frozenset()
+
+
+@pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
+@pytest.mark.parametrize("root_name", [{"name": "root"}, {}], ids=["named-root", "unnamed-root"])
+def test_a_link_in_a_package_a_root_config_includes_counts_for_its_files(
+    tmp_path: Path, rewrite: bool, root_name: dict[str, str]
+) -> None:
+    """A pnpm workspace whose root `tsconfig.json` includes `packages/*/src` under NodeNext
+    and `[".native", ""]`, and no `node_modules` at the root: pnpm links `@x/lib` into
+    `packages/app/node_modules` alone, and `app/src/a.ts` imports `@x/lib` through it, from
+    its own directory up (tsc 5.9.3). Adding `lib`'s `src/index.native.ts` moves the import,
+    which the config check counts with no member list, with the rewrite or without it,
+    whether the root's `package.json` names a package or not."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "package.json", json.dumps({**root_name, "private": True}))
+    _write(tmp_path, "pnpm-workspace.yaml", "packages:\n  - packages/*\n")
+    lib = {"name": "@x/lib", "exports": {".": "./src/index.js"}}
+    _write(tmp_path, "packages/lib/package.json", json.dumps(lib))
+    app = {"name": "@x/app", "dependencies": {"@x/lib": "workspace:*"}}
+    _write(tmp_path, "packages/app/package.json", json.dumps(app))
+    options = {"module": "NodeNext", "moduleResolution": "NodeNext"}
+    config = {"compilerOptions": {**options, "moduleSuffixes": [".native", ""]}}
+    _write(tmp_path, "tsconfig.json", json.dumps({**config, "include": ["packages/*/src"]}))
+    _write(tmp_path, "packages/lib/src/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/app/src/a.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    (tmp_path / "packages/app/node_modules/@x").mkdir(parents=True)
+    (tmp_path / "packages/app/node_modules/@x/lib").symlink_to("../../../lib")
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/lib/src/index.native.ts", "export const f = 2;\n")
+    _commit(tmp_path, "native")
+    added = "packages/lib/src/index.native.ts"
+    assert _MOD.sources_moved(tmp_path, base, [added], [], [], paths=rewrite)
+    paths = ["--workspace-paths"] if rewrite else []
+    out = _run("has-config", tmp_path, added, "--base", base, "--discovered", *paths)
+    assert out.returncode == 0, out.stderr
 
 
 def test_the_config_check_counts_a_linked_package_s_earlier_source_without_the_rewrite(
