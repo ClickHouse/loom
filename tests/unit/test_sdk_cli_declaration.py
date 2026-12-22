@@ -566,7 +566,6 @@ _NO_SESSION = {
     "cli_worklist.<module>": _SENTENCE,
     "cli_proposals._named": _SENTENCE,
     "cli_review._review": _SENTENCE,
-    "cli_secrets.stray_refusal": _SENTENCE,
     "cli_skill._preview": _SENTENCE,
     "cli_skill._session": _SUBJECT,
 }
