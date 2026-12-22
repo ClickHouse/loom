@@ -23,7 +23,14 @@ from loom import (
 )
 from loom.agent import Agent
 from loom.assistant import _read, _Reading
-from loom.errors import AuthInsufficient, BackendUnavailable, LoomError, RateLimited
+from loom.errors import (
+    AnswerAlreadyStarted,
+    AuthInsufficient,
+    BackendUnavailable,
+    LoomError,
+    PreconditionFailed,
+    RateLimited,
+)
 from loom.sync import SyncAgent
 
 HELP = "[help:guides/tokens-and-grants.md § Tokens and grants > Mint a token]"
@@ -662,3 +669,57 @@ def test_answer_chars_is_sent_in_the_loom_object() -> None:
     asked, plain = (json.loads(r.content) for r in sent)
     assert asked["loom"] == {"answer_chars": 600}
     assert "loom" not in plain
+
+
+def test_a_turn_key_is_sent_in_the_loom_object_beside_the_other_options() -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, content=ANSWER)
+
+    _collect(_agent(handler), turn_key="chat-42:3")
+    _collect(_agent(handler), turn_key="chat-42:4", answer_chars=600)
+    keyed, both = (json.loads(r.content) for r in sent)
+    assert keyed["loom"] == {"turn_key": "chat-42:3"}
+    assert both["loom"] == {"answer_chars": 600, "turn_key": "chat-42:4"}
+
+
+@pytest.mark.parametrize("reason", ["running", "completed"])
+def test_a_repeated_turn_key_raises_answer_already_started_with_its_run(reason: str) -> None:
+    """Nothing ran: the caller reads the answer the run id names, and the SDK never
+    resends the request."""
+    sent: list[httpx.Request] = []
+    run_id = "assistant-" + "b" * 32
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        detail = {
+            "code": "ANSWER_ALREADY_STARTED",
+            "message": f"an answer with this turn key is {reason}",
+            "reason": reason,
+            "run_id": run_id,
+            "outcome": "duplicate",
+            "category": "input",
+            "retryable": False,
+        }
+        return httpx.Response(409, json={"detail": detail}, headers={"X-Request-Id": "rid-9"})
+
+    with pytest.raises(AnswerAlreadyStarted) as refused:
+        _collect(_agent(handler), turn_key="chat-42:3")
+    assert isinstance(refused.value, PreconditionFailed)
+    assert (refused.value.reason, refused.value.run_id) == (reason, run_id)
+    assert refused.value.detail["outcome"] == "duplicate"
+    assert len(sent) == 1
+
+
+def test_the_completion_says_whether_the_turn_key_was_checked() -> None:
+    for sent, read in ((True, True), (False, False), (None, None), ("yes", None)):
+        reading = _Reading()
+        _read({**DONE, "completion": {**COMPLETION, "turn_key_checked": sent}}, reading)
+        completion = reading.answer().completion
+        assert completion is not None and completion.turn_key_checked is read
+    reading = _Reading()
+    _read(DONE, reading)  # an older server's, or a request with no key
+    completion = reading.answer().completion
+    assert completion is not None and completion.turn_key_checked is None

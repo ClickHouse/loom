@@ -14060,6 +14060,51 @@ in ClickHouse as before.
      `tests/unit/test_parked_refs.py` check N's side; the mixed-version gate does not
      check this rule.
 
+629. **A bot's token is bound to its proof key once every process checks the binding**
+     (`337_sender_constrained_gate.sql`, no statement; `dpop.SENDER_CONSTRAINED_MIGRATION`).
+     N mints a token with a `cnf.jkt` claim, answered as `token_type: DPoP`, when a bot
+     sends a DPoP proof to `/oauth/token` and `auth_sender_constrained_tokens` is `on`. N
+     serves such a token only under `Authorization: DPoP` with a proof of that key. N-1
+     ignores `cnf` and would serve the token as a bearer token, so N binds only once
+     `machines.fleet_at` says every live process runs migration 337 (read at most every
+     30 s); until then it ignores the DPoP header and answers a bearer token. N-1 reads
+     `Authorization: DPoP` as a malformed header and refuses it, which only a bound token
+     sends. N-1 answers 404 to `POST /v1/auth/security-events`, which a transmitter retries.
+     N remembers each session-revoked event it handled under a `security-event:` key of the
+     sign-in state, which N-1 neither writes nor reads; the key expires a day after the
+     event and is swept as any other. A rollback first turns `auth_sender_constrained_tokens` off and waits until every bound
+     token has expired (the longest of the bots' `max_access_token_s`, at most a day, and
+     `auth_delegation_token_ttl_s`), as `docs/operations/upgrades.md` says.
+     `tests/unit/test_oauth_dpop.py` checks the gate; the mixed-version gate does not check
+     this rule.
+
+630. **Card example questions** (no migration; wire change on `knowledge.source.update`
+     `examples[].expected_call` and `examples[].expected_property`, and on the
+     `knowledge.catalog` part `probe`: `hit_at_1` and each example's `card_rank`): N
+     stores an example's expected call and property in the card's `examples` JSON beside
+     its question, leaving out each one it leaves null, so an example without them keeps
+     the bytes rule 544's build wrote. That build reads each stored entry by the keys it
+     knows, so it runs an N example as a search for its question, and refuses an update
+     whose example carries either key with 422, its example model being closed, and
+     stores nothing. N reads the keys inside an expected call and property the same way,
+     so a later build may add one there and N runs the example by the part it knows. A
+     later build may also add an argument to one of the four ops: N's probe reads an
+     example whose call sets one as `unknown` (`unknown_argument`), which flags nothing,
+     as N serves that call over HTTP and names the key in `ignored_args`; a value only a
+     later build's op takes reads `call_refused:VALIDATION_FAILED` on N, as N's HTTP
+     refusal of it would. An example's probe digest leaves out the fields at their
+     default, so both builds share the probe rows of an example with neither key, while
+     each takes the other's row of an example with one for a row of other examples: until
+     the fleet runs N, such a card's examples run again at each pass of either build, and
+     its probe shows the result of the build that wrote the newest row, which the next N
+     probe settles. N's probe rows add keys and no value N-1 does not parse (it ignores
+     `hit_at_1` and `card_rank`); N reads N-1's rows with both null, so Hit@1 is null
+     until N probes the card. An N-1 update that sends `examples` replaces the list
+     without the new keys, as for any admin field. No fleet gate is possible: nothing is
+     migrated. `tests/unit/test_catalog_card_examples.py` and
+     `tests/unit/test_catalog_probe.py` check N's side; the mixed-version gate does not
+     check this rule.
+
 629. **A repository branch takes its trunk's readers once every process applies it**
      (`337_branch_inheritance.sql`, `pg_migrations/145_code_repos_inheritance.sql`;
      `inheritance.INHERITANCE_MIGRATION`): the migrations add

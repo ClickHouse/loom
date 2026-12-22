@@ -175,17 +175,34 @@ export interface PendingItem {
   age_s: number | null;
 }
 
-/** One example's last run: `ok`, `no_hit` (it found nothing) or `unknown`. */
+/** One example's last run: `ok`, `no_hit` (it failed, `reason` saying why) or `unknown`.
+ *  `card_rank` is the card's place among the catalogue hits for its question: 0 past the
+ *  first ten, null when that search did not rank every card. */
 export interface ExampleResult {
   example: number;
   outcome: string;
   reason: string;
+  card_rank: number | null;
 }
 
 export interface ProbeView {
   ran_at: string;
   failing: boolean;
   examples: ExampleResult[];
+  hit_at_1: number | null;
+}
+
+/** The read that answers an example's question: an op and its arguments. */
+export interface ExpectedCall {
+  op: string;
+  arguments: Record<string, unknown>;
+}
+
+/** What an example's answer must show. */
+export interface ExpectedProperty {
+  min_hits: number;
+  from_source: boolean;
+  contains: string | null;
 }
 
 /** A question the source answers, which the catalogue runs as a plain reader. */
@@ -193,6 +210,8 @@ export interface CardExample {
   query: string;
   tags: string[];
   fields: string[];
+  expected_call: ExpectedCall | null;
+  expected_property: ExpectedProperty | null;
 }
 
 /** A card's archive: `archived` from `archived_on` on, `current` before it; `preferred`

@@ -30,6 +30,59 @@ anything is spent (`option_invalid`, below). Any other `loom` key this build doe
 is named as `loom.<key>` in the answer's `ignored_args`, on `loom.done` and on the whole
 response.
 
+### Turn keys
+
+A client that may send the same question twice, such as a bot that receives an event more
+than once, names the question with `turn_key` (`loom.turn_key` on the chat route): 1 to
+128 letters, digits, `.`, `_`, `:` or `-`, else a 422 `VALIDATION_FAILED` with reason
+`turn_key_invalid`, before the claim reads or writes anything. A key that is not a string
+is refused as any option of the wrong type is: `option_invalid` on the chat route, and
+the op's input validation on `assistant.ask`. While an answer with the key runs, and for
+`assistant_turn_key_window_s` (default 1 hour, at most 24 hours) after it completes, a
+request with the same key is refused with a 409 `ANSWER_ALREADY_STARTED`, reason
+`running` or `completed`, and the first answer's `run_id`, before any header, event or
+spend. The client uses that answer instead of a second one. On every replica the claim is
+the same, so a repeat that reaches another replica is refused too
+(`server/assistant/app/turn_keys.py`):
+
+1. The key is scoped by the org, the token's subject, the acting party (the bot of a
+   delegation token, or the operator of an impersonation) and the user the token pins,
+   so another caller's same key runs its own answer. The scoped key is a hash: no row
+   holds the key as sent.
+2. A running answer holds the lease `assistant-turn:<scoped key>` in the deployment's
+   lease store, renewed while it runs and freed at its 60 s TTL when its replica stops.
+   Only the run id part of the holder reaches a client.
+3. A completed answer leaves a marker in `loom.idempotency`, under the same scoped key,
+   that holds its run id and expires after the window. A streamed answer's is written,
+   acknowledged, before `loom.citations`. A whole answer reaches its client only once its
+   response passed the request's required steps, so its marker is written once the
+   response was delivered, and the answer keeps its answer slot until then: a process
+   holds no more renewed turn-key leases than it runs answers. A repeat sent as soon as
+   that response arrives can still be refused `running`, with the same run id, until the
+   marker lands. The marker is written past the request's write deadline too, since an
+   answer's own deadline counts from its start
+   ([the write deadline](failure-and-recovery.md#the-write-deadline)). It is read with
+   sequential consistency, so a repeat on another replica sees it inside the replication
+   lag. Under the Postgres memory authority the marker is a sealed row of the same table.
+4. The marker is read as the lease is taken, and read again once it is held: a marker
+   written between the two refuses `completed` and frees the lease. A take that finds
+   the lease held reads the marker again too, as the holder may have completed since; a
+   holder that released before the lease store could name it left the key free, and the
+   take is tried once more.
+
+An answer that fails, is refused after its claim, whose client leaves, or whose whole
+response is withheld frees the key and writes no marker, so a retry runs. An MCP batch
+that answers the call with an error in its result's place, inside a 200, withholds it
+too. A claim store that cannot answer does not block the answer: it runs unchecked, its
+completion's `turn_key_checked` is false, its ledger row's facts say `turn_key_state:
+unchecked`, and `loom.assistant.turn_key_unchecked` counts it. A client that reads
+`turn_key_checked` as anything but true keeps its own dedupe. A build that does not read
+`turn_key` names it in `ignored_args` on the op, and `loom.turn_key` there on the chat
+route (a build before chat-route options ignores `loom`), and answers without
+`turn_key_checked`. No migration adds the marker: it uses the existing idempotency layout
+in both stores, and the org, namespace and user erasure steps delete it with every
+idempotency row of the org; an erased marker lets a retry run.
+
 A stream may open with `{"mirrored": true}`, then interleaves `loom.step` (live answers
 only), `loom.context`, `loom.tool`, `loom.model` and the text's chunks, then sends
 `loom.text_done`, `loom.citations`, `loom.done` ([how an answer ran](#how-an-answer-ran))
@@ -324,6 +377,7 @@ An answer whose checks passed sends `loom.done` after `loom.citations` and befor
 | `usage`                         | over its model turns: `input` read uncached, `output`, `cache_read`, `cache_write`, and `reasoning`, null unless every turn reported a count                                          |
 | `steps`, `tool_calls`           | its model turns, and its tool calls, host context included                                                                                                                            |
 | `run_id`, `model`, `request_id` | the answer's run, the model it answered with, and the request's id                                                                                                                    |
+| `turn_key_checked`              | with a [turn key](#turn-keys), whether its claim ran: false when the claim store could not answer and the answer ran unchecked; null without a key                                    |
 | `outcome`                       | `ok`, `ok_unsupported` when what it read does not back it, or `no_answer` when it claims nothing; the type also names `ok_partial` and `needs_choice`, which this build does not send |
 
 The cost is the answer's model turns priced from their reported usage, plus its tool
@@ -429,7 +483,9 @@ What each of the three may change:
 ### Asking again
 
 A retry is the caller's choice. Model requests are sent once per logical turn; an
-uncertain stream is never replayed automatically. There is no fallback provider.
+uncertain stream is never replayed automatically. There is no fallback provider. A retry
+that carries the first request's turn key is refused while that answer runs and for the
+window after it completes ([turn keys](#turn-keys)); a new key asks again.
 
 ### Failures and next steps
 
@@ -446,6 +502,7 @@ text, statement or path reaches a client.
 
 | Code                                                                                                       | `detail.reason`                                                                                                                   | `outcome`       | `next_step`                                                                                            | Retryable       |
 | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------ | --------------- |
+| `ANSWER_ALREADY_STARTED`                                                                                   | `running`, `completed`                                                                                                            | `duplicate`     | This question is already being answered; use that answer.                                              | no              |
 | `RATE_LIMITED`                                                                                             | `daily_cap`                                                                                                                       | `rate_limited`  | Today's answer budget is spent; try again later.                                                       | yes             |
 | `RATE_LIMITED`                                                                                             | any other                                                                                                                         | `rate_limited`  | Too many questions right now; try again in N s.                                                        | yes             |
 | `OVERLOADED`                                                                                               | any, `answer_slots` for the assistant's own                                                                                       | `rate_limited`  | The assistant is busy; try again in N s.                                                               | yes             |
@@ -458,6 +515,7 @@ text, statement or path reaches a client.
 | `MODEL_CALLS_DISABLED`                                                                                     | any                                                                                                                               | `disabled`      | Answers are switched off right now.                                                                    | no              |
 | `AUTH_INSUFFICIENT`, over MCP `NAMESPACE_NOT_ACCESSIBLE`                                                   | `token_expires_soon`, `narrowed`, `org_wide`, `no_read` or any other                                                              | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
 | `VALIDATION_FAILED`                                                                                        | `question_too_long`                                                                                                               | `too_long`      | Your message is over 20,000 characters; send the relevant part.                                        | no              |
+| `VALIDATION_FAILED`                                                                                        | `turn_key_invalid`                                                                                                                | `misconfigured` | The request's turn key is invalid.                                                                     | no              |
 | `VALIDATION_FAILED`                                                                                        | `option_invalid`                                                                                                                  | `misconfigured` | The request carries an option Loom does not accept. Fix the named option and ask again.                | no              |
 | `ASSISTANT_SELF_CALL`, `AUTH_INVALID`, `VALIDATION_FAILED`, over MCP `ORG_MISMATCH` and `UNKNOWN_ARGUMENT` | any other                                                                                                                         | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
 | any other                                                                                                  | any                                                                                                                               | `error`         | The assistant is unavailable right now; try again in a minute.                                         | the error's own |
@@ -465,7 +523,8 @@ text, statement or path reaches a client.
 N is the error's `retry_after_s`, at least 1; an `ASSISTANT_UPSTREAM_FAILED` names a wait
 only where it is retryable. An access refusal whose check ran and that names no reason
 reads as `no_read`, a question over its length refused by the op's input model as
-`question_too_long`, and a refused field of `AskOptions` as `option_invalid`. An access
+`question_too_long`, a refused field of `AskOptions` as `option_invalid`, and a turn key
+out of shape as `turn_key_invalid`. An access
 check that could not run is the server's fault, not a missing grant: it names no reason,
 keeps `retryable: true` and reads as unavailable. A
 spend that could not be read (`spend_unread`) is refused before anything runs, so it is
@@ -1234,6 +1293,13 @@ the question and no marker, so each build's answers read only that build's prefi
 the provider's cache. That build ignores an override of `assistant_prompt_cache`,
 `assistant_prompt_cache_ttl` or `assistant_prompt_cache_wait_s`, and its ledger rows
 carry no cache counts. The gate between answers is per process.
+
+A build before turn keys names `turn_key` in `ignored_args` on `assistant.ask`, and
+`loom.turn_key` there on the chat route (a build before chat-route options ignores
+`loom`), and answers without `turn_key_checked`, so its answers run unchecked and a client
+keeps its own dedupe. It neither reads nor writes a marker, and no schema changes: the
+marker is a row of the existing idempotency table, and the running answer's lease a key of
+the existing lease store. During the roll a repeat that reaches that build runs.
 
 The analyst's main profile is at version 11, whose statements start with the operator's
 profile. A build at version 10 never writes over it, so during the roll the inherited

@@ -305,9 +305,9 @@ async def _plane_namespace(
 async def _verify_bearer(request: Request) -> AuthInfo | None:
     """Verify the JWT on an MCP request.
 
-    The bearer comes from the ``Authorization: Bearer <jwt>`` header only. A
-    token in the URL is never read: request lines land in proxy and access
-    logs, so a URL credential would be written to disk in the clear.
+    The token comes from the ``Authorization`` header only, under the ``Bearer``
+    or ``DPoP`` scheme. A token in the URL is never read: request lines land in
+    proxy and access logs, so a URL credential would be written to disk in the clear.
 
     Returns AuthInfo on success, None when the request carries no
     credential. Raises TokenError on a malformed or invalid one (the caller
@@ -408,14 +408,19 @@ def _first_method_requiring_auth(payload: Any, mode: str) -> str | None:
     return None
 
 
-def _bearer_challenge(request: Request, *, invalid_token_reason: str | None) -> str:
+def _bearer_challenge(
+    request: Request, *, invalid_token_reason: str | None, needs_proof: bool = False
+) -> str:
     """RFC 6750 `WWW-Authenticate` value for an MCP 401.
 
     Always carries `realm="loom"`. A present-but-invalid token adds
     `error="invalid_token"` + `error_description` (RFC 6750 §3.1); a missing
     token adds no error code. With OAuth on, the `resource_metadata` pointer
     stays so a native connector can still discover the authorization server.
+    `needs_proof`: a token bound to a proof key was sent without a valid proof, so a
+    `DPoP` challenge (RFC 9449) follows the bearer one.
     """
+    from server.auth import dpop
     from server.settings import settings
 
     params = ['realm="loom"']
@@ -426,7 +431,8 @@ def _bearer_challenge(request: Request, *, invalid_token_reason: str | None) -> 
         desc = "".join(ch for ch in invalid_token_reason if ch.isprintable() and ch not in '"\\')
         params.append('error="invalid_token"')
         params.append(f'error_description="{desc}"')
-    return "Bearer " + ", ".join(params)
+    challenge = "Bearer " + ", ".join(params)
+    return f"{challenge}, {dpop.CHALLENGE}" if needs_proof else challenge
 
 
 def _reject_unauthenticated(
@@ -448,10 +454,14 @@ def _reject_unauthenticated(
 
     if refused is None:  # a refused token was counted by _token_refused
         _record_refusal(None, payload)
+    from server.auth.dpop import PROOF_REASONS
+
     reason = auth_refusal_reason(refused)
     response.status_code = 401
     response.headers["WWW-Authenticate"] = _bearer_challenge(
-        request, invalid_token_reason=None if refused is None else f"{reason}: {refused}"
+        request,
+        invalid_token_reason=None if refused is None else f"{reason}: {refused}",
+        needs_proof=reason in PROOF_REASONS,
     )
     detail = {"code": "AUTH_INVALID", "message": message, "reason": reason}
     return _err(_echo_request_id(payload), INVALID_REQUEST, message, classified(detail, 401))
