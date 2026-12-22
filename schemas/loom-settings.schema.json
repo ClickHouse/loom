@@ -108,6 +108,13 @@
           "type": "number",
           "description": "The share of a namespace's daily model cost cap the assistant may spend, so questions cannot spend what the capped workers and request steps need."
         },
+        "assistant_catalog_chars": {
+          "default": 12000,
+          "maximum": 64000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "Characters of the source catalogue in a corpus answer's system block; past it, item descriptions, then item names, then counts and dates are left out, and a line says so."
+        },
         "assistant_concurrent_answers": {
           "default": 2,
           "maximum": 50,
@@ -119,6 +126,13 @@
           "default": false,
           "type": "boolean",
           "description": "Serve the assistant with its explicitly configured provider; false refuses chat."
+        },
+        "assistant_guide_chars": {
+          "default": 8000,
+          "maximum": 32000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Characters of the namespace guide in a corpus answer's system block, its heading and fence included, cut at a line break with a note when longer; 0, or a bound too small to hold the heading and the fence, leaves the guide out."
         },
         "assistant_max_context_bytes": {
           "default": 100000,

@@ -392,6 +392,16 @@ async def test_first_add_needs_credential(store: Store) -> None:
     assert store.rows == [] and store.connects == []
 
 
+async def test_add_without_a_sealing_root_is_refused_and_stores_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a deployment with no sealing root answers a credential with a 500."""
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    e = await _refusal(handlers.handle_add(_first()))
+    assert (e.status_code, e.to_detail()["code"]) == (422, "NO_ROOT_SECRET")
+    assert store.rows == []
+
+
 async def test_first_add_stores_every_field(store: Store) -> None:
     out = await handlers.handle_add(_first(replica_hosts=["db2.example.com"]))
     [row] = store.rows
@@ -1596,8 +1606,8 @@ async def test_reseal_registry_reseals_under_the_claim(
 
     monkeypatch.setattr(sources, "sealed_keys", sealed_keys)
     monkeypatch.setattr(registrations, "writing", claimed)
-    monkeypatch.setattr(settings, "jwt_secret_previous", settings.jwt_secret)
-    monkeypatch.setattr(settings, "jwt_secret", "another-root-secret-of-enough-length-000")
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "another-root-secret-of-enough-length-000")
     assert await handlers.reseal_registry(dry_run=True, ch=None) == (1, [])
     assert len(store.rows) == 2
     assert await handlers.reseal_registry(dry_run=False, ch=None) == (1, [])

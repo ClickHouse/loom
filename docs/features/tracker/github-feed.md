@@ -129,18 +129,18 @@ loom tracker-feed sync --org acme --source widgets --repo acme/widgets \
   --writer-user feed_writer
 ```
 
-Configuration seals the token in the team's feed database, under the root the server
-seals under: the sealing root once one is set and every replica runs a build that opens
-it, else `LOOM_JWT_SECRET`. Sync needs the writer password and the deployment's roots; it
-does not need the token environment variable. Use `--writer-password-env` or
-`--token-env` to select another credential variable.
+Configuration seals the token in the team's feed database under the sealing root
+(`LOOM_SEALING_SECRET`, or the root a key manager unwraps from `LOOM_SEALING_KMS_KEY`).
+Sync needs the writer password and the deployment's sealing roots; it does not need the
+token environment variable. Use `--writer-password-env` or `--token-env` to select another
+credential variable.
 
 `loom secrets reseal` does not reach the feed database, so a successful sync is what moves
-a repository's token to the current root, and only that repository's. Before a previous
-root is removed, and before the upgrade to a release that opens stored values only under
-the sealing root, run `loom tracker-feed sync --repo <repo>` once for every repository
-`loom tracker-feed documents --source <source>` lists, for each tracker source a feed
-writes ([rotating the roots](../../operations/deployment.md#identity-and-authentication)). Each
+a repository's token to the current sealing root, and only that repository's. Before
+`LOOM_SEALING_SECRET_PREVIOUS` is removed, run `loom tracker-feed sync --repo <repo>` once
+for every repository `loom tracker-feed documents --source <source>` lists, for each
+tracker source a feed writes
+([rotating the roots](../../operations/deployment.md#identity-and-authentication)). Each
 repository's own successful run is the evidence: the tracker source's credential row
 shows only the last run of any of its repositories. A repository on an application key
 holds no sealed token, and its run does no harm.

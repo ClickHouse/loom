@@ -3035,7 +3035,8 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     on, a source's held documents, the release leg's reads of hold versions and its delete
     of a scrubbed hold's older versions, and the two reads the record of the holds is kept
     level by: the recorded holds ClickHouse lacks or holds at an older version, and a page
-    of the walk that records them."""
+    of the walk that records them; and a document purge's read of the originals the stored
+    versions of held documents name, cut to the purge's hashes."""
     from server.knowledge.store import legal_holds as store
 
     other = "n2"
@@ -3085,6 +3086,7 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.delete_older_versions(ORG, NS, {7: 1_900_000_000 * 10**9}, ch=ch)
     await store.behind_record([(ORG, NS, 1, 1)], ch=ch)
     await store.copy_page(None, ch=ch)
+    await store.held_originals(ORG, NS, ["0" * 64], ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -4057,9 +4059,13 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))
-    # A scrubbed hold with one older version, so the release leg's delete renders.
+    # A scrubbed hold with one older version, so the release leg's delete renders, and a
+    # namespace with one active hold, so the purge's read of held originals does.
     older = rows_by_substring(
-        {"AND hold_no IN {nos:Array(UInt32)}": [{"hold_no": 7, "version": 1}]}
+        {
+            "AND hold_no IN {nos:Array(UInt32)}": [{"hold_no": 7, "version": 1}],
+            "SELECT count() AS n FROM loom.legal_holds FINAL": [{"n": 1}],
+        }
     )
     out.append(
         Case("legal_holds", "server.knowledge.store.legal_holds", _legal_holds, {}, rows=older)

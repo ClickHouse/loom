@@ -182,17 +182,17 @@ have separate access rules.
 
 ### Signing keys
 
-`LOOM_JWT_SECRET` is the root secret. It signs and verifies as kid `default` (HS256) and
-seals every stored credential and every other signing key ([Security](../architecture/security.md)).
+`LOOM_JWT_SECRET` is the root secret. It signs and verifies as kid `default` (HS256);
+the sealing root, `LOOM_SEALING_SECRET`, seals every stored credential and every other
+signing key ([Security](../architecture/security.md#the-sealing-root)).
 The other keys live in `loom.signing_keys`, added by `loom signing-key rotate`
 ([rotate](#revoke-and-rotate)). Every process re-reads them every
 `LOOM_JWT_KEYRING_REFRESH_SECONDS` and records that interval in `loom.keyring_readers`;
-the newest active key signs. A PEM `LOOM_JWT_SECRET` seals, and signs RS256 as kid
-`default`.
+the newest active key signs. A PEM `LOOM_JWT_SECRET` signs RS256 as kid `default`.
 
 | Setting                            | Meaning                                                                                                                             |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_JWT_SECRET`                  | The root secret: kid `default`, and the key that seals stored credentials and keyring keys.                                         |
+| `LOOM_JWT_SECRET`                  | The root secret: kid `default`. It seals no stored credential.                                                                      |
 | `LOOM_JWT_KEYRING_REFRESH_SECONDS` | Seconds between re-reads of `loom.signing_keys` (default 30, at least 1). `rotate` waits out twice the slowest process's.           |
 | `LOOM_JWT_PUBLIC_KEYS_JSON`        | `{kid: PEM public key}` of a gateway whose RS256 tokens this deployment accepts; a token without a `kid` is looked up as `default`. |
 | `LOOM_JWT_TRUSTED_ISSUERS`         | Extra accepted `iss` values, for a gateway minting Loom-shaped tokens.                                                              |

@@ -1312,7 +1312,7 @@ async def reseal_registry(*, dry_run: bool, ch: Any) -> tuple[int, list[str]]:
     """`loom secrets reseal` of the sealed live source credentials. A namespace erasure
     deletes the namespace's rows, so each row is sealed again from a re-read under its
     namespace's claim, and written only while no erasure has reached the namespace since.
-    A credential the scan read under the current seal root needs nothing and takes no claim.
+    A credential the scan read under the sealing root needs nothing and takes no claim.
     How many were resealed (with `dry_run`, would be), and the keys of those neither root
     opens."""
     count = 0

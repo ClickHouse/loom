@@ -1175,7 +1175,7 @@ async def reseal_registry(
     column: str, purpose: str, *, dry_run: bool, ch: Any
 ) -> tuple[int, list[str]]:
     """Re-read under the same writer lease so resealing cannot revive a stopped secret. An
-    account the page holds under the current seal root needs nothing and takes no lease."""
+    account the page holds under the sealing root needs nothing and takes no lease."""
     from server.core.ch import set_query_tag
     from server.core.secrets_at_rest import resealed, under_target
 

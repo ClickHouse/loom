@@ -159,7 +159,7 @@ async def retire(src: KnowledgeSource) -> None:
 
 async def reseal_registry(*, dry_run: bool, ch: Any = None) -> tuple[int, list[str]]:
     """Re-read under the lifecycle lease; a scanned row cannot recreate an erased one. A
-    setup the page holds under the current seal root needs nothing and takes no lease."""
+    setup the page holds under the sealing root needs nothing and takes no lease."""
     after = ("", "", "")
     count = 0
     lost: list[str] = []
