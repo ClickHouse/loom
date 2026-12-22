@@ -1719,14 +1719,17 @@ async def _documents(run: _Run) -> None:
     source_uri the target namespace serves or has served is left as it is, whether an
     earlier run wrote it or the target's owners did, before the run or during it: each
     is read just before its write. A document a required regression suite of the target
-    holds is left out and counted `documents_checks_required`, and the import goes on.
-    Each is screened under the policy of the target's source its tag names
-    (`screening.owner_policy`), which masks where it would refuse."""
+    holds is left out and counted `documents_checks_required`, and the import goes on. A
+    live source's schema card is left out and counted `documents_of_live_sources`: the
+    bundle carries no live source, and only the target's own cards writer writes at a
+    card's address. Each is screened under the policy of the target's source its tag
+    names (`screening.owner_policy`), which masks where it would refuse."""
     from server.core.errors import ChecksRequiredError
     from server.core.pg_lease import PublicationPending
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
     from server.knowledge.app.writes import handle_knowledge_upsert
     from server.knowledge.domain import hidden_text
+    from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
 
     written: dict[tuple[str, str], set[str]] = {}
     async for doc in run.bundle.arecords("documents"):
@@ -1734,6 +1737,9 @@ async def _documents(run: _Run) -> None:
         if d is None:
             continue
         t, uri = (d.target_org, d.target), str(doc["source_uri"])
+        if uri.startswith(LIVE_CARD_ROOT):
+            run.count(d, "documents_of_live_sources")
+            continue
         # Two source namespaces may merge into one: the first copy of an address stays.
         if uri in written.setdefault(t, set()) or await _held_uri(run.ch, *t, uri):
             run.count(d, "documents_present")

@@ -136,6 +136,14 @@ async def test_add_posted_keeps_one_item_per_key_up_to_the_bound(store: Store) -
     assert len(posted) == POSTED_MAX and posted[0] == item
 
 
+async def test_set_request_id_keeps_the_first_id_so_every_setter_agrees(store: Store) -> None:
+    q = new("m1")
+    assert await store.put(q)
+    assert await store.set_request_id(q.turn_id, "chat-first") == "chat-first"
+    assert await store.set_request_id(q.turn_id, "chat-second") == "chat-first"
+    assert (await row(store, q)).request_id == "chat-first"
+
+
 async def test_a_fence_takes_back_a_lapsed_lease_but_not_a_live_one(
     store: Store, backend: Backend
 ) -> None:

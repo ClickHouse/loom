@@ -35,6 +35,7 @@ from server.knowledge.domain.catalog_card import (
     TAG_CHARS_MAX,
     TAGS_MAX,
     CardExample,
+    CardType,
     ProbeOutcome,
     SourceAuthority,
     hidden_char,
@@ -42,6 +43,7 @@ from server.knowledge.domain.catalog_card import (
 from server.knowledge.domain.catalog_fill import MAX_CURSOR_CHARS
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.knowledge.domain.modes import ClockState, DeletionAction, QualityTier, RungName
+from server.live.domain.model import ProbeState
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
@@ -540,9 +542,65 @@ class CostView(BaseModel):
     window_days: int = COST_WINDOW_DAYS
 
 
+class LiveParamView(BaseModel):
+    """One parameter of a live operation, as its approved spec declares it."""
+
+    name: str
+    # string, int, float, bool, datetime, duration, enum, array_string or array_int.
+    type: str
+    required: bool = False
+    # An enum's allowed values.
+    values: list[str] = Field(default_factory=list)
+    # On the first datetime of a pair: the widest span between the two, in seconds.
+    max_range_s: float | None = None
+    # The other datetime of a range.
+    pair: str | None = None
+    # The approved spec's text for it.
+    description: Annotated[str, CONTENT] = ""
+
+
+class LiveOperationView(BaseModel):
+    """The catalogue's view of an approved live operation, with an example `live.query` call."""
+
+    id: str
+    # `<namespace>/<source>/<operation>`: what a call names.
+    address: str
+    # query, get, status or search.
+    kind: str
+    title: str
+    description: Annotated[str, CONTENT] = ""
+    params: list[LiveParamView] = Field(default_factory=list)
+    # The (name, type) of each column it answers, in order.
+    columns: list[tuple[str, str]] = Field(default_factory=list)
+    # What its last golden-parameter probe found: ok, failing or unknown.
+    probe_state: ProbeState = "unknown"
+    # When the last probe ran; null before the first.
+    probed_at: datetime | None = None
+    # Why the last probe failed; "" when it passed or none ran.
+    probe_reason: str = ""
+    # A `live.query` call with the spec's golden parameters, which can be sent unchanged.
+    example: NextCall
+
+
+class LiveCardView(BaseModel):
+    """What a live source's card adds: its operations and the schema cards of its tables."""
+
+    source_name: str
+    # The engine that reads it, such as clickhouse.
+    engine: str
+    # The approved spec's digest.
+    active_spec: str
+    # The approved operations the caller's role and subject admit.
+    operations: list[LiveOperationView] = Field(default_factory=list)
+    # The addresses of its allowed tables' schema cards (`live-card:<source>:<db.table>`).
+    schema_cards: list[str] = Field(default_factory=list)
+    # Whether it runs ad hoc SQL.
+    ad_hoc_sql: bool = False
+
+
 class CatalogCard(BaseModel):
     # source, repository_set or registration.
-    type: Literal["source", "repository_set", "registration"] = "source"
+    type: CardType = "source"
     # The source's name, unique in its namespace.
     name: str
     # The namespace that registers the source.
@@ -621,6 +679,8 @@ class CatalogCard(BaseModel):
     # The source's spend over the last 30 days, to a namespace admin; null for anyone
     # else, when `fields` leaves `cost_30d` out, or when the ledger did not answer.
     cost_30d: CostView | None = None
+    # A live source's operations and schema cards; null for every other card.
+    live: LiveCardView | None = None
     # True on the header of a card an earlier page served (the fields that name it, every
     # other at its default), carrying this page's items or waiting channels of it; left
     # out when false.

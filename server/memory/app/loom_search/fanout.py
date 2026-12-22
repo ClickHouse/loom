@@ -19,6 +19,7 @@ operation returns it as is.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -27,6 +28,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server.core import cut_deadline, request_tail, request_work, scan_slots
+from server.core.background import gather_or_cancel
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError, VectorInputTooLargeError
@@ -62,10 +64,12 @@ from server.knowledge.app.lexical_leg import first_path
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import mark_notes
 from server.knowledge.domain.hit_folding import CopyRank, canonical_link
+from server.live.app import search_ops
 from server.live.domain.model import LegResult
 from server.memory.api.models_loom_search import (
     SOURCE_TITLE_CHARS,
     DecisionQuoteHit,
+    LiveRowHit,
     LiveSearchHit,
     LiveSearchResults,
     SearchInput,
@@ -937,13 +941,15 @@ class _TrackerSection:
 
 
 class _LiveSection:
-    """The asker's connected sources, read live and never stored, each source its own
-    leg (`live:<name>`) listed after the section's. A caller with no connected source
-    to search is skipped. The section's leg is searched when every source's leg was,
-    partly searched when some were, and otherwise reads as its first source's leg; a
-    source whose leg failed, missed its deadline or lost its hits in the publication
-    check cuts only its own hits. Each leg carries its wait for a rate limit or a
-    breaker, and the section's leg the longest of them."""
+    """The asker's connected sources and the search operations of the live sources of the
+    namespaces read (`search_ops`), all read live and never stored, each source its own
+    leg (`live:<name>`) listed after the section's, the connected ones first. A caller
+    with neither to search is skipped, for the connected sources' reason. The section's
+    leg is searched when every source's leg was, partly searched when some were, and
+    otherwise reads as its first source's leg; a source whose leg failed, missed its
+    deadline or lost its hits in the publication check cuts only its own hits. Each leg
+    carries its wait for a rate limit or a breaker, and the section's leg the longest of
+    them."""
 
     name = "live"
 
@@ -958,39 +964,17 @@ class _LiveSection:
         namespaces = (
             [*plan.namespaces, plan.repo_namespace] if plan.repo_namespace else plan.namespaces
         )
-        # Under a source filter only the selected sources are asked.
-        found = await live_search.search(
-            plan.org,
-            list(namespaces),
-            plan.query,
-            top_k=plan.top_k,
-            selection=(
-                None
-                if plan.selection is None
-                else [(s.namespace, s.name) for s in plan.selection.sources]
-            ),
-            deadline_s=plan.live_deadline_s,
-        )
-        if found is None:
-            return SectionResult(self.name, None, _skipped(self.name, "not_configured"))
-        if found.reason:
-            return SectionResult(self.name, None, _skipped(self.name, "not_permitted"))
-        with private_work() if request_work.mirror_marked() else nullcontext():
-            found = await live_search.publish(found)
-            bodies = plan.input.bodies != "none"
-            hits = [
-                LiveSearchHit(
-                    id=hit.id,
-                    title=hit.title,
-                    url=hit.url,
-                    provider=hit.provider,
-                    content=hit.content if bodies else "",
-                )
-                for hit in found.hits
-            ]
-        legs = found.legs
+        bodies = plan.input.bodies != "none"
+        connected = asyncio.ensure_future(self._connected(plan, namespaces, bodies))
+        operations = asyncio.ensure_future(self._operations(plan, namespaces, bodies))
+        await gather_or_cancel(connected, operations)
+        hits, connected_legs, skipped = connected.result()
+        rows, row_legs = operations.result()
+        if skipped and not row_legs:
+            return SectionResult(self.name, None, _skipped(self.name, skipped))
+        legs = (*connected_legs, *row_legs)
         state, reason = _live_state(legs)
-        value = LiveSearchResults(results=hits) if hits else None
+        value = LiveSearchResults(results=hits, rows=rows) if hits or rows else None
         waits = [r.retry_after_s for r in legs if r.retry_after_s is not None]
         return SectionResult(
             self.name,
@@ -1011,6 +995,60 @@ class _LiveSection:
                 for name, r in zip(_live_leg_names(legs), legs, strict=True)
             ],
             live_legs=legs,
+        )
+
+    async def _connected(
+        self, plan: SearchPlan, namespaces: Sequence[str], bodies: bool
+    ) -> tuple[list[LiveSearchHit], tuple[LegResult, ...], str | None]:
+        """The hits and legs of the asker's connected sources, and the reason the section
+        is skipped for when it searched none and no search operation has a leg:
+        `not_permitted` when the request cannot carry the search, `not_configured` when the
+        caller has no connected source there; None when they were searched."""
+        # Under a source filter only the selected sources are asked.
+        found = await live_search.search(
+            plan.org,
+            list(namespaces),
+            plan.query,
+            top_k=plan.top_k,
+            selection=(
+                None
+                if plan.selection is None
+                else [(s.namespace, s.name) for s in plan.selection.sources]
+            ),
+            deadline_s=plan.live_deadline_s,
+        )
+        if found is None:
+            return [], (), "not_configured"
+        if found.reason:
+            return [], (), "not_permitted"
+        with private_work() if request_work.mirror_marked() else nullcontext():
+            found = await live_search.publish(found)
+            hits = [
+                LiveSearchHit(
+                    id=hit.id,
+                    title=hit.title,
+                    url=hit.url,
+                    provider=hit.provider,
+                    content=hit.content if bodies else "",
+                )
+                for hit in found.hits
+            ]
+        return hits, found.legs, None
+
+    async def _operations(
+        self, plan: SearchPlan, namespaces: Sequence[str], bodies: bool
+    ) -> tuple[list[LiveRowHit], list[LegResult]]:
+        """The rows and legs of the live sources' search operations (`search_ops`); none
+        under a source filter, which selects no live source."""
+        if plan.selection is not None:
+            return [], []
+        return await search_ops.search(
+            plan.org,
+            namespaces,
+            plan.query,
+            top_k=plan.top_k,
+            deadline_s=plan.live_deadline_s,
+            bodies=bodies,
         )
 
 

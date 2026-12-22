@@ -1472,6 +1472,139 @@
         "current"
       ]
     },
+    "repository_sets[].live": {
+      "type": "LiveCardView | null",
+      "required": false
+    },
+    "repository_sets[].live.active_spec": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.ad_hoc_sql": {
+      "type": "boolean",
+      "required": false
+    },
+    "repository_sets[].live.engine": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.operations": {
+      "type": "array<LiveOperationView>",
+      "required": false
+    },
+    "repository_sets[].live.operations[]": {
+      "type": "LiveOperationView",
+      "required": true
+    },
+    "repository_sets[].live.operations[].address": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.operations[].columns": {
+      "type": "array<array<any>>",
+      "required": false
+    },
+    "repository_sets[].live.operations[].columns[]": {
+      "type": "array<any>",
+      "required": true
+    },
+    "repository_sets[].live.operations[].description": {
+      "type": "string",
+      "required": false
+    },
+    "repository_sets[].live.operations[].example": {
+      "type": "NextCall",
+      "required": true
+    },
+    "repository_sets[].live.operations[].example.arguments": {
+      "type": "object",
+      "required": false
+    },
+    "repository_sets[].live.operations[].example.op": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.operations[].id": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.operations[].kind": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.operations[].params": {
+      "type": "array<LiveParamView>",
+      "required": false
+    },
+    "repository_sets[].live.operations[].params[]": {
+      "type": "LiveParamView",
+      "required": true
+    },
+    "repository_sets[].live.operations[].params[].description": {
+      "type": "string",
+      "required": false
+    },
+    "repository_sets[].live.operations[].params[].max_range_s": {
+      "type": "null | number",
+      "required": false
+    },
+    "repository_sets[].live.operations[].params[].name": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.operations[].params[].pair": {
+      "type": "null | string",
+      "required": false
+    },
+    "repository_sets[].live.operations[].params[].required": {
+      "type": "boolean",
+      "required": false
+    },
+    "repository_sets[].live.operations[].params[].type": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.operations[].params[].values": {
+      "type": "array<string>",
+      "required": false
+    },
+    "repository_sets[].live.operations[].params[].values[]": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.operations[].probe_reason": {
+      "type": "string",
+      "required": false
+    },
+    "repository_sets[].live.operations[].probe_state": {
+      "type": "string",
+      "required": false,
+      "enum": [
+        "failing",
+        "ok",
+        "unknown"
+      ]
+    },
+    "repository_sets[].live.operations[].probed_at": {
+      "type": "null | string",
+      "required": false
+    },
+    "repository_sets[].live.operations[].title": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.schema_cards": {
+      "type": "array<string>",
+      "required": false
+    },
+    "repository_sets[].live.schema_cards[]": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.source_name": {
+      "type": "string",
+      "required": true
+    },
     "repository_sets[].missing_fields": {
       "type": "array<string>",
       "required": false
@@ -2594,6 +2727,139 @@
         "archived",
         "current"
       ]
+    },
+    "sources[].live": {
+      "type": "LiveCardView | null",
+      "required": false
+    },
+    "sources[].live.active_spec": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.ad_hoc_sql": {
+      "type": "boolean",
+      "required": false
+    },
+    "sources[].live.engine": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.operations": {
+      "type": "array<LiveOperationView>",
+      "required": false
+    },
+    "sources[].live.operations[]": {
+      "type": "LiveOperationView",
+      "required": true
+    },
+    "sources[].live.operations[].address": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.operations[].columns": {
+      "type": "array<array<any>>",
+      "required": false
+    },
+    "sources[].live.operations[].columns[]": {
+      "type": "array<any>",
+      "required": true
+    },
+    "sources[].live.operations[].description": {
+      "type": "string",
+      "required": false
+    },
+    "sources[].live.operations[].example": {
+      "type": "NextCall",
+      "required": true
+    },
+    "sources[].live.operations[].example.arguments": {
+      "type": "object",
+      "required": false
+    },
+    "sources[].live.operations[].example.op": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.operations[].id": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.operations[].kind": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.operations[].params": {
+      "type": "array<LiveParamView>",
+      "required": false
+    },
+    "sources[].live.operations[].params[]": {
+      "type": "LiveParamView",
+      "required": true
+    },
+    "sources[].live.operations[].params[].description": {
+      "type": "string",
+      "required": false
+    },
+    "sources[].live.operations[].params[].max_range_s": {
+      "type": "null | number",
+      "required": false
+    },
+    "sources[].live.operations[].params[].name": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.operations[].params[].pair": {
+      "type": "null | string",
+      "required": false
+    },
+    "sources[].live.operations[].params[].required": {
+      "type": "boolean",
+      "required": false
+    },
+    "sources[].live.operations[].params[].type": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.operations[].params[].values": {
+      "type": "array<string>",
+      "required": false
+    },
+    "sources[].live.operations[].params[].values[]": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.operations[].probe_reason": {
+      "type": "string",
+      "required": false
+    },
+    "sources[].live.operations[].probe_state": {
+      "type": "string",
+      "required": false,
+      "enum": [
+        "failing",
+        "ok",
+        "unknown"
+      ]
+    },
+    "sources[].live.operations[].probed_at": {
+      "type": "null | string",
+      "required": false
+    },
+    "sources[].live.operations[].title": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.schema_cards": {
+      "type": "array<string>",
+      "required": false
+    },
+    "sources[].live.schema_cards[]": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.source_name": {
+      "type": "string",
+      "required": true
     },
     "sources[].missing_fields": {
       "type": "array<string>",
