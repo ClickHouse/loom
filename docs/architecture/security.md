@@ -1916,8 +1916,9 @@ itself, the bot and `delegated` for a delegation token, the trusted caller and `
 header only: it checks nothing of the subject the header names, so a revoked or unknown
 subject is reported as sent, and it lists none of that subject's roles, groups or grants. A
 header no trusted caller may send, such as a grant principal, is refused 403 as on a call.
-`loom whoami` sends `--on-behalf-of` and `--audience` as these headers and prints the
-endpoint's answer unchanged, so the two always agree.
+`loom whoami` sends `--on-behalf-of` and `--audience` as `X-Loom-On-Behalf-Of` and
+`X-Loom-Audience` and prints the endpoint's answer unchanged after the credential and server
+it asked, so the two always agree.
 
 **OIDC and OAuth.** OIDC login trusts only the configured issuer's discovery, verified
 emails, nonce-bound id_tokens (a refresh's ID token, from Loom's own token request, is

@@ -268,12 +268,14 @@ from loom import (
     credentials,
     ops,
 )
+from loom._not_applied import AUDIENCE_HEADER
 from loom.cli_declaration import agent_options, answer_hint, scope
 from loom.cli_default_namespace import take_identity
 from loom.cli_docs import _escaped
 from loom.errors import BackendUnavailable
 from loom.ops import OPS
 from loom.run import run_header
+from loom.transport import _is_header_value
 
 
 class _Family(Protocol):
@@ -361,6 +363,13 @@ def _field(pair: str) -> tuple[str, Any]:
 def _run_id(value: str) -> str:
     if not run_header(value):
         raise argparse.ArgumentTypeError("a run id is printable ASCII and not blank")
+    return value
+
+
+def _header_value(value: str) -> str:
+    """A flag's value that goes as a header, refused here so the refusal names the flag."""
+    if not _is_header_value(value):
+        raise argparse.ArgumentTypeError("must be printable ASCII text with no space at either end")
     return value
 
 
@@ -708,13 +717,15 @@ def _whoami_parser(sub: Any) -> None:
     p.add_argument("--server", help=credentials.SERVER_HELP)
     p.add_argument(
         "--on-behalf-of",
+        type=_header_value,
         metavar="SUBJECT",
-        help="ask as a trusted caller acting for SUBJECT (X-Loom-On-Behalf-Of)",
+        help=f"ask as a trusted caller acting for SUBJECT ({credentials.ON_BEHALF_OF_HEADER})",
     )
     p.add_argument(
         "--audience",
+        type=_header_value,
         metavar="PRINCIPAL",
-        help="ask for a content read answered for PRINCIPAL (X-Loom-Audience)",
+        help=f"ask for a content read answered for PRINCIPAL ({AUDIENCE_HEADER})",
     )
 
 

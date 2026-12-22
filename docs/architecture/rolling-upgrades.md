@@ -15026,6 +15026,20 @@ in ClickHouse as before.
      `tests/integration/test_grant_cache_spellings.py` the statement on both stores; the
      mixed-version gate checks N-1's answers by field and by header, N's refusal and
      `audience: pending` while N-1 serves.
+661. **`/v1/whoami` answers `act` and `acting_for_mode` on every signed-in request** (no
+     migration, no stored form): N reads both from the reach the op endpoint resolves for
+     the token and `X-Loom-On-Behalf-Of`: `""` and `own` for a caller reading as itself,
+     the bot and `delegated` for a delegation token, and the trusted caller and `strict` or
+     `attribution` for a request that acts for a subject. N-1 answers `act` only for a
+     delegation token, without `acting_for_mode`, and `acting_for_mode` only for a request
+     that acts for a subject, with the same value N answers and without `act`; it answers
+     neither for a caller reading as itself. While both builds serve, a client reads an
+     answer without `acting_for_mode` as `delegated` when it carries `act` and as `own`
+     otherwise, and takes the acting party of an answer without `act` from
+     `impersonated_by`, `""` for a caller reading as itself. `loom whoami` prints the
+     answer of the replica it asked as it came. A rollback leaves nothing behind.
+     `tests/unit/test_auth_routes.py` checks N's side; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

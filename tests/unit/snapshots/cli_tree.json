@@ -338,7 +338,7 @@
        "const": null,
        "choices": null,
        "nargs": null,
-       "type": null,
+       "type": "loom.cli:_header_value",
        "required": false,
        "help": "ask as a trusted caller acting for SUBJECT (X-Loom-On-Behalf-Of)",
        "metavar": "SUBJECT"
@@ -353,7 +353,7 @@
        "const": null,
        "choices": null,
        "nargs": null,
-       "type": null,
+       "type": "loom.cli:_header_value",
        "required": false,
        "help": "ask for a content read answered for PRINCIPAL (X-Loom-Audience)",
        "metavar": "PRINCIPAL"

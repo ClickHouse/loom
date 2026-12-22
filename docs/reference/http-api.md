@@ -55,9 +55,8 @@ op endpoint resolves the token and `X-Loom-On-Behalf-Of`: `""` and `own` for a c
 reading as itself; for a delegation token the bot that holds it and reads as the person in
 `subject` (`sa:<bot>`) and `delegated`; for a call that acts for a subject the trusted
 caller (`impersonated_by`) and `strict` (the call reads only what that subject may read,
-within the caller's roles) or `attribution`. An older server may leave either out for a
-caller reading as itself, which a client reads as `own`. `ceiling`, for a bot's token or one
-acting strictly that carries namespace roles, lists those roles, which bound every call
+within the caller's roles) or `attribution`. `ceiling`, for a bot's token or one acting
+strictly that carries namespace roles, lists those roles, which bound every call
 (`[{"namespace", "role"}]`). A delegation token also gets `delegation_id`, the consent it
 reads under, and `consent_expires_at`, when that consent ends (null for a token minted
 without it). From `auth_delegation_renew_notice_days` before that end it also gets

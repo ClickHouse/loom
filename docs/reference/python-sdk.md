@@ -55,7 +55,11 @@ no `profile`. A credential the server refuses, or answers that it verifies no on
 names the `loom login` to run. A refused key or bot
 says to replace or unset it, since a call sends it before any sign-in; a refused
 `~/.loom/token` says to replace or delete it, or names the `loom login` that a call
-then sends instead. While the default profile holds a session for another server, no
+then sends instead. Its keyword-only `on_behalf_of=` and `audience=` go as
+`X-Loom-On-Behalf-Of` and `X-Loom-Audience`, as a call sends them: a value no header can
+carry raises the transport's `input` error before anything is sent, and the server's
+refusal of either header raises its typed error (`AuthInsufficient`, `ValidationError`),
+not `AuthInvalid`. While the default profile holds a session for another server, no
 message of the SDK or of its `loom` commands names a `loom login` of that profile, which
 would end the session: it names the `loom whoami --profile` that asks that session and
 the `loom login` that signs in beside it under another profile. `loom.login()` refuses

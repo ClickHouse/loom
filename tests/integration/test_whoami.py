@@ -241,19 +241,16 @@ def test_loom_whoami_prints_the_acting_party_mode_and_audience_whoami_answers(
 
 
 def test_loom_whoami_from_a_bearer_that_is_not_trusted_answers_its_own_identity(
-    control_plane_url: str, tmp_path: Path
+    control_plane_url: str, tmp_path: Path, mint_test_token: Callable[..., str]
 ) -> None:
-    """Fails when a token no trusted caller holds, naming a person of another org in the
-    acting-for header, is answered as acting for them, or either output names them."""
-    from server.auth.jwt import mint_token
-
-    _, person, _ = _strict_bot_for_a_person_in_a_group(control_plane_url)
-    viewer = mint_token(
-        subject=f"v{uuid.uuid4().hex[:8]}",
+    """Fails when a token no trusted caller holds, naming a person in the acting-for
+    header, is answered as acting for them, or either output names them."""
+    person = f"p{uuid.uuid4().hex[:8]}"
+    viewer = mint_test_token(
         org=unique_org("whoami-other"),
         namespaces=["n"],
         roles=["viewer"],
-        ttl_seconds=600,
+        subject=f"v{uuid.uuid4().hex[:8]}",
     )
     http, cli = _both(control_plane_url, viewer, tmp_path, acting_for=person)
     if "act" not in http:

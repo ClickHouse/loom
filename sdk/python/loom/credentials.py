@@ -59,6 +59,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from loom._address import SERVER_PLACEHOLDER, not_sendable, sendable, server_shown
+from loom._not_applied import AUDIENCE_HEADER
 from loom.errors import (
     INVALID_RESPONSE_CODE,
     AuthInvalid,
@@ -82,6 +83,8 @@ _DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 # upgrade, which cannot know this session. A server never seen sending it (a
 # proxy may strip it) has its refusals taken as they are.
 _SESSIONS_HEADER = "Loom-Sessions"
+# The header in which a trusted caller names the subject it acts for.
+ON_BEHALF_OF_HEADER = "X-Loom-On-Behalf-Of"
 # Refresh this long before the access token expires, so a call never leaves
 # with a token that dies in flight.
 _REFRESH_MARGIN_S = 60
@@ -1185,8 +1188,8 @@ def whoami(
 
     asked: dict[str, str] = {}
     for name, value, argument in (
-        ("X-Loom-On-Behalf-Of", on_behalf_of, "on_behalf_of"),
-        ("X-Loom-Audience", audience, "audience"),
+        (ON_BEHALF_OF_HEADER, on_behalf_of, "on_behalf_of"),
+        (AUDIENCE_HEADER, audience, "audience"),
     ):
         if value:
             check_header_value("/v1/whoami", value, argument)

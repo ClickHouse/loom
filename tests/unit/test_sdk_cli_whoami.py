@@ -103,17 +103,22 @@ def test_whoami_sends_the_headers_with_a_stored_session(
 def test_whoami_refuses_a_value_no_header_can_carry_before_sending(
     wire: _Wire, capsys: pytest.CaptureFixture[str], option: str, argument: str
 ) -> None:
-    """Fails when a value with a line break reaches the HTTP library, or the refusal
-    quotes it."""
-    assert cli.main(["whoami", "--server", _SERVER, option, "group:a\nb"]) == 1
+    """Fails when a value with a line break reaches the HTTP library, the refusal quotes
+    it, or it names another input than the flag or the argument the caller gave."""
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["whoami", "--server", _SERVER, option, "group:a\nb"], "loom")
+    assert stopped.value.code == 2
     err = capsys.readouterr().err
-    assert err == (
-        f"loom whoami: /v1/whoami: not sent: {argument} must be printable ASCII text with no "
-        "space at either end\n"
+    assert err.endswith(
+        f"loom whoami: error: argument {option}: must be printable ASCII text with no space "
+        "at either end\n"
     )
-    assert wire.seen == []
+    assert "group:a" not in err and wire.seen == []
     with pytest.raises(LoomError) as refused:
         credentials.whoami(server=_SERVER, **{argument: "group:a\nb"})
+    assert str(refused.value) == (
+        f"/v1/whoami: not sent: {argument} must be printable ASCII text with no space at either end"
+    )
     assert refused.value.category == "input" and wire.seen == []
 
 
