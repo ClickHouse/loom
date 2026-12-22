@@ -16,6 +16,9 @@ import time
 from collections.abc import Awaitable, Callable
 
 
+from server.core.diagnostics import public_diagnostics
+
+
 class PolledCopy[T]:
     def __init__(self, name: str, read: Callable[[], Awaitable[T]], log: logging.Logger) -> None:
         self._name = name
@@ -30,6 +33,7 @@ class PolledCopy[T]:
         self._next_read = 0.0
         self._changes = 0
         self._changes_read = 0
+        self._warn_pending = False
         self._lock = asyncio.Lock()
 
     def _fresh(self, now: float, max_stale_s: float) -> bool:
@@ -39,7 +43,9 @@ class PolledCopy[T]:
         return self._changes != self._changes_read
 
     def _due(self, now: float) -> bool:
-        return now >= self._next_read or self._change_waiting()
+        return now >= self._next_read or self._change_waiting() or (
+            self._warn_pending and public_diagnostics()
+        )
 
     async def get(self, *, refresh_s: float, max_stale_s: float) -> T | None:
         """The copy, read first when a read is due (unless one is running and the
@@ -64,10 +70,15 @@ class PolledCopy[T]:
         try:
             value = await self._read()
         except Exception as e:  # noqa: BLE001 — a failed read must not fail the call; the copy's age decides what is served
-            self._log.warning("%s: read failed (%s)", self._name, e)
+            if public_diagnostics():
+                self._log.warning("%s: read failed (%s)", self._name, e)
+                self._warn_pending = False
+            else:
+                self._warn_pending = True
         else:
             self._value = value
             self._read_at = started
+            self._warn_pending = False
         # Reached by a failed read too, so waiters do not each read in turn; a cancelled
         # read skips it, so the next call reads.
         self._changes_read = changes
@@ -93,4 +104,5 @@ class PolledCopy[T]:
         self._read_at = None if read_age_s is None else now - read_age_s
         self._next_read = now + due_in_s
         self._changes = self._changes_read = 0
+        self._warn_pending = False
         self._lock = asyncio.Lock()

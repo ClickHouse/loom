@@ -32,6 +32,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
+from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -41,8 +42,8 @@ log = logging.getLogger(__name__)
 
 # How long a trust's claims and a namespace's owner are kept before they are read again.
 _KEEP_S = 60.0  # not a setting: both change only when an operator re-registers them
-# key -> (read at, value). No expiry: a copy past _KEEP_S still serves a failed re-read.
-_kept: TtlCache[tuple[str, str, str], tuple[float, str]] = TtlCache(
+# key -> (read at, value, warn_pending). No expiry: a copy past _KEEP_S still serves a failed re-read.
+_kept: TtlCache[tuple[str, str, str], tuple[float, str, bool]] = TtlCache(
     math.inf, name="llm.identity", maxsize=10_000, fresh_s=_KEEP_S
 )
 
@@ -230,16 +231,32 @@ async def _kept_read(
 ) -> str:
     now = time.monotonic()
     hit = _kept.get(key)
-    if hit is not None and now - hit[0] < _KEEP_S:
+    warn_pending = bool(hit[2]) if hit is not None else False
+    retry_for_warning = warn_pending and public_diagnostics()
+    if hit is not None and now - hit[0] < _KEEP_S and not retry_for_warning:
         return hit[1]
+    if hit is not None and retry_for_warning:
+        # Claim the one-shot retry before awaiting so overlapping callers keep
+        # serving the cached value instead of each entering read().
+        _kept.put(key, (now, hit[1], False))
     try:
         value = await read()
-    except Exception as e:  # any failed read: the copy in hand serves; with none the call waits
+    except BaseException as e:
+        if not isinstance(e, Exception):
+            if hit is not None and retry_for_warning:
+                _kept.put(key, hit)
+            raise
         if hit is None:
             raise IdentityUnread(f"the identity headers could not read {what}") from e
-        log.warning("identity headers: re-reading %s failed, its copy serves: %s", what, e)
+        if public_diagnostics():
+            log.warning("identity headers: re-reading %s failed, its copy serves: %s", what, e)
+            next_warn_pending = False
+        else:
+            next_warn_pending = True
         value = hit[1]
-    _kept.put(key, (now, value))
+        _kept.put(key, (now, value, next_warn_pending))
+        return value
+    _kept.put(key, (now, value, False))
     return value
 
 
