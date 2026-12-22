@@ -70,6 +70,7 @@ SETTABLE: Final[frozenset[str]] = frozenset(
         "delegation",
         "redirect_uris",
         "reads_as",
+        "audience_groups",
     }
 )
 # What a grants-only bot calls: it manages grants, and reads nothing.

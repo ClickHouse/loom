@@ -174,6 +174,10 @@ export interface CallOptions {
    *  A label, never a filter. Not sent for `""`, `"-"`, or an id that is not a header value
    *  (a character outside printable ASCII). */
   runId?: string;
+  /** Who will read this call's answer, sent as `X-Loom-Audience` over the client's `audience`
+   *  (`agent.withAudience` sets it on each call of its block). A content read's answer must
+   *  echo it. Blank sends the client's. */
+  audience?: string;
   signal?: AbortSignal;
   /** Per-call retry override; `{ maxAttempts: 1 }` disables retries for this call. */
   retry?: RetryOverride;
@@ -497,7 +501,7 @@ export class Transport {
   async postWithMeta<T = unknown>(op: string, body: unknown, opts: CallOptions = {}): Promise<CallResult<T>> {
     const result = await this.send<T>("POST", op, body, opts);
     requireCoverage(op, body, result);
-    checkApplied(op, body, result, this.#headers);
+    checkApplied(op, body, result, this.#headersFor(opts));
     return result;
   }
 
@@ -642,6 +646,26 @@ export class Transport {
     }
   }
 
+  /** The client's headers, with the call's own audience in place of the client's. */
+  #headersFor(opts: CallOptions): Record<string, string> {
+    const headers: Record<string, string> = { ...this.#headers };
+    const audience = opts.audience?.trim();
+    if (!audience) return headers;
+    if (!HEADER_TEXT.test(audience))
+      throw classed(
+        new LoomError(
+          "audience must be printable ASCII: it holds a line break or another character outside printable ASCII",
+        ),
+        "input",
+        false,
+      );
+    // One value: the server reads the audience header once.
+    for (const name of Object.keys(headers))
+      if (name.toLowerCase() === AUDIENCE_HEADER.toLowerCase()) delete headers[name];
+    headers[AUDIENCE_HEADER] = audience;
+    return headers;
+  }
+
   private async send<T>(
     method: "GET" | "POST",
     op: string,
@@ -649,7 +673,7 @@ export class Transport {
     opts: CallOptions,
     query = "",
   ): Promise<CallResult<T>> {
-    const headers: Record<string, string> = { ...this.#headers };
+    const headers = this.#headersFor(opts);
     if (this.#apiKey) headers.Authorization = `Bearer ${this.#apiKey}`;
     const given = opts.requestId;
     const requestId = given && REQUEST_ID.test(given) ? given : randomId();

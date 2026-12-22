@@ -14,7 +14,7 @@ import jwt as pyjwt
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from server.auth import bot_flags, reach
+from server.auth import bot_flags, reach, sharing
 from server.auth.bearer import auth_unavailable, bearer_token, refused_acting_for
 from server.auth.context import reads_past_claims
 from server.auth.gateway import effective_auth
@@ -134,6 +134,10 @@ async def whoami(request: Request) -> dict[str, object]:
     `audience`: who a content read of this request would be answered for, as a content op
     echoes it: the token's `aud_principal`, else the `X-Loom-Audience` header (a malformed
     one answers 422 `audience_unresolved`), else null. It is never resolved here.
+    `holds_own_grant`: for a trusted caller acting for a subject, whether that subject
+    holds a grant of its own (not through a group, everyone or public) of at least viewer
+    on a namespace of the caller's token, or on a collection above one; null when it
+    cannot be read. The answer names none of the subject's groups or grants.
     When no token is present (auth_required=False dev mode), returns
     {"authenticated": false}.
 
@@ -160,8 +164,9 @@ async def whoami(request: Request) -> dict[str, object]:
         # Transient: the token may be fine. authenticated=false would make the SPA
         # drop it, so answer 503 and let the client retry.
         raise auth_unavailable(e) from e
+    on_behalf_of = request.headers.get("X-Loom-On-Behalf-Of") or ""
     try:
-        acting = effective_auth(info, request.headers.get("X-Loom-On-Behalf-Of") or "")
+        acting = effective_auth(info, on_behalf_of)
     except PermissionError as e:  # a subject no trusted caller may act for
         raise refused_acting_for(e) from e
     # Who the request reads as, from the token and the header alone: no audience read.
@@ -210,6 +215,12 @@ async def whoami(request: Request) -> dict[str, object]:
     }
     if info.subject.startswith("sa:"):
         body["flags"] = bot_flags.flags_out(info.bot_flags, row=False)
+    if on_behalf_of.strip() and info.subject in settings.trusted_callers_set:
+        try:
+            held = await sharing.holds_own_grant(acting.org, acting.subject, info.namespaces)
+        except Exception:  # noqa: BLE001 — unknown is answered as unknown, never as true
+            held = None
+        body["holds_own_grant"] = held
     if read_as.mode == "delegated":  # the person's consent the bot reads under
         body["delegation_id"] = info.delegation_id
         body.update(_consent_expiry(info, unverified_claims.get("consent_exp")))

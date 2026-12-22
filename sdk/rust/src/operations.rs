@@ -6794,6 +6794,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::DelegationRevokeOutput>, crate::CallFailure> {
         self.call("delegation.revoke", &request, options).await
     }
+    /// Call `identity.members_in`.
+    pub async fn identity_members_in(
+        &self,
+        request: crate::IdentityMembersInInput,
+    ) -> Result<crate::IdentityMembersInOutput, crate::Error> {
+        self.identity_members_in_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `identity.members_in` with per-request options and metadata.
+    pub async fn identity_members_in_with_options(
+        &self,
+        request: crate::IdentityMembersInInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::IdentityMembersInOutput>, crate::CallFailure> {
+        self.call("identity.members_in", &request, options).await
+    }
     /// Call `facts.list`.
     pub async fn facts_list(
         &self,

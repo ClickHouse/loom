@@ -268,13 +268,16 @@ def test_whoami_reports_the_subject_a_trusted_caller_acts_for(
 ) -> None:
     """Fails when whoami ignores the acting-for header a trusted caller sends, or reports
     the acted-for subject's roles in place of the bearer's."""
+    from server.auth import sharing
+
     monkeypatch.setattr(rev, "_loaded", True)
     monkeypatch.setattr(settings, "trusted_callers", "gateway")
+    monkeypatch.setattr(sharing, "holds_own_grant", AsyncMock(return_value=False))
     body = _whoami_as("gateway", "x")
     assert (body["effective_subject"], body["impersonated_by"]) == ("x", "gateway")
     assert body["subject"] == "gateway" and body["roles"] == ["VIEWER"]
     assert (body["act"], body["acting_for_mode"]) == ("gateway", "attribution")
-    assert set(body) == _WHOAMI_KEYS
+    assert set(body) == _WHOAMI_KEYS | {"holds_own_grant"}
 
 
 def test_whoami_describes_a_strict_bots_call_for_a_person(
@@ -404,7 +407,7 @@ def test_whoami_never_checks_the_acted_for_subject(
     """A subject revoked outright (`bob`) or unknown to Loom is reported as sent: whoami
     runs no acted-for check, which would refuse `bob` however it were called, and the
     answer echoes the name and says nothing of its grants, roles or existence."""
-    from server.auth import authz
+    from server.auth import authz, sharing
 
     async def _refuses(*_a: object, **_k: object) -> None:
         raise AssertionError("whoami checked the acted-for subject")
@@ -414,9 +417,10 @@ def test_whoami_never_checks_the_acted_for_subject(
     monkeypatch.setattr(rev, "_revoked_folded", frozenset({"bob"}))
     monkeypatch.setattr(settings, "trusted_callers", "gateway")
     monkeypatch.setattr(authz, "check_acted_for", _refuses)
+    monkeypatch.setattr(sharing, "holds_own_grant", AsyncMock(return_value=False))
     body = _whoami_as("gateway", acted_for)
     assert body["effective_subject"] == acted_for
-    assert set(body) == _WHOAMI_KEYS
+    assert set(body) == _WHOAMI_KEYS | {"holds_own_grant"}
 
 
 def test_whoami_from_an_end_user_token_names_the_service_that_signed_it(

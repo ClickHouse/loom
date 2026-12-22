@@ -166,6 +166,25 @@ async def groups_of(org: str, principal: str) -> list[str]:
     return members.get(principal, [])
 
 
+async def holds_own_grant(org: str, subject: str, ceiling: Sequence[str]) -> bool:
+    """Whether `subject`, under any of its verified spellings, holds a live grant of its own
+    of at least viewer on a namespace of `ceiling` (`*` for any of the org's), or on a
+    collection above one. A grant through a group, everyone or the public principal is not
+    the subject's own and counts for nothing. A failed read raises."""
+    viewer = grant_rank("viewer")
+    held = {
+        ns
+        for ns, rank in (await grant_cache.grant_map(org, subject)).ranks.items()
+        if ns and rank >= viewer
+    }
+    if not held or "*" in ceiling:
+        return bool(held)
+    if held.intersection(ceiling):
+        return True
+    collections = await tree(org)
+    return any(held.intersection(collections.lineage(ns)) for ns in ceiling if is_collection(ns))
+
+
 async def groups_with_members(org: str) -> frozenset[str]:
     """The `group:<id>` principals of the org that are live and have a member: a deleted
     or empty group is not one. Under ClickHouse-only from the value `groups_of` reads."""

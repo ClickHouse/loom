@@ -153,6 +153,14 @@ def register_bot_cli(sub: Any) -> None:
         f"principals its lists name (repeatable, at most {READS_AS_MAX_LABELS})",
     )
     p_create.add_argument(
+        "--audience-groups",
+        action="append",
+        default=[],
+        metavar="GROUP",
+        help="Group audience: a group whose membership this bot may check with "
+        "identity.members_in; repeatable",
+    )
+    p_create.add_argument(
         "--replace",
         action="store_true",
         help="Replace a bot of the same name; its earlier tokens end",
@@ -214,6 +222,7 @@ def _cmd_create(args: argparse.Namespace) -> int:
             delegation=args.delegation,
             redirect_uris=args.redirect_uri,
             reads_as=args.reads_as,
+            audience_groups=args.audience_groups,
         )
     except (OSError, ValueError) as e:
         return _fail(str(e))
@@ -264,6 +273,8 @@ def _cmd_create(args: argparse.Namespace) -> int:
             print(f"  delegation: {bot['delegation']}, back to {', '.join(bot['redirect_uris'])}")
         if bot["reads_as"]:
             print(f"  labels: {', '.join(bot['reads_as'])}")
+        if bot["audience_groups"]:
+            print(f"  audience groups: {', '.join(bot['audience_groups'])}")
         if replaced is not None:
             # A key rotation says what it cut; a delegating bot opens new tokens itself.
             again = (
@@ -301,8 +312,10 @@ def _cmd_list(args: argparse.Namespace) -> int:
             row_flags = bot_flags.from_row(r)
             flags = bot_flags.label(row_flags)
             labels = ", ".join(row_flags.reads_as)
+            groups = ", ".join(row_flags.audience_groups)
             shown = " + ".join(proofs) + limit + (f"  {flags}" if flags else "")
             shown += f"  labels: {labels}" if labels else ""
+            shown += f"  audience groups: {groups}" if groups else ""
             print(f"  {r['name']:<24} {state:<8} {r['org']:<16} {roles:<40} {shown}")
         return 0
 

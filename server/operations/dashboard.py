@@ -377,4 +377,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "delegation.consent_link": f"{CLIENT_CALL}: a bot asks for a person's consent link",
         "delegation.grant": f"{SERVER_PAGE}: the delegation authorization page (/oauth/delegate)",
     },
+    # ---- a bot answering a conversation under a group's audience
+    {
+        "identity.members_in": (
+            f"{CLIENT_CALL}: a bot checks a conversation's members before it posts"
+        ),
+    },
 )

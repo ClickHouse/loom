@@ -164,7 +164,9 @@ number of any length is read, and an integer keeps every digit.
 first segment and the method is the rest with `.` turned into `_`, as in the Python SDK
 (`tracker.source.add` is `client.tracker.source_add`). A method that would shadow a method
 every Ruby object has takes a trailing underscore (`memory.inspect` is
-`client.memory.inspect_`). Each method returns the decoded JSON answer as a Hash.
+`client.memory.inspect_`), and so does a group named as a method of the client
+(`identity.members_in` is `client.identity_.members_in`). Each method returns the decoded
+JSON answer as a Hash.
 
 The client carries `knowledge.source.live` and the `knowledge.source.worker_*` methods. A
 deployment with mirrored sources on answers those methods `denied`, and refuses a

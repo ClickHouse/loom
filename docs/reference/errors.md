@@ -1278,7 +1278,7 @@ HTTP 409, raised as `server.core.errors.QuotaExceededError`. 409 — the write w
 
 #### `RATE_LIMITED`
 
-HTTP 429, raised as `server.core.errors.RateLimitedError`. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans, knowledge.grep calls or cost.summary reads by idp_group under the Postgres authority… Category `capacity`, retryable: yes. What to do: [common errors](#common-errors-and-what-to-do).
+HTTP 429, raised as `server.core.errors.RateLimitedError`. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans, knowledge.grep calls, one caller's identity.members_in checks or cost.summary reads by… Category `capacity`, retryable: yes. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `READS_LLM_FREE`
 

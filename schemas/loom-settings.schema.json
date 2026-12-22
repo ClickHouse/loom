@@ -3804,6 +3804,13 @@
           "type": "integer",
           "description": "Seconds the identity_index_reconcile worker waits, instead of its day, after a pass that stopped at its budget with orgs of the round left (1 to 3600)."
         },
+        "identity_members_in_per_minute": {
+          "default": 60,
+          "maximum": 6000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Membership checks (identity.members_in) one caller may make per minute; past it 429. An unreadable limiter refuses."
+        },
         "identity_provider": {
           "default": "",
           "enum": [

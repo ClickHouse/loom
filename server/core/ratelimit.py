@@ -516,7 +516,7 @@ RateTier = Literal[
 ]
 # A shared-table key's first component (`_shared_key`), and the tier each names.
 _KeyPrefix = Literal[
-    "ns", "slot", "org", "actor", "subject", "group", "bot_rate", "bot_daily_requests"
+    "ns", "slot", "org", "actor", "subject", "group", "bot_rate", "bot_daily_requests", "named"
 ]
 _KEY_TIERS: dict[_KeyPrefix, RateTier] = {
     "ns": "namespace",
@@ -527,6 +527,8 @@ _KEY_TIERS: dict[_KeyPrefix, RateTier] = {
     "group": "trust_domain",
     "bot_rate": "bot_rate",
     "bot_daily_requests": "bot_daily_requests",
+    # A handler's own limit on one caller (`Limiter.check_named`).
+    "named": "subject",
 }
 
 
@@ -638,6 +640,8 @@ class Limiter:
         # its buckets, drawn in every op class and traffic class alike.
         self._bot_quotas: dict[tuple[str, str], BotQuota] = {}
         self._bot_buckets: dict[tuple[str, ...], TokenBucket] = {}
+        # (org, key): a handler's own limit, keyed as the handler names it (`check_named`).
+        self._named_buckets: dict[tuple[str, ...], TokenBucket] = {}
         # (org, op_class), keyed as the buckets are -> group -> when the group last made
         # an attempt, on the limiter's clock. This process's own record under both
         # backends, rebuilt from traffic: it sizes a share and admits nothing by itself.
@@ -1284,6 +1288,24 @@ class Limiter:
             entries.append(self._group_entry(org, group, op_class, cls))
         return self._acquire_shared(store, entries)
 
+    def check_named(self, org: str, key: str, limit: Limit) -> CheckResult:
+        """One token from the bucket `key` names in `org`, sized at `limit` across the
+        deployment, in the host-shared table when it is active. Raises when the limiter
+        cannot be read: a handler whose limit protects something refuses then, where
+        `admit_route` admits."""
+        store = self._store()
+        if store is not None:
+            share = _scale_for_replicas(limit, "named", shared=True)
+            return self._acquire_shared(store, [(_shared_key("named", org, key, cls=""), share)])
+        share = _scale_for_replicas(limit, "named")
+        bucket = self._bucket(self._named_buckets, (org, key), lambda: share)
+        if (bucket.capacity, bucket.rate) != (share.capacity, share.rate):
+            # The limit is a live setting and the replica count moves: the bucket follows
+            # both, keeping its fill.
+            bucket.capacity, bucket.rate = share.capacity, share.rate
+            bucket.tokens = min(bucket.tokens, share.capacity)
+        return self._acquire([("subject", bucket)])
+
     def _org_entry(self, org: str, op_class: str, cls: str) -> tuple[str, Limit]:
         return _shared_key("org", org, op_class, cls=cls), self._org_limit_for(org, op_class, cls)
 
@@ -1378,6 +1400,7 @@ class Limiter:
         self._actor_buckets.clear()
         self._subject_buckets.clear()
         self._group_buckets.clear()
+        self._named_buckets.clear()
         self._group_seen.clear()
         self._bot_buckets.clear()
         if self._shared is not None:
@@ -1391,6 +1414,7 @@ class Limiter:
         self._actor_buckets.clear()
         self._subject_buckets.clear()
         self._group_buckets.clear()
+        self._named_buckets.clear()
         self._group_seen.clear()
         self._bot_buckets.clear()
         self._ns_overrides.clear()

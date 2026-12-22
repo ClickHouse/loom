@@ -23,12 +23,13 @@
 
 import type { AccountClient } from "./account.js";
 import { checkOpName } from "./address.js";
+import { coverage, DEFAULT_MEMBERSHIP_CACHE_S, MembershipCheck } from "./audience.js";
 import { LoomClient, type LoomClientOptions, type OpInput, type OpOutput } from "./client.js";
 import { Delegation } from "./delegation.js";
 import { OP_BY_NAME, type OpName } from "./generated/ops.js";
 import { blockFor, searchRequest } from "./pointers.js";
 import { Publication, type PublicationOptions, publishedOnly } from "./publication.js";
-import { envVar, scriptName } from "./runtime.js";
+import { envVar, HEADER_TEXT, scriptName } from "./runtime.js";
 import { Session, type SessionOptions } from "./session.js";
 import { AgentTools, type AgentToolsOptions } from "./tools.js";
 import type { CallOptions } from "./transport.js";
@@ -56,17 +57,24 @@ type IdentityFields = {
 export type Body<K extends OpName> = Omit<OpInput<K>, keyof IdentityFields> &
   Partial<Pick<OpInput<K>, Extract<keyof OpInput<K>, "agent">>>;
 
+/** The options of an `Agent` beside its client's. */
+export interface AgentOptions {
+  /** How long `agent.audience.checkMembers` keeps an answer, 0 to 600 seconds (default 600). */
+  membershipCacheS?: number;
+}
+
 export class Datapack {
   readonly client: LoomClient;
   constructor(
     readonly org: string,
     readonly namespace: string,
     opts: LoomClientOptions | LoomClient,
+    private readonly agentOptions: AgentOptions = {},
   ) {
     this.client = opts instanceof LoomClient ? opts : new LoomClient(opts);
   }
   agent(name: string): Agent {
-    return new Agent(this.org, this.namespace, name, this.client);
+    return new Agent(this.org, this.namespace, name, this.client, this.agentOptions);
   }
 }
 
@@ -88,13 +96,19 @@ function splitScope<T extends Scope>(scope: T): [Scope, Omit<T, keyof Scope>] {
 export class Agent {
   readonly client: LoomClient;
   readonly agent: string;
+  /** What a reply's coverage tells the person who asked (`coverage.askerNote`). */
+  readonly coverage = coverage;
   private mentorBriefStarted = false;
   #delegation: Delegation | undefined;
+  #membership: MembershipCheck;
+  // The audience every call of this Agent names (`withAudience`); undefined for none.
+  #audience: string | undefined;
   constructor(
     readonly org: string,
     readonly namespace: string,
     agent: string,
     opts: LoomClientOptions | LoomClient,
+    options: AgentOptions = {},
   ) {
     this.client = opts instanceof LoomClient ? opts : new LoomClient(opts);
     this.agent = defaultAgentName(agent);
@@ -103,6 +117,38 @@ export class Agent {
         `loom: agent name "${agent}" is anonymous; using "${this.agent}" — pass a real agent name so the mentor, cost and provenance can tell this bot apart`,
       );
     }
+    this.#membership = new MembershipCheck(this, {
+      membershipCacheS: options.membershipCacheS ?? DEFAULT_MEMBERSHIP_CACHE_S,
+    });
+  }
+
+  /**
+   * A bot's membership check: `await agent.audience.checkMembers(group, persons)` says
+   * whether everyone in a conversation is in one of the bot's registered audience groups,
+   * kept `membershipCacheS`.
+   */
+  get audience(): MembershipCheck {
+    return this.#membership;
+  }
+
+  /**
+   * Run `fn` with an Agent whose calls name who will read every answer: each call through
+   * the Agent `fn` is given (its verbs, `call`, and the sessions, tools and publications it
+   * makes) sends `X-Loom-Audience`, over the client's `audience`, and a content read's
+   * answer must echo it (`NotAppliedError` otherwise). A call's own `opts.audience` wins;
+   * nested, the innermost wins. Calls through `client` directly are not scoped.
+   */
+  async withAudience<T>(audience: string, fn: (scoped: Agent) => T | Promise<T>): Promise<T> {
+    const named = audience.trim();
+    if (!named || !HEADER_TEXT.test(named))
+      throw new TypeError(
+        "withAudience: the audience is group:<id>, everyone, public or user:<person>, in printable ASCII",
+      );
+    const scoped = new Agent(this.org, this.namespace, this.agent, this.client);
+    scoped.#membership = this.#membership;
+    scoped.#audience = named;
+    scoped.mentorBriefStarted = this.mentorBriefStarted;
+    return await fn(scoped);
   }
 
   /**
@@ -199,7 +245,9 @@ export class Agent {
     const ids = OP_BY_NAME[name]?.everyAgent && !scope.agentId ? { ...scope, agentId: "*" } : scope;
     const input = { ...this.identity(ids), ...(body as object) } as OpInput<K>;
     const runId = opts?.runId ?? scope.runId;
-    return this.client.call(name, input, runId === undefined ? opts : { ...opts, runId });
+    const audience = opts?.audience ?? this.#audience;
+    const sent = runId === undefined && audience === opts?.audience ? opts : { ...opts, runId, audience };
+    return this.client.call(name, input, sent);
   }
 
   // ---- the memory verbs an agent loop uses -----------------------------------

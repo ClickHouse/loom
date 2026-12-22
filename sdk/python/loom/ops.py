@@ -220,6 +220,7 @@ OpName = Literal[
     "help.get",
     "help.search",
     "hypothesis.record",
+    "identity.members_in",
     "inbox.list",
     "inbox.policy_list",
     "inbox.policy_set",
@@ -803,6 +804,7 @@ OP_NAMES: tuple[str, ...] = (
     "help.get",
     "help.search",
     "hypothesis.record",
+    "identity.members_in",
     "inbox.list",
     "inbox.policy_list",
     "inbox.policy_set",
@@ -3248,6 +3250,18 @@ OPS: dict[str, OpSpec] = {
         3100,
         True,
         False,
+    ),
+    "identity.members_in": OpSpec(
+        "identity.members_in",
+        "IdentityMembersInInput",
+        "IdentityMembersInBody",
+        "IdentityMembersInOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        True,
     ),
     "inbox.list": OpSpec(
         "inbox.list",
@@ -19473,6 +19487,27 @@ class HypothesisRecordOutput(TypedDict, total=False):
     status_set: NotRequired[list["StatusSet"]]
     ignored_args: NotRequired[list[str]]
     next: NotRequired[str]
+
+
+class IdentityMembersInInput(TypedDict, total=False):
+    "Whether every person in a list is a member of one of this bot's audience groups."
+
+    org: NotRequired[str]
+    group: Required[str]
+    persons: Required[list[str]]
+
+
+class IdentityMembersInBody(TypedDict, total=False):
+    "Whether every person in a list is a member of one of this bot's audience groups."
+
+    org: NotRequired[str]
+    group: Required[str]
+    persons: Required[list[str]]
+
+
+class IdentityMembersInOutput(TypedDict, total=False):
+    all_members: Required[bool]
+    unresolved: Required[int]
 
 
 class InboxListInput(TypedDict, total=False):

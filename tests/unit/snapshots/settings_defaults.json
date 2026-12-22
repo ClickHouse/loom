@@ -659,6 +659,7 @@
  "http_client_max_keepalive_connections": 20,
  "http_client_timeout_s": 20.0,
  "identity_index_reconcile_behind_interval_seconds": 60,
+ "identity_members_in_per_minute": 60,
  "identity_provider": "",
  "identity_provider_keys_stale_s": 86400.0,
  "identity_provider_timeout_s": 10.0,

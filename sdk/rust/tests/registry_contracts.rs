@@ -13838,6 +13838,17 @@ fn delegation_revoke() {
     assert!(encoded.is_object());
 }
 #[test]
+fn identity_members_in() {
+    let value: clickhouse_loom::IdentityMembersInInput =
+        serde_json::from_str("{\"group\":\"sample\",\"persons\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::IdentityMembersInOutput =
+        serde_json::from_str("{\"all_members\":false,\"unresolved\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn facts_list() {
     let value: clickhouse_loom::FactsListInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();

@@ -57,7 +57,10 @@ reading as itself; for a delegation token the bot that holds it and reads as the
 caller (`impersonated_by`) and `strict` (the call reads only what that subject may read,
 within the caller's roles) or `attribution`. `ceiling`, for a bot's token or one acting
 strictly that carries namespace roles, lists those roles, which bound every call
-(`[{"namespace", "role"}]`). A delegation token also gets `delegation_id`, the consent it
+(`[{"namespace", "role"}]`). `holds_own_grant`, for a trusted caller acting for a subject,
+says whether that subject holds a grant of its own (not through a group, `everyone` or a
+public grant) of at least viewer on a namespace of the caller's token, or on a collection
+above one; null when it cannot be read. A delegation token also gets `delegation_id`, the consent it
 reads under, and `consent_expires_at`, when that consent ends (null for a token minted
 without it). From `auth_delegation_renew_notice_days` before that end it also gets
 `renewal_link`, a page where the person extends the consent

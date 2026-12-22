@@ -1105,8 +1105,10 @@ every token it gets, at `loom bot create` or `/v1/admin/bots.create`:
 | `--grants-only [viewer\|writer]` | `grants_only`, `grants_only_max_role` | Call `grants.list`, `grants.create` and `grants.revoke` and nothing else. It grants and revokes for persons only (an account or `user:<id>`), at most the role named (default `viewer`), and never takes or lowers a wider grant. Its reads are answered as for a namespace that does not exist; every other call is refused 403 `grants_only`.                                                    |
 | `--acting-for strict`            | `acting_for: strict`                  | Act for a person only within what that person may read (below). The default is `attribution`.                                                                                                                                                                                                                                                                                                      |
 | `--require-audience`             | `require_audience`                    | Name who will read the answer on every call that answers content (a write such as `memory.set` included), by the `audience` argument, the `X-Loom-Audience` header or a token bound to an audience ([reading for an audience](./audience-scoped-retrieval.md)). One that names none is refused 400 `audience_required`, and the watch stream, which takes no audience, 403 `audience_unsupported`. |
+| `--audience-groups <group>`      | `audience_groups`                     | Check, with its own token, whether everyone in a conversation is a member of the group (`identity.members_in`, [choosing an audience](./audience-scoped-retrieval.md#choosing-an-audience)). Repeatable, up to 64 `group:<id>` principals. It narrows nothing and is never in a token: each call reads it from the bot's row.                            |
 
-A bot is read-only or grants-only, not both, and a platform-admin bot takes none of them.
+A bot is read-only or grants-only, not both, and a platform-admin bot takes none of them
+(nor audience groups, which a trust whose agents each get their own subject takes neither).
 A grants-only bot reads no content, so it cannot also read as consenting people
 (`--delegation consented`, [below](#letting-a-bot-read-as-a-person)).
 The flags are set only once every replica enforces them: until then `ops.capabilities`
@@ -1143,8 +1145,11 @@ org. A namespace outside either answers as one that does not exist, with no hint
 joining it, and mirrored sources read as for no one. `/v1/whoami` with the header, or
 `loom whoami --on-behalf-of <subject>` with the bot's token, reports `act` (the bot),
 `acting_for_mode` (`attribution` or `strict`) and `ceiling`, the roles that bound every
-call. A strict bot must also be listed in `LOOM_TRUSTED_CALLERS` to act for anyone;
-`loom bot create` warns when it is not.
+call, and `holds_own_grant`: whether the person holds a grant of their own (not through a
+group, `everyone` or a public grant) of at least viewer on a namespace of the caller's
+token, or on a collection above one; null when it cannot be read. It names none of the
+person's groups or grants. A strict bot must also be listed in `LOOM_TRUSTED_CALLERS` to
+act for anyone; `loom bot create` warns when it is not.
 
 ## Act for a service's end users
 
