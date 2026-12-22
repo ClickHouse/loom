@@ -14969,7 +14969,8 @@ in ClickHouse as before.
      legacy `kind` empty, since the id-list form holds projects alone, so a build without
      items never reads it as projects. N-1 serves list and inspect without `teams`,
      ignores the copies' `source_comment_count` key, and its `_write_state` keeps the
-     `linear_org`, `linear_teams`, `linear_streams` and `linear_sets` keys. Push relevance
+     `linear_org`, `linear_teams`, `linear_streams`, `linear_sets`, `linear_moves` and
+     `linear_removals` keys. Push relevance
      is decided by the process that receives a delivery: an N-1 process that receives an
      issue or comment delivery for a team source requests nothing, and the poll interval
      syncs the change. N-1's release leg has no evaluator for a `linear` `channel_change`

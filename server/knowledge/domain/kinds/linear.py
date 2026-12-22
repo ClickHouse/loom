@@ -58,14 +58,16 @@ TEAM_TAG, PROJECT_TAG, STATE_TAG, LABEL_TAG, PRIORITY_TAG = (
     "priority:",
 )
 # The sync-state keys of a team or workspace source's turn: the credential's organization,
-# each team's entry, each issue stream's stamps, each other data set's, and those of the
-# stream of issues that left the teams the source reads.
-ORG_STATE, TEAMS_STATE, STREAMS_STATE, SETS_STATE, MOVES_STATE = (
+# each team's entry, each issue stream's stamps, each other data set's, those of the
+# stream of issues that left the teams the source reads, and where each removal's next
+# page of addresses starts.
+ORG_STATE, TEAMS_STATE, STREAMS_STATE, SETS_STATE, MOVES_STATE, REMOVALS_STATE = (
     "linear_org",
     "linear_teams",
     "linear_streams",
     "linear_sets",
     "linear_moves",
+    "linear_removals",
 )
 # A team's status: its issues are read (ok, archived), withheld (private) or unknown.
 TEAM_OK, TEAM_PRIVATE, TEAM_NOT_VISIBLE, TEAM_ARCHIVED = (
@@ -547,6 +549,7 @@ __all__ = [
     "MOVES_STATE",
     "ORG_STATE",
     "OTHER_SETS",
+    "REMOVALS_STATE",
     "SETS_STATE",
     "SET_DOCUMENTS",
     "SPEC",

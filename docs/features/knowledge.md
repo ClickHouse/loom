@@ -4459,9 +4459,11 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
 - **Issues.** Each issue is one document titled `<identifier> <title>`, its comments
   its turns, with `team:`, `project:`, `state:`, `label:` and `priority:` tags. A person
   is keyed by the tracker's user id, so speaker erasure finds their comments. An issue
-  moved between the source's teams keeps its copy; one moved into a private team is
-  removed by the next sync; a deleted or trashed one, or one moved to a public team the
-  source does not read, is retired at the next full listing; an archived one stays.
+  moved between the source's teams keeps its copy; one moved into a private team the
+  key's account sees is removed by the next sync, and one moved into a team the key
+  cannot open, or deleted, by the next full sync, which finds it no longer there; a
+  trashed one, or one moved to a public team the source does not read, is retired at the
+  next full listing; an archived one stays.
 - **Private teams.** A team that is not public is withheld: its issues are not read, and
   what was read through it while it was public is removed, a held copy once the hold is
   released: its issues, and the projects, updates, documents and customer requests no

@@ -280,6 +280,8 @@ export interface KnowledgeSourceTeam {
   name: string;
   /** ok, private_withheld, not_visible or archived. */
   status: string;
+  /** Whether its copies go to the privacy removal: a private team, or a not_visible one
+   *  taken as private. */
   private: boolean;
   /** A private team's issues left out at its last full listing; null before one. */
   withheld?: number | null;
@@ -294,9 +296,14 @@ const TEAM_STATUS_WORDS: Record<string, string> = {
   not_visible: "Not visible to the key: its copies stay",
 };
 
-/** One team's line in a source's details: its status in words, then its counts. */
+/** One team's line in a source's details: its status in words, then its counts. A team the
+ *  key no longer sees is taken as private when `private` says so, and its copies go. */
 export function teamLine(t: KnowledgeSourceTeam): string {
-  const parts = [TEAM_STATUS_WORDS[t.status] ?? t.status];
+  const words =
+    t.status === "not_visible" && t.private
+      ? "Not visible to the key: taken as private; its copies are removed"
+      : (TEAM_STATUS_WORDS[t.status] ?? t.status);
+  const parts = [words];
   if (t.documents != null) parts.push(`${fmtInt(t.documents)} ${t.documents === 1 ? "copy" : "copies"}`);
   if (t.withheld != null) parts.push(`${fmtInt(t.withheld)} ${t.withheld === 1 ? "issue" : "issues"} withheld`);
   return parts.join("; ");

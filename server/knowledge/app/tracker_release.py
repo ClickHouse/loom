@@ -5,10 +5,10 @@ docs/architecture/legal-holds.md, "The release leg").
 Registered at import for the release leg of `knowledge_source_governance`
 (`hold_release.EVALUATOR_MODULES`):
 
-- `channel_change`: every record is removed. Each was written when the document's team
-  turned private, or when its customer requests left a namespace that is no longer
-  restricted; a later full listing writes the document again if the source may read it
-  by then.
+- `channel_change`: every record is removed. Each was written when the document's team,
+  or the team its issue moved into, is private or no longer seen by the key, or when its
+  customer requests left a namespace that is no longer restricted; a later full listing
+  writes the document again if the source may read it by then.
 """
 
 from __future__ import annotations

@@ -733,8 +733,11 @@ class KnowledgeSourceTeam(BaseModel):
     key: str = ""
     name: str = ""
     # ok, private_withheld (a private team: its issues are left out), not_visible (the
-    # credential does not see it; its copies stay) or archived.
+    # credential does not see it: its copies stay, unless `private` says it is taken as
+    # private) or archived.
     status: str = "ok"
+    # Whether its copies go to the privacy removal: a private team, or a not_visible one
+    # the key sees no issue of, taken as private.
     private: bool = False
     # A private team's issues left out, as its last full listing counted them; None before
     # one, and for a public team.

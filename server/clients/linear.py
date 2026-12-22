@@ -861,6 +861,14 @@ async def set_id_page(
     )
 
 
+async def set_id_lookup(
+    api_key: Credential, data_set: str, filter: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Every node of a data set that `filter` names, as `set_id_page` reads them (no
+    content), read to its last page: whether a node is still reached, or in the trash."""
+    return await _every_page(lambda after: set_id_page(api_key, data_set, filter, after), data_set)
+
+
 async def search_documents(
     api_key: Credential, term: str, project_ids: list[str], *, first: int, max_bytes: int
 ) -> list[Any]:
@@ -905,6 +913,7 @@ __all__ = [
     "project_documents",
     "project_ids",
     "search_documents",
+    "set_id_lookup",
     "set_id_page",
     "set_lookup",
     "set_page",

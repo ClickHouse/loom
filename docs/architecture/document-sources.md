@@ -4350,49 +4350,59 @@ projects only. The turn is `source_sync_linear_teams`.
 - **Moves.** An issue moved out of the teams the source reads leaves their streams, so
   before them each turn reads the moves stream: the issues changed since its stamp in
   every other team, by id, time and team alone. The copy of one now in a private team
-  goes to the privacy removal within the turn; one moved into a public team the source
-  does not read is retired at the next full listing. A new moves stream starts at the
-  turn's time, and the full listing finds what moved before it.
+  the key's account sees goes to the privacy removal within the turn; one moved into a
+  public team the source does not read is retired at the next full listing. The stream
+  shows only issues the key can open, so one moved into a team the key cannot open is
+  the next full listing's, whose lookup no longer finds it. A new moves stream starts at
+  the turn's time, and the full listing finds what moved before it.
 - **The full listing.** A full turn (`source_sync.full_due`, or a full sync request)
   lists every id of each team read whole and of each data set the turn read, the team
   listed longest ago first while the pass lasts. Each team or data set listed whole is
   settled before the next is listed, and its listing time moves only then, so a listing
   the pass cuts settles what it reached and starts the next turn at the teams it did not.
   `source_sync.retire_absent` retires a copy only when its team's or data set's whole
-  listing lacks it and a lookup finds it gone: an issue not found, trashed, or in a
-  public team the source does not read, a project, project update, document or customer
-  request that the teams reading its data set no longer reach, or trashed; an archived
-  item stays, marked archived, and a trashed one is never written. An issue the lookup
-  finds in a private team goes to the privacy removal, not retired. A listed id with no
+  listing lacks it and a lookup finds it gone: an issue trashed or in a public team the
+  source does not read, a project, project update, document or customer request that the
+  teams reading its data set no longer reach, or trashed; an archived item stays, marked
+  archived, and a trashed one is never written. An issue the lookup finds in a private
+  team goes to the privacy removal, not retired, and so does one the lookup does not
+  find: a tracker answers so for an issue moved into a team the key cannot open as for a
+  deleted one, which loses nothing by it, and no restorable record is left of what may
+  now be private. A data set's lookups read ids and states alone. A listed id with no
   copy, or changed after its copy, is fetched again. A lookup by id reads its answer to
   the last page before anything is decided from it.
 - **Private teams.** A team whose visibility is anything but public is withheld: its
   issues are never read, and the copies it held while it was public go to the privacy
   removal (cause `channel_change`), 500 a turn from a page of 1,000 addresses, unheld
   ones first, a held one deferred until the release leg removes it (`tracker_release`).
-  A team known private stays so for its copies until none is left, though the key's
+  A page whose every copy is deferred moves the next turn to the next page, and the one
+  past the last starts over at the first, so copies a hold keeps cost one page a turn. A
+  team known private stays so for its copies until none is left, though the key's
   account loses sight of it or an admin removes its item. The turn it turns private,
   each copy of the other data sets its item names is looked up by id within the public
   teams that still read the set, and one none of them reaches goes to the privacy
   removal the same way, so a project only the team reached leaves search with its
   issues, not at the next full listing; that turn reads every copy of those data sets
-  once. A team the credential no longer lists has one of its issues asked for each
-  turn: a tracker lists only the teams whose issues the key's account can open, so a
-  team that turned private to accounts the key's is not among drops out of the listing,
-  as a deleted one does. When the key sees none of its issues it is taken as private,
-  failing closed, and its copies go to the privacy removal. One whose issues the key
-  still sees is `not_visible`: at a full listing each of its copies is looked up, and one
-  found gone is retired as above. A team or data set the source no longer reads has its
-  copies retired with a restorable removal record, a page of 1,000 addresses a turn,
-  unless a hold covers them.
+  once, and asks the tracker for their ids and states alone. Customer requests are
+  looked up only on a turn that reads them: one that cannot read the classification
+  leaves them to a later turn. A team the credential no longer lists has one of its
+  issues asked for each turn: a tracker lists only the teams whose issues the key's
+  account can open, so a team that turned private to accounts the key's is not among
+  drops out of the listing, as a deleted one does. When the key sees none of its issues
+  it is taken as private, failing closed, and its copies go to the privacy removal. One
+  whose issues the key still sees is `not_visible`: at a full listing each of its copies
+  is looked up, and one found gone is retired as above. A team or data set the source no
+  longer reads has its copies retired with a restorable removal record, a page of 1,000
+  addresses a turn, which moves on as above, unless a hold covers them.
 - **Per-team state.** The sync state's `linear_teams` holds each team's key, name,
   status (`ok`, `archived`, `private_withheld` or `not_visible`), whether it is private,
   its withheld issue count and its copies; `linear_streams`, `linear_sets` and
-  `linear_moves` hold the streams' stamps and cursors. `list` and `inspect` answer
-  `teams` (at most 500, in name order) and `teams_total`: a public team to every caller
-  shown the source's items, a private one in full to a platform admin, by its name and
-  withheld count to an administrator of the namespace, and to no one else, whose `items`
-  leave out its team item too. A turn logs counts only.
+  `linear_moves` hold the streams' stamps and cursors, and `linear_removals` the page
+  each removal reads next. `list` and `inspect` answer `teams` (at most 500, in name
+  order) and `teams_total`: a public team to every caller shown the source's items, a
+  private one in full to a platform admin, by its name and withheld count to an
+  administrator of the namespace, and to no one else, whose `items` leave out its team
+  item too. A turn logs counts only.
 - **The probe.** An add or check refuses a team the credential does not see, samples
   one page of issues over the public teams, and answers how many private teams it
   withholds.

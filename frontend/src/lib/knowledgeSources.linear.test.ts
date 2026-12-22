@@ -108,6 +108,14 @@ describe("a tracker source of teams", () => {
       "Private: its issues are left out; 1 issue withheld",
     );
   });
+
+  it("words a team the key no longer sees by whether it is taken as private", () => {
+    const team = { id: TEAM_ID, key: "ENG", name: "Engineering", status: "not_visible", documents: 3 };
+    expect(teamLine({ ...team, private: false })).toBe("Not visible to the key: its copies stay; 3 copies");
+    expect(teamLine({ ...team, private: true })).toBe(
+      "Not visible to the key: taken as private; its copies are removed; 3 copies",
+    );
+  });
 });
 
 describe("a tracker source's held items in the edit dialog", () => {
