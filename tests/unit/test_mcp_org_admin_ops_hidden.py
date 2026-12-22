@@ -1,9 +1,10 @@
 """MCP serves none of an org's administration: no op that changes how the org's people
 sign in, which token issuers or mail domains it trusts or who a person is, none of those
-settings' reads, and no org-wide control that removes data. Each is hidden, refused by
-`loom_op` and by its tool name, on no listing, and still served over HTTP. Every op whose
-role is the org admin's or above is hidden from MCP, or reviewed below with why an agent
-calls it."""
+settings' reads, no setting of the whole org, and neither its accounts nor its repair
+queue. Each is hidden, refused by `loom_op` and by its tool name, on no listing, and still
+served over HTTP. Every op that declares the org admin's role or above, and every op of
+the `org`, `person` and `instance` groups whatever role it declares, is hidden from MCP,
+or reviewed below with why an agent calls it."""
 
 from __future__ import annotations
 
@@ -30,8 +31,15 @@ from server.transport.mcp_tools import listed_tool_names
 from tests.unit.nesting_transports import probe
 
 # The org's admins, its sign-in connection and SCIM token, its token issuers, its mail
-# domains, a person's email aliases, and the org's default retention.
+# domains, a person's email aliases, the org's default retention, extraction rules and
+# model-call switch, its accounts, and its repair queue of failed projections.
 ORG_ADMINISTRATION: tuple[str, ...] = (
+    "admin.users",
+    "extraction_policy.clear",
+    "extraction_policy.set",
+    "ops.projection_failures.list",
+    "ops.projection_failures.resolve",
+    "ops.projection_failures.retry",
     "org.admin.add",
     "org.admin.remove",
     "org.domain.add",
@@ -43,6 +51,7 @@ ORG_ADMINISTRATION: tuple[str, ...] = (
     "org.issuers.set",
     "org.scim.issue",
     "org.scim.revoke",
+    "org.set_model_calls",
     "org.set_retention",
     "org.sso.delete",
     "org.sso.get",
@@ -52,49 +61,39 @@ ORG_ADMINISTRATION: tuple[str, ...] = (
     "person.alias_remove",
 )
 
-# The ops of an org admin's role or above that MCP serves, each with why an agent calls
-# it: none changes a sign-in, an issuer, a domain or a person, and none deletes a stored
-# row.
+# The ops the census counts that MCP serves, each with why an agent calls it: both read
+# one value of the org and change nothing.
 AGENT_CALLABLE: dict[str, str] = {
-    "admin.users": (
-        "reads the org's accounts and their namespace grants: an agent on an org admin's "
-        "token answers who reaches a namespace with it"
+    "org.model_calls": (
+        "reads whether the org's data may go to a model, which an agent tells the user when "
+        "a model feature answers that it is switched off"
     ),
-    "extraction_policy.clear": (
-        "removes the rules later extractions follow, never a stored memory, and "
-        "extraction_policy.set brings them back"
-    ),
-    "extraction_policy.set": (
-        "sets the rules later extractions follow: it reaches no row stored before it"
-    ),
-    "ops.projection_failures.list": (
-        "reads the derived rows a write could not produce, which an agent repairing a "
-        "namespace starts from"
-    ),
-    "ops.projection_failures.resolve": (
-        "marks a recorded failure resolved: it deletes neither a memory nor a derived row"
-    ),
-    "ops.projection_failures.retry": "builds the derived rows again from the stored memory",
-    "org.model_calls": "reads whether the org's data may go to a model",
     "org.retention": (
         "reads the org's default retention, which an agent tells the user before the user "
         "changes it outside the chat"
     ),
-    "org.set_model_calls": (
-        "switches the org's model calls off or on: work queued while they are off waits, "
-        "and the handler keeps a platform admin's lock"
-    ),
 }
+
+# The groups whose ops are an org's or a deployment's administration whatever role they
+# declare: an op may declare a lower role and ask an administrator's authority in its
+# handler, as person.alias_confirm does.
+ADMINISTRATION_GROUPS = frozenset({"instance", "org", "person"})
+
+
+def counted(op: Operation) -> bool:
+    """Whether the census decides `op`: it declares an org admin's role or above, or it is
+    of an administration group."""
+    group = op.name.split(".", 1)[0]
+    return op.required_role >= Role.ORG_ADMIN or group in ADMINISTRATION_GROUPS
 
 
 def undecided(ops: Iterable[Operation]) -> list[str]:
-    """The ops of an org admin's role or above that some MCP connection serves and
-    `AGENT_CALLABLE` does not review. The assistant toolset serves its own reads whether
-    hidden or not."""
+    """The counted ops that some MCP connection serves and `AGENT_CALLABLE` does not
+    review. The assistant toolset serves its own reads whether hidden or not."""
     return sorted(
         op.name
         for op in ops
-        if op.required_role >= Role.ORG_ADMIN
+        if counted(op)
         and (not hidden_from_mcp(op.name, code_upload_tools=True) or op.name in MCP_ASSISTANT_OPS)
         and op.name not in AGENT_CALLABLE
     )
@@ -155,8 +154,9 @@ def test_no_listing_names_an_op_of_an_orgs_administration(
 
 
 def test_every_op_of_an_org_admins_role_or_above_is_hidden_or_reviewed() -> None:
-    """Fails when MCP serves an op whose role is `org_admin` or `platform_admin` and no
-    row of `AGENT_CALLABLE` says why an agent calls it."""
+    """Fails when MCP serves an op that declares `org_admin` or `platform_admin`, or an op
+    of the `org`, `person` or `instance` group, and no row of `AGENT_CALLABLE` says why an
+    agent calls it."""
     assert undecided(ALL_OPERATIONS) == [], (
         "hide the op (_MCP_HIDDEN_OPS in server/operations/toolsets.py): an administrator "
         "calls it from the API, an SDK, the CLI or the dashboard; or add it to "
@@ -165,11 +165,11 @@ def test_every_op_of_an_org_admins_role_or_above_is_hidden_or_reviewed() -> None
 
 
 @pytest.mark.parametrize("name", sorted(AGENT_CALLABLE))
-def test_each_reviewed_op_is_served_over_mcp_at_an_org_admins_role(name: str) -> None:
-    """Fails on a row for an op that is gone, hidden or below an org admin's role, on a
-    row without its reason, and on a row for an op of the org's administration."""
+def test_each_reviewed_op_is_served_over_mcp_and_counted(name: str) -> None:
+    """Fails on a row for an op that is gone, hidden or outside the census, on a row
+    without its reason, and on a row for an op of the org's administration."""
     op = OPERATIONS_BY_NAME[name]
-    assert op.required_role >= Role.ORG_ADMIN
+    assert counted(op)
     assert not hidden_from_mcp(name, code_upload_tools=True)
     assert AGENT_CALLABLE[name].strip()
     assert name not in ORG_ADMINISTRATION
@@ -194,3 +194,12 @@ def test_an_unreviewed_op_of_an_org_admins_role_or_above_fails(role: Role) -> No
     )
     assert undecided([op]) == ["probe.org_control"]
     assert undecided([replace(op, required_role=Role.ADMIN)]) == []
+
+
+@pytest.mark.parametrize("name", ["org.probe_rotate", "person.probe_merge", "instance.probe_move"])
+def test_an_unreviewed_op_of_an_administration_group_fails_at_any_role(name: str) -> None:
+    """Fails when an op of the `org`, `person` or `instance` group that declares a role
+    below the org admin's, and so asks its authority in its handler, is served unreviewed."""
+    op = probe(name, _ProbeInput, _ProbeOutput, _never_run)
+    assert op.required_role == Role.VIEWER
+    assert undecided([op]) == [name]

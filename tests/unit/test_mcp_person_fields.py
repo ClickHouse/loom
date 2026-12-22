@@ -1,6 +1,7 @@
 """The fields only a person gives, over MCP: a call that sends one is refused with
 OP_NOT_ON_MCP before its handler runs, naming the first such field, and the refusal names
-where a person gives it, a command naming its namespace and source in full."""
+where a person gives it, a command naming its namespace and source in full. A never-save
+pattern for a whole org or deployment is one: MCP serves the namespace's."""
 
 from __future__ import annotations
 
@@ -45,3 +46,22 @@ def test_every_source_command_a_refusal_names_takes_the_namespace_and_the_source
     instead = mcp_op._PERSON_FIELD_INSTEAD[field]
     if "loom knowledge source" in instead:
         assert "--namespace <ns>" in instead and "--name <source>" in instead, field
+
+
+@pytest.mark.parametrize("scope", ["org", "global"])
+def test_a_never_save_pattern_wider_than_the_namespace_is_refused_over_mcp(scope: str) -> None:
+    """Fails when MCP runs `blacklist.add` for a whole org or deployment, when the refusal
+    does not name where an administrator adds the pattern, or when the namespace's own
+    pattern, its sweep included, is refused too."""
+    op = OPERATIONS_BY_NAME["blacklist.add"]
+    wide = op.input_model(org=ORG, namespace=NS, pattern="card number", scope=scope, sweep=True)
+
+    refused = mcp_call._person_field_refusal(1, op, wide, {}, "req-1")
+
+    assert refused is not None
+    shown = refused["result"]["structuredContent"]
+    assert (shown["code"], shown["fields"]) == ("OP_NOT_ON_MCP", ["scope"])
+    assert "Settings → Memory → Never save" in shown["instead"]
+    assert "`loom guardrails never-save add" in shown["instead"]
+    own = op.input_model(org=ORG, namespace=NS, pattern="card number", sweep=True)
+    assert mcp_call._person_field_refusal(1, op, own, {}, "req-1") is None

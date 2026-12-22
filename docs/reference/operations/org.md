@@ -339,7 +339,7 @@ The org's default retention; 0 when it was never set.
 
 Switch the org's model calls off or on.
 
-`POST /v1/org.set_model_calls` · MCP `loom_org_set_model_calls` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/org.set_model_calls` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

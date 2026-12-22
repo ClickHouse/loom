@@ -372,6 +372,18 @@ _ALIAS_CHANGE = person_decision(
     "in the dashboard, where an org admin opens Users → a person → Aliases",
     "the CLI's `loom call` with this operation",
 )
+# One text for both changes to the extraction rules: the Guardrails page makes them.
+_EXTRACTION_RULES = person_decision(
+    "on the dashboard's Guardrails page, where an org admin sets or removes the extraction "
+    "rules of the org or of a namespace",
+    "`loom guardrails rules set` or `loom guardrails rules clear`, each a dry run until "
+    "`--apply` (the SDK CLI)",
+)
+# One text for both changes to a projection failure: the Health page makes them.
+_PROJECTION_REPAIR = person_decision(
+    "on the dashboard's Health page, where an org admin retries or dismisses a projection failure",
+    "the CLI's `loom call` with this operation",
+)
 
 # What an agent does instead of an op hidden from MCP. A model that reaches
 # for one ("write two facts in one call", a locked key) would otherwise read
@@ -519,6 +531,22 @@ _INSTEAD: dict[str, str] = {
     "org.set_retention": _org_admin_change("sets the org's default retention"),
     "person.alias_add": _ALIAS_CHANGE,
     "person.alias_remove": _ALIAS_CHANGE,
+    "extraction_policy.set": _EXTRACTION_RULES,
+    "extraction_policy.clear": _EXTRACTION_RULES,
+    "org.set_model_calls": person_decision(
+        "on the dashboard's Guardrails page, where an org admin switches the org's model "
+        "calls off or on",
+        "the CLI's `loom call` with this operation",
+    ),
+    "admin.users": operator_read(
+        "on the dashboard's Users page", "the CLI's `loom call` with this operation"
+    ),
+    "ops.projection_failures.list": operator_read(
+        "on the dashboard's Health page, under Projection failures",
+        "the CLI's `loom call` with this operation",
+    ),
+    "ops.projection_failures.resolve": _PROJECTION_REPAIR,
+    "ops.projection_failures.retry": _PROJECTION_REPAIR,
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
     "namespace.list": "call namespace.list_mine",
@@ -646,6 +674,13 @@ _PERSON_FIELD_INSTEAD = {
         "privacy --dry-run`, then the same command with `--confirm <source> --preview-sha256 "
         "<hash>` (the SDK CLI). The same call without mode is served: it excludes the "
         f"document restorably. {_NO_WORKAROUND}"
+    ),
+    "scope": (
+        "An org admin adds a never-save pattern for the whole org, and a platform admin one "
+        "for the deployment: in the dashboard (Settings → Memory → Never save, with the "
+        'scope Org or Global) or with `loom guardrails never-save add "<pattern>" '
+        "--namespace <ns> --scope org` (the SDK CLI). The same call without scope is served: "
+        f"its pattern refuses the writes of this namespace that match it. {_NO_WORKAROUND}"
     ),
     "delete_documents": (
         "A person removes a source's documents for good, which cannot be restored: in the "
