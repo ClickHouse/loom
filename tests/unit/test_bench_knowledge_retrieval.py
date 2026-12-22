@@ -472,9 +472,8 @@ def test_an_arm_that_leaves_rerank_out_pins_none() -> None:
     ]
     hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
     sent: list[dict] = []
-    report = search(
-        lambda path, body: sent.append(body) or {"results": [hit]}, "o", "n", queries, {}
-    )
+    plain = answer_under([hit])
+    report = search(lambda path, body: sent.append(body) or plain, "o", "n", queries, {})
     assert sent[0]["rerank"] == "none" and report["params"] == {"rerank": "none"}
     # a deployment default that reranks anyway fails the baseline
     answer = answer_under([hit], "builtin:openai")
@@ -544,7 +543,8 @@ def test_a_search_query_arm_sets_only_the_knobs_that_op_takes() -> None:
 def test_a_search_query_arm_scores_the_knowledge_section_it_asks_for_alone() -> None:
     """Fails when an arm through `search.query` asks for other sections, sends a field
     that op does not take or a reranker it does not name, scores anything but the
-    knowledge section's hits, or holds the deployment's reranker against it."""
+    knowledge section's hits, or, with no default reranker recorded, holds a reranked
+    answer against it."""
     queries = [
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
     ]

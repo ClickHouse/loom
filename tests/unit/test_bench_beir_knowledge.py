@@ -143,7 +143,7 @@ def test_the_search_scores_each_query_and_counts_what_ran() -> None:
 
     params = {"rerank": "builtin:openai"}
     report = bk.search(post, "o", "beir-x", {"q1": "refund"}, {"q1": {"d1": 1}}, params)
-    plain = {"results": [{"source_uri": "beir:d1", "lexical_score": 1.0}]}
+    plain = answer_under([{"source_uri": "beir:d1", "lexical_score": 1.0}])
     baseline = bk.search(
         lambda p, b: sent.append(b) or plain, "o", "beir-x", {"q1": "r"}, {"q1": {"d1": 1}}, {}
     )
@@ -170,8 +170,12 @@ _HIT = [{"source_uri": "beir:d1"}]
 @pytest.mark.parametrize(
     ("params", "answer", "why"),
     [
-        ({}, {"results": _HIT}, "lexical leg never fired"),  # hybrid, lexical leg silent
-        ({"search_mode": "semantic", "rerank": "builtin:openai"}, {"results": _HIT}, "did not run"),
+        ({}, answer_under(_HIT), "lexical leg never fired"),  # hybrid, lexical leg silent
+        (
+            {"search_mode": "semantic", "rerank": "builtin:openai"},
+            answer_under(_HIT),
+            "did not run",
+        ),
         ({"search_mode": "semantic"}, answer_under(_HIT, "x"), "names none"),
     ],
     ids=["lexical-never-fired", "no-answer-reranked", "baseline-reranked"],
