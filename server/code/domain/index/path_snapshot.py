@@ -447,7 +447,7 @@ def _shown_path(path: str) -> str:
     return path if len(path) <= _SHOWN_PATH_CHARS else path[: _SHOWN_PATH_CHARS - 1] + "…"
 
 
-def _path_problem(path: str) -> str:
+def path_problem(path: str) -> str:
     """What makes `path` no repository-relative path; '' for one that is."""
     if not path:
         return "a path record names no path"
@@ -504,7 +504,7 @@ def record_problem(record: PathSnapshot) -> str:
     arguments), a chunk id that is not a UUID or a chunk hash that is not its content's,
     a list of more than 65,535 rows. The sentence names the path and the field, never a
     value."""
-    if why := _path_problem(record.path):
+    if why := path_problem(record.path):
         return why
     shown = _shown_path(record.path)
     held = [name for name, rows in record.rows().items() if rows]

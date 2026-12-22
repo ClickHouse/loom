@@ -2,7 +2,8 @@
 and `loom settings` share. Every change writes one `setting.changed` audit row,
 deployment-wide (org and namespace `-`), with the value before and after and where the
 value before came from. A stored and audited change then answers its warnings: what the
-new value means for sources already there (`copy_bounds.advise`)."""
+new value means for sources already there (`copy_bounds.advise`) and for reads on the
+deployment's ClickHouse replicas (`setting_notices.advise`)."""
 
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from server.core import settings_overrides
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient
-from server.insights.app import setting_gates
+from server.insights.app import setting_gates, setting_notices
 from server.insights.store import admin as admin_repo
 from server.observability import audit
 
@@ -64,6 +65,7 @@ async def change(
     )
     try:
         warnings = await copy_bounds.advise(name, before=before, after=row, ch=ch)
+        warnings += await setting_notices.advise(name, before=before, after=row, ch=ch)
     except Exception as e:  # noqa: BLE001 — a stored change must not fail on its advice
         log.warning("settings: no advice on %s: %s", log_value(name), error_summary(e))
         warnings = [{"code": "advice_unavailable", "setting": name}]

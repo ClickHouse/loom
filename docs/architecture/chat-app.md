@@ -18,14 +18,21 @@ store holds. Its configuration and commands are in the
   the reaper, the retention sweep, the gauges and the drain.
 - `chat_app/loom_chat_app/lifecycle.py` (`Runner.run_turn`, `Runner.post`,
   `Runner.finish`, `Runner.maintain`): one pass of one turn.
+- `chat_app/loom_chat_app/inventory.py` (`load`, `ids`, `document`, `render`) and
+  `chat_app/loom_chat_app/messages.yaml`: the message inventory.
+- `chat_app/loom_chat_app/renderer/ir.py` (`Document`, `Payload`, `Rendered`): the
+  neutral form of a message and the sealed payload every post takes.
 - `chat_app/loom_chat_app/loom_client.py` (`LoomClient.answer`): the question to the
-  assistant's chat route, with the turn id as its turn key.
+  assistant's chat route, with the turn id as its turn key. It yields the answer's
+  events, `LoomEvent` (`Step`, `TextRetry`, `Chart` or `Final`); the stream is read
+  without progress, so the one event is `Final`, the whole answer a post is built from.
 - `chat_app/loom_chat_app/adapters/` (`base.Adapter`, `load`, `register`, `names`): the
   platform protocol, the adapter registry and `testing.MemoryPlatform`, the in-memory
   platform the tests run on.
 - `chat_app/loom_chat_app/app.py` (`main`): one replica, until a stop signal or an
   error that ends intake.
-- `chat_app/loom_chat_app/cli.py`: `chat-app replay` and `chat-app forget`.
+- `chat_app/loom_chat_app/cli.py`: `chat-app serve`, `chat-app replay` and
+  `chat-app forget`.
 
 ## Turns
 
@@ -144,13 +151,52 @@ asks:
   The turn goes back to `admitted` with the reason `loom_running` and asks again after
   its backoff.
 - `409 ANSWER_ALREADY_STARTED` with reason `completed`: the answer ended. When an answer
-  post of the turn exists, the turn settles `posted`. Otherwise the app posts one
-  sentence at the answer target, "I lost this answer while posting it; please ask again.
-  Request <id>.", and settles `failed` with the reason `lost_answer`.
+  post of the turn exists, the turn settles `posted`. Otherwise the app posts the
+  `lost_answer` entry at the answer target, "I lost this answer while posting it; please
+  ask again. Request <id>.", and settles `failed` with the reason `lost_answer`.
 
 A cancelled turn closes its Loom stream, and Loom releases the turn key. A server that
 does not read the turn key answers every request, so two replicas may both ask for one
 turn; the fence still lets only the lease holder post.
+
+## Messages
+
+Every message the app posts is an entry of the message inventory,
+`chat_app/loom_chat_app/messages.yaml`, a list of entries:
+
+| Key          | What it holds                                                                                                                         |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`         | the entry's name, `^[a-z][a-z0-9_]{0,47}$`, unique                                                                                    |
+| `trigger`    | when the app posts it                                                                                                                 |
+| `visibility` | who sees it: `thread` (the conversation), `private` (the asker alone), `dm` (the asker's direct conversation with the app) or `owner` |
+| `template`   | one node per item: `text` (plain, escaped by the adapter), `markdown` (answer text) or `context` (small print)                        |
+| `example`    | a value for each `{var}` the template names, and for no other key                                                                     |
+
+The file is refused when an id repeats, a key, node kind or visibility is unknown, a var
+is not a plain `{name}`, or the example's keys differ from the template's vars.
+
+A post is rendered once into a neutral form and once into the platform's payload
+(`inventory.render`):
+
+1. `inventory.document` fills the vars into the entry's template: a `Document` of
+   `Text`, `Markdown` and `Context` nodes (`renderer/ir.py`). A missing var or an
+   unknown entry raises `InventoryError`.
+2. The adapter's `render` turns the document into a `Payload`: the platform body, a
+   plain-text fallback and the count of characters left out under the platform's limit.
+3. The inventory seals the payload into a `Rendered`, which also keeps the entry, the
+   place and the vars.
+
+Every adapter posting method takes a `Rendered`, and building one without the seal
+raises `TypeError`, as does `dataclasses.replace` on one unless the call passes the seal
+again. Only `renderer/ir.py`, which makes the seal, and `inventory.py`, which uses it,
+name it (`chat_app/tests/test_seal.py`), so nothing but an inventory entry can be
+posted. A `Rendered` keeps its entry's visibility as its place: no call site names
+another.
+
+| Entry         | Visibility | Posted when                                                         |
+| ------------- | ---------- | ------------------------------------------------------------------- |
+| `answer`      | `thread`   | Loom's answer, once the stream completed                            |
+| `lost_answer` | `thread`   | Loom answered 409 `completed` and no answer post of the turn exists |
 
 ## Drain
 
@@ -159,8 +205,10 @@ turns in flight `store.shutdown_grace_s` to end. It cancels the rest: each goes 
 the state it was picked from, `stored` or `admitted`, without counting the attempt, so
 rolling restarts never move a healthy turn to `dead`. Then the background loops stop and
 the store closes. An error that ends intake, such as a refused acknowledgement or the end
-of the adapter's events, drains the same way, and the replica then exits with that
-error.
+of the adapter's events, is logged as `intake_ended` with its class, drains the same way,
+and the replica then exits with that error. When the adapter's events ended
+(`intake.IntakeEnded`), `chat-app serve` exits 4 instead, so a supervisor that restarts
+on failure starts it again.
 
 ## Store modes
 
@@ -220,6 +268,7 @@ a meter provider is installed.
 - A turn row commits before its event is acknowledged.
 - Only the answering pass asks Loom or posts an answer.
 - A post is made only under the poster's lease (`fence`).
+- Every post is an inventory entry, sealed by `inventory.render`.
 - A requester's turns in one thread are answered in `(posted_at, turn_id)` order.
 - A drain never counts an attempt.
 - The app imports nothing from `server/` and talks to no ClickHouse.

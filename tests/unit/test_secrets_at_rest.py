@@ -299,6 +299,7 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
     current = {"org": "gamma", "connection_id": "c-3", "client_secret_sealed": seal(purpose, "x")}
     rows.append(current)
     written: dict[str, list[tuple[str, ...]]] = {}
+    marked: list[str] = []
 
     class _Conn:
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -323,6 +324,11 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
             assert sql.endswith(f"AND {column} = $4") and "version" not in sql
             written.setdefault(column, []).extend(args)
 
+        async def execute(self, sql: str, *args: Any) -> None:
+            if "INSERT INTO loom.code_repos_changes" in sql:
+                (orgs,) = args
+                marked.extend(orgs)
+
     @contextlib.asynccontextmanager
     async def transaction() -> Any:
         yield _Conn()
@@ -340,7 +346,7 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
         "loom.provider_configuration.progress": 0,
     }
     assert await secrets.reseal_postgres(dry_run=True) == (resealed, {key: ["beta/c-2"]})
-    assert written == {}
+    assert written == {} and marked == []
     counts, unopened = await secrets.reseal_postgres(dry_run=False)
     assert counts == resealed and unopened == {key: ["beta/c-2"]}
     (change,) = written["client_secret_sealed"]
@@ -348,12 +354,63 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
     assert (org, connection_id, read) == ("acme", "c-1", old_root)
     ((org, namespace, new_token, read_token),) = written["github_token_enc"]
     assert (org, namespace, read_token) == ("acme", "code-a", old_token)
+    # The one table whose readers need a mark to open a resealed value.
+    assert marked == ["acme"]
     monkeypatch.setattr(settings, "jwt_secret_previous", "")
     assert unseal(purpose, new, warn=False) == "kept"
     assert unseal("code_repos.token", new_token, warn=False) == "ghp"
     # With ClickHouse alone there is no table to read.
     monkeypatch.setattr(pg, "enabled", lambda: False)
     assert await secrets.reseal_postgres(dry_run=False) == ({}, {})
+
+
+async def test_a_registry_token_resealed_in_postgres_marks_its_org_changed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `loom secrets reseal` rewrites a repository token in the Postgres head
+    and leaves its org unmarked, marks an org none of whose tokens it rewrote, or marks
+    before the rows are written: a serving process reads a registry row again only for a
+    marked org, so it would keep the token as it opened before the reseal."""
+    import contextlib
+    from typing import Any
+
+    from server.cli import secrets
+    from server.core import pg
+
+    previous = [seal("code_repos.token", t) for t in ("ghp_a", "ghp_b")]
+    monkeypatch.setattr(settings, "jwt_secret_previous", settings.jwt_secret)
+    monkeypatch.setattr(settings, "jwt_secret", "replacement-root-sealing-secret-long-enough")
+    rows = [
+        {"org": "acme", "namespace": "code-a", "github_token_enc": previous[0]},
+        {"org": "acme", "namespace": "code-b", "github_token_enc": previous[1]},
+        {"org": "beta", "namespace": "code-c", "github_token_enc": seal("code_repos.token", "x")},
+    ]
+    events: list[tuple[str, ...]] = []
+
+    class _Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            return rows
+
+        async def executemany(self, sql: str, args: list[tuple[str, ...]]) -> None:
+            events.extend(("row", org, namespace) for org, namespace, *_ in args)
+
+        async def execute(self, sql: str, *args: Any) -> None:
+            if "INSERT INTO loom.code_repos_changes" in sql:
+                (orgs,) = args
+                events.append(("mark", *orgs))
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> Any:
+        yield _Conn()
+
+    monkeypatch.setattr(pg, "transaction", transaction)
+    repos = next(row for row in secrets.PG_SEALED if row[0] == "loom.code_repos")
+
+    assert await secrets._reseal_pg_table(*repos, dry_run=True) == (2, [])
+    assert events == []
+    assert await secrets._reseal_pg_table(*repos, dry_run=False) == (2, [])
+
+    assert events == [("row", "acme", "code-a"), ("row", "acme", "code-b"), ("mark", "acme")]
 
 
 # Purposes sealed only into values that expire well within a rotation (a cookie,

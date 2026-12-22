@@ -18789,6 +18789,11 @@ fn code_paths_status() {
         "code.paths_status:git_head"
     );
     assert_eq!(
+        encoded["index_shipment"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.paths_status:index_shipment"
+    );
+    assert_eq!(
         encoded["format_version"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "code.paths_status:format_version"

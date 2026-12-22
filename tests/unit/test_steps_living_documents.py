@@ -349,10 +349,11 @@ async def test_count_before_reads_every_table_in_the_erasures_scope() -> None:
 async def test_another_writers_document_names_erased_in_place_of_the_user(
     monkeypatch: pytest.MonkeyPatch, before: datetime | None
 ) -> None:
-    """The documents step rewrites every version (no FINAL) of any writer's document that
-    names the user as its publisher from a draft, its protector or the reviewer of its
-    hidden passages, each column to ERASED only where it names them; a re-verified erasure
-    (`before`) only a publish, a protection or a review before its census."""
+    """A user saga's `document_people.scrub` rewrites every version (no FINAL) of any
+    writer's document that names the user as its publisher from a draft, its protector or
+    the reviewer of its hidden passages, each column to ERASED only where it names them;
+    a re-verified erasure (`before`) only a publish, a protection or a review before its
+    census."""
     ran: list[dict[str, Any]] = []
 
     async def mutate(table: str, **kw: Any) -> int:
@@ -456,7 +457,7 @@ async def test_the_documents_naming_the_user_are_read_once_each_under_the_filter
 def test_the_census_counts_a_document_naming_the_user_in_any_person_column() -> None:
     """A person names themself on another writer's document by publishing it from a
     draft, protecting it or showing its hidden passages: the census of a user erasure
-    reads each of those columns, as the documents step rewrites them."""
+    reads each of those columns, as `document_people.scrub` rewrites them."""
     from server.erasure.domain.scopes import PERSON_COLUMNS
     from server.erasure.store import census
     from server.erasure.store.predicates import DOCUMENT_PERSON, names_user

@@ -956,8 +956,9 @@ _WORKERS: tuple[_Worker, ...] = (
         behind_interval="knowledge_source_governance_behind_interval_seconds",
     ),
     # Backfills the lineage edge of each standing mined decision that has none, and retires,
-    # deletes or keeps the mined decisions whose document left every read; a namespace
-    # whose write mark and documents have not moved costs no statement.
+    # deletes or keeps the mined decisions whose document left every read; a delete for a
+    # provider's terms first purges the rows any writer derived from the decision. A
+    # namespace whose write mark and documents have not moved costs no statement.
     _Worker(
         "decision_cascade",
         "server.memory.workers.decision_cascade",

@@ -1189,35 +1189,55 @@ def test_a_refusal_reads_the_status_and_the_retry_of_any_answer(
 
 
 @pytest.mark.parametrize(
+    ("case", "gate", "default"),
+    [
+        pytest.param(
+            "document_bound_waits_for_the_fleet",
+            "281_source_max_documents_gate.sql",
+            500_000,
+            id="document-bound",
+        ),
+        pytest.param(
+            "required_receipts_wait_for_the_fleet",
+            "340_receipt_commit_gate.sql",
+            "off",
+            id="required-receipts",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
     ("carried", "saves", "failures"),
     [
         # Refused beside N-1, and once more until N-1's stop row lands.
-        pytest.param((), [409, 409, 200], 0, id="waits-for-the-fleet"),
-        pytest.param((), [200], 2, id="stored-beside-n-1"),
-        pytest.param((), [409], 1, id="refused-once-n-1-stops"),
-        pytest.param(("281_source_max_documents_gate.sql",), [409], 0, id="base-carries-the-gate"),
+        pytest.param(False, [409, 409, 200], 0, id="waits-for-the-fleet"),
+        pytest.param(False, [200], 2, id="stored-beside-n-1"),
+        pytest.param(False, [409], 1, id="refused-once-n-1-stops"),
+        pytest.param(True, [409], 0, id="base-carries-the-gate"),
     ],
 )
-def test_n_stores_a_document_bound_above_the_gate_once_n_1_stops(
+def test_n_stores_a_fleet_gated_setting_once_n_1_stops(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
-    carried: tuple[str, ...],
+    case: str,
+    gate: str,
+    default: object,
+    carried: bool,
     saves: list[int],
     failures: int,
 ) -> None:
-    """Fails when N stores a bound above 200,000 beside a replica of N-1, or stores none
-    within REOPEN_WAIT_S of N-1's stop. The override is cleared before N-1 starts again,
-    and nothing is asked beside a base build that carries the gate migration. The last
-    answer of `saves` repeats."""
+    """Fails when N stores a document bound above 200,000, or required read receipts,
+    beside a replica of N-1, or stores none within REOPEN_WAIT_S of N-1's stop. The
+    override is cleared before N-1 starts again, and nothing is asked beside a base build
+    that carries the gate migration. The last answer of `saves` repeats."""
     migrations = tmp_path / "schemas" / "migrations"
     migrations.mkdir(parents=True)
-    for name in carried:
-        (migrations / name).write_text("SELECT 1;\n")
+    if carried:
+        (migrations / gate).write_text("SELECT 1;\n")
     clock = ManualClock()
     monkeypatch.setattr(mixed_version, "time", clock)
     monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_kw: "operator")
     answers, steps = list(saves), []
-    row: dict[str, object] = {"source": "default", "value": 500_000}
+    row: dict[str, object] = {"source": "default", "value": default}
 
     def setting_saved(_operator: str, _name: str, value: object) -> tuple[int, str]:
         status = answers.pop(0) if len(answers) > 1 else answers[0]
@@ -1240,7 +1260,7 @@ def test_n_stores_a_document_bound_above_the_gate_once_n_1_stops(
     scenario.org, scenario.failures = "org", []
     scenario.setting_saved = setting_saved  # type: ignore[method-assign]
     scenario.call = call  # type: ignore[method-assign]
-    scenario.document_bound_waits_for_the_fleet()
+    getattr(scenario, case)()
     assert len(scenario.failures) == failures, scenario.failures
     if carried:
         assert steps == []

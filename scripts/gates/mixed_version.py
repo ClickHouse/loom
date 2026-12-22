@@ -77,6 +77,9 @@ Then it writes from each build and reads from the other, and checks:
   author kind and no class, N-1 reads both and writes over them, and N reads N-1's
   text with neither; once N-1 stops, N stores its writer's kind and the class, and N-1,
   started again, reads that text (skipped where N-1 carries the provenance migration);
+- while N-1 serves, N refuses `audit_reads_required=bots` with a 409 `fleet_not_ready`
+  and stores nothing, and stores it once N-1 stops (skipped where N-1 carries the receipt
+  commit's gate migration);
 - N reports `bot_flags: pending`; N-1 registers a bot on N's schema (a refusal fails the
   gate), N lists it with every flag at its default and an empty label, the token each
   build issues it is served by the other, and N replaces it, as N refuses a replace only
@@ -825,6 +828,7 @@ class Scenario:
         self.egress_implicit_off_waits_for_the_fleet()
         self.document_bound_waits_for_the_fleet()
         self.provenance_waits_for_the_fleet()
+        self.required_receipts_wait_for_the_fleet()
         self.access_lists_wait_for_the_fleet()
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
@@ -1948,41 +1952,56 @@ class Scenario:
             time.sleep(2)
         self.check(pending(), "N says egress_pending on Health and egress: pending beside N-1")
 
-    def document_bound_waits_for_the_fleet(self) -> None:
-        """N refuses `knowledge_source_max_documents` above 200,000 at save (409
-        `fleet_not_ready`) while N-1, which holds its sources to its own bound, serves, and
-        stores nothing. Once N-1 stops, N stores it; the override is then cleared and N-1
-        starts again for the cases after this one. A base build that carries the gate
+    def required_receipts_wait_for_the_fleet(self) -> None:
+        """N refuses `audit_reads_required=bots` while N-1, which ignores the setting and
+        serves a bot's read with no receipt committed before its reply, serves, and stores
+        it once N-1 stops (`fleet_gated_setting`). A base build that carries the gate
         migration is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_receipt_commit_gate.sql")):
+            print("  skip  audit_reads_required: N-1 commits required receipts")
+            return
+        self.fleet_gated_setting("audit_reads_required", "bots")
+
+    def document_bound_waits_for_the_fleet(self) -> None:
+        """N refuses `knowledge_source_max_documents` above 200,000 while N-1, which holds
+        its sources to its own bound, serves, and stores it once N-1 stops
+        (`fleet_gated_setting`). A base build that carries the gate migration is no such
+        replica."""
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
         if any(migrations.glob("*_source_max_documents_gate.sql")):
             print("  skip  knowledge_source_max_documents: N-1 reads a bound above 200,000")
             return
+        self.fleet_gated_setting("knowledge_source_max_documents", 1_000_000)
+
+    def fleet_gated_setting(self, name: str, value: Any) -> None:
+        """N refuses `name`=`value` at save (409 `fleet_not_ready`) while N-1 serves, and
+        stores nothing. Once N-1 stops, N stores it; the override is then cleared and N-1
+        starts again for the cases after this one."""
         operator = mint(self.org, "*", role="platform_admin")
-        name, bound = "knowledge_source_max_documents", 1_000_000
 
         def stored() -> bool:
             listed = self.call("N", "admin/settings.list", {"prefix": name}, operator)
             [row] = [s for s in listed["settings"] if s["name"] == name]
-            return (row["source"], row["value"]) == ("override", bound)
+            return (row["source"], row["value"]) == ("override", value)
 
-        status, reason = self.setting_saved(operator, name, bound)
+        status, reason = self.setting_saved(operator, name, value)
         self.check(
             (status, reason) == (409, "fleet_not_ready"),
-            f"N refuses {name}={bound} while N-1 serves ({status} {reason})",
+            f"N refuses {name}={value} while N-1 serves ({status} {reason})",
         )
         self.check(not stored(), f"N stores no {name} after the refused save")
         base = self.builds["N-1"]
         base.stop()
         try:
             deadline = time.monotonic() + REOPEN_WAIT_S
-            status, reason = self.setting_saved(operator, name, bound)
+            status, reason = self.setting_saved(operator, name, value)
             while status == 409 and time.monotonic() < deadline:
                 time.sleep(2)  # until N-1's stop row lands, or its last beat leaves the live window
-                status, reason = self.setting_saved(operator, name, bound)
+                status, reason = self.setting_saved(operator, name, value)
             self.check(
                 status == 200 and stored(),
-                f"N stores {name}={bound} once N-1 has stopped ({status} {reason})",
+                f"N stores {name}={value} once N-1 has stopped ({status} {reason})",
             )
         finally:
             self.call("N", "admin/settings.set", {"name": name, "clear": True}, operator)

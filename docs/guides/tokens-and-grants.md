@@ -656,9 +656,12 @@ is not a service account's, is refused.
 ### Personal-agent reader identity
 
 `POST /v1/me/personal_tokens.create` accepts the same token options as
-`service_accounts.create`, from your primary first-party sign-in session alone: a password
-or SSO sign-in of the dashboard, or `loom login`. A dashboard opened with a token from a
-`/me#token=` link shows the **My coding agent** type disabled and says to sign in. It
+`service_accounts.create`, from your primary first-party sign-in session alone: a single
+sign-on sign-in of the dashboard, or `loom login`. A password sign-in to the dashboard is
+refused (`reason: sign_in_required`): it is a one-year token with no sign-in session. A
+dashboard signed in with a password, or opened with a token from a `/me#token=` link,
+shows the **My coding agent** type disabled and says to sign in with single sign-on or run
+`loom login`. It
 creates a token carrying `reads_as_creator: true` and lists it as
 `kind: personal_agent` in `GET /v1/me/service_accounts`. Revoke it with
 `POST /v1/me/service_accounts.revoke`, like your other tokens. Its namespace roles,

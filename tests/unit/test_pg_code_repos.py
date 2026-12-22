@@ -213,7 +213,7 @@ def _marked(sent: list[tuple[str, tuple[Any, ...]]], org: str = ORG) -> list[Any
     change lock (`pg_code_repos.mark`)."""
     *write, (lock, _), (change, args) = sent
     assert lock == pg_code_repos._CHANGE_LOCK
-    assert change.startswith("INSERT INTO loom.code_repos_changes") and args == (org,)
+    assert change.startswith("INSERT INTO loom.code_repos_changes") and args == ([org],)
     return write
 
 
@@ -790,3 +790,20 @@ async def test_the_export_lists_repositories_from_the_head(
     assert all("loom.code_repos" not in s for s in ch.sent)
     ((sql, args),) = [r for r in head["reads"] if "loom.code_repos" in r[0]]
     assert "AND active" in sql and args == ([ORG], [f"{ORG}/code-a", f"{ORG}/"])
+
+
+async def test_marking_many_orgs_takes_the_change_lock_once() -> None:
+    """Fails when a write over many orgs marks them one statement pair at a time: every
+    other registry write waits at the change lock for the whole of it."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _Conn:
+        async def execute(self, sql: str, *args: Any) -> None:
+            sent.append((sql, args))
+
+    await pg_code_repos.mark_orgs(_Conn(), ["beta", "acme", "beta"])
+
+    (lock, _), (change, args) = sent
+    assert lock == pg_code_repos._CHANGE_LOCK
+    assert change.startswith("INSERT INTO loom.code_repos_changes") and "unnest($1" in change
+    assert args == (["acme", "beta"],)

@@ -12268,6 +12268,7 @@ class CodePathsStatusOutput(TypedDict, total=False):
     commit_sha: NotRequired[str]
     applied_at: NotRequired[str]
     git_head: NotRequired[str]
+    index_shipment: NotRequired[str]
     format_version: NotRequired[int]
     shape: NotRequired[dict[str, str]]
     extractor_stamp: NotRequired[str]
