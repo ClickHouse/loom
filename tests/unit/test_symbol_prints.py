@@ -5,14 +5,14 @@ changed moves it, and a child renamed or given another head moves the members pr
 
 A defect these fail on: a comment marker inside a string read as a comment, a rename read
 as a change of any print but the text's own, a space beside punctuation read as a change
-where the language's lexer ignores it, an operator before a sign included (or dropped
-inside a string, between two words, between two operators that can join, or in a language
-where it separates arguments or operators), a whitespace run that costs more than linear
-time to print, a string read past its line, a head read from an attribute or from a name
-or a bracket quoted in one, cut inside a wrapped parameter list or run into an expression
-body, a SQL function's head cut before its parameters, a child's body counted in its
-container's own print, a child of a child counted as the container's, or a comment that
-shifts the lines after it."""
+where the language's lexer ignores it, one between `=<>*/` and a sign included (or dropped
+inside a string, between two words, between any other two operator characters, or in a
+language where it separates arguments or operators), a whitespace run that costs more than
+linear time to print, a string read past its line, a head read from an attribute or from a
+name or a bracket quoted in one, cut inside a wrapped parameter list or run into an
+expression body, a SQL function's head cut before its parameters, a child's body counted
+in its container's own print, a child of a child counted as the container's, or a comment
+that shifts the lines after it."""
 
 from __future__ import annotations
 

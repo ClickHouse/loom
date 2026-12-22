@@ -2246,27 +2246,30 @@ layout (SQL, proto, Thrift, Prisma, FlatBuffers, GraphQL, C#, Kotlin, PHP, Jsonn
 every print but the text drops it outside strings, so `id : ID!` prints as `id:ID!`, and
 keeps a space between any two operator characters, as two can join one operator (`i++ + j`
 is not `i + ++j`), also where they join none (`x = !y` prints apart from `x =!y`), but not
-one after `=`, `<`, `>`, `*` or `/` before a sign, so `x = -1` prints as `x=-1`. Two joins
-are read as layout all the same, a known limit: PostgreSQL joins a sign to an operator
-that holds one of `~`, `!`, `@`, `#`, `%`, `^`, `&`, `|`, `?` or a backtick (such as `!=`,
-`@>` or `~=`), and HCL's `<<-` opens a heredoc, so a statement edited between `!= -1` and
-`!=-1` reads unchanged, and so does `<<-EOT` edited to `<< -EOT`. A string ends at its
+one after `=`, `<`, `>`, `*` or `/` before a sign, so `x = -1` prints as `x=-1`. Some
+spaces that change the code are read as layout all the same, a known limit. PostgreSQL
+joins a sign to an operator that holds one of `~`, `!`, `@`, `#`, `%`, `^`, `&`, `|`, `?`
+or a backtick (such as `!=`, `@>` or `~=`), and HCL's `<<-` opens a heredoc, so a
+statement edited between `!= -1` and `!=-1` reads unchanged, and so does `<<-EOT` edited
+to `<< -EOT`. `#`, `@` and a backtick are not operator characters here, so a space beside
+one is layout: `x # -1` prints as `x #-1` does, though PostgreSQL reads `#-` as one
+operator. PHP's `1 . 2`, a concatenation, prints as the number `1.2`. A string ends at its
 line, so the text of a heredoc (PHP, HCL), a Jsonnet `|||` block, a SQL `$$` body and the
 lines of a multi-line string after its first lose the spaces too. Ruby, the shell, Swift,
 Scala, YAML and markup keep them, as a space there can separate arguments or tokens
-(`empty_? : Boolean` is not `empty_?: Boolean` in Scala). A head runs
-from the definition's first line through the attribute and annotation lines before
-the line naming it (`[HttpGet]`, `@Throws(...)`), on through the lines a parameter list
-stays open over, and stops at the body: `{`, `=>`, or `=` after the parameter list
-(`fun total() = a + b`). Where it names, nests and ends is read outside strings, so
-`@GetMapping("/orders")` is an annotation over `fun orders(...)`, not the line naming it.
-A SQL function's or procedure's head runs through its parameters and what it returns, to
-`AS`, `IS`, `BEGIN` or `$$`; a ClickHouse function's parameters follow its `AS`
-(`AS (x, k) -> k * x`), so its head runs to the `->`. Any other SQL head and a Markdown
-head is its first line, as a SQL table's `(` opens its columns. A proto or Prisma field, a
-C# auto-property and a GraphQL field other than a root operation type's are not
-definitions in the index, so they stay in the container's own text. A language with no
-comment syntax there (Markdown, plain text) only has its whitespace folded.
+(`empty_? : Boolean` is not `empty_?: Boolean` in Scala). A head runs from the
+definition's first line through the attribute and annotation lines before the line naming
+it (`[HttpGet]`, `@Throws(...)`), on through the lines a parameter list stays open over,
+and stops at the body: `{`, `=>`, or `=` after the parameter list (`fun total() = a + b`).
+Where it names, nests and ends is read outside strings, so `@GetMapping("/orders")` is an
+annotation over `fun orders(...)`, not the line naming it. A SQL function's or procedure's
+head runs through its parameters and what it returns, to `AS`, `IS`, `BEGIN` or `$$`; a
+ClickHouse function's parameters follow its `AS` (`AS (x, k) -> k * x`), so its head runs
+to the `->`. Any other SQL head and a Markdown head is its first line, as a SQL table's
+`(` opens its columns. A proto or Prisma field, a C# auto-property and a GraphQL field
+other than a root operation type's are not definitions in the index, so they stay in the
+container's own text. A language with no comment syntax there (Markdown, plain text) only
+has its whitespace folded.
 
 ## The code hook
 
