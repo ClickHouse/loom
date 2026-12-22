@@ -115,15 +115,19 @@ _COUNTER = (
 )
 # an operator before a sign, which no lexer here joins into one operator
 _LIMITS = 'syntax = "proto2";\n\nmessage Limits {\n  optional int32 floor = 1 [default = -1];\n}\n'
-# `>` before a sign, which no lexer here joins with it, `%`, which PostgreSQL does, and
-# `!=`, `#` and `<` before `->`, which PostgreSQL joins with one too, though the prints
-# do not
+# `>` before a sign, which no lexer here joins with it, and `%`, which PostgreSQL does;
+# then spaces the prints drop though they change the code: after `!=` and `#` before a
+# sign and inside `<->`, which PostgreSQL joins, and beside a quote (`n 'name'` is a column
+# and its alias, `n'name'` a literal)
 _OPEN = (
-    "CREATE VIEW open_orders AS\nSELECT id FROM orders WHERE total > -1 AND id % -2 = 0\n"
+    "CREATE VIEW open_orders AS\nSELECT id, n 'name', 'a' 'b' AS ab\n"
+    "FROM orders WHERE total > -1 AND id % -2 = 0\n"
     "  AND code != -1 AND flags # -1 = 0\n  ORDER BY pos <-> origin;\n"
 )
 # HCL's `<<-` heredoc opener
 _TERRAFORM = 'resource "aws_instance" "web" {\n  user_data = <<-EOT\n    echo hi\n  EOT\n}\n'
+# a base list on the line after its class's name
+_WRAPPED = "public class Ledger\n    : Entity {\n    public int Id { get; set; }\n}\n"
 
 # path -> (the definition's qualified name, its file)
 _FILES = {
@@ -154,6 +158,7 @@ _FILES = {
     "l.proto": ("l::Limits", _LIMITS),
     "db/o.sql": ("db.o::open_orders", _OPEN),
     "w.tf": ("root::aws_instance.web", _TERRAFORM),
+    "B.cs": ("root.B::Ledger", _WRAPPED),
 }
 _TEXT = {"body"}  # a comment or a reindent: the text as written only
 _BODY = {"body", "doc_blind"}  # a child's body
@@ -210,6 +215,10 @@ _EDITS = [
     ("s.prisma", '@default("http://example.com")', '@default( "http://example.com" )', _TEXT),
     ("A.cs", "public int Id { get; set; }", "public int Id {get;set;}", _TEXT),
     ("A.kt", "fun close(reason: String)", "fun close(reason : String)", _TEXT),
+    # a head ends at a line break outside parentheses, so a wrapped base list joined onto
+    # the name's line moves the head print, but not the doc-blind one, which the
+    # quiet-change rule reads first
+    ("B.cs", "Ledger\n    : Entity", "Ledger : Entity", _TEXT | {"sig"}),
     # a string ends at its line: the next line of one loses its spaces, and so do the
     # lines after a quote that closes no string
     ("db/v.sql", "b , c", "b, c", _TEXT),
@@ -225,6 +234,8 @@ _EDITS = [
     ("db/o.sql", "code != -1", "code !=-1", _TEXT),  # PostgreSQL reads `!=-` as one operator
     ("db/o.sql", "flags # -1", "flags #-1", _TEXT),  # and `#-`: `#` is no operator character
     ("db/o.sql", "pos <-> origin", "pos < -> origin", _TEXT),  # and `<->`, `<` before a sign
+    ("db/o.sql", "n 'name'", "n'name'", _TEXT),  # a column and its alias, then a literal
+    ("db/o.sql", "'a' 'b'", "'a''b'", _TEXT),  # two literals, then one
     ("w.tf", "<<-EOT", "<< -EOT", _TEXT),  # `<< -EOT` opens no heredoc
     ("n.php", "1 . 2", "1.2", _TEXT),  # a concatenation, then a number
     ("s.graphql", "use # cents", "use  # cents", _TEXT),  # a string's whitespace run folds
@@ -464,6 +475,7 @@ def test_has_grammar_is_true_for_exactly_the_tree_sitter_languages() -> None:
 _PINNED = {
     "A.cs": "184f5f6654fb2547",
     "A.kt": "bd89376ab78d2a9c",
+    "B.cs": "418e62d0ef7aac19",
     "C.cs": "f9b6b5786d4af7e8",
     "G.cs": "637033a82f5c97ad",
     "N.cs": "05689f01edfea6d3",
@@ -477,7 +489,7 @@ _PINNED = {
     "a.scala": "cc7f9d1eb1d64b14",
     "l.proto": "bde0ad7af7ec9729",
     "db/ch.sql": "1b285e100c726f7d",
-    "db/o.sql": "7fd7b2d8bbf53fa1",
+    "db/o.sql": "dbb3a74bb0dfa69e",
     "db/schema.sql": "af26d32b4e09f4ea",
     "db/tax.sql": "6d03b8f7bf8c27c2",
     "db/v.sql": "ef87303eed48e48d",

@@ -18,9 +18,9 @@
   with a rewrite reads as the baseline, and a change the older rules read settles as these
   read it. A change behind them is still found, also when the backlog outlasts a slice.
 - A row whose baseline cannot be printed again is baselined at head, but a flagged one
-  keeps its flag. Its next change is judged against the text it was last checked at when
-  that was its baseline's, whose fingerprint it takes under new rules, and reads as a new
-  change when that text has left the mirror too.
+  keeps its flag on the re-hash. Its next change is judged against the text it was last
+  checked at when that was its baseline's, whose fingerprint it takes under new rules, and
+  reads as a new change when that text has left the mirror too.
 """
 
 from __future__ import annotations

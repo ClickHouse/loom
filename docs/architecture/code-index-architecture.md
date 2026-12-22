@@ -2247,9 +2247,10 @@ to one, or from a tab to a space, keeps them, where a grammar lane's prints move
 
 Where whitespace beside punctuation is layout (SQL, proto, Thrift, Prisma, FlatBuffers,
 GraphQL, C#, Kotlin, PHP, Jsonnet, HCL), a layout pass runs over the comment-blanked lines
-before that fold (`_LAYOUT`, `_kept`). Ruby, the shell, Swift, Scala, YAML and markup have
-none, as a space there can separate arguments or tokens (`empty_? : Boolean` is not
-`empty_?: Boolean` in Scala): their prints only fold whitespace. In the pass:
+before that fold (`_LAYOUT`, `_kept`). Every other language has none, and its prints only
+fold whitespace: Ruby, the shell, Swift and Scala, where a space beside punctuation can
+separate arguments or tokens (`empty_? : Boolean` is not `empty_?: Boolean` in Scala), and
+Lua, TLA+, the config languages (YAML, TOML, …) and markup. In the pass:
 
 - A string runs from a quote (`"` or `'`) to the next same quote on its line, past a
   backslash escape, or to the line's end when none follows, and is held as written. A
@@ -2266,16 +2267,20 @@ none, as a space there can separate arguments or tokens (`empty_? : Boolean` is 
 - But a run between two operator characters (`-`, `+`, `*`, `/`, `%`, `=`, `<`, `>`, `!`,
   `&`, `|`, `^`, `~`, `?`, `.`) stays, as two can join one operator (`i++ + j` is not
   `i + ++j`), also where they join none (`x = !y` prints apart from `x =!y`, and `$a . -1`
-  from `$a .-1`). A run after `=`, `<`, `>`, `*` or `/` before `-` or `+` is dropped, as
-  those join no operator outside the known limits below: `x = -1` prints as `x=-1`.
+  from `$a .-1`): a needless flag costs less than a missed one. A run after `=`, `<`,
+  `>`, `*` or `/` before `-` or `+` is dropped, as those join no operator outside the
+  known limits below: `x = -1` prints as `x=-1`.
 
-Some spaces that change the code are dropped all the same, a known limit. PostgreSQL joins
-a sign to an operator that holds one of `~`, `!`, `@`, `#`, `%`, `^`, `&`, `|`, `?` or a
-backtick (such as `!=`, `@>` or `~=`) and to the operator characters after the sign
-(`<->`), and HCL's `<<-` opens a heredoc, so `!= -1` edited to `!=-1`, `a <-> b` to
-`a < -> b` and `<<-EOT` to `<< -EOT` print the same. `#`, `@` and a backtick are not
-operator characters here, so `x # -1` prints as `x #-1` does, though PostgreSQL reads `#-`
-as one operator. PHP's `1 . 2`, a concatenation, prints as the number `1.2`.
+Some spaces that change the code are dropped all the same, a known limit, as in these
+cases. PostgreSQL joins a sign to an operator that holds one of `~`, `!`, `@`, `#`, `%`,
+`^`, `&`, `|`, `?` or a backtick (such as `!=`, `@>` or `~=`) and to the operator
+characters after the sign (`<->`), and HCL's `<<-` opens a heredoc, so `!= -1` edited to
+`!=-1`, `a <-> b` to `a < -> b` and `<<-EOT` to `<< -EOT` print the same. `#`, `@` and a
+backtick are not operator characters here, so `x # -1` prints as `x #-1` does, though
+PostgreSQL reads `#-` as one operator. Nor is a quote, so a run beside one is dropped:
+`n 'name'`, the column `n` under the alias `'name'`, prints as the literal `n'name'` does,
+and `'a' 'b'`, two literals, as the one literal `'a''b'`. PHP's `1 . 2`, a concatenation,
+prints as the number `1.2`.
 
 A head runs from the definition's first line through the attribute and annotation lines
 before the line naming it (`[HttpGet]`, `@Throws(...)`), on through the lines a parameter

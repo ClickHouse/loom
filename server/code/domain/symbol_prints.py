@@ -22,7 +22,7 @@ skips its strings, and the prints are read from what is left:
 Every print but `body` writes the definition's own name `_`, so a definition the follow
 finds renamed reads renamed, not changed. In a language whose whitespace beside
 punctuation is layout (`_FREE_SPACING`), every print but `body` also drops most of that
-whitespace, by the rule `_kept` states: `id : ID!` prints as `id:ID!`.
+whitespace, by the layout rule `_kept` applies: `id : ID!` prints as `id:ID!`.
 
 A language with no comment syntax here (Markdown, plain text) only has its whitespace
 folded: a comment edit there is a change. Memory links and document anchors do not read
@@ -96,10 +96,10 @@ COMMENT_SYNTAX: Final[Mapping[str, CommentSyntax]] = {
 
 
 # The languages whose lexer splits tokens at punctuation, so whitespace beside it is
-# layout, as `_kept` states: `id : ID!` is `id: ID!`. Ruby and the shell are not among
-# them (a space there separates a call's arguments: `f -1` is not `f - 1`), nor Swift (it
-# decides whether an operator is prefix, postfix or infix), Scala (an identifier can end
-# in operator characters after `_`: `empty_? : Boolean` is not `empty_?: Boolean`), YAML
+# layout (`_kept`): `id : ID!` is `id: ID!`. Ruby and the shell are not among them (a
+# space there separates a call's arguments: `f -1` is not `f - 1`), nor Swift (it decides
+# whether an operator is prefix, postfix or infix), Scala (an identifier can end in
+# operator characters after `_`: `empty_? : Boolean` is not `empty_?: Boolean`), YAML
 # (`key:value` is no pair) or markup, whose text keeps its spaces.
 _FREE_SPACING: Final = frozenset(
     {
@@ -191,32 +191,8 @@ def _folded(text: str) -> str:
 
 def _kept(m: re.Match[str]) -> str:
     """What `_LAYOUT` matched, as a print holds it, by the layout rule of a
-    `_FREE_SPACING` language, which the other comments here point to:
-
-    - A string, from a quote to the next same quote on its line or to the line's end
-      (`_strings`), is held as written; `_printed`'s fold then makes each of its
-      whitespace runs one space (`'a  b'` prints as `'a b'`). So on a later line of a
-      multi-line string or a heredoc the text outside such quotes is code: in
-      `It's late, isn't it , sorry` the string is `'s late, isn'`, and the last space is
-      dropped. On the line a multi-line string closes on, its closing quote opens a string
-      as any quote there does, so `c' AS t` does not print as `c'AS t`.
-    - A whitespace run beside a character that is no word character is dropped:
-      `id : ID!` is `id:ID!`. A run between two word characters is no match and stays:
-      `NOT NULL` is not `NOTNULL`.
-    - But a run between two `_OPERATORS` is kept, as two can join one operator (`i++ + j`
-      is not `i + ++j`). It is kept also where the two join none (`x = !y`, `$a . -1`): an
-      extra flag costs less than a missed one. But a run between one of `_BEFORE_SIGN`
-      and a sign is dropped, as those join no operator outside the limits below:
-      `x = -1` is `x=-1`, while `- -1` is not `--1` and PostgreSQL reads `%-` as one
-      operator.
-
-    Known limits, spaces that change the code printed as layout: PostgreSQL joins a sign
-    to an operator that holds one of ~ ! @ # % ^ & | ` ? (`!=-`, `@>-`) and to the operator
-    characters after the sign (`<->`), and HCL's `<<-` opens a heredoc, so `!= -1` prints
-    as `!=-1`, `a <-> b` as `a < -> b` and `<<-EOT` as `<< -EOT`. `#`, `@` and a backtick
-    are no `_OPERATORS`, so `x # -1` prints as `x #-1`, though PostgreSQL reads `#-` as one
-    operator. PHP's `1 . 2`, a concatenation, prints as the number `1.2`.
-    """
+    `_FREE_SPACING` language: the rule, its reasons and its known limits are in
+    docs/architecture/code-index-architecture.md#definition-prints."""
     if m.group("string") is not None:
         return m.group()
     text, start, end = m.string, m.start(), m.end()
