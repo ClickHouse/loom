@@ -338,6 +338,12 @@ guard leaves memory version rows out. Memory deletes and redactions record throu
 `removal()` on their paths (`memory.delete`, `memory.redact` and the others in
 `REMOVAL_PATHS`).
 
+On Postgres the guard is shown the statements of pooled connections, and counts a
+`DELETE FROM` or a `TRUNCATE` among them. It does not observe a statement on a dedicated
+connection (`pg.dedicated`), such as a take-back's delete of a head and its delivery
+(`pg_documents.drop_version`), nor a `DROP TABLE`, such as the journal's partition drop
+(`pg_journal.drop_past`): a path's tables name what those delete, and no count checks it.
+
 The guard counts a tombstone row only on a table whose stamp only deletes write. The
 other content tables that stamp `tombstoned_at`, `deleted` or `is_deleted` (the code index
 tables, the conversation tables, the document side tables `document_anchors`,

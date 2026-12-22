@@ -502,28 +502,23 @@ def test_an_erasure_registered_during_the_restore_deletes_its_row(
 
 class _Session:
     """A Postgres session of its own that holds no head and no delivery of the restored
-    version, and shows the guard each statement it is sent. A server's guard is shown a
-    pooled connection's statements only."""
+    version, and keeps each statement it is sent."""
 
     def __init__(self) -> None:
         self.sent: list[str] = []
-
-    def _seen(self, sql: str) -> None:
-        governance_journal.observe_pg(sql)
-        self.sent.append(sql)
 
     def is_closed(self) -> bool:
         return False
 
     async def execute(self, sql: str, *_a: Any, **_k: Any) -> str:
-        self._seen(sql)
+        self.sent.append(sql)
         return "OK"
 
     async def fetchval(self, sql: str, *_a: Any) -> None:
-        self._seen(sql)
+        self.sent.append(sql)
 
     async def fetch(self, sql: str, *_a: Any) -> list[dict[str, Any]]:
-        self._seen(sql)
+        self.sent.append(sql)
         return []
 
     @contextlib.asynccontextmanager
@@ -531,23 +526,16 @@ class _Session:
         yield
 
 
-@pytest.mark.parametrize(
-    "watched", [None, "pg:loom.knowledge_heads", "pg:loom.knowledge_deliveries", "loom.documents"]
-)
 def test_an_undo_under_an_erasure_deletes_inside_its_journal_path(
-    monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None], watched: str | None
+    monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None]
 ) -> None:
     """Under the Postgres authority a restore that an erasure overtook deletes its head,
-    that head's delivery and its document row, each inside the undo's journal path: the
-    guard refuses a delete outside a path that holds its table, over the whole census and
-    over each of the three tables alone, so that a refused delete hides none after it."""
+    that head's delivery and its document row. The undo's journal path names the three
+    tables, and the document row's delete, the one the guard is shown, runs inside it."""
     w = _World(monkeypatch, _doc())
     w.erasure_after = 1  # the second ledger read, after the row lands, finds it
     ch, session = RecordingCH(), _Session()
     census_guard(ch)
-    if watched:
-        assert watched in governance_journal.census()
-        monkeypatch.setattr(governance_journal, "_census", frozenset({watched}))
 
     @contextlib.asynccontextmanager
     async def dedicated(**_: Any) -> AsyncIterator[_Session]:
@@ -566,19 +554,17 @@ def test_an_undo_under_an_erasure_deletes_inside_its_journal_path(
     assert _restore().reason == "not_restorable"
 
     assert governance_journal.bypasses() == []
+    # The guard does not observe the head's and the delivery's deletes: a dedicated connection.
     in_postgres = [sql.split()[2] for sql in session.sent if sql.startswith("DELETE FROM")]
     assert in_postgres == ["loom.knowledge_heads", "loom.knowledge_deliveries"]
+    path = governance_journal.REMOVAL_PATHS["knowledge.restore_undo"]
+    assert {"loom.documents", *(f"pg:{table}" for table in in_postgres)} <= path.tables
     [row], [deleted] = w.inserted, ch.statements("DELETE FROM", kind="execute")
     assert deleted.sql.split()[2] == "loom.documents" and deleted.params["v"] == row["version"]
     assert w.retired_again == [(41, _AT)]
-
-    # Outside the undo the guard refuses the same deletes.
-    async def outside() -> None:
-        await _DROP_COMMITTED("acme", "team", "doc://a", row["version"])
-        await _DELETE_ROW("acme", "team", "doc://a", row["version"])
-
-    with pytest.raises(GovernanceBypass, match=re.escape(watched or "pg:loom.knowledge_heads")):
-        asyncio.run(outside())
+    # Outside the undo the guard refuses the document row's delete.
+    with pytest.raises(GovernanceBypass, match=re.escape("loom.documents")):
+        asyncio.run(_DELETE_ROW("acme", "team", "doc://a", row["version"]))
 
 
 @pytest.mark.parametrize(("user", "blocked"), [("u1", True), ("someone-else", False)])

@@ -767,6 +767,9 @@ _CONTENT_DELETES = (
     *document_purge.DOCUMENT_KEYS,
     "loom.document_drafts",
 )
+# The tables a case watches alone: those of the turn-map, tombstone and draft legs. The
+# chunk leg's two are held by the whole-census case, which pins the scope of each delete.
+_WATCHED_ALONE = tuple(t for t in _CONTENT_DELETES if t not in ("loom.chunks", "loom.chunk_terms"))
 
 
 def _tombstoned(table: str) -> dict[str, Any]:
@@ -826,7 +829,7 @@ async def _legs_outside_a_pass(table: _Legs) -> None:
     await worker.expire_drafts(table, now=NOW, until=float("inf"))
 
 
-@pytest.mark.parametrize("watched", [None, *_CONTENT_DELETES])
+@pytest.mark.parametrize("watched", [None, *_WATCHED_ALONE])
 def test_a_pass_deletes_inside_its_journal_path(
     watched: str | None,
     monkeypatch: pytest.MonkeyPatch,
@@ -834,8 +837,9 @@ def test_a_pass_deletes_inside_its_journal_path(
 ) -> None:
     """A pass with work for every leg sends each of its deletes while the guard refuses a
     delete outside a journal path that holds its table: over the whole census, and over
-    each content table a pass deletes from alone, so that a refused delete hides none
-    after it. The tombstone leg's table is a loop variable no static scan follows."""
+    each table of the turn-map, tombstone and draft legs alone, so that a refused delete
+    hides none after it. The tombstone leg's table is a loop variable no static scan
+    follows."""
     table = _legs(monkeypatch, census_guard)
     assert set(_CONTENT_DELETES) <= governance_journal.census()
     if watched:
