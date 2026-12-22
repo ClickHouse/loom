@@ -1494,9 +1494,10 @@ async def test_a_wave_no_retry_would_pass_is_split_until_the_failing_copy_is_alo
 async def test_a_split_waves_halves_count_against_the_turns_waves(
     links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each half of a split wave is a wave of the turn's CATCH_UP_WAVES, so a failure on
-    every item costs a turn no more waves than before: the halves left without a wave are
-    counted deferred, and the copies of the waves never started wait for a later turn."""
+    """Each half of a split wave is a wave of the turn's CATCH_UP_WAVES, run in the waves
+    the unsplit copies leave, so a failure on every item costs a turn no more than its
+    waves: every wave's copies read pending, and the halves left without a wave are
+    counted deferred."""
     heads.update({f"kb://docs/{n:03}.md": doc(f"kb://docs/{n:03}.md") for n in range(250)})
     deferred = _fails_on(monkeypatch, lambda uri: True)
     read, attempts = item_links_write.documents_store.get_many_by_uris, 0
@@ -1508,9 +1509,25 @@ async def test_a_split_waves_halves_count_against_the_turns_waves(
 
     monkeypatch.setattr(item_links_write.documents_store, "get_many_by_uris", counted)
     assert await catch_up(_source(), list(heads), lambda: False) == 0
-    assert (attempts, sum(deferred)) == (item_links_write.CATCH_UP_WAVES, 100)
-    assert {links.record(f"kb://docs/{n:03}.md")["state"] for n in range(100)} == {"pending"}
-    assert all(links.record(f"kb://docs/{n:03}.md") is None for n in range(100, 250))
+    assert (attempts, sum(deferred)) == (item_links_write.CATCH_UP_WAVES, 250)
+    assert {links.record(uri)["state"] for uri in heads} == {"pending"}
+
+
+async def test_copies_that_always_fail_hold_back_the_others_of_their_wave_one_turn(
+    links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Copies that always fail at the front of the address order lead every turn's first
+    wave. Their halves wait for the waves after it, and run each level before the next, so
+    the first turn derives every other wave and most of theirs, and the second, which
+    reads the rest pending, derives what is left: only the failing copies stay pending."""
+    heads.update({f"kb://docs/{n:03}.md": doc(f"kb://docs/{n:03}.md") for n in range(250)})
+    failing = {f"kb://docs/{n:03}.md" for n in range(10)}
+    _fails_on(monkeypatch, failing.__contains__)
+    assert await catch_up(_source(), list(heads), lambda: False) == 238
+    assert await catch_up(_source(), [], lambda: False) == 2
+    states = {uri: links.record(uri)["state"] for uri in heads}
+    assert {uri for uri, state in states.items() if state != "current"} == failing
+    assert {states[uri] for uri in failing} == {"pending"}
 
 
 async def test_a_failed_catch_up_defers_each_copy_once(
@@ -1941,6 +1958,49 @@ async def test_the_next_pass_starts_at_the_org_the_budget_ended_in(
     # zz first: its marks, the read under its lease and its done write's; then the org's marks
     assert states.reads == ["zz", "zz", NS, ORG]
     assert (mark := states.removal(elsewhere)) is not None and mark.done
+
+
+@pytest.mark.parametrize(
+    ("reads", "read"),
+    [("store", "read_removal_marks"), ("ledger_reads", "open_namespace_erasures")],
+)
+async def test_an_orgs_failed_read_is_noted_and_the_orgs_after_it_are_repaired(
+    links: Store,
+    contributing: None,
+    monkeypatch: pytest.MonkeyPatch,
+    states: _States,
+    reads: str,
+    read: str,
+) -> None:
+    """One org's unread removal marks or open erasures are noted on the pass once and
+    leave its marks open; the orgs after it are repaired in the same pass, which is not
+    behind, so the next pass starts at the first org."""
+    row = doc("kb://docs/d.md", refs=["kb://docs/x.md"])
+    await on_wave([stored(row)])
+    unread = KnowledgeSource(
+        org="aa", namespace=NS, name="decks", kind="web", source_id=WIKI.source_id
+    )
+    taken = await _retired(monkeypatch, states, unread, _source())
+    module = getattr(source_governance, reads)
+    answer = getattr(module, read)
+
+    async def fails_in_aa(org: str, *a: Any, **kw: Any) -> Any:
+        if org == unread.org:
+            raise ConnectionError("store unavailable")
+        return await answer(org, *a, **kw)
+
+    noted: list[str] = []
+    monkeypatch.setattr(module, read, fails_in_aa)
+    monkeypatch.setattr(
+        source_governance.pass_context, "note_failure", lambda e, what: noted.append(what)
+    )
+    tally = await _governance_pass()
+    assert noted == ["retired source links"]
+    assert (links.live(row.source_uri), tally.retired_links, tally.behind) == ({}, 1, False)
+    assert taken == [turn_lease_name(ORG, NS, "docs")]
+    assert (mark := states.removal(_source())) is not None and mark.done
+    assert (mark := states.removal(unread)) is not None and not mark.done
+    assert source_governance._repair_from == ""
 
 
 async def test_a_failed_retraction_lets_its_turn_lease_expire(

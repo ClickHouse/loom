@@ -21,7 +21,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -1042,21 +1042,20 @@ async def catch_up(src: KnowledgeSource, uris: Sequence[str], exhausted: Callabl
 
     A wave that fails marks its copies `pending`. On a failure no retry would pass
     (`retry_may_pass`) it is split in halves, each a wave of its own, until the copy that
-    fails is alone; any other failure stops the turn's waves. The copies of a failed wave
-    no later wave derived are counted deferred."""
+    fails is alone; any other failure stops the turn's waves. The halves take only the
+    waves the unsplit copies leave, each level of halves before the next, so the larger
+    halves without a failing copy are derived first. The copies of a failed wave no later
+    wave derived are counted deferred."""
     if not await links_open():
         return 0
     todo = list(dict.fromkeys(uris))[: WAVE_MAX * CATCH_UP_WAVES]
     derived = done = 0  # the copies derived, and those of the waves that ended
     left = CATCH_UP_WAVES  # the waves the turn may still run
+    split: deque[list[str]] = deque()  # the halves of failed waves, run in the order split
 
-    async def waves(namespace: str, items: list[str]) -> None:
+    async def waves(namespace: str, items: Iterator[list[str]]) -> None:
         nonlocal derived, done, left
-        rest = (list(wave) for wave in batched(items, WAVE_MAX))
-        halves: list[list[str]] = []  # those of a failed wave, the next one last
-        while left > 0 and not exhausted():
-            if not (wave := halves.pop() if halves else next(rest, [])):
-                return
+        while left > 0 and not exhausted() and (wave := next(items, None)):
             left -= 1
             try:
                 derived += await _caught_up(src.org, namespace, wave)
@@ -1067,23 +1066,28 @@ async def catch_up(src: KnowledgeSource, uris: Sequence[str], exhausted: Callabl
                     raise
                 if len(wave) > 1:
                     half = len(wave) // 2
-                    halves += [wave[half:], wave[:half]]
+                    split.extend((wave[:half], wave[half:]))
                     continue
                 record_links_deferred(1)
                 log.warning("links of a copy in %s deferred: %s", src.org, type(e).__name__)
             done += len(wave)
-        if split := sum(map(len, halves)):  # no wave was left for them; they read pending
-            record_links_deferred(split)
-            done += split
+
+    def halves() -> Iterator[list[str]]:
+        while split:
+            yield split.popleft()
 
     with query_tag("knowledge.links.catch_up"):
         try:
             if not (namespace := await _home_of(src)):
                 return 0
-            await waves(namespace, todo)
+            await waves(namespace, map(list, batched(todo, WAVE_MAX)))
             more = await _pending_after(src, namespace, todo, left, exhausted)
             todo += more
-            await waves(namespace, more)
+            await waves(namespace, map(list, batched(more, WAVE_MAX)))
+            await waves(namespace, halves())
+            if rest := sum(map(len, split)):  # no wave was left for them; they read pending
+                record_links_deferred(rest)
+                done += rest
         except ClaimNested:
             raise
         except Exception as e:  # noqa: BLE001 — a copy's links must not fail its sync; every later turn takes them up again

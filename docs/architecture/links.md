@@ -605,13 +605,19 @@ retracts, by the row before it, each one whose head was deleted or is absent. A 
 that fails once its heads are read marks its copies `pending`, as a failed document wave
 does. A failure no retry would pass, such as a contributor's error on one item's text or
 a refused insert, would fail the same way at every turn, so the wave is split in halves,
-each a wave of its own, until the copy that fails is alone: only that copy stays
-`pending`, and the wave's other copies and the waves after it are derived. The halves
-count against the turn's 20 waves, so a failure on every item costs a turn no more waves
-than before. Any other failure stops the turn's waves. A `slack` or `linear` source, a mirrored source and a
-worker source mark no copy behind, so their catch-up takes up only their `pending`
-records. A source assigned to a worker subject runs no catch-up: its `pending` records
-wait for each item's next write.
+each a wave of its own, until the copy that fails is alone, and only that copy stays
+`pending`. The halves count against the turn's 20 waves and take only the waves the
+turn's other copies leave, so a copy that always fails never holds back another wave,
+and a failure on every item costs a turn no more than its 20 waves. The halves run a
+level at a time, so the larger halves with no failing copy are derived first. A wave's
+copies that its halves did not reach in the turn are counted deferred, and the next
+turn, which reads them `pending`, splits them again, so the other copies of a wave with
+a few failing copies are derived over a few turns. Where ten or more copies of one wave
+always fail, its other copies can stay `pending` for as long as those copies fail. Any
+other failure stops the turn's waves. A `slack` or `linear` source, a mirrored source
+and a worker source mark no copy behind, so their catch-up takes up only their
+`pending` records. A source assigned to a worker subject runs no catch-up: its
+`pending` records wait for each item's next write.
 
 Every write counts the rows it stored and tombstoned, the links refused as invalid (an
 attribute, an address, the validity, or an asserter outside the writer's classes or of no
@@ -647,8 +653,10 @@ retraction failed or was cut (`source_governance._retired_links`).
   leg's time. It takes an org at a time: one keyed read of the removal marks of its
   sources retired in the last day in an active namespace (the `removal` member alone),
   then those not done, oldest removal first. A budget that ends in an org leaves the pass
-  behind, and the next pass starts at that org, so every org is reached in turn; the place
-  is kept in the process, and a new process starts at the first org.
+  behind, and the next pass starts at that org, so every org is reached in turn while one
+  leader runs the passes. The place is kept in the leader's process: a new leader, after a
+  handover, a restart or a deploy, starts again at the first org. One org's failed read is
+  noted, and the pass goes on to the next org.
 - **The retraction.** Each source is repaired under its turn lease, which every turn of
   the source holds, so no turn that raced the removal still writes, once the reads under
   the lease find no active source of the name, the mark still open, and no erasure opened

@@ -149,8 +149,8 @@ RETIRED_LINKS_FOR = timedelta(days=1)
 RETIRED_LINKS_SHARE = 0.1
 # The org the next pass's link repair starts at: the one the last pass's budget ended in,
 # so every org's removals are reached in turn however long each org takes. Kept in the
-# process, since the worker's stored cursor is the release leg's: a new process starts
-# at the first org.
+# leader's process, since the worker's stored cursor is the release leg's: a new leader,
+# after a handover, a restart or a deploy, starts again at the first org.
 _repair_from = ""
 CHECKED = (RETENTION_UNREADABLE, HOLDS_UNREADABLE, RULES_UNREADABLE)
 
@@ -1493,7 +1493,7 @@ async def _retired_links(budget: PassBudget, tally: Tally, reads: PassReads) -> 
     """Retract what each source `knowledge.source.remove` retired within
     RETIRED_LINKS_FOR still holds (docs/architecture/links.md): only a source whose sync
     state carries the removal's open mark (`domain.REMOVAL_MARK`), in an active namespace
-    no open erasure may cover. An org at a time from `_repair_from` (`_org_removals`): a
+    no open erasure may cover. An org at a time from `_repair_from` (`_repair_org`): a
     budget that ends in an org leaves the pass behind and the next one starting there. A
     failure is noted, and the next pass tries again."""
     global _repair_from
@@ -1514,7 +1514,7 @@ async def _retired_links(budget: PassBudget, tally: Tally, reads: PassReads) -> 
     first = bisect.bisect_left(orgs, _repair_from)
     for org in orgs[first:] + orgs[:first]:
         try:
-            if not await _org_removals(org, by_org[org], since, budget, tally):
+            if not await _repair_org(org, by_org[org], since, budget, tally):
                 tally.behind = True
                 _repair_from = org
                 return
@@ -1523,13 +1523,13 @@ async def _retired_links(budget: PassBudget, tally: Tally, reads: PassReads) -> 
     _repair_from = ""
 
 
-async def _org_removals(
+async def _repair_org(
     org: str, sources: list[KnowledgeSource], since: datetime, budget: PassBudget, tally: Tally
 ) -> bool:
-    """Repair those of `sources`, retired in `org`, whose removal's mark since `since` is
-    open, oldest removal first, each under its turn lease (`_repair_removed`): one keyed
-    read of their marks, then one of the org's open erasures. False when the budget
-    ended first. A busy turn or a cut retraction leaves the pass behind."""
+    """Whether the budget lasted through the repair of those of `sources`, retired in
+    `org`, whose removal's mark since `since` is open: oldest removal first, each under
+    its turn lease (`_repair_removed`), after one keyed read of their marks and one of the
+    org's open erasures. A busy turn or a cut retraction leaves the pass behind."""
     if budget.exhausted():
         return False
     marks = await store.read_removal_marks(
