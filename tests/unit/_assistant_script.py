@@ -27,6 +27,7 @@ from server.assistant.app import routes, runtime, tools
 from server.core.errors import LoomServerError
 from server.llm import agent as model
 from server.llm import agent_http
+from server.llm.billing import Usage
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock, idle_time
 
@@ -48,7 +49,7 @@ class Turn:
     text: str = ""
     calls: Sequence[tuple[str, Mapping[str, Any]]] = ()
     raise_: BaseException | None = None
-    usage: model.Usage = field(default_factory=lambda: model.Usage(100, 10))
+    usage: Usage = field(default_factory=lambda: Usage(100, 10))
     stall: float = 0.0
     frames: Sequence[Mapping[str, Any]] = ()
 

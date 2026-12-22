@@ -70,7 +70,7 @@ CACHE_TTL_FIELD: Final = "cache_control.ttl"
 # Re-sends one attempt of the OpenAI, local and Anthropic clients and of the bench judge
 # may spend, of any kind and in any mix: a refusal, a starved 400, a cut reply, or a
 # second cut reply after a 400 rebuilt the request.
-MAX_RESENDS = MAX_NEGOTIATION + 1  # not a setting: four refusals and a cut reply's re-send
+MAX_RESENDS = 5  # not a setting: four refusals and a cut reply's re-send
 
 _PARTIAL_STOPS = frozenset(
     {
@@ -210,13 +210,13 @@ def starved_cap(model: str, cap: int, sent: int) -> int | None:
 
 
 def resend_payload(
-    model: str, cap: int, payload: dict[str, Any], field: str
+    model: str, cap: int, payload: dict[str, Any], cap_field: str
 ) -> dict[str, Any] | None:
-    """The request to re-send in place of `payload`, which was cut at `payload[field]`:
+    """The request to re-send in place of `payload`, which was cut at `payload[cap_field]`:
     a copy with that cap set to `starved_cap`'s room from `cap`, the caller's own; None
     when `payload` already had that room."""
-    room = starved_cap(model, cap, int(payload[field]))
-    return None if room is None else {**payload, field: room}
+    room = starved_cap(model, cap, int(payload[cap_field]))
+    return None if room is None else {**payload, cap_field: room}
 
 
 def _error_text(body: Any) -> tuple[str, str]:

@@ -117,7 +117,7 @@ _MESSAGES_WIRE: Final = (
 _MESSAGES_WIRE_CONSTANTS: Final = (
     "server.llm.anthropic:_OPTIONAL",
     "server.llm.anthropic:_DEFAULT_TTL",
-    "server.llm.anthropic:_TTL",
+    "server.llm.traits:CACHE_TTL_FIELD",
 )
 # What every judge that calls `achat` reads.
 _ACHAT_WIRE: Final = (_ACHAT, *_CHAT_WIRE, *_MESSAGES_WIRE)
