@@ -171,6 +171,8 @@ def test_a_database_migrated_at_another_width_is_refused(
     assert _run(monkeypatch, out, text=line.format(384)) == 1
     assert _run(monkeypatch, out, "--check", text=line.format(384)) == 1
     assert out.read_text() == "old\n"
-    assert "migrate a fresh ClickHouse with LOOM_EMBEDDING_DIM=3072" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "vectors are 384 wide, not 3072: migrate a fresh ClickHouse with" in err
+    assert err.rstrip().endswith("LOOM_EMBEDDING_DIM=3072")
     assert _run(monkeypatch, out, text=line.format(3072)) == 0
     assert out.read_text() == line.format(3072)

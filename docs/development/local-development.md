@@ -73,7 +73,7 @@ make bootstrap    # creates .env and named_collections.xml from their templates
 docker compose --env-file .env -f compose.yaml -f dev/docker-compose.dev.yml --profile bundled up -d clickhouse
 ```
 
-Both listen on `localhost:8123` with user `loom`, password `loomdev` and database `loom`, matching `LOOM_CH_*` in `.env.example`. Both pin the same image, so a schema dump against either matches CI ([migrations](./migrations.md#schema-dump-and-check)).
+Both listen on `localhost:8123` with user `loom`, password `loomdev` and database `loom`, matching `LOOM_CH_*` in `.env.example`. Both pin the same image, so a schema dump against either matches CI once it is migrated from empty at the default width, `LOOM_EMBEDDING_DIM=3072 make migrate` ([migrations](./migrations.md#schema-dump-and-check)): the stock `.env` sets 384, and the dev stack's volume keeps the width of its first migrate until `make down-all`.
 
 Then apply the schema:
 

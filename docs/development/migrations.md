@@ -362,16 +362,15 @@ understand the current shape, never hand-edit it. After a migration change, rege
 against a fresh ClickHouse of the release CI tests (`clickhouse/clickhouse-server:latest`):
 
 ```bash
-bash dev/ci_start_clickhouse.sh     # that image with Loom's server config
-export LOOM_EMBEDDING_DIM=3072      # the default width, which the file records
-make migrate
-make schema-dump                    # rewrites schemas/schema.sql only when the dump differs
-make schema-check                   # exit 1 with the head of the diff; writes nothing
+bash dev/ci_start_clickhouse.sh        # that image with Loom's server config
+LOOM_EMBEDDING_DIM=3072 make migrate   # the default width, which the file records
+make schema-dump                       # rewrites schemas/schema.sql only when the dump differs
+make schema-check                      # exit 1 with the head of the diff; writes nothing
 ```
 
-The export overrides the checkout's `.env`: one made from `.env.example` sets the local
-embedder's 384, and the dump refuses a database migrated at a width other than the
-default. A dump that fails leaves the file as it was. Another ClickHouse version, a server where the
+The width set on the command line overrides the checkout's `.env`: one made from
+`.env.example` sets the local embedder's 384, and the dump refuses a database migrated at
+a width other than the default. A dump that fails leaves the file as it was. Another ClickHouse version, a server where the
 `Quantized` codec or its `LZ4` chain cannot be on, or a database holding rebuild twins dumps
 differently, which is why the pinned container matters. Internal tables (`_migrations`, names with a leading `_` or `.`)
 are left out. CI's `schema-check` job replays every migration on a fresh server, runs the

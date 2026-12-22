@@ -187,12 +187,16 @@ def diff_head(target: GeneratedFile, fresh: str, limit: int = DIFF_LINES) -> str
     return "".join(itertools.islice(lines, limit))
 
 
-def other_widths(text: str) -> tuple[int, list[int]]:
-    """The default `embedding_dim`, and the other vector widths the dump prints."""
+def default_width() -> int:
+    """The catalog's `embedding_dim`, the width the file records."""
     from server.settings.catalog import ProviderSettings
 
-    default = int(ProviderSettings.model_fields["embedding_dim"].default)
-    return default, sorted({int(w) for w in _WIDTH_RE.findall(text)} - {default})
+    return int(ProviderSettings.model_fields["embedding_dim"].default)
+
+
+def other_widths(text: str, default: int) -> list[int]:
+    """The vector widths the dump prints other than `default`."""
+    return sorted({int(w) for w in _WIDTH_RE.findall(text)} - {default})
 
 
 def build() -> tuple[str, str]:
@@ -219,10 +223,11 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as e:  # noqa: BLE001 - any failure is a failed dump, reported as one
         print(f"schema dump failed: {e}", file=sys.stderr)
         return 1
-    default, widths = other_widths(text)
-    if widths:
+    default = default_width()
+    if widths := other_widths(text, default):
         print(
-            f"schema dump refused: the database's vectors are {widths} wide, not {default}:"
+            f"schema dump refused: the database's vectors are"
+            f" {', '.join(map(str, widths))} wide, not {default}:"
             f" migrate a fresh ClickHouse with LOOM_EMBEDDING_DIM={default}",
             file=sys.stderr,
         )
