@@ -414,6 +414,7 @@ def test_the_journal_files() -> None:
         "337_sender_constrained_gate.sql",
         "338_agent_spend_by_bot.sql",
         "339_branch_inheritance.sql",
+        "340_receipt_commit_gate.sql",
     ]
 
 

@@ -353,7 +353,8 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.add" \
 ```
 
 Until its first shipment is applied the entry has no index, and `code.index_status` says
-so. `code.repo.add_branch` refuses it with `INDEXED_ELSEWHERE`. A registry row whose
+so. On the indexer instance, [`loom code ship`](shipping.md) sends the index and keeps it
+current. `code.repo.add_branch` refuses it with `INDEXED_ELSEWHERE`. A registry row whose
 `indexer` is neither `local` nor `external`, which only a direct write to the table can
 store, reads as `external`, so nothing clones it, and the server logs a warning for it.
 

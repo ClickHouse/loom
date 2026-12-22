@@ -88,7 +88,7 @@ def _wired(monkeypatch: pytest.MonkeyPatch) -> None:
     async def nothing(*a: Any, **k: Any) -> None:
         return None
 
-    monkeypatch.setattr(w, "_scope_of", scope)
+    monkeypatch.setattr(w, "scope_at", scope)
     monkeypatch.setattr(w, "_tombstone_gone", tombstone)
     monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", PAGE)
     monkeypatch.setattr(reconcile, "owe_dependents", nothing)
@@ -360,7 +360,7 @@ def test_a_pass_with_no_scan_due_and_nothing_owed_reads_its_state_once(
         scopes.append(head)
         return lambda path: True
 
-    monkeypatch.setattr(w, "_scope_of", scope)
+    monkeypatch.setattr(w, "scope_at", scope)
     repo = _Repo(_live(8), {w._RETIRE_DONE_KEY: str(int(time.time()))})
     before = dict(repo.state)
     _pass(repo)

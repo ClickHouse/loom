@@ -1291,7 +1291,7 @@ replica. The list reads the states itself, and a served read compares the stamps
 process kept for up to 30 s: for that long after a worker verifies, the list can show a
 source as served while a search on another process still leaves its copies out.
 
-This is the one exception to the rule that Loom deletes only what its writer asked to
+This is an exception to the rule that Loom deletes only what its writer asked to
 delete ([invariants](memory-architecture.md#invariants)): nobody asked for this
 retirement. A copy is served to every reader of the namespace on the strength of the
 worker subject's last read, and `verified_at` is that subject's own statement, no

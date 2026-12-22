@@ -45,8 +45,8 @@ class Rewrite(NamedTuple):
 NOT_ASKED = Rewrite((), None)
 
 
-def _off(reason: str | None = None, *, setting: str | None = None) -> Applied:
-    return Applied(field="rewrite", requested="on", served="off", setting=setting, reason=reason)
+def _off(reason: str) -> Applied:
+    return Applied(field="rewrite", requested="on", served="off", reason=reason)
 
 
 def clamp(input: KnowledgeSearchInput) -> Applied | None:
@@ -54,10 +54,14 @@ def clamp(input: KnowledgeSearchInput) -> Applied | None:
     it off (`search_rewrite_enabled`), the read may call no model (`reads_llm_free`), or
     nothing ranks by a vector (`order_recent`, a lexical `search_mode`). None when the leg
     may run."""
+    # Each setting is named in `Applied(setting=...)` itself, the spelling the live
+    # settings scanner reads as a name and not a read.
     if not settings.search_rewrite_enabled:
-        return _off(setting="search_rewrite_enabled")
+        return Applied(
+            field="rewrite", requested="on", served="off", setting="search_rewrite_enabled"
+        )
     if reads_llm_free():
-        return _off(setting="reads_llm_free")
+        return Applied(field="rewrite", requested="on", served="off", setting="reads_llm_free")
     if input.order == "recent":
         return _off("order_recent")
     if input.search_mode == "lexical":
