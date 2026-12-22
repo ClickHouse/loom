@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import BaseModel, ValidationError
 
-from server.auth import reach
+from server.auth import bot_flags, reach
 from server.auth.context import caller_org
 from server.code.api.models_search import CodeSearchInput
 from server.code.api.models_symbol import CodeSymbolInput
@@ -47,7 +47,7 @@ from server.core.errors import (
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.listed_names import quoted_name, shown_name
 from server.core.logging_config import log_value
-from server.core.naming import is_reserved_name, named, present
+from server.core.naming import named, present
 from server.core.nesting import MAX_NESTING, nests_past
 from server.core.read_envelope import Applied
 from server.core.request_ids import bind_request
@@ -68,7 +68,7 @@ from server.observability.consumer import (
 )
 from server.observability.ledger import acting_party, required_call_exit, run_id_of
 from server.observability.run_context import claimed_run
-from server.operations.base import Operation, Role
+from server.operations.base import Operation
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
@@ -398,7 +398,7 @@ async def forbidden_result(
     """A role-check refusal. On a code/tracker index it says how to get in
     and that retrying elsewhere will not help. A tool that is no op (`loom_activate`, an
     unknown name) has no op to name: the gate's words alone."""
-    from server.auth import authz, bot_flags
+    from server.auth import authz
 
     # A refused subject, and a grants-only bot's op, name their reason on every tool, as
     # on HTTP.
@@ -1412,14 +1412,19 @@ async def _address_for_audience(
     the first item's, which the gate then decides as it decides every namespace: the
     filled-in one names no document the call reads. A named namespace is never rewritten,
     nor is the namespace of an assistant connection, which the connection sets: an
-    audience that does not read it is refused by the gate. Returns the input, or the
-    refusal as a tool result; a store that cannot answer is ledgered and raised, as the
-    gate's."""
+    audience that does not read it is refused by the gate; nor is a grants-only bot's
+    call, which the gate refuses whatever it names. Returns the input, or the refusal as
+    a tool result; a store that cannot answer is ledgered and raised, as the gate's."""
     from server.auth.fanout import resolve_fanout
     from server.settings import settings
 
     bound = reach.current()
     if addressed or bound is None or not bound.narrowed or assistant_call():
+        return input_obj
+    if auth is not None and bot_flags.refuses(auth):
+        # A grants-only bot's content read, which the op gate refuses whatever it names
+        # (`bot_flags.refusal`): no namespace is read for it, so the refusal tells nothing
+        # of what the audience reads (`mcp_auth._screen_tool_call` skips it alike).
         return input_obj
     if isinstance(input_obj, KnowledgeGetInput):
         try:
@@ -1460,39 +1465,30 @@ async def _items_addressed(
     input_obj: KnowledgeGetInput, arguments: dict[str, Any], auth: Any
 ) -> KnowledgeGetInput:
     """`input_obj`, a `loom_fetch` of `items` under the bound audience, addressed to the
-    first of its items' namespaces the gate lets `auth` read (`_gate_reads`), else to the
-    first item's, when every item names its own namespace; as it is otherwise, an item
+    first of its items' namespaces the gate lets `auth` read (`gates.may_read`), else to
+    the first item's, when every item names its own namespace; as it is otherwise, an item
     with none read in the filled-in one. Each is asked in the gate's order, the caller's
     own check before the audience's, so a call that reads none of them is refused on the
-    first item's namespace whether or not the audience reads one the caller does not."""
+    first item's namespace whether or not the audience reads one the caller does not. A
+    subject the gate refuses (`ActedForRefused`) is refused whatever the call names, so
+    the call is left as it is."""
+    from server.auth.authz import ActedForRefused
+
     items = input_obj.items or []
     named = [item.namespace for item in items if item.namespace]
     if not items or len(named) < len(items):
         return input_obj
     namespace = named[0]
     for candidate in dict.fromkeys(named):
-        if await _gate_reads(auth, input_obj.org, candidate):
+        try:
+            allowed, _ = await gates.may_read(auth, input_obj.org, candidate)
+        except ActedForRefused:
+            return input_obj
+        if allowed:
             namespace = candidate
             break
     arguments["namespace"] = namespace  # the ledger rows name the namespace admitted
     return input_obj.model_copy(update={"namespace": namespace})
-
-
-async def _gate_reads(auth: Any, org: str, namespace: str) -> bool:
-    """Whether the gate admits `auth` to read `namespace` under the bound reach: not a
-    mirror's name (`gates.authorize`), the caller's own check, then the audience's
-    (`authz.check_authorized`). A refusal, verified or not, is False; a store that cannot
-    answer raises."""
-    from server.auth import authz
-    from server.core.errors import IdentityIncompleteError
-
-    if is_reserved_name(namespace):
-        return False
-    try:
-        await authz.check_authorized(auth, Role.VIEWER, org, namespace)
-    except (PermissionError, IdentityIncompleteError):
-        return False
-    return True
 
 
 async def _authorize_call(

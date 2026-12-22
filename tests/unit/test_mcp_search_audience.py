@@ -9,6 +9,7 @@ is addressed to one of its items' namespaces likewise."""
 from __future__ import annotations
 
 import asyncio
+import copy
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -18,7 +19,9 @@ import pytest
 import server.auth.context as ctx
 from server.auth import aliases, authz, reach, sharing
 from server.auth.jwt import AuthInfo
+from server.core.errors import BackendUnavailableError
 from server.core.grant_cache import GrantMap
+from server.core.naming import RESERVED_REFUSED
 from server.core.read_envelope import Coverage
 from server.operations.base import Role
 from server.settings import settings
@@ -295,6 +298,36 @@ def test_a_fetch_of_items_keeps_its_namespace_where_an_item_reads_in_it(
     assert _addressed(named, None) == (named, {})
 
 
+# A mirror's name, which the gate opens to no token.
+MIRROR = "acl-0123456789abcdef01234567"
+
+
+def _refusal(
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    arguments: dict[str, Any],
+    auth: AuthInfo,
+    audience_reads: frozenset[str],
+) -> dict[str, Any]:
+    """The refusal of the MCP call of `tool` with `arguments` by `auth` while its audience
+    reads `audience_reads`, its request id aside."""
+    from server.transport import mcp_call
+
+    async def _reads(org: str, audience: reach.Audience) -> frozenset[str]:
+        return audience_reads
+
+    monkeypatch.setattr(reach, "_namespaces", _reads)
+    # A copy: MCP fills in and readdresses the arguments it is handed.
+    params = {"name": tool, "arguments": copy.deepcopy(arguments)}
+    result: dict[str, Any] = asyncio.run(mcp_call._call_tool(1, params, auth=auth))["result"]
+    assert result["isError"] is True, result
+    return {k: v for k, v in result["structuredContent"].items() if k != "request_id"}
+
+
+def _items_of(*namespaces: str) -> list[dict[str, str]]:
+    return [{"namespace": ns, "source_uri": f"{n}.md"} for n, ns in enumerate(namespaces)]
+
+
 def test_a_refused_fetch_of_items_does_not_tell_what_the_audience_reads(
     reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -302,27 +335,100 @@ def test_a_refused_fetch_of_items_does_not_tell_what_the_audience_reads(
     an item's namespace the caller does not read is then chosen when the audience reads
     it, so the refusal names it, and names the first item's when the audience does not,
     which tells the caller what the audience reads where the caller cannot."""
-    from server.transport import mcp_call
-
-    items = [
-        {"namespace": CALLERS_ONLY, "source_uri": "a.md"},
-        {"namespace": "col-other", "source_uri": "b.md"},
-    ]
-
-    def refusal(audience_reads: frozenset[str]) -> dict[str, Any]:
-        async def _reads(org: str, audience: reach.Audience) -> frozenset[str]:
-            return audience_reads
-
-        monkeypatch.setattr(reach, "_namespaces", _reads)
-        params = {"name": "loom_fetch", "arguments": {"items": items, "audience": "group:r"}}
-        result: dict[str, Any] = asyncio.run(mcp_call._call_tool(1, params, auth=_caller()))[
-            "result"
-        ]
-        assert result["isError"] is True, result
-        return {k: v for k, v in result["structuredContent"].items() if k != "request_id"}
+    sent = {"items": _items_of(CALLERS_ONLY, "col-other"), "audience": "group:r"}
 
     # `group:r` reads `col-other`, which the caller does not, and then reads nothing.
-    assert refusal(frozenset({"col-other"})) == refusal(frozenset())
+    assert _refusal(monkeypatch, "loom_fetch", sent, _caller(), frozenset({"col-other"})) == (
+        _refusal(monkeypatch, "loom_fetch", sent, _caller(), frozenset())
+    )
+
+
+@pytest.mark.parametrize(
+    ("tool", "sent"),
+    [
+        ("loom_fetch", {"items": _items_of(CALLERS_ONLY, SHARED)}),
+        ("loom_search", {"query": "launch"}),
+    ],
+)
+def test_a_grants_only_bots_refusal_does_not_tell_what_the_audience_reads(
+    reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tool: str, sent: dict[str, Any]
+) -> None:
+    """Fails when MCP addresses a grants-only bot's read under an audience: the op gate
+    refuses that read whatever it names, so a refusal on the namespace chosen by what the
+    audience reads, or `nothing to search`, tells the bot what the audience reads."""
+    from server.auth.bot_flags import BotFlags
+
+    bot = AuthInfo(
+        subject="sa:triage",
+        org=ORG,
+        namespaces=(HOME, SHARED, CALLERS_ONLY),
+        roles=(Role.VIEWER,),
+        is_service_account=True,
+        bot_flags=BotFlags(grants_only=True),
+    )
+    sent = sent | {"audience": "group:r"}
+    refused = _refusal(monkeypatch, tool, sent, bot, frozenset({SHARED}))
+    assert refused == _refusal(monkeypatch, tool, sent, bot, frozenset())
+    assert refused["code"] == "AUTH_INSUFFICIENT"
+
+
+def test_an_items_mirror_namespace_is_never_chosen(
+    reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mirror's name the caller claims and the audience reads is passed over, as the
+    gate refuses it to every token; first among items none of which both read, it is the
+    namespace the gate refuses, in the mirror's words."""
+    caller_reads = authz._check_caller
+
+    async def _mirror_refused(auth: Any, role: Role, org: str, ns: str | None, **k: Any) -> None:
+        # The gate's own claims check, which refuses a mirror's name before any read.
+        if ns == MIRROR:
+            await authz._check_branch_claims(auth, role, org, ns)
+        await caller_reads(auth, role, org, ns, **k)
+
+    async def _audience_reads(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({MIRROR, SHARED})
+
+    monkeypatch.setattr(authz, "_check_caller", _mirror_refused)
+    monkeypatch.setattr(reach, "_namespaces", _audience_reads)
+    claims = (HOME, MIRROR, SHARED, CALLERS_ONLY)
+    asked = _fetch(_items_of(MIRROR, SHARED))
+    out, _ = _addressed(asked, "group:q", auth=_caller(*claims))
+    assert out.namespace == SHARED
+    sent = {"items": _items_of(MIRROR, CALLERS_ONLY), "audience": "group:r"}
+    refused = _refusal(monkeypatch, "loom_fetch", sent, _caller(*claims), frozenset({MIRROR}))
+    assert refused["code"] == "AUTH_INSUFFICIENT"
+    assert RESERVED_REFUSED in refused["error"]
+
+
+def test_a_fetch_of_items_whose_audience_cannot_be_read_is_ledgered_and_raised(
+    reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an audience whose namespaces cannot be read addresses the call anyway,
+    or is answered as a refusal of a namespace: it is the server's failure, ledgered and
+    raised as the gate raises it."""
+    import server.transport.mcp_call as mcp_call
+
+    unread = BackendUnavailableError(
+        "the namespace directory could not be read; retry shortly",
+        reason="audience_directory_unread",
+        retryable=True,
+    )
+    ledgered: list[tuple[str, str]] = []
+
+    async def _unreadable(org: str, audience: reach.Audience) -> frozenset[str]:
+        raise unread
+
+    def _refused(op_name: str, arguments: dict[str, Any], *, error_code: str, **_k: Any) -> bool:
+        ledgered.append((op_name, error_code))
+        return True
+
+    monkeypatch.setattr(reach, "_namespaces", _unreadable)
+    monkeypatch.setattr(mcp_call, "_emit_refused", _refused)
+    with pytest.raises(BackendUnavailableError) as raised:
+        _addressed(_fetch(_items_of(CALLERS_ONLY, SHARED)), "group:q")
+    assert raised.value is unread
+    assert ledgered == [("knowledge.get", unread.code)]
 
 
 def test_an_assistant_connections_search_keeps_the_namespace_the_connection_set(
