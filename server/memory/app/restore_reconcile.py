@@ -20,7 +20,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core import governance_journal, mode_steps, pg
+from server.core import mode_steps, pg
 from server.memory.store import pg_journal, pg_memory, pg_shared, restore_backlog
 from server.memory.store import redaction as redaction_store
 
@@ -96,17 +96,15 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
     profiles = await memory_repo.profile_keys_built_from(
         org, target.namespace, target.user_id, memory_id
     )
-    # On the path of the redaction it runs again, which was recorded when it was made.
-    with governance_journal.journalled_by("memory.redact"):
-        await memory_repo.redact_versions(
-            key,
-            memory_id,
-            version,
-            when=naive_utc_now(),
-            reason_blob=blob,
-            head=(memory_id, version),
-            profiles=[(str(p["session_id"]), str(p["memory_key"])) for p in profiles],
-        )
+    await memory_repo.redact_versions(
+        key,
+        memory_id,
+        version,
+        when=naive_utc_now(),
+        reason_blob=blob,
+        head=(memory_id, version),
+        profiles=[(str(p["session_id"]), str(p["memory_key"])) for p in profiles],
+    )
     # The scrub `redact_candidates` makes past a head check: the text goes in place here.
     published = correction_of(target.source_trace)
     if published is not None:

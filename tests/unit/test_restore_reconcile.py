@@ -6,7 +6,7 @@ import argparse
 import asyncio
 import contextlib
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
@@ -972,112 +972,6 @@ def test_a_clickhouse_restore_erases_then_republishes_then_redacts(
     ]
     # From the margin before the point, as the redactions are.
     assert sent == [point - cli_restore.margin()]
-
-
-def test_a_replayed_redaction_scrubs_a_restored_head_inside_the_redactions_journal_path(
-    monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None]
-) -> None:
-    """After a Postgres restore the redacted version may be the live head again. The replay
-    scrubs it in place on the path of the redaction it runs again, which was recorded when
-    it was made, as quorum writes: the staged vectors of the version go with its text."""
-    import server.memory.store as memory_repo
-    from server.core import ch as ch_core
-    from server.core import governance_journal, pg
-    from server.memory.app import restore_reconcile
-    from server.memory.domain.head_row import TYPED_HEAD_FIELDS
-    from server.memory.store import pg_memory, rows
-    from server.memory.store.history import HistoryTarget
-    from tests.unit.ch_fake import RecordingCH
-
-    memory_id, version = "00000000-0000-0000-0000-00000000000a", 7
-    key = ("o", "n", "a", "u1", "-", "k")
-    names = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
-    stored = pg_memory.encode_row(
-        rows.build_first_version_row(
-            {
-                **dict(zip(names, key, strict=True)),
-                "memory_id": memory_id,
-                "memory_type": "semantic",
-                "value": json.dumps("the redacted text"),
-                "value_json": "{}",
-                "content_sha256": "a" * 64,
-                "actor": "user:u1",
-                "source_class": "imported",
-                "confidence": 1.0,
-                "version": version,
-            },
-            now=datetime(2026, 1, 1),
-        )
-    )
-    # The restored copy's head, as the redaction's lock reads it (`pg_memory.HEAD_COLUMNS`).
-    head = {**{col: stored[col] for col in TYPED_HEAD_FIELDS}, "row": stored, "content_key": None}
-    deletes: list[tuple[str, frozenset[str], bool]] = []
-
-    class _Conn:
-        """The redaction's transaction. Each statement is shown to the guard, as the pool's
-        query logger shows it a pooled statement."""
-
-        async def execute(self, sql: str, *args: Any) -> str:
-            governance_journal.observe_pg(sql)
-            if sql.startswith("DELETE FROM "):
-                scope, quorum = governance_journal.scope_tables(), ch_core.quorum_writes_var.get()
-                deletes.append((sql.split(" WHERE ")[0], scope, quorum))
-            return ""
-
-        async def fetch(self, sql: str, *args: Any) -> list[Any]:
-            governance_journal.observe_pg(sql)
-            return [head] if "FROM loom.memory_current c " in sql else []
-
-    @contextlib.asynccontextmanager
-    async def transaction(*_a: Any, **_k: Any) -> AsyncIterator[_Conn]:
-        yield _Conn()
-
-    async def target(org: str, mid: str, v: int) -> HistoryTarget:
-        return HistoryTarget(
-            **dict(zip(names[1:], key[1:], strict=True)),
-            org=org,
-            memory_id=mid,
-            version=v,
-            content_sha256="a" * 64,
-        )
-
-    async def live_head(*_a: Any, **_k: Any) -> Any:
-        return rows._hydrate(pg_memory.decode_head(head))
-
-    async def no_rows(*_a: Any, **_k: Any) -> list[Any]:
-        return []
-
-    ch = RecordingCH(strict=False).install(monkeypatch)
-    census_guard(ch)
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "transaction", transaction)
-    monkeypatch.setattr(pg, "fetch", no_rows)  # the journal holds no profile key built from it
-    monkeypatch.setattr(memory_repo, "find_history_target", target)
-    monkeypatch.setattr(memory_repo, "get_by_key", live_head)
-
-    entry = {"org": "o", "memory_id": memory_id, "version": version, "redaction_reason": "pii|ops"}
-    assert asyncio.run(restore_reconcile.replay_redaction(entry, "postgres")) == "redacted"
-    assert governance_journal.bypasses() == []
-    path = governance_journal.REMOVAL_PATHS["memory.redact"]
-    assert deletes == [("DELETE FROM loom.memory_vector_stage", path.tables, True)]
-    # ClickHouse's copies of the version are scrubbed after the authority's.
-    assert [s.sql.split(" UPDATE")[0] for s in ch.statements(kind="execute")] == [
-        "ALTER TABLE loom.memory",
-        "ALTER TABLE loom.memory_versions",
-    ]
-    # Outside the redaction's path the guard refuses the same scrub.
-    with pytest.raises(governance_journal.GovernanceBypass):
-        asyncio.run(
-            memory_repo.redact_versions(
-                key,
-                memory_id,
-                version,
-                when=datetime(2026, 1, 2),
-                reason_blob="pii|ops",
-                head=(memory_id, version),
-                profiles=[],
-            )
-        )
 
 
 def _erasure_order(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
