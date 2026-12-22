@@ -780,7 +780,7 @@ CARD_URI_SCHEME = "catalog://"
 # source's registration and each of its approved operations, which the live provider adds
 # (`catalog.CardProvider.index_lines`). A provider of another card type adds its value with
 # a gate on every replica knowing it: a refresh tombstones each line of the namespace that
-# its build did not produce. The live provider's is migration 337
+# its build did not produce. The live provider's is migration 338
 # (`server.live.domain.cards.CATALOG_LINES_MIGRATION`).
 IndexCardType = Literal["source", "item", "registration", "operation"]
 INDEX_CARD_TYPES: tuple[IndexCardType, ...] = get_args(IndexCardType)
