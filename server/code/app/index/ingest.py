@@ -417,7 +417,7 @@ async def record_oversize(
     """`ingest_file`'s verdict on a file the mirror holds above
     `code_ingest_max_file_bytes`, from its size and its first bytes: the repository
     chose the size, so the rest is not read. A file the denylist refuses, by its path
-    or by those bytes (binary, generated), is tombstoned as `ingest_file` does; any
+    or by those bytes (binary, generated), keeps no row (`retire_file`); any
     other keeps no row but its file row, which records the reason and its blob id, so
     the reconcile does not ask again until the bytes change."""
     from server.settings import settings as _settings
@@ -428,7 +428,9 @@ async def record_oversize(
     if reason and not _declared_not_searched(reason, stats):
         stats.skipped = True
         stats.excluded = reason
-        await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
+        await retire_file(
+            repo, org, ns, path=path, embedding_model=embedding_model, commit_sha=commit_sha
+        )
         return stats
     cap = int(_settings.code_ingest_max_file_bytes)
     stats.error = f"{SKIPPED}: {too_large.size} bytes > code_ingest_max_file_bytes ({cap})"

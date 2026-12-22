@@ -488,14 +488,15 @@ async def test_an_oversize_file_keeps_no_row_of_the_short_one(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sql", [_LONG[SQL_TEST], "\0" + "1" * 1050], ids=["text", "binary"])
 async def test_a_rewind_to_an_oversize_file_keeps_no_row_of_the_commit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sql: str
 ) -> None:
     """a's file is past the byte cap and the abandoned commit made it short, so the settle
-    records the size again and retires the commit's rows."""
+    records the size again, or refuses its bytes, and retires the commit's rows."""
     monkeypatch.setattr(settings, "code_ingest_max_file_bytes", _CAP)
     work = tmp_path / "work"
-    a = _commit(work, {**_LIBS, **_LONG})
+    a = _commit(work, {**_LIBS, **_LONG, SQL_TEST: sql})
     b = _commit(work, _SHORT)
     git(work, "reset", "-q", "--hard", a)
     store = _Store()
