@@ -260,6 +260,16 @@
    {}
   ]
  ],
+ "retired_since": [
+  [
+   "query_all",
+   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, version FROM loom.knowledge_sources FINAL WHERE NOT active AND updated_at >= {after:DateTime}",
+   "",
+   {
+    "after": "2026-01-02T03:04:05"
+   }
+  ]
+ ],
  "get_source": [
   [
    "query_one",

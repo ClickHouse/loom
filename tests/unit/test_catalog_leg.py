@@ -323,7 +323,9 @@ def test_the_leg_takes_every_namespace_wide_source_and_repository_set_of_an_acti
         "tags_pending": 0,
         "cards_refreshed": 0,
         "cards_probed": 0,
+        "index_refreshed": 1,
     }
+    assert leg.index_refreshed == [(ORG, NS)]  # the one namespace the lane found due
     assert leg.gauge == [0]
 
 

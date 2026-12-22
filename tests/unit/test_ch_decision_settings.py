@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -706,6 +706,18 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "deleted item's link retraction": _deleted_item_retraction,
+    # The sources retired in the last day are those the governance pass may retract.
+    "sources retired since": lambda c: source_store.retired_since(
+        datetime(2026, 1, 1, tzinfo=UTC),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Whether a source removed in the last day still holds items decides its retraction.
+    "retired source's held items": lambda c: item_links.holds_items(
+        "acme",
+        "docs",
+        "notes",
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The owners of a kind's keys decide which records an origin may write.
     "entity record owners": lambda c: entity_records.owners(
         "acme",

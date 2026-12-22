@@ -44,9 +44,9 @@ its marker row, which every refresh writes again (`catalog_store.index_marker`),
 pass that runs out of time leaves behind the namespaces a pass reached last, and n due
 namespaces are each refreshed within ceil(n / CATALOG_CONCURRENCY) passes that each start
 CATALOG_CONCURRENCY. The order is read from the index and keeps nothing in the worker's
-cursor. An inactive namespace that
-holds an index marker, such as one a build without the index erased, is refreshed as
-retired: its lines become tombstones, purged after their keep.
+cursor. An inactive namespace that holds an index marker, such as one a build without the
+index erased, is refreshed as retired: its lines become tombstones, purged after their
+keep. The pass counts the namespaces it refreshed as `index_refreshed`.
 
 Beside the retags, a probe lane runs the examples of every active source's card that are
 due (`catalog_probe.due`): changed since their last run, or a day old. One probe runs at a
@@ -119,13 +119,7 @@ CONTRACT_SHARE = 0.25
 StateKey = tuple[str, str, str]  # (org, namespace, state key)
 _NEVER = datetime.min.replace(tzinfo=UTC)  # the last refresh of a namespace never refreshed
 # not a setting: how old a namespace's marker grows before the index lane refreshes the
-# namespace with no change seen. knowledge.source.add and .remove, and a
-# knowledge.source.update of a card's `description`, `item_descriptions` or contract,
-# refresh it at once
-# (`catalog_section.start_refresh`); an assignment, a worker's registration or commit, a
-# namespace's deactivation and the item lists, modes and tiers a sync changes reach the
-# index on the next pass when they wrote the source's registry row, else this long after
-# the last refresh at most.
+# namespace with no change seen (`index_due`)
 INDEX_REVISIT_S = 3_600
 
 
@@ -136,6 +130,7 @@ class Tally:
     pending: int = 0  # due owners the pass left not brought to their wanted tags
     refreshed: int = 0  # sources whose catalogue rows the pass refreshed
     probed: int = 0  # cards whose examples the pass ran
+    indexed: int = 0  # namespaces whose catalogue index the pass refreshed
     behind: bool = False  # a due owner left pending or unrefreshed, or one not started
 
     def add(self, r: RetagResult) -> None:
@@ -153,10 +148,18 @@ class Tally:
             "tags_pending": self.pending,
             "cards_refreshed": self.refreshed,
             "cards_probed": self.probed,
+            "index_refreshed": self.indexed,
         }
 
     def any(self) -> bool:
-        return bool(self.owners or self.rewritten or self.pending or self.refreshed or self.probed)
+        return bool(
+            self.owners
+            or self.rewritten
+            or self.pending
+            or self.refreshed
+            or self.probed
+            or self.indexed
+        )
 
 
 def due(w: Wanted, state: OwnerState | None, now: datetime) -> bool:
@@ -485,8 +488,9 @@ async def index_lane(
     marker, of an org that takes work, and is due (`index_due`), refreshed
     CATALOG_CONCURRENCY at once, oldest refreshed first (`oldest_refreshed`); none starts
     past `stop_at`, a due one not started marks the pass behind, and one namespace's
-    failure stops no other. An inactive namespace holds no active source here, and its
-    index rows are refreshed as retired: tombstones only."""
+    failure stops no other. Each refresh that took the namespace's lease and returned
+    without raising counts in `tally.indexed`. An inactive namespace holds no active
+    source here, and its index rows are refreshed as retired: tombstones only."""
     # The catalogue's document sets import the source sync, which imports this module.
     from server.knowledge.app import catalog_section
 
@@ -523,7 +527,10 @@ async def index_lane(
             return
         retired = (org, namespace) in inactive
         try:
-            await catalog_section.refresh_index(org, namespace, stop_at=stop_at, retired=retired)
+            if await catalog_section.refresh_index(
+                org, namespace, stop_at=stop_at, retired=retired
+            ):
+                tally.indexed += 1
         except Exception as e:  # noqa: BLE001 — one namespace's refresh must not stop the others
             pass_context.note_failure(e, "catalog index")
 
