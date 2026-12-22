@@ -1375,6 +1375,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # again: an unverified verdict marks.
         ("server/memory/app/id_namespace.py", "namespace_for_id", cond),
         ("server/memory/app/handlers.py", "_history_namespace_of_id", cond),
+        # Who may revoke a consent, which answers as missing to a caller who may not: a
+        # check that could not be read, with none passing, marks.
+        ("server/identity/app/delegation.py", "_revoker", cond),
         # (a polled question's settled answer, whose label is the decision's alone; the
         # verdict is also named in `degraded`: `identity: question_reads_unverified`)
         ("server/tasks/app/questions.py", "_reads_decisions", cond),
