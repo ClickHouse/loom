@@ -142,7 +142,10 @@ Rules:
   stored token, `code.repo.add_branch` answers `CREDENTIAL_REFUSED` before it asks the
   remote: the branch would be registered without a token. Ask the operator to set
   `LOOM_JWT_SECRET_PREVIOUS` to the secret that sealed it and run `loom secrets reseal`,
-  or add the branch as an entry of its own with `code.repo.add` and the token.
+  or add the branch as an entry of its own with `code.repo.add`, giving the token and the
+  entry's `classification`, `join_policy` and filters: that operation inherits none of
+  them, so without them the branch is a standard, open index of the whole tree, and it
+  embeds its files itself instead of reusing the entry's vectors.
 - An operator entry's remote can be a path on the server: a mirror or a checkout on its
   disk. `code.repo.add_branch` on such an entry reads the repository at that path and
   registers the branch over the same path, as the entry writes it; a branch of that
@@ -256,7 +259,9 @@ Rules:
   `LOOM_JWT_SECRET` and never returned. A rotation of that secret keeps stored tokens
   usable when the operator sets `LOOM_JWT_SECRET_PREVIOUS` to the old secret and runs
   `loom secrets reseal`; a token sealed under a secret the deployment no longer holds is
-  unusable until then.
+  unusable until then. Where that secret is lost, no operation takes a new token for an
+  entry: remove the entry (`code.repo.remove`, which erases its index) and add it again
+  with the token.
 - `code.repo.remove` retires the registry rows, clearing the stored token, deletes the
   namespace and erases what Loom stores in it, the `code_*` rows and any memories and
   documents, through a resumable erasure saga. Copies an external trace backend holds

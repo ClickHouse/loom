@@ -1397,8 +1397,9 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             f"the access token stored for {quoted_name(input.namespace)} no longer opens "
             "with this deployment's root secret, so its branch would be registered without "
             "one; ask the operator to set LOOM_JWT_SECRET_PREVIOUS to the secret that sealed "
-            "it and run `loom secrets reseal`, or add the branch with code.repo.add and "
-            "the token",
+            "it and run `loom secrets reseal`, or add the branch with code.repo.add, giving "
+            "the token and this entry's classification and join_policy, which that "
+            "operation does not inherit",
             code="CREDENTIAL_REFUSED",
         )
     from server.auth.directory import ClassificationUnavailable

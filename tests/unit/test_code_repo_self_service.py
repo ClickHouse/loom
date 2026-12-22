@@ -1007,10 +1007,6 @@ def _asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     return asked
 
 
-def _repo_rows(plane: Any) -> list[dict[str, Any]]:
-    return [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
-
-
 @pytest.mark.asyncio
 async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refused(
     plane, monkeypatch
@@ -1034,9 +1030,10 @@ async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refuse
     refused = ei.value.to_detail()
     assert refused["code"] == "CREDENTIAL_REFUSED"
     assert "ask the operator to set LOOM_JWT_SECRET_PREVIOUS" in refused["message"]
-    assert "add the branch with code.repo.add and the token" in refused["message"]
+    # The other way on names what `code.repo.add` does not inherit from the entry.
+    assert "code.repo.add, giving the token and this entry's classification" in refused["message"]
     assert asked == []
-    assert [r["namespace"] for r in _repo_rows(plane)] == ["code-widgets"]
+    assert [r["namespace"] for r in _registered(plane)] == ["code-widgets"]
 
 
 @pytest.mark.asyncio
@@ -1058,7 +1055,7 @@ async def test_a_branch_of_an_entry_whose_token_the_previous_secret_opens_is_sea
         CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
     )
 
-    branch = _repo_rows(plane)[-1]
+    branch = _registered(plane)[-1]
     assert asked == [("acme/widgets", "ghp_one")] and branch["git_branch"] == "release/1.2"
     monkeypatch.setattr(settings, "jwt_secret_previous", "")
     assert reg.decrypt_token(branch["github_token_enc"]) == "ghp_one"
@@ -1074,7 +1071,20 @@ async def test_a_branch_takes_the_token_its_entry_s_row_stores_where_the_snapsho
         CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
     )
     asked = _asked(monkeypatch)
-    _repo_rows(plane)[-1]["github_token_enc"] = reg.encrypt_token("ghp_two")
+    _registered(plane)[-1]["github_token_enc"] = reg.encrypt_token("ghp_two")
+    _lagging(monkeypatch)
+
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+    )
+
+    branch = _registered(plane)[-1]
+    assert asked == [("acme/widgets", "ghp_two")] and branch["git_branch"] == "release/1.2"
+    assert reg.decrypt_token(branch["github_token_enc"]) == "ghp_two"
+
+
+def _lagging(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This process's next registry read is skipped: its snapshot is the one before."""
     refresh, lagging = reg.refresh_db_repos, [True]
 
     async def _lags_once(**kw: Any) -> Any:
@@ -1082,13 +1092,93 @@ async def test_a_branch_takes_the_token_its_entry_s_row_stores_where_the_snapsho
 
     monkeypatch.setattr(reg, "refresh_db_repos", _lags_once)
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("repo", "acme/gadgets"),
+        ("git_remote", "https://git.example.com/acme/widgets.git"),
+        ("git_proxy_identity", "another-identity"),
+    ],
+)
+async def test_a_branch_is_refused_where_the_row_is_another_repository_s_than_the_snapshot_s(
+    plane, monkeypatch, column: str, value: str
+) -> None:
+    """Fails when the token a row stores is sent to, or sealed for, a remote that row does
+    not name: the name was removed and added again while this process's snapshot lags."""
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
+    )
+    asked = _asked(monkeypatch)
+    _registered(plane)[-1].update({column: value, "github_token_enc": reg.encrypt_token("ghp_b")})
+    _lagging(monkeypatch)
+
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+        )
+
+    refused = ei.value.to_detail()
+    assert refused["code"] == "NOT_A_REPO"
+    assert "removed and added again as another repository" in refused["message"]
+    assert asked == [] and len(_registered(plane)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_branch_of_an_entry_removed_since_the_snapshot_is_refused(
+    plane, monkeypatch
+) -> None:
+    """Fails when a branch is asked for or registered from an entry whose row is no longer
+    active while this process's snapshot still lists it: its row would hold no token."""
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
+    )
+    asked = _asked(monkeypatch)
+    _registered(plane)[-1].update({"active": False, "github_token_enc": ""})
+    _lagging(monkeypatch)
+
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+        )
+
+    assert ei.value.to_detail()["code"] == "NOT_A_REPO"
+    assert asked == [] and len(_registered(plane)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_branch_of_an_operator_entry_takes_the_configured_token(plane, monkeypatch) -> None:
+    """Fails when a branch of an operator-configured entry is asked for or registered with
+    anything but the configured token, or is refused over the token column of the entry's
+    access row, which no fetch reads."""
+    from server.settings import settings
+
+    entry = {
+        "namespace": "code-clickhouse",
+        "repo": "ClickHouse/ClickHouse",
+        "github_token": "ghp_configured",
+    }
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    reg.reset_for_tests()
+    access = {
+        "org": ORG,
+        "namespace": "code-clickhouse",
+        "repo": "ClickHouse/ClickHouse",
+        "row_kind": "access",
+        "github_token_enc": "gAAAA-opens-with-no-secret",
+    }
+    plane.ch.inserted.append(("loom.code_repos", [access]))
+    asked = _asked(monkeypatch)
+
     await admin.handle_code_repo_add_branch(
-        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+        CodeRepoAddBranchInput(org=ORG, namespace="code-clickhouse", branch="release/1.2")
     )
 
-    branch = _repo_rows(plane)[-1]
-    assert asked == [("acme/widgets", "ghp_two")] and branch["git_branch"] == "release/1.2"
-    assert reg.decrypt_token(branch["github_token_enc"]) == "ghp_two"
+    branch = _registered(plane)[-1]
+    assert asked == [("ClickHouse/ClickHouse", "ghp_configured")]
+    assert branch["git_branch"] == "release/1.2"
+    assert reg.decrypt_token(branch["github_token_enc"]) == "ghp_configured"
 
 
 def _erasing(plane: Any, namespace: str) -> None:
