@@ -810,8 +810,8 @@ async def test_under_postgres_an_address_check_reads_heads_without_their_rows(
     monkeypatch: pytest.MonkeyPatch, owed: bool
 ) -> None:
     """A head owed to ClickHouse is a commit not yet published, so its address is known.
-    One owing nothing that ClickHouse no longer holds was erased, as `knowledge.get` finds
-    it, and the check leaves dropping it to a text read."""
+    One owing nothing that ClickHouse holds no row of is not known, as `knowledge.get`
+    finds it, and the check writes nothing, so the head stays."""
     from server.core import pg
     from server.knowledge.app.document_reads import known_documents
 
