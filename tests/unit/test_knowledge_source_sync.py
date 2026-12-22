@@ -411,7 +411,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def _capabilities(url: str) -> extractors.Capabilities:
         w.capability_calls += 1
         if w.extractor_down:
-            raise extractors.ExtractorUnavailable("the extractor is unreachable")
+            raise extractors.ExtractorUnavailable("the extractor is unreachable", url=url)
         return extractors.Capabilities(name="x", formats=frozenset(w.declared), max_bytes=10**9)
 
     async def _extract(data: bytes, **kw: Any) -> Artifact:

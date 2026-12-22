@@ -716,7 +716,8 @@ class PassResult:
 class Pass:
     """What every turn of one pass shares: the time and document budget, per
     uploaded format whether an extractor serves it (None: its service could not be
-    read this pass), and the source workers that gave a watch call no answer."""
+    read this pass, yet answered its check), and the source workers that gave a watch
+    call no answer."""
 
     budget: PassBudget
     left: int
@@ -2924,13 +2925,17 @@ async def _fetchable(f: dict[str, Any], run: Pass, turn: TurnResult) -> bool:
             return False
     except extractors.ExtractorUnavailable as e:
         # The service its format is routed to cannot be read: the whole format waits,
-        # the turn's, not this file's. The first file to find it so asks its check
-        # (`_servable` names the service for that file alone): one confirmed down is held
+        # the turn's, not this file's. The file whose read failed asks its check
+        # (`_servable` names the service for that read alone). One confirmed down is held
         # in this process, as a failed extraction holds it (`_resolve_services`), so the
-        # files routed to it wait out the hold and the turn ends `dependency_hold`; one
-        # that answers fails the turn. A released file keeps its record, so the turn
-        # after lists every file and reaches it again.
+        # files routed to it wait out the hold and the turn ends `dependency_hold`; the
+        # failed read is not kept, so a file the pass reaches once the hold ended (it ran
+        # out, or the service answered another caller) reads the capabilities again. One
+        # that answers fails the turn, and the pass keeps that read's failure for the
+        # format. A released file keeps its record, so the turn after lists every file
+        # and reaches it again.
         if e.url and e.url in await dependency_checks.services_down((e.url,)):
+            run.formats.pop(_extracted_as(f)[0] or "", None)
             hold = dependency_holds.hold_service(e.url)  # logged once where it starts
             turn.set_dependency_hold(hold.record(), stops=False)
         else:
@@ -3231,8 +3236,9 @@ async def _servable(f: dict[str, Any], run: Pass) -> bool:
     an upload or export whose format an extractor service declares. ExtractorUnavailable
     when the service its format is routed to could not be read: down is not the
     same as not serving the format. It names the service (`url`) for the read that
-    failed alone, which `_fetchable` checks; a later file of the format finds the
-    pass's answer with no service named."""
+    failed alone, which `_fetchable` checks; a later file of the format whose read's
+    failure the pass kept (its service answered that check) finds it with no service
+    named."""
     mime = str(f.get("mimeType") or "")
     if mime in (GDRIVE_MIME_TYPES["docs"], GDRIVE_MIME_TYPES["slides"]):
         return True
@@ -3246,11 +3252,9 @@ async def _servable(f: dict[str, Any], run: Pass) -> bool:
         else:
             try:
                 run.formats[fmt] = fmt in (await extractors.capabilities(url)).formats
-            except extractors.ExtractorUnavailable as e:
+            except extractors.ExtractorUnavailable:
                 run.formats[fmt] = None
-                raise extractors.ExtractorUnavailable(
-                    f"the extractor for {fmt} could not be read", url=url
-                ) from e
+                raise  # it names the service (`ExtractorUnavailable.url`)
     supported = run.formats[fmt]
     if supported is None:
         raise extractors.ExtractorUnavailable(f"the extractor for {fmt} could not be read")

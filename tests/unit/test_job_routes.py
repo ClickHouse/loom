@@ -8,10 +8,12 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import Counter
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.core import leases
 from server.core.document_formats import KNOWN_FORMATS, format_of, route_key, routing_media_type
 from server.knowledge.app import dependency_holds, extractors, ingest_jobs, ingest_run
 from server.knowledge.domain import job_routes
@@ -183,3 +185,79 @@ def test_a_pass_outcome_names_each_route_s_host_without_its_credentials() -> Non
         "held_route": "host:9000,stt.example",
     }
     assert ingest_jobs.held_outcome(Counter()) == {"passed_over": 0, "held_route": ""}
+
+
+def _older_job(**fields: Any) -> dict[str, Any]:
+    """A Word job an earlier build queued with no route format, as the store keeps it."""
+    return ingestions.ingestion_row(
+        **{
+            "org": "o",
+            "namespace": "ns",
+            "ingestion_id": "00000000-0000-0000-0000-000000000001",
+            "source_uri": "files/a.docx",
+            "upload_id": "00000000-0000-0000-0001-000000000001",
+            "sha256": SHA,
+            "state": "pending",
+            "filename": "a.docx",
+            **fields,
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("free", "stored", "filled"),
+    [
+        (True, {}, True),
+        (True, {"state": "processing"}, True),  # a crashed run's, due again
+        (False, {}, False),  # another holder has its lease: a run of it
+        (True, {"state": "ready"}, False),  # it ended since the queue read
+        (True, {"state": "failed"}, False),
+        (True, {"route_format": "docx"}, False),  # filled since the queue read
+    ],
+    ids=["pending", "stale", "leased", "ended", "failed", "filled"],
+)
+def test_a_clickhouse_fill_writes_only_an_open_job_with_none_under_its_lease(
+    monkeypatch: pytest.MonkeyPatch, free: bool, stored: dict[str, Any], filled: bool
+) -> None:
+    """The fill takes the job's lease, reads the job again under it and writes its route
+    format alone, its `updated_at` kept, only while it is open with none: nothing is read
+    while another holder has the lease, and nothing written once the job ended or was
+    filled since the queue read. A lease taken is released."""
+    queued = _older_job()
+    current = _older_job(**stored)
+    taken: list[str] = []
+    released: list[str] = []
+    reads: list[tuple[str, str, str]] = []
+    inserted: list[dict[str, Any]] = []
+
+    async def take(name: str, **_: Any) -> Any:
+        if not free:
+            return None
+        taken.append(name)
+
+        async def release() -> None:
+            released.append(name)
+
+        return SimpleNamespace(release=release)
+
+    async def get_ingestion(org: str, namespace: str, ingestion_id: str) -> dict[str, Any]:
+        reads.append((org, namespace, ingestion_id))
+        return dict(current)
+
+    async def insert_ingestion(row: dict[str, Any]) -> None:
+        inserted.append(row)
+
+    monkeypatch.setattr(leases, "take", take)
+    monkeypatch.setattr(ingestions, "get_ingestion", get_ingestion)
+    monkeypatch.setattr(ingestions, "insert_ingestion", insert_ingestion)
+    asyncio.run(ingest_jobs.fill_route_format(queued))
+
+    name = ingest_jobs.lease_name(queued["ingestion_id"])
+    assert (taken, released) == (([name], [name]) if free else ([], []))
+    assert len(reads) == int(free)
+    if not filled:
+        assert inserted == []
+        return
+    (row,) = inserted
+    assert row["version"] > current["version"]
+    assert {**row, "version": 0} == {**current, "route_format": "docx", "version": 0}

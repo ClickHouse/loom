@@ -28,6 +28,7 @@ from server.knowledge.app import (
     ingest_jobs,
     source_probes,
     source_sync,
+    writes,
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
@@ -1259,6 +1260,45 @@ def test_a_sync_turn_holds_again_while_its_extractor_s_capabilities_cannot_be_re
     clock.t += failures.HOLD_MAX_S + 1
     asyncio.run(source_sync.run_sync())
     assert _detail(world)["status"] == "ok" and _uri("pdf1", "file") in world.docs
+
+
+@pytest.mark.parametrize("back", [True, False], ids=["answered", "still_down"])
+def test_a_hold_that_ends_partway_through_a_pass_reads_the_capabilities_again(
+    world: _World, monkeypatch: pytest.MonkeyPatch, clock: _Clock, back: bool
+) -> None:
+    """The PDF route's capabilities cannot be read and its check confirms it down, so the
+    first PDF waits; the hold then ends before the pass reaches the next PDF, its service
+    answering another caller or its hold running out. That PDF reads the capabilities
+    again, never the first read's failure: written once the service answers, held again
+    while it stays down. Either way the turn ends `dependency_hold`, never `failed`."""
+    asked = _down(monkeypatch, "extractor")
+    world.extractor_down = True
+    world.files = [
+        _file("pdf1", PDF, "2026-01-01T00:00:00.000Z", size="14"),
+        _file("doc1", DOCS, "2026-01-02T00:00:00.000Z"),
+        _file("pdf2", PDF, "2026-01-03T00:00:00.000Z", size="14"),
+    ]
+    written = writes.handle_knowledge_upsert
+
+    async def upsert(inp: Any, *a: Any, **kw: Any) -> Any:
+        out = await written(inp, *a, **kw)
+        if inp.source_uri == _uri("doc1"):  # between the two PDFs
+            if back:
+                world.extractor_down = False
+                dependency_holds.service_answered(_PDF_ROUTE)  # another caller's read
+            else:
+                clock.t += failures.HOLD_FIRST_S + 1  # the hold ran out
+        return out
+
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world)
+    assert detail["status"] == "dependency_hold", detail.get("error")
+    assert _downloads(world, "pdf1") == 0 and world.capability_calls == 2
+    assert (_uri("pdf2", "file") in world.docs) is back
+    assert asked == ["extractor"] * (1 if back else 2)
+    held = dependency_holds.service_held(_PDF_ROUTE)
+    assert (held is None) is back
 
 
 def test_an_extractor_whose_capabilities_cannot_be_read_but_answers_its_check_fails_the_turn(
