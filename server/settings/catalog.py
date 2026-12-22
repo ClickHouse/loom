@@ -18,6 +18,7 @@ import ipaddress
 import itertools
 import json
 import logging
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -506,6 +507,10 @@ class AuthSettings(BaseModel):
     # Seconds between re-reads of loom.signing_keys in every process (at least
     # 1); `loom signing-key rotate` waits out two of the slowest process's.
     jwt_keyring_refresh_seconds: float = Field(default=30.0, ge=1.0)
+    # Days a stored credential may go unrotated before credentials.list and Users ->
+    # Credentials mark it overdue and LoomCredentialRotationDue fires; the age counts from
+    # the owning scope's last rotation, which a reseal keeps. 0 = no mark and no alert.
+    credential_max_age_days: Annotated[int, LIVE] = Field(default=0, ge=0, le=3650)
     # This cell's name (1 to 32 of a-z, 0-9, '-') behind a router, "" = not a cell; set,
     # the process serves only while its cell's rows accept it (docs/architecture/cells.md).
     cell: str = ""
@@ -1326,6 +1331,27 @@ class ClickHouseSettings(BaseModel):
 
 # ===== Code ===================================================================
 
+# What no listed directory's entry holds: a control character, or half of a surrogate
+# pair, which is how a byte of the environment that is not UTF-8 is read.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+
+
+@functools.lru_cache(maxsize=4)
+def _local_roots(raw: str) -> tuple[str, ...]:
+    """`code_local_roots` as directories: each entry with `~/` expanded and its links
+    resolved, once per value, and of two where one is under the other, the outer one.
+    The outer one lists what the inner one holds, and a path is walked from its listed
+    directory through no link: a directory under a listed one is a part of that walk,
+    never its start. The validator calls it at load, so no clone, fetch or gate expands
+    or resolves the list again."""
+    entries = (e.strip() for e in raw.split(","))
+    resolved = dict.fromkeys(os.path.realpath(os.path.expanduser(e)) for e in entries if e)
+    return tuple(
+        d
+        for d in resolved
+        if not any(d != outer and d.startswith(outer.rstrip("/") + "/") for outer in resolved)
+    )
+
 
 class CodeSettings(BaseModel):
     """The code plane: ingest, indexes, search, ask, review."""
@@ -1451,6 +1477,30 @@ class CodeSettings(BaseModel):
     # a token that wields platform_admin (docs/architecture/security.md, who wields
     # platform_admin). False: each op's own role decides.
     code_self_service_platform_admin_only: bool = False
+    # Directories a path given to code.repo.add may sit under on a single-user server:
+    # comma-separated, absolute or `~/`, the outer of nested ones kept; empty refuses all.
+    code_local_roots: str = ""
+
+    @field_validator("code_local_roots")
+    @classmethod
+    def _check_local_roots(cls, value: str) -> str:
+        """Each entry is an absolute directory or starts with `~/` and holds no control
+        character and no half of a surrogate pair; the directories are then resolved,
+        at load (`_local_roots`)."""
+        for entry in (e.strip() for e in value.split(",")):
+            if entry and (not entry.startswith(("/", "~/")) or _CONTROL.search(entry)):
+                raise ValueError(
+                    f"LOOM_CODE_LOCAL_ROOTS entry {entry!r} must be an absolute directory or "
+                    "start with ~/"
+                )
+        _local_roots(value)
+        return value
+
+    def code_local_root_dirs(self) -> tuple[str, ...]:
+        """`code_local_roots` as directories, each expanded and with its links resolved,
+        none under another."""
+        return _local_roots(self.code_local_roots)
+
     # Where the code ingest worker clones a self-service entry's bare mirror (one per
     # repository of an org, shared by its branches) and keeps its compiler-tier checkout
     # (one per entry).
@@ -3104,6 +3154,9 @@ DERIVED_FROM_CEILING: Final = 1_000
 REPLACES_CEILING: Final = 100
 # The most relations a namespace may ever register: knowledge_relations_max's ceiling.
 RELATIONS_CEILING: Final = 4_096
+# The most documents one `knowledge.get` may ever name in `items`: the wire bound of the
+# field and knowledge_fetch_max_items's ceiling.
+FETCH_ITEMS_CEILING: Final = 200
 # The most typed attributes one relation may ever declare: the wire bound of `attributes`
 # and knowledge_relation_attributes_max's ceiling.
 RELATION_ATTRIBUTES_CEILING: Final = 64
@@ -3185,6 +3238,14 @@ class KnowledgeSettings(BaseModel):
     # How many passage authors, 1 to 200, a search hit's `locator.authors` lists;
     # `locator.authors_total` counts them all.
     knowledge_hit_authors_max: Annotated[int, LIVE] = Field(default=20, ge=1, le=200)
+    # The most documents, 1 to 200, one knowledge.get names in `items`; a call naming more
+    # is refused with 422 `limit_exceeded`, which names this setting.
+    knowledge_fetch_max_items: Annotated[int, LIVE] = Field(
+        default=20, ge=1, le=FETCH_ITEMS_CEILING
+    )
+    # The most documents, 1 to 50, one knowledge.get with `fresh` reads from their sources;
+    # a call naming more is refused with 422 `limit_exceeded`, which names this setting.
+    knowledge_fetch_fresh_max_items: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
     # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
     # source's or namespace's hit score by; a namespace's archived_down_rank_factor
     # overrides it for its hits.
@@ -3572,10 +3633,38 @@ class KnowledgeSettings(BaseModel):
     # and check answers reachable: false; on a crawl source each of them answers
     # BACKEND_UNAVAILABLE.
     knowledge_source_probe_timeout_s: Annotated[float, LIVE] = Field(default=20.0, gt=0, le=25.0)
-    # Seconds between two golden-parameter probes of one approved operation of a ready live
-    # source; the live_registration_check worker passes every 60 s and probes the
-    # operations this spacing makes due.
+    # Seconds between two scheduled probes: of one approved operation of a ready live source
+    # (the live_registration_check worker), and of one document source whose last turn
+    # failed or whose upstream API is turned off (knowledge_source_probes). Both workers pass
+    # every 60 s and probe what this spacing makes due.
     source_probe_interval_seconds: Annotated[int, LIVE] = Field(default=300, ge=60, le=86_400)
+    # Seconds one scheduled probe of a document source may take in all; past it the probe's
+    # status is timeout. A request's probe (add, update, check, rotate) keeps
+    # knowledge_source_probe_timeout_s.
+    source_probe_timeout_s: Annotated[float, LIVE] = Field(default=120.0, ge=1.0, le=600.0)
+    # Mode advice on a catalogue card: a live data set with at least this many live legs a
+    # day over the window is advised to move to index when its legs are slow or limited.
+    knowledge_mode_advice_promote_reads_per_day: Annotated[float, LIVE] = Field(default=50.0, gt=0)
+    # Slow: the p95 of its legs' time is above this share of the default leg deadline
+    # (knowledge_live_search_timeout_s).
+    knowledge_mode_advice_latency_share: Annotated[float, LIVE] = Field(default=0.5, gt=0, le=1)
+    # Limited: more than this share of its legs were rate limited upstream.
+    knowledge_mode_advice_rate_limited_share: Annotated[float, LIVE] = Field(
+        default=0.01, ge=0, le=1
+    )
+    # A live data set at least this share of whose legs repeat a call within its
+    # permission lag bound is advised to move to a cache.
+    knowledge_mode_advice_cache_repeat_share: Annotated[float, LIVE] = Field(
+        default=0.30, gt=0, le=1
+    )
+    # Advised to move to live: an indexed or rolling data set read fewer times a week than this
+    # over a whole window, whose sync cost is at least knowledge_mode_advice_demote_min_cost_usd.
+    knowledge_mode_advice_demote_reads_per_week: Annotated[float, LIVE] = Field(default=1.0, ge=0)
+    # US dollars of embedding and extraction spend over the window that make a seldom-read
+    # data set's copies worth dropping.
+    knowledge_mode_advice_demote_min_cost_usd: Annotated[float, LIVE] = Field(default=5.0, ge=0)
+    # Days of reads, legs and spend each day's mode advice is computed from.
+    knowledge_mode_advice_window_days: Annotated[int, LIVE] = Field(default=30, ge=7, le=90)
     # The knowledge_source_sync worker: pulls each registered document source's changed
     # files into its namespace's documents. Off by default: it needs each source's
     # credential, spends embedding calls on every changed document and model calls
@@ -3678,17 +3767,21 @@ class KnowledgeSettings(BaseModel):
     # follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s
     # interval.
     knowledge_store_check_behind_interval_seconds: int = Field(default=15, ge=1)
-    # Documents one pass fetches, writes, retires or mines for decisions across the
-    # namespace sources; the rest wait for the next pass. Also the documents the turns a
-    # sync request starts may fetch, write or retire in one sync interval, all of them
-    # together.
-    knowledge_source_sync_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
+    # Documents one sync turn fetches, writes or retires, at most (unchanged listed documents
+    # do not count); the turn then ends with cut_reason `documents` and its next turn goes
+    # on. Every turn has its own, and so has a pass's retirement of removed sources and its
+    # decision mining. Also the documents the turns sync requests start may handle in one
+    # sync interval, all of them together.
+    knowledge_source_sync_documents_per_turn: Annotated[int, LIVE] = Field(default=500, ge=1)
+    # Sync turns one process runs at once. The sync worker runs on every workers pod under
+    # the Postgres authority, and on the leader alone otherwise; a source never runs two.
+    knowledge_source_sync_concurrency: Annotated[int, LIVE] = Field(default=4, ge=1, le=64)
     # Seconds after a source's turn finished before a sync request may start its next
     # one; a request made sooner starts when they have passed. A change notification's
     # request also waits out a hold (`knowledge_source_sync_interval_seconds`).
     knowledge_source_sync_request_gap_seconds: Annotated[int, LIVE] = Field(default=120, ge=15)
     # Documents one pass fetches, writes and retires for the mirrored sources, apart from
-    # the namespace sources' per-pass bound, so a mirror's size never takes their share.
+    # the namespace sources' per-turn bound, so a mirror's size never takes their share.
     knowledge_source_mirror_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
     # Documents of stopped mirrored sources retired per cleanup pass, independently of
     # the content-sync budget. Cleanup continues while syncing is switched off. Also the
@@ -4060,7 +4153,8 @@ class McpSettings(BaseModel):
     # server/operations/toolsets.py plus loom_search, loom_activate and loom_op (none on
     # "assistant", nor where "coding" lists the code tools alone); on every toolset but
     # "assistant" this is visibility only and every op stays callable by name over MCP and
-    # /v1/*, except that loom_op on "readonly" routes read ops only.
+    # /v1/*, except that loom_op on "readonly" and "context" routes read ops only, and
+    # "context" refuses a direct call of any other op too.
     #   "core"      — (default) _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when
     #                 mcp_code_tools is on).
     #   "coding"    — _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it
@@ -4072,6 +4166,10 @@ class McpSettings(BaseModel):
     #                 policy-shaped descriptions.
     #   "readonly"  — the "all" listing without the tools whose readOnlyHint is false;
     #                 loom_op routes read ops only.
+    #   "context"   — the typed read tools loom_search and loom_fetch, each with its fixed
+    #                 set of options, and loom_op, which routes read ops only. It joins
+    #                 any curated roster: "core+context" and "coding+context" keep their
+    #                 other part's tools and route writes by role.
     #   "assistant" — MCP_ASSISTANT_OPS only, and only those are callable on a connection
     #                 that resolves to it. Not a server-wide read-only switch: a request
     #                 naming another toolset gets it, and the token is the boundary.
@@ -5480,13 +5578,9 @@ class MemorySearchSettings(BaseModel):
     # spelling roll-up by key for a whole-namespace caller, of the caller's own rows
     # for a narrowed one; fail-open. 0 = off.
     memory_search_query_spelling_max_words: Annotated[int, LIVE] = Field(default=6, ge=0)
-    # Body length (chars) for bodies="excerpt" (the MCP search default); a decision or
-    # constraint row keeps its stored excerpt.
+    # Body length (chars) for bodies="excerpt"; a decision or constraint row keeps its
+    # stored excerpt.
     memory_search_excerpt_chars: Annotated[int, LIVE] = Field(default=200, ge=1)
-    # Above this top_k a search that pinned no `bodies` serves excerpts, and
-    # per-hit explanation / score_components ride only under `explain: true`.
-    # Keys, order and scores are unchanged. 0 = never.
-    memory_search_excerpt_bodies_k: Annotated[int, LIVE] = 15
     # Seconds loom_search's read of the scoped repository's decisions may take; a slower
     # read adds nothing and the memory section serves the home search alone.
     memory_repo_decisions_timeout_s: Annotated[float, LIVE] = Field(default=1.5, gt=0)
@@ -8374,6 +8468,13 @@ def links_per_item_cap() -> int:
     return _upper_bound(KnowledgeSettings, "knowledge_links_per_item_max")
 
 
+def source_probe_timeout_cap_s() -> int:
+    """The longest one scheduled probe of a document source may take: the upper bound of
+    `source_probe_timeout_s`, whatever its value now. The probe worker's pass deadline
+    counts on it."""
+    return _upper_bound(KnowledgeSettings, "source_probe_timeout_s")
+
+
 # ===== Task ===================================================================
 
 
@@ -9108,6 +9209,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "cost.budget_status": 120,
     "cost.record_turns": 150,
     "cost.summary": 200,
+    # One keyed read per sealed-column entry, the org's active sources and their sync
+    # states, the read-service accounts, the bot registry, the live consents and the
+    # tracker sources' feed reports; a namespace admin's call adds one gate check per
+    # namespace its rows name.
+    "credentials.list": 1500,
     # One read of the cell's month of meters, about 5 s at a full cell, once a month.
     "usage.month": 10000,
     # Side by side, the eight prerequisites of a request; then the namespace's newest
@@ -10265,7 +10371,15 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # served beside the text. Fifteen such runs measured p99 30-39 ms, the map read's own
     # p99 6-8 ms; a replicated store adds the same round trip. Any other document's read
     # keeps the op's budget, `include_turns` or not.
-    "knowledge.get": {"discussion": 50, "turns": 60},
+    # "items": a call of several documents (`items`) without `fresh`: a viewer check of
+    # each item's namespace past the call's, then the documents, each read as a read of
+    # one is, both 8 at a time. At the setting's highest 200 items that is 25 rounds of
+    # reads at up to 60 ms each, after the checks. Not measured.
+    # "fresh": a read with `fresh`, of one document or of several, that re-read each
+    # document it served from its source: the reads, then one upstream read of each
+    # document served, side by side, each stopped at the default
+    # `knowledge_live_search_timeout_s` (5 s). Not measured.
+    "knowledge.get": {"discussion": 50, "turns": 60, "items": 1600, "fresh": 5100},
     # "directory": a folder (`delimiter`): one aggregation over the keys under the prefix,
     # then up to 500 keyed rows and their chunk counts. Not measured.
     # "deleted": a page of deleted documents (`deleted_only`): the page, its removal

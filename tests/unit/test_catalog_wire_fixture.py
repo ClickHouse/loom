@@ -44,6 +44,8 @@ from server.knowledge.api.models_catalog import (
     LiveCardView,
     LiveOperationView,
     LiveParamView,
+    ModeAdvice,
+    ModeMove,
     ModeView,
     PendingItem,
     ProbeView,
@@ -125,9 +127,29 @@ def _contract(
     )
 
 
+def _advice(*, admin: bool) -> ModeAdvice:
+    """A move from rolling to live of a copy seldom read at a cost, its figures and the
+    right to apply it an admin's alone."""
+    return ModeAdvice(
+        computed_at=AT,
+        window_days=30,
+        moves=[
+            ModeMove(
+                data_set="documents",
+                current=ROLLING,
+                to=RungView(name="live"),
+                reasons=["reads_low", "cost_high"],
+                signals={"reads_per_week": 0.2, "sync_cost_usd": 6.5} if admin else None,
+                applicable=admin,
+            )
+        ],
+    )
+
+
 def _runbooks(*, admin: bool) -> CatalogCard:
     """A source every reader of the namespace reads: every part filled, a probe that found
-    nothing for one example, and to an admin its spend, budget, lint and qualification."""
+    nothing for one example, mode advice, and to an admin its spend, budget, lint,
+    qualification and the advice's figures."""
     words = {
         "listing": WordView(declared=True, proven=True, proven_at=AT),
         "list_changes": WordView(declared=True, proven=False, reason="no_report" if admin else ""),
@@ -212,6 +234,7 @@ def _runbooks(*, admin: bool) -> CatalogCard:
             else None
         ),
         contract=_contract(words, MODE, qualified=admin),
+        mode_advice=_advice(admin=admin),
     )
 
 
@@ -486,6 +509,8 @@ MIRRORED: dict[str, type[BaseModel]] = {
     "ExpectedProperty": ExpectedProperty,
     "CardLifecycle": CardLifecycle,
     "CostView": CostView,
+    "ModeMove": ModeMove,
+    "ModeAdvice": ModeAdvice,
     "CardLintFinding": CardLintFinding,
     "SourceCardSummary": SourceCardSummary,
     "LiveParamView": LiveParamView,

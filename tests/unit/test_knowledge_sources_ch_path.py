@@ -133,6 +133,9 @@ CALLS: dict[str, Call] = {
     "read_follow_states": lambda ch: sources.read_follow_states(
         ORG, NS, {"chat": SOURCE.source_id}, ch=ch
     ),
+    "read_removal_marks": lambda ch: sources.read_removal_marks(
+        ORG, {(NS, "docs"): SOURCE.source_id}, ch=ch
+    ),
     "sources_changed_since": lambda ch: sources.sources_changed_since(AT, ch=ch),
     "slack_team_ids": lambda ch: sources.slack_team_ids(ORG, NS, ch=ch),
     "worker_restore_inventory": lambda ch: sources.worker_restore_inventory(ch=ch),

@@ -79,15 +79,20 @@ from server.knowledge.api.models_discussion import (
 )
 from server.knowledge.api.models_docset import (
     EXCLUDE_WIRE_MAX,
+    FIELDS_MAX,
     SOURCE_FILTER_WIRE_MAX,
+    TABLE_KEYS,
     URI_PREFIXES_MAX,
     DateBasis,
+    FieldName,
     LiteralOutcome,
     LiteralPass,
     LiteralText,
     Preference,
+    ReplyFormat,
     Rewrite,
     SeenRef,
+    SnippetChars,
     SourceKind,
     SourceName,
     WholeIdentifier,
@@ -95,7 +100,11 @@ from server.knowledge.api.models_docset import (
     known_source_classes,
 )
 from server.knowledge.api.models_legal_holds import omit_none
-from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
+from server.knowledge.api.models_live_search import (
+    KnowledgeLiveHit,
+    KnowledgeLiveResults,
+    LiveSourceRef,
+)
 from server.knowledge.api.models_query import (
     MAX_DATASETS,
     KnowledgeQueryOutput,
@@ -135,14 +144,14 @@ from server.knowledge.domain.write_outcome import (
 )
 from server.live.domain.model import LegResult
 from server.memory.api.models_crud import CodeLink
-from server.memory.domain.read_receipts import ReceiptedDocument
+from server.memory.domain.read_receipts import Item, ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
 from server.operations.reply_shape import ReplyChars, ReplyResume
-from server.settings.catalog import DERIVED_FROM_CEILING, REPLACES_CEILING
+from server.settings.catalog import DERIVED_FROM_CEILING, FETCH_ITEMS_CEILING, REPLACES_CEILING
 
 # ============================================================
 # Models
@@ -430,6 +439,8 @@ class _SearchHit(Evidence):
             data.pop("author_kind", None)
         if not self.alternates:
             data.pop("alternates", None)  # only a hit copies folded into carries it
+        if not self.snippet_truncated:
+            data.pop("snippet_truncated", None)  # only a hit `snippet_chars` cut carries it
         return data
 
     use_guidance: UseGuidance | None = None
@@ -467,7 +478,8 @@ class _SearchHit(Evidence):
     # no cosine.
     source: str = "knowledge"
     # narrow_spans=True: the sentence window of this chunk nearest the query,
-    # its character offsets in `content`, and its own similarity.
+    # its character offsets in the chunk's whole text (`content`, unless a snippet cut
+    # it), and its own similarity.
     # Empty / 0 when narrowing was not requested or the chunk is one window.
     span: Annotated[str, CONTENT] = ""
     span_start: int = 0
@@ -478,6 +490,9 @@ class _SearchHit(Evidence):
     # leaves room for a second section), and under `collapse_documents` the document's
     # other passages with the chunks each of those stood for.
     siblings_folded: int = 0
+    # True when `snippet_chars` cut `content` to a part of the passage: `text_range` then
+    # names that part, and `next` reads the whole passage. Absent otherwise.
+    snippet_truncated: bool = False
     # The copies of this passage the search folded into the hit (`dedupe`), in rank
     # order, each one you read: the same text, the same link at its source at the same
     # chunk, or a document this one replaces and its copies; under `collapse_documents`
@@ -613,6 +628,19 @@ class _SearchHit(Evidence):
     # hit's own included, as the search ranked them. Not served: `search.query`'s
     # similarity floor keeps the hit when one of them clears it.
     _copy_ranks: tuple[CopyRank, ...] = PrivateAttr(default=())
+    # The part `[start, end)` of the whole passage a snippet serves
+    # (`hit_evidence.place_snippets`), None when the hit is not cut: its discussion
+    # describes that part, and `hit_evidence.snip` cuts `content` to it. Not served.
+    _snippet: tuple[int, int] | None = PrivateAttr(default=None)
+    # The whole passage `hit_evidence.snip` cut `content` from; None when the hit is not
+    # cut. Not served: `passage_text` reads it.
+    _passage: str | None = PrivateAttr(default=None)
+
+    @property
+    def passage_text(self) -> str:
+        """The hit's whole passage: `content`, or the text a snippet cut it from. What
+        decides which hits an answer holds reads it, so `snippet_chars` changes none."""
+        return self.content if self._passage is None else self._passage
 
 
 class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
@@ -808,6 +836,20 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # How much the coverage block lists: `summary` keeps it within 1,000 characters,
     # `full` lists every source and namespace; default `summary`.
     coverage: CoverageView = "summary"
+    # Cut each hit's text to at most this many characters (40 to 4,000) around the
+    # `contains` match, else the part holding the most query words, else its head; a cut
+    # hit carries `snippet_truncated` and a `next` that reads the whole passage. Unset =
+    # the whole passage.
+    snippet_chars: SnippetChars = None
+    # Only these hit fields, by name, beside those every hit keeps: its `source_class`, a
+    # document hit's `source_uri`, `namespace`, `ref` and `next`, a live result's `id`,
+    # `url` and `source`. An unknown name is refused (reason `unknown_field`). Unset =
+    # every field.
+    fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
+    # table: `results` and `live.results` as `columns`, `rows` (one array per hit, null
+    # where a hit lacks the field) and `constants` (the columns equal on every hit).
+    # Default objects: one object per hit.
+    format: ReplyFormat = "objects"
     # How hits of archived sources and namespaces rank: `include` (the default) keeps
     # their rank, `down_rank` multiplies their score by the namespace's factor,
     # `exclude_archived` leaves them out and counts them in coverage.
@@ -971,6 +1013,16 @@ class KnowledgeSearchOutput(AudienceEcho):
     # `page_expired` when the request's `page` is unknown or expired, with no hits;
     # absent otherwise.
     abstain_code: str | None = None
+    # With `format: "table"`, in place of `results`: the fields of each row of `rows`, in
+    # the order the hits first hold them, an object of scalars as one `<field>.<key>`
+    # column per key. Absent otherwise, and when no hit matched (`results` is `[]`).
+    columns: list[str] | None = None
+    # With `format: "table"`: one array per hit, in `results` order, a cell per column of
+    # `columns`, null where the hit lacks the field.
+    rows: Annotated[list[list[Any]] | None, CONTENT] = None
+    # With `format: "table"`: the columns present and equal on every hit, by name, left
+    # out of `rows`; `{}` for a single hit.
+    constants: Annotated[dict[str, Any] | None, CONTENT] = None
     # Not on the wire: the query's vector, which the glossary's pass reuses, and whether
     # these hits miss the query (a knowledge gap), which the glossary judges again.
     _query_vec: list[float] = PrivateAttr(default_factory=list)
@@ -1039,7 +1091,14 @@ class KnowledgeSearchOutput(AudienceEcho):
             data.pop("dedupe_collapsed", None)
         if self.abstain_code is None:
             data.pop("abstain_code", None)
-        return data
+        return omit_none(data, TABLE_KEYS)  # set by the transport, for a table
+
+
+# The hit fields `fields` may name on `knowledge.search`: a document hit's, and a live
+# source's result's.
+KNOWLEDGE_HIT_FIELDS: frozenset[str] = frozenset(_SearchHit.model_fields) | frozenset(
+    KnowledgeLiveHit.model_fields
+)
 
 
 class _KnowledgeBulkEntry(BaseModel):
@@ -1223,7 +1282,7 @@ class LineRange(BaseModel):
 
 
 # The input fields a `knowledge.get` refused for its reply budget offers to narrow by.
-GET_NARROW: tuple[str, ...] = ("chars", "lines")
+GET_NARROW: tuple[str, ...] = ("chars", "lines", "fields")
 
 
 # Closed: an unknown key is refused by name, so a misspelt `end` never reads to the end.
@@ -1237,8 +1296,24 @@ class CharRange(ClosedModel):
     end: int | None = Field(default=None, ge=0)
 
 
+# Closed: an unknown key is refused by name, so a misspelt `chars` never reads the whole text.
+class FetchItem(ClosedModel):
+    """One document of a `knowledge.get` that reads several."""
+
+    # The document to fetch.
+    source_uri: str = Field(min_length=1)
+    # The namespace it is read in; unset reads the call's `namespace`. A namespace you
+    # cannot read answers as a missing document.
+    namespace: str | None = Field(default=None, min_length=1)
+    # Only these lines of its text, as the call's `lines` reads them.
+    lines: LineRange | None = None
+    # Only these characters of its text, as the call's `chars` reads them; not with `lines`.
+    chars: CharRange | None = None
+
+
 class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
-    """Fetch a single document by source_uri, or a `catalog://` catalogue card.
+    """Fetch a single document by source_uri, or a `catalog://` catalogue card, or several
+    by `items`.
 
     Returns the latest non-superseded version by default; set
     `include_superseded=True` to read an old (soft-deleted) row.
@@ -1248,8 +1323,17 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     namespace: str
     # The document to fetch; `catalog://<namespace>/<card>` reads a source's catalogue
     # card as Markdown, and `catalog://<namespace>/<type>/<card>` a provider's, such as
-    # `registration/<live source>`.
-    source_uri: str
+    # `registration/<live source>`. Leave it unset with `items`: a call names one of the
+    # two (reason `source_uri_required`).
+    source_uri: str = ""
+    # Several documents in one call, answered in `items` in this order, each read as
+    # current and whole or by its own `lines` or `chars`, at most
+    # `knowledge_fetch_max_items` (reason `limit_exceeded`). Not with `source_uri` or
+    # another field of a single document's read (reason `items_with_source_uri`). Past
+    # the reply budget the rest answer `deferred: true`, and `cut.next` reads them.
+    items: list[FetchItem] | None = Field(
+        default=None, min_length=1, max_length=FETCH_ITEMS_CEILING
+    )
     # Also return a soft-deleted or superseded version; False returns only the live one.
     include_superseded: bool = False
     # Record time: the document as it was recorded at that instant, with a
@@ -1280,6 +1364,17 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     reply_unit: Literal["chars", "passages"] | None = Field(
         default=None, json_schema_extra=MCP_HIDDEN
     )
+    # Only these answer fields (of each item, with `items`), by name, beside `found`,
+    # `source_uri`, `namespace`, `source_class`, `deferred`, what says which answer it is
+    # (`replaced_by`, `your_draft`, `draft`, and at another time `as_recorded`, `since`,
+    # `history_coverage`) and what says which span the answer holds and how it continues
+    # (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`,
+    # and with `fresh` `fresh` and `fresh_unavailable`); an unknown name is refused
+    # (reason `unknown_field`). Unset = every field.
+    fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
+    # Also read each document served from its source now, answered in `fresh` or
+    # `fresh_unavailable` and never stored; false serves the stored copy alone.
+    fresh: bool = False
     # Hidden text
     # Also return the passages the original hid, each listed in hidden_passages. A
     # person's token over HTTP only; refused to agents and over MCP.
@@ -1408,6 +1503,10 @@ class KnowledgeOutlineOutput(AudienceEcho):
     source_uri: str
     # Document title.
     title: str = ""
+    # The document's source class: `imported` or `external` for text copied from outside
+    # Loom or read live, whose title and section text an MCP reply fences (not the
+    # headings `sections` lists); '' when nothing was found.
+    source_class: str = ""
     # True when the chunks carry section headings; False means `sections` is empty.
     structured: bool = False
     # How many chunks the document has for the current embedding model.
@@ -1562,7 +1661,10 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     hidden_omitted: int = 0
 
 
-class KnowledgeGetOutput(FetchEvidence, AudienceEcho):
+class DocumentAnswer(FetchEvidence):
+    """One document as `knowledge.get` answers it: the answer of a read of one, and each
+    item of a read of several."""
+
     @model_serializer(mode="wrap")
     def _omit_past_time(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # The fields of a read at a past time ride only on an answer to a request that
@@ -1575,8 +1677,14 @@ class KnowledgeGetOutput(FetchEvidence, AudienceEcho):
             data.pop("bidi_controls", None)
         if not self.machine_omitted:
             data.pop("machine_omitted", None)
-        # The hold fields ride only on an answer to a namespace admin.
-        return omit_none(data, ("on_hold", "hold_ids"))
+        # The hold fields ride only on an answer to a namespace admin, and the fresh ones
+        # only on an answer to a request that sent `fresh`.
+        omitted = omit_none(data, ("on_hold", "hold_ids", "fresh", "fresh_unavailable"))
+        return self._shaped(project(omitted, self._projection))
+
+    def _shaped(self, data: dict[str, Any]) -> dict[str, Any]:
+        """`data` as this kind of answer serves it."""
+        return data
 
     # False when no document matched; every other field except `source_uri`,
     # `replaced_by` and the drafts (`your_draft`, `draft`, `drafts`: a new document held
@@ -1759,15 +1867,57 @@ class KnowledgeGetOutput(FetchEvidence, AudienceEcho):
     # The text the read serves from and the passages of it the original hid, which a page
     # is cut from; not served.
     _served: Served | None = PrivateAttr(default=None)
+    # What the page planner held for the answer beside its page's text, its margin
+    # included; None when no page was cut to a reply budget. Not served.
+    _beside_page: int | None = PrivateAttr(default=None)
     # A source's copy the read served, as its read receipt names it (in its mirror); None
     # for a namespace's own document. Not served.
     _source_copy: ReceiptedDocument | None = PrivateAttr(default=None)
+    # The catalogue card the read served, as its read receipt names it; None for a
+    # document. Not served.
+    _card: Item | None = PrivateAttr(default=None)
+    # The fields `fields` asked for and those every answer keeps (`read_projection`); None
+    # serves every field. Not served.
+    _projection: frozenset[str] | None = PrivateAttr(default=None)
 
     # Legal holds, answered to a namespace admin only
     # Whether a legal hold preserves the document: it can't be deleted or moved.
     on_hold: bool | None = None
     # The holds that preserve it ("H-7"), lowest first.
     hold_ids: list[str] | None = None
+
+
+# What a deferred item of a read of several documents serves: its address alone.
+_DEFERRED_ITEM_FIELDS = frozenset({"found", "source_uri", "namespace", "deferred"})
+# What the answer of a read of several documents serves beside its items.
+_ITEMS_ANSWER_FIELDS = frozenset({"found", "source_uri", "items", "truncated", "cut"})
+
+
+class FetchItemOut(DocumentAnswer):
+    """One document of a read of several (`items`), at the place the call named it."""
+
+    # False when no document matched or you cannot read its namespace, alike; null when
+    # it was deferred. Wider than a read of one document's, which is never null.
+    found: bool | None = None  # type: ignore[assignment]
+    # True when the item was not read, past the reply budget: the answer's `cut.next`
+    # reads it.
+    deferred: bool = False
+
+    def _shaped(self, data: dict[str, Any]) -> dict[str, Any]:
+        return project(data, _DEFERRED_ITEM_FIELDS) if self.deferred else data
+
+
+class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
+    # With `items`: each document in the order the call named it, its `namespace` the one
+    # it was read in; the answer then holds `found` (true when any item was found),
+    # `source_uri` '', `truncated` and `cut` alone. Absent on a read of one document.
+    items: list[FetchItemOut] | None = None
+
+    def _shaped(self, data: dict[str, Any]) -> dict[str, Any]:
+        if self.items is None:
+            data.pop("items", None)
+            return data
+        return project(data, _ITEMS_ANSWER_FIELDS)
 
 
 class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):
@@ -1890,6 +2040,10 @@ class _KnowledgeListEntry(ProjectedRow):
     namespace: str
     source_uri: str
     title: str
+    # Its source class: `imported` or `external` for text copied from outside Loom, whose
+    # title, preview, properties and repository path an MCP reply fences. Rides whatever
+    # `fields` names.
+    source_class: str = ""
     # The meeting's topic for a transcript whose store names one; '' otherwise.
     topic: Annotated[str, CONTENT] = ""
     description: Annotated[str, CONTENT] = ""

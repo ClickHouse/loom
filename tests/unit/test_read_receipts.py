@@ -2567,7 +2567,12 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
             note_document,
             chunk,
         ),
-        "knowledge.get": (lookup, SimpleNamespace(_source_copy=None), note_document, document),
+        "knowledge.get": (
+            SimpleNamespace(**ident, items=None),  # a read of one document
+            SimpleNamespace(_source_copy=None),
+            note_document,
+            document,
+        ),
         # A list's entry pairs with no note of a recalled row: it is a list read's own kind.
         "knowledge.list": (
             KnowledgeListInput(org="o", namespace="n"),

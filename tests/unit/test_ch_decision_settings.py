@@ -678,10 +678,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         unended=consent.UNENDED,
         ch=c,  # type: ignore[arg-type]
     ),
-    # The consents a person lists, cut to their view, and the one a revoke names by its id.
+    # The consents a person lists, cut to their view, the orgs a deployment-wide credential
+    # list reads them of, and the one a revoke names by its id.
     "delegation consent listing": lambda c: consent.listing(
         "acme", persons=["ada"], view=None, limit=10
     ),
+    "orgs holding a live consent": lambda c: consent.live_orgs(),
     "delegation consent by id": lambda c: consent.by_id("acme", "c" * 32),
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
@@ -940,6 +942,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The sources retired in the last day are those the governance pass may retract.
     "sources retired since": lambda c: source_store.retired_since(
         datetime(2026, 1, 1, tzinfo=UTC),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Of those, the ones whose sync state holds an open removal mark are retracted: the
+    # pass reads the marks, and reads them again under each source's turn lease.
+    "retired sources' removal marks": lambda c: source_store.read_removal_marks(
+        "acme",
+        {("docs", "notes"): "src_1"},
         ch=c,  # type: ignore[arg-type]
     ),
     # Whether a source removed in the last day still holds items decides its retraction.

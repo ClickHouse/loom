@@ -79,6 +79,16 @@ class LostAnswers:
         return self.row
 
 
+class SilentStandbys(LostAnswers):
+    """A pooled connection whose COMMIT lands and never answers, as when the standbys a
+    commit waits for stay silent: the wait ends only when its caller is cancelled."""
+
+    async def commit(self) -> None:
+        self.landed += self._open or []
+        self._open = None
+        await asyncio.Event().wait()
+
+
 def pooled(monkeypatch: pytest.MonkeyPatch, conn: Any) -> None:
     """Every pooled connection `pg` hands out is `conn`."""
 

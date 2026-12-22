@@ -33,6 +33,7 @@ from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import search_pages
 from server.memory.app.loom_search import parked, sections, tracker_leg
 from server.memory.app.search.output import serve_parked_rows
+from server.memory.domain.search_types import SHARED_AGENT
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tracker.app import parked_reads as tracker_reads
@@ -1168,6 +1169,85 @@ async def test_a_row_with_no_identity_fails_under_a_narrower_read_scope(
     )
     assert [(i, hit.memory_key) for i, hit in served] == [(5, "chunk")]
     assert failed == 1
+
+
+def _parked_clip(key: str, text: str, *, governed: bool = False) -> dict[str, Any]:
+    """A memory hit holding `text` with its ranking terms, parked with its tags as a page
+    parks it; a governed one is a shared definition's."""
+    hit = _MemorySearchHit(
+        memory_key=key,
+        memory_type="semantic",
+        content_excerpt=text,
+        distance=0.2,
+        similarity=0.8,
+        namespace=NS,
+        version=7,
+        explanation="dense leg, rank 1",
+        score_components={"rank_score": 0.8},
+        governed=governed,
+    )
+    hit._row_identity = (SHARED_AGENT, "-", "-") if governed else ("writer", "u-1", "-")
+    hit._row_tags = []
+    hit._row_version = 7
+    return search_pages.parked_row(hit)
+
+
+@pytest.mark.parametrize(
+    ("sent", "body", "terms"),
+    [
+        ({}, "w" * 1_000, False),
+        ({"explain": False}, "w" * 1_000, False),
+        ({"bodies": "none", "explain": True}, "", True),
+    ],
+)
+async def test_a_memory_page_shapes_its_rows_as_the_search_asked(
+    heads: dict[str, int], sent: dict[str, Any], body: str, terms: bool
+) -> None:
+    """A `search.query` page serves its parked memory rows with the `bodies` and true
+    `explain` the call sent: an unset `bodies` the stored clip, and the ranking terms only
+    under `explain: true`. Fails when the page drops what the call sent, or serves an unset
+    `bodies` as another tier."""
+    heads.update(kept=7)
+    refs: list[Any] = [(0, {"section": "memory", "row": _parked_clip("kept", "w" * 1_000)})]
+    asked = SearchInput(org=ORG, namespace=NS, query="launch plan", **sent)
+    ((at, hit),), failed = await parked._serve_memory(asked, {}, refs)
+    served = hit.model_dump(mode="json")
+    assert (at, failed, served["content_excerpt"]) == (0, 0, body)
+    named = {"explanation", "score_components"} & served.keys()
+    assert named == ({"explanation", "score_components"} if terms else set())
+
+
+@pytest.mark.parametrize(("budget", "whole"), [(None, False), (8_000, True)])
+async def test_a_memory_page_spends_the_body_budget_the_search_sent(
+    monkeypatch: pytest.MonkeyPatch, heads: dict[str, int], budget: int | None, whole: bool
+) -> None:
+    """A parked definition of about 5,500 tokens under `bodies: "unit"`: past the default
+    body budget it keeps its clip, naming search.query with a larger budget, and the
+    call's own `body_budget_tokens` of 8,000 serves it whole. Fails when the page drops the
+    budget the call sent, or names memory.search."""
+    from server.memory.app.search import term_leg
+    from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
+
+    async def still_governed(org: str, ns: str, query: str, hits: list[Any], **_: Any) -> Any:
+        return hits
+
+    monkeypatch.setattr(term_leg, "refresh_parked", still_governed)
+    text = "TTL: " + "the time a row lives. " * 1_000
+    heads.update({"glossary/ttl": 7})
+    row = _parked_clip("glossary/ttl", text, governed=True)
+    asked = SearchInput(
+        org=ORG,
+        namespace=NS,
+        query="launch plan",
+        bodies="unit",
+        **({} if budget is None else {"body_budget_tokens": budget}),
+    )
+    ((_, hit),), _ = await parked._serve_memory(asked, {}, [(0, {"section": "memory", "row": row})])
+    if whole:
+        assert (hit.content_excerpt, hit.body_truncated, hit.next) == (text, False, "")
+    else:
+        assert hit.body_truncated is True and len(hit.content_excerpt) < len(text)
+        assert hit.next == SEARCH_QUERY_LARGER_BUDGET_NEXT
 
 
 async def test_a_unified_page_notes_its_documents_as_the_search_does(

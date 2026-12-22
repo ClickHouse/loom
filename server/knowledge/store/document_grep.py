@@ -30,6 +30,7 @@ class GrepRow(NamedTuple):
     hit: bool  # whether the text satisfies the condition; the statement returns no text
     hidden_json: str = ""  # the hit row's hidden spans (`hidden_text`); '' for any other row
     hidden_visible: tuple[str, ...] = ()  # the hit row's passages a person shows to agents
+    source_class: str = ""  # `imported` or `external` for text copied from outside Loom
 
 
 def _scope_sql(
@@ -119,7 +120,8 @@ async def grep_rows(
         f"""
         SELECT namespace, source_uri, revision, length(content) AS text_bytes,
                {condition} AS hit, if(hit, hidden_json, '') AS hidden_json,
-               if(hit, hidden_visible, []) AS hidden_visible
+               if(hit, hidden_visible, []) AS hidden_visible,
+               toString(source_class) AS source_class
         FROM loom.documents FINAL
         WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}}
           AND (namespace < {{zn:String}}
@@ -138,6 +140,7 @@ async def grep_rows(
             bool(r["hit"]),
             str(r["hidden_json"]),
             tuple(r["hidden_visible"]),
+            str(r["source_class"]),
         )
         for r in rows
     ]

@@ -184,7 +184,9 @@ class ValidationError(LoomServerError):
     read: the same answer whether the source does not exist or sits where the caller
     cannot read. `search.query` answers it with `reason` `sources_without_section` and
     `field` for `sources` or `kinds` sent with `sections` that hold no section they
-    filter (`knowledge`, `catalog`, or the live sources).
+    filter (`knowledge`, `catalog`, or the live sources). A read that takes `fields`
+    answers it with `reason` `unknown_field`, `field` (the first unknown name sent),
+    `unknown_fields` and `known_fields` for a name the op does not serve, before any read.
     `insights.query` answers it with `reason` `limit_exceeded` (`field` `doc_sets`) for
     more document sets than `insights_doc_sets_max`, and with a search's refusals of a
     set's fields (its `limit_exceeded` and `unknown_source` for `sources` and `kinds`
@@ -1867,6 +1869,16 @@ class BackendUnavailableError(LoomServerError):
     answers it when it outruns the claim's bound, with `outcome_unknown: true` when the
     bound cut a Postgres commit's wait: the change may be in force, and is read before it
     is sent again.
+
+    A block that holds a claim of `server.core.leases` (`holding`, `holding_all`) answers
+    it when it outruns the claim's bound (`ClaimExpired`), with `outcome_unknown: true`
+    when the bound cut a write that may be in force: a Postgres commit that was sent, a
+    document's publication, or under a claim that settles its writes an insert ClickHouse
+    has not answered. A block of such a claim that returns with an insert unanswered
+    answers it the same way (`LeaseUnavailable`). With an insert unanswered the claim's
+    keys are left to expire, and `retry_after_s` is the claim's TTL. The write is read
+    before the call is sent again. An op that answers a claim's expiry with an error of
+    its own carries that error's fields instead.
 
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record

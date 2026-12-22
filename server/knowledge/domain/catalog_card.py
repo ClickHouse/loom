@@ -26,6 +26,7 @@ from server.core.content_tag import CONTENT
 from server.core.evidence import Authority
 from server.core.input_bounds import ClosedModel
 from server.core.invisible_chars import HIDDEN, INVISIBLE, strip_invisible
+from server.core.read_envelope import SourceState
 from server.knowledge.domain.slack import ADDRESS_PREFIX as CHAT_PREFIX
 
 DESCRIPTION_MAX = 500  # not a setting: the card wire contract
@@ -801,6 +802,9 @@ CardType = Literal["source", "repository_set", "registration"]
 # addressed under its type, so a source and a live source of one name each keep an address
 # of their own. A repository set's card has none: no reader serves it at an address.
 _ADDRESS_TYPES: dict[str, CardType] = {"": "source", "registration": "registration"}
+# A card's state: its source's, as a read's coverage names it, or `failed` for a live
+# registration one of whose operations failed its scheduled probe three times in a row.
+CardState = Literal[SourceState, "failed"]
 # A sentence ends at '.', '!' or '?' before white space, or at a line break.
 _SENTENCE_END_RE = re.compile(r"[.!?](?=\s)|\n")
 

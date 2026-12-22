@@ -6649,6 +6649,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::OrgDomainRemoveOutput>, crate::CallFailure> {
         self.call("org.domain.remove", &request, options).await
     }
+    /// Call `credentials.list`.
+    pub async fn credentials_list(
+        &self,
+        request: crate::CredentialsListInput,
+    ) -> Result<crate::CredentialsListOutput, crate::Error> {
+        self.credentials_list_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `credentials.list` with per-request options and metadata.
+    pub async fn credentials_list_with_options(
+        &self,
+        request: crate::CredentialsListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CredentialsListOutput>, crate::CallFailure> {
+        self.call("credentials.list", &request, options).await
+    }
     /// Call `person.alias_add`.
     pub async fn person_alias_add(
         &self,

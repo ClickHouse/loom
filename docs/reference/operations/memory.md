@@ -2647,7 +2647,7 @@ Search the namespace's memories.
 | `include_duplicates` | `bool` | `False` | A `status='duplicate'` row (set-time dedup at 0.97 cosine named its canonical in `duplicate_of`) is not served; its canonical takes the slot, disclosed on the hit as `resolved_from`. |
 | `include_superseded` | `bool` | `False` | A `status='superseded'` row (a later write replaced it) is not served unless asked. |
 | `include_proposed` | `bool` | `False` | `status='proposed'` rows (facts on trial; a human administrator accepts one, no policy does) are served only here, when asked. |
-| `explain` | `bool \| None` | `None` | Carry per-hit `explanation` and `score_components`. |
+| `explain` | `bool \| None` | `None` | Carry per-hit `explanation` and `score_components`: only `true` does; unset and `false` send neither. |
 | `legs` | `list[Literal['memory', 'sessions']] \| None` | `None` | The legs the caller can show. |
 | `auto_touch` | `bool` | `True` | Record append-only recall usage for every returned row (powers recall_count / last_recalled_at via loom.memory_usage_*, no read-path mutation of loom.memory). |
 | `user_id` | `str \| None` | `None` | filter by user_id (for preference recall) |
@@ -2798,7 +2798,7 @@ Same shape as memory.search, less `coverage`; returns the vector leg's per-candi
 | `include_duplicates` | `bool` | `False` | A `status='duplicate'` row (set-time dedup at 0.97 cosine named its canonical in `duplicate_of`) is not served; its canonical takes the slot, disclosed on the hit as `resolved_from`. |
 | `include_superseded` | `bool` | `False` | A `status='superseded'` row (a later write replaced it) is not served unless asked. |
 | `include_proposed` | `bool` | `False` | `status='proposed'` rows (facts on trial; a human administrator accepts one, no policy does) are served only here, when asked. |
-| `explain` | `bool \| None` | `None` | Carry per-hit `explanation` and `score_components`. |
+| `explain` | `bool \| None` | `None` | Carry per-hit `explanation` and `score_components`: only `true` does; unset and `false` send neither. |
 | `legs` | `list[Literal['memory', 'sessions']] \| None` | `None` | The legs the caller can show. |
 | `auto_touch` | `bool` | `True` | Record append-only recall usage for every returned row (powers recall_count / last_recalled_at via loom.memory_usage_*, no read-path mutation of loom.memory). |
 | `user_id` | `str \| None` | `None` | filter by user_id (for preference recall) |

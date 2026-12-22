@@ -40,7 +40,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
 )
-from server.knowledge.app import contract_admin, contract_view, lifecycle
+from server.knowledge.app import contract_admin, contract_view, lifecycle, mode_advice
 from server.knowledge.domain import catalog_card as card
 from server.knowledge.domain import contract_choice
 from server.knowledge.domain import sources as domain
@@ -768,6 +768,9 @@ async def update_card(
         row = await write_changes(live, stored, _changes(ctx, sent))
     if row is not None:
         _after(live, stored or CARD_DEFAULTS, row)
+    if modes := sent.get("modes"):
+        # The advice a mode change settles goes, whether or not the rung moved.
+        await mode_advice.clear(live, {n: c.rung() if c else None for n, c in modes.items()})
     shown = summary_for(_fields(row or stored), admin=True, items=True, advice=advice)
     shown.lifecycle = await lifecycle.card_lifecycle(
         live.namespace, row or stored, reach_of(live.org)
