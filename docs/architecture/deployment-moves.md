@@ -381,8 +381,9 @@ instead of replacing:
   reads. An org of the source suspended there counts as given away only when this
   deployment holds it; one suspended for another reason keeps the source serving its rows.
   Either is written after this deployment's record, so a run that stopped between
-  the two finishes the fence on its rerun; a source with a row for the absorb already is
-  left as it stands, so a released source stays released.
+  the two finishes the fence on its rerun, and a rerun after the orgs the source kept
+  left it (deleted there) fences it whole; a source fenced whole or released for the
+  absorb is left as it stands, so a released source stays released.
 - **Under the Postgres authority** (`server/cli/consolidate_pg.py`), both sides run it,
   the source's orgs are read from its Postgres `loom.namespaces` (its ClickHouse holds a
   mirror a delivery behind), and the last pass also copies the orgs' Postgres rows, after

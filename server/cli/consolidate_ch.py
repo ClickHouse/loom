@@ -21,10 +21,11 @@ from typing import Any, Literal
 
 from server.cli import absorb_objects, move_ch
 from server.cli.move_ch import Endpoint, Table
-from server.core import ch, ch_errors
+from server.core import ch, ch_errors, ch_params
 from server.core.ch_names import SCHEMA, TELEMETRY
 
-# This deployment's tables with an `org` column that an absorb does not copy, and why.
+# The tables an absorb does not copy, and why: those a move does not copy
+# (`move_ch.NOT_COPIED`), and the org tables a move copies and an absorb does not.
 NOT_CARRIED: Mapping[str, str] = {
     **move_ch.NOT_COPIED,
     "agent_run_claims": "a run's claim, held by a process of the source",
@@ -105,17 +106,15 @@ class Sealed:
 
 
 def sealed_columns() -> dict[str, Sealed]:
-    """The tables whose rows hold sealed values (`server/cli/secrets.py` SEALED), the
-    deployment's own tables with no `org` column (its keys, provider configuration and
-    assistant service) included: a caller keeps the tables it copies."""
+    """Each table's sealed columns (`server/cli/secrets.py` SEALED), but a value at a JSON
+    path inside a column, which only the deployment's provider configuration holds: a
+    caller keeps the org tables it copies."""
     from server.cli.secrets import SEALED
 
     out: dict[str, Sealed] = {}
     for table, column, path, purpose, _filter in SEALED:
-        name = table.removeprefix("loom.")
-        if path or name in NOT_CARRIED or name == "signing_keys":
-            continue  # a JSON path is only in the deployment's provider configuration
-        out.setdefault(name, Sealed({})).columns[column] = purpose
+        if not path:
+            out.setdefault(table.removeprefix("loom."), Sealed({})).columns[column] = purpose
     return out
 
 
@@ -356,11 +355,13 @@ def bot_filter(source_database: str, orgs: Sequence[str], held: Sequence[str]) -
     older version of a bot since made an admin, or moved to another org, is not copied as a
     bot of the orgs either."""
     theirs = f"{move_ch.quoted(source_database)}.{BOTS}"
+    # A central deployment's names can pass one form field: bound in as many as they need.
+    not_held, params = ch_params.none_of("name", list(held), "held_bots")
     return (
         f"platform_admin = 0 AND name IN (SELECT name FROM {theirs} FINAL "
         "WHERE org IN {orgs:Array(String)} AND platform_admin = 0 "
-        "AND name NOT IN {held_bots:Array(String)})",
-        {"held_bots": list(held)},
+        f"AND {not_held})",
+        params,
     )
 
 

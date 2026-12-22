@@ -1305,16 +1305,18 @@ class _Fence:
     say: Say = print
 
     def write(self, landed: dict[str, Any], orgs: list[str]) -> None:
-        """Once: the whole source when no org of it is left (it then refuses to start),
-        else each absorbed org, which the source's own org directory suspends. An org left
-        counts unless it is suspended there and held here, given by an earlier absorb: one
+        """The whole source when no org of it is left (it then refuses to start), else each
+        absorbed org, which the source's own org directory suspends. An org left counts
+        unless it is suspended there and held here, given by an earlier absorb: one
         suspended for another reason keeps its rows where they are served from. A rerun
-        after a crash between the target's record and this finishes it; a source released
-        since stays released."""
+        after a crash between the target's record and this finishes it, and one after the
+        orgs the source kept left it fences it whole; a source fenced whole or released
+        since stays as it is."""
         from server.cli import consolidate_ch as cc
 
         (src, database), (dst, here_db), say = self.there, self.here, self.say
-        if _move_row(src, database, landed["move_id"], "source"):
+        written = _move_row(src, database, landed["move_id"], "source")
+        if written is not None and written["state"] != "copied":
             return
         states = _directory_states(src, database)
         others = [o for o in self.held_there if o not in orgs]
@@ -1328,6 +1330,8 @@ class _Fence:
         if not left:
             _record_move(src, database, {**row, "state": "moved"}, say)
             say("✓ absorbed. The source now refuses to start: its orgs are served here")
+        elif written is not None:
+            return  # the orgs it kept still serve there
         else:
             _suspend(src, database, orgs, states)
             _record_move(src, database, {**row, "state": "copied"}, say)

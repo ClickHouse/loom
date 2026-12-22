@@ -416,11 +416,13 @@ class _Source:
     """A source ClickHouse: its deployment_moves rows, its org directory and its orgs,
     answering the reads the fence makes and keeping what it inserts."""
 
-    def __init__(self, orgs: list[str], directory: dict[str, str], moved: bool = False) -> None:
+    def __init__(
+        self, orgs: list[str], directory: dict[str, str], moved: str | None = None
+    ) -> None:
         from server.auth.local_orgs import COLUMNS
 
         self.orgs = orgs
-        self.moved = moved
+        self.moved = moved  # the state of the absorb's source row, if it has one
         self.rows = {
             o: {c: None for c in COLUMNS}
             | {"org": o, "state": state, "version": 3, "origin": "admin", "display_name": o}
@@ -432,7 +434,8 @@ class _Source:
         from server.auth.local_orgs import COLUMNS
 
         if "deployment_moves" in sql:
-            found = [tuple(_LANDED[c] for c in MOVE_COLUMNS)] if self.moved else []
+            row = {**_LANDED, "state": self.moved}
+            found = [tuple(row[c] for c in MOVE_COLUMNS)] if self.moved else []
         elif "org_directory" in sql:
             found = [tuple(r[c] for c in COLUMNS) for r in self.rows.values()]
         else:
@@ -506,11 +509,49 @@ def test_a_source_that_keeps_an_org_suspends_only_the_orgs_it_gave_away() -> Non
         assert row["state"] == "suspended" and row["suspended_at"] is not None
 
 
-def test_a_source_fenced_or_released_once_is_not_fenced_again() -> None:
-    src = _Source(["initech"], {}, moved=True)
-    assert instance_absorb._move_row(src, "loom", _LANDED["move_id"], "source") == _LANDED
+@pytest.mark.parametrize("state", ["moved", "released"])
+def test_a_source_fenced_or_released_once_is_not_fenced_again(state: str) -> None:
+    src = _Source(["initech"], {}, moved=state)
+    row = instance_absorb._move_row(src, "loom", _LANDED["move_id"], "source")
+    assert row == {**_LANDED, "state": state}
     _fence(src, ["initech"])
     assert src.inserts == {}
+
+
+def test_a_source_that_kept_orgs_is_fenced_whole_by_a_rerun_once_they_left() -> None:
+    """The last pass recorded the source `copied`, as hooli still served there; hooli was
+    deleted there since. A rerun of the same absorb records it moved, so it refuses to
+    start, and suspends nothing again."""
+    src = _Source(["initech"], {"initech": "suspended"}, moved="copied")
+    _fence(src, ["initech"])
+    (moved,) = src.inserts["deployment_moves"]
+    assert (moved["role"], moved["state"], moved["move_id"]) == (
+        "source",
+        "moved",
+        _LANDED["move_id"],
+    )
+    assert "org_directory" not in src.inserts
+
+
+def test_a_source_that_still_serves_the_orgs_it_kept_is_left_copied_on_a_rerun() -> None:
+    src = _Source(["initech", "hooli"], {"initech": "suspended"}, moved="copied")
+    _fence(src, ["initech"])
+    assert src.inserts == {}
+
+
+def test_the_bot_filter_binds_any_number_of_names_held_here() -> None:
+    """A central deployment's bot names can pass one form field
+    (`http_max_field_value_size`): the filter binds them in as many parameters as they
+    need, each name once."""
+    from server.core import ch_params
+
+    held = [f"bot-{n:05d}-of-another-org" for n in range(20_000)]
+    sql, params = cc.bot_filter("loom", ["acme"], held)
+    assert len(params) > 1
+    assert sorted(n for names in params.values() for n in names) == held
+    for name in params:
+        assert sum(map(ch_params.rendered_width, params[name])) <= ch_params.FIELD_BYTES
+        assert f"name NOT IN {{{name}:Array(String)}}" in sql
 
 
 def test_an_org_suspended_for_another_reason_keeps_the_source_serving_its_rows() -> None:
