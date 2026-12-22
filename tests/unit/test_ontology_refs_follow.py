@@ -48,7 +48,7 @@ from server.identity.app.code_refs import ResolvedRef
 from server.identity.app.ontology_refs import pending_row
 from server.identity.app.ontology_refs_follow import OntologyRefs, settle_owed
 from server.identity.app.ontology_refs_pass import RefsResult
-from server.identity.domain.ontology_refs import MEMBER_CHARS, MEMBERS_MAX
+from server.identity.domain.ontology_refs import MEMBER_CHARS, MEMBERS_MAX, TEXT_LEAF_KINDS
 from server.identity.store import ontology_refs as store
 from server.identity.store.ontology_refs import RefRow, ref_row
 from tests.unit.ch_fake import RecordingCH
@@ -685,10 +685,10 @@ async def test_a_graphql_reformat_is_quiet(table: RefsTable, repo: _Repo) -> Non
 
 async def _edited(
     table: RefsTable, repo: _Repo, path: str, src: str, name: str, old: str, new: str
-) -> tuple[str, str, str]:
+) -> tuple[str, str, str, str]:
     """A ref to `name` in `src`, stored with the kinds the resolver gives its parsed
-    definition and followed past `old` edited to `new`: its def kind, shown state and
-    change kind."""
+    definition and followed past `old` edited to `new`: its symbol kind, def kind, shown
+    state and change kind."""
     c0 = repo.commit({path: src})
     file = await memory_links.parsed(ORG, CNS, c0, path)
     assert file is not None
@@ -697,7 +697,7 @@ async def _edited(
     await _baselined(table, c0, path, name, kind=kinds["symbol_kind"], def_kind=kinds["def_kind"])
     c1 = repo.commit({path: src.replace(old, new)})
     row, _ = await _followed(table, c0, c1)
-    return kinds["def_kind"], row["shown_state"], row["change_kind"]
+    return kinds["symbol_kind"], kinds["def_kind"], row["shown_state"], row["change_kind"]
 
 
 @pytest.mark.parametrize(
@@ -739,7 +739,9 @@ async def test_without_a_grammar_a_callable_or_other_leaf_reads_changed_only_wit
 ) -> None:
     """A leaf other than a data leaf is compared by its head, as `symbol_prints` reads it:
     an edit outside the head reads quiet, and one inside it a signature change."""
-    assert await _edited(table, repo, path, src, name, old, new) == ("leaf", state, change)
+    kind, *followed = await _edited(table, repo, path, src, name, old, new)
+    assert kind not in TEXT_LEAF_KINDS  # a data leaf is compared by its whole text
+    assert followed == ["leaf", state, change]
 
 
 @pytest.mark.parametrize(
@@ -766,7 +768,8 @@ async def test_without_a_grammar_a_container_reads_changed_with_its_own_lines_or
 ) -> None:
     """A container is compared by its head, its own lines and its members' names and
     heads, as `symbol_prints` reads them, and not by its members' other lines."""
-    assert await _edited(table, repo, path, src, name, old, new) == ("container", state, change)
+    _, *followed = await _edited(table, repo, path, src, name, old, new)
+    assert followed == ["container", state, change]
 
 
 async def test_a_class_moved_to_another_file_reads_current_at_its_new_path(

@@ -63,7 +63,7 @@ A repository is checked within a minute of its index moving (`LOOM_ONTOLOGY_CODE
 
 ### What a change flags
 
-Only a material change flags a term; any other change moves the ref's baseline and flags nothing. The table below gives which changes are material in each language, and the team vocabulary architecture's [quiet-change rule](../architecture/team-vocabulary.md#the-quiet-change-rule) states the rule. In the table, a definition's head is its declaration: its parameters, bases, decorators and return type. A file ref never reads changed; it reads missing once the file is removed.
+Apart from a rename or a removal (above), only a material change flags a term; any other change moves the ref's baseline and flags nothing. The table below gives which changes are material in each language it lists, and the team vocabulary architecture's [quiet-change rule](../architecture/team-vocabulary.md#the-quiet-change-rule) states the rule. In the table, a definition's head is its declaration: its parameters, bases, decorators and return type. A file ref never reads changed; it reads missing once the file is removed.
 
 In Python, TypeScript, JavaScript, Go, Java, Rust, C and C++ a definition is compared by its parse, and a reformat that leaves the same tokens, nested the same way, is quiet. In the other languages it is compared by its text, not by a parse, and the table holds except in a few cases, where a change it marks quiet flags or one it marks changed does not: some spacing and comment edits, and edits to some lines a head leaves out or takes in. The code index architecture's [definition prints](../architecture/code-index-architecture.md#definition-prints) lists the cases known.
 

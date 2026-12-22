@@ -2252,7 +2252,8 @@ break, a known limit with two sides. A comment marker on a later line of a multi
 string blanks the rest of that line, so an edit after it (in a URL, past its `//`) moves
 only the text. On the line a multi-line string closes on, its closing quote opens a string
 as any quote there does, so a comment after it is read as text: in a SQL view,
-`b , c' AS t -- label` keeps `-- label` in every print.
+`b , c' AS t -- label` keeps `-- label` in each print taken after the scan that holds that
+line (`doc_blind`, `own`).
 
 Where whitespace beside punctuation is layout (SQL, proto, Thrift, Prisma, FlatBuffers,
 GraphQL, C#, Kotlin, PHP, Jsonnet, HCL), a layout pass runs over the comment-blanked lines
@@ -2261,7 +2262,7 @@ fold whitespace. In Ruby and the shell a space separates a call's arguments (`f 
 `f - 1`), in Swift it decides whether an operator is prefix, postfix or infix, in Scala an
 identifier can end in operator characters after `_` (`empty_? : Boolean` is not
 `empty_?: Boolean`), in YAML `key:value` is no pair, and markup's text keeps its spaces;
-Lua, TLA+ and the other config languages (TOML, …) have none either. In the pass:
+Lua, TLA+, TOML and the other config languages have no layout pass either. In the pass:
 
 - A string, read as the comment scan reads one, is held as written. As it cannot cross a
   line break, on a later line of a multi-line string, of a heredoc (PHP, HCL), of a
@@ -2299,10 +2300,10 @@ before any parameter list stays in the head, as it most often binds a value
 (`M.total = function(a, b)`, an HCL local's `region = "us-east-1"`), which a constant's
 head holds on a grammar lane too. A body on the head's line that none of those opens is in
 the head as well: Scala's `def isEmpty: Boolean = size == 0` and Ruby's
-`def name; @name; end` are their own heads.
-Two known limits follow. When a line before the one naming the definition is no attribute
-or annotation line (a return type or modifiers on a line of their own), the head stops on
-that line, so the name and the parameter list after it are outside it: a C# method written
+`def name; @name; end` are their own heads. Two known limits follow. When a line before
+the one naming the definition is no attribute or annotation line (a return type or
+modifiers on a line of their own), the head stops on that line, so the name and the
+parameter list after it are outside it: a C# method written
 `public static IReadOnlyList<Order>` over `Pending(int limit)` has its first line as its
 head. And a return type or a `where` clause on a later line is outside it: Swift's
 `-> Int` on the line after `func total(a: Int)` is not in the function's head. Where it
