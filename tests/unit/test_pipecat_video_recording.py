@@ -762,6 +762,19 @@ def test_receipt_validation_precedes_observed_values(recorder, tmp_path, mutatio
     display.assert_not_called()
 
 
+def test_renderer_refuses_unqualified_pillow_before_opening_encoder(recorder):
+    module, _ = recorder
+    with (
+        mock.patch.object(module.platform, "system", return_value="Linux"),
+        mock.patch.object(module.platform, "machine", return_value="x86_64"),
+        mock.patch.object(module.importlib.metadata, "version", side_effect=["0.6.0", "13.0.0"]),
+        mock.patch.object(module.importlib.resources, "files") as files,
+    ):
+        with pytest.raises(ValueError, match="encoder_dependency_unqualified"):
+            module.packaged_encoder()
+    files.assert_not_called()
+
+
 def test_pinned_encoder_hash_refuses_before_launch(recorder, tmp_path):
     module, _ = recorder
     binary = tmp_path / module.ENCODER_FILE
@@ -770,7 +783,9 @@ def test_pinned_encoder_hash_refuses_before_launch(recorder, tmp_path):
     with (
         mock.patch.object(module.platform, "system", return_value="Linux"),
         mock.patch.object(module.platform, "machine", return_value="x86_64"),
-        mock.patch.object(module.importlib.metadata, "version", side_effect=["0.6.0", "13.0.0"]),
+        mock.patch.object(
+            module.importlib.metadata, "version", side_effect=["0.6.0", "13.1.0.dev0"]
+        ),
         mock.patch.object(module.importlib.resources, "files", return_value=tmp_path.parent),
         mock.patch.object(
             module.Path,

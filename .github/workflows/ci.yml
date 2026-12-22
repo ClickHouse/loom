@@ -472,6 +472,10 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
+      - name: Install Pillow build headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev
       - name: Install Loom from uv.lock (dev, code, local-embedder extras)
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
