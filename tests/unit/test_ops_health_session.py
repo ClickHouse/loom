@@ -224,12 +224,14 @@ def test_ops_health_reports_an_embedder_that_cannot_embed_with_its_problems_fix(
 def test_ops_health_names_the_hold_of_a_configuration_held_sealed(
     monkeypatch: pytest.MonkeyPatch, held: bool, key: bool
 ) -> None:
-    """While the committed configuration is held sealed, model work is held, so search by
-    meaning is unavailable whatever the environment's embedder, and the line names the hold
-    with the `sealing_root` fix: the refresh loop applies the configuration once the key
-    manager answers. Fails with the line graded on the environment's embedder, or read as
-    an unread answer whose fix is to run the doctor again."""
+    """While the committed configuration is held sealed and the key manager has not
+    answered, model work is held, so search by meaning is unavailable whatever the
+    environment's embedder, and the line names the hold with the `sealing_root` fix: the
+    refresh loop applies the configuration once the key manager answers. Fails with the line
+    graded on the environment's embedder, or read as an unread answer whose fix is to run
+    the doctor again."""
     import server.core.ch as ch_module
+    from server.auth import sealing
     from server.insights.app import provider_runtime
 
     monkeypatch.setattr(settings, "extraction_queue_enabled", True)
@@ -241,6 +243,7 @@ def test_ops_health_names_the_hold_of_a_configuration_held_sealed(
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setattr("server.llm.gateway.keyless", lambda: False)
     monkeypatch.setattr(provider_runtime, "_sealed_held", "c2" if held else "")
+    monkeypatch.setattr(sealing, "configuration_refusal", lambda: "")
     monkeypatch.setattr(ch_module, "get_client", lambda: _OpsCH())
 
     out = asyncio.run(ops_mod.handle_ops_health(OpsHealthInput(org="o")))

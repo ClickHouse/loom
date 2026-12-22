@@ -648,7 +648,7 @@ async def test_a_saved_configuration_the_secret_does_not_open_refuses_as_its_loa
     ["", "the root LOOM_SEALING_KMS_KEY unwraps equals LOOM_JWT_SECRET"],
     ids=["not-unwrapped", "root-refused"],
 )
-async def test_a_configuration_sealed_under_a_root_not_unwrapped_holds_model_work_unchecked(
+async def test_a_configuration_sealed_under_a_root_not_held_holds_model_work_unchecked(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, refusal: str
 ) -> None:
     """A committed configuration sealed under a sealing root the process does not hold:

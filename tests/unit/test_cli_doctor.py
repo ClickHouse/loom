@@ -486,7 +486,7 @@ def test_the_doctor_does_not_check_a_saved_configuration_its_secret_does_not_ope
     ["", "the root LOOM_SEALING_KMS_KEY unwraps equals LOOM_JWT_SECRET"],
     ids=["not-unwrapped", "root-refused"],
 )
-def test_a_saved_configuration_under_a_sealing_root_not_unwrapped_leaves_which_serves_unread(
+def test_a_saved_configuration_under_a_sealing_root_not_held_leaves_which_serves_unread(
     monkeypatch: pytest.MonkeyPatch, refusal: str
 ) -> None:
     """A server holds model work while it does not hold the sealing root a saved
