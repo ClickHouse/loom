@@ -156,6 +156,18 @@ LOOM_CODE_REPOS_JSON='[
 Name a `git_remote` host in ASCII, as punycode for an internationalised name: a page
 add refuses any other, so the two spell a host alike.
 
+An entry's `git_remote` is a path on the server, a `file:///<path>` URL or a remote
+`code.repo.add` takes: an `https://` or `ssh://` URL or `login@host:path`, with no
+password under `ssh://`, no query and no fragment. An `https://` URL may also hold a
+user name, or a user name and a token, with no `/`, `?`, `#`, `@`, square bracket,
+backslash, white space or non-printing character in them, written or percent-encoded; a
+token can go in `github_token` or `LOOM_CODE_GITHUB_TOKEN` instead. For any other
+remote that is no path and no `file` URL, as `host:path` with no login or a URL under
+`git+ssh://`, no clone and no fetch starts: `loom code init` prints
+`repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`
+and exits 1, and `loom doctor` and Health name the entry under `code_tier_failing` with
+the fix ([when a tier fails](#when-a-tier-fails)).
+
 A git server under a private certificate authority needs `LOOM_CODE_GIT_CA_FILE`: a PEM
 bundle git verifies https remotes with in place of the image's default roots. The bundle
 applies to every git a repository job runs, the compiler tier's dependency fetches and

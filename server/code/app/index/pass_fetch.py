@@ -308,7 +308,7 @@ async def fetch_entry(cfg: Any, git_dir: str, repo: Any, result: CodeIngestResul
                 )
         except gitrepo.GitError as e:
             result.errors.append(f"fetch: {e}")
-            result.tier_failed(cfg, "fetch", f"fetch {cfg.git_remote}: {e}")
+            result.fetch_failed(cfg, "fetch", str(e))
             return False
         result.tier_ok(cfg, "fetch")
         await fetch_extra_branches(cfg, git_dir, result)

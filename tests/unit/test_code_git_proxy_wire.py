@@ -10,6 +10,7 @@ import asyncio
 import base64
 import datetime
 import ipaddress
+import os
 import shutil
 import ssl
 import subprocess
@@ -28,6 +29,7 @@ from server.code.app.index import repo_registry as reg
 from server.code.app.index.git_proxy import NetworkGit
 from server.code.app.index.tier_health import ToolOutputError
 from server.code.domain.index import tier_health
+from server.code.domain.index.remote import remote_host
 from server.code.domain.index.state import GIT_PROXY_REFUSED
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
@@ -379,3 +381,46 @@ async def test_a_clone_made_with_the_proxy_settings_stores_none_of_them(
     assert (clone / "config").is_file()
     for secret in (TOKEN, ENCODED, "proxy.example"):
         assert secret.encode() not in kept
+
+
+# `https://` URLs that hold user info and that a repository job starts for: a user name,
+# a token, both, percent-encoded characters, a port, an address in brackets.
+_USER_INFO_FORMS = [
+    "https://ci@git.example/acme/api.git",
+    "https://ci:made-up@git.example/acme/api.git",
+    "https://:made-up@git.example/acme/api.git",
+    "https://ci:@git.example:8443/acme/api.git",
+    "https://ci:made-up@git.example:8443/acme/api.git",
+    "https://ci%2Bteam:made%3Aup@git.example/acme/api",
+    "https://ci:made:up@git.example/acme/api.git",
+    "https://ci:made-up@[2001:db8::1]/acme/api.git",
+    "https://ci:made-up@[2001:db8::1]:8443/acme/api.git",
+]
+
+
+@pytest.mark.parametrize("remote", _USER_INFO_FORMS)
+async def test_git_asks_for_the_host_and_port_read_from_an_https_remote_with_user_info(
+    remote: str, tmp_path: Path
+) -> None:
+    """Fails when a job starts for an `https://` remote that holds user info and git,
+    given that remote, asks the proxy for another host or port than `remote_host` and
+    `remote_port` read from it: the outbound host check and the port a job may reach
+    are read from the same text. Only the proxy the test starts is contacted."""
+    job: Any = {"env": {}, "timeout_s": 5, **gitrepo.remote_access(remote)}
+    assert sandbox._unread_remote_refusal(job) == ""
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp_path),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+    async with _Proxy() as proxy:
+        argv = ["git", "-c", f"http.proxy={proxy.url}", "ls-remote", "--", remote]
+        await asyncio.to_thread(
+            subprocess.run, argv, env=env, cwd=tmp_path, capture_output=True, timeout=60
+        )
+    host = remote_host(remote)
+    authority = f"[{host}]" if ":" in host else host
+    asked = {head[0] for head in proxy.heads}
+    assert asked == {f"CONNECT {authority}:{gitrepo.remote_port(remote)} HTTP/1.1"}

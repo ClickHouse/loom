@@ -185,6 +185,22 @@ Rules:
   with a query or a fragment, one whose path holds a dot segment, and a `file` URL with
   a host, `localhost` included: a repository job mounts the text after `file://` as the
   path, so the operator writes the path.
+- A clone, a fetch or an `ls-remote` of an entry starts for a network remote only when
+  `code.repo.add` takes that remote. One more form starts a job, which an operator's
+  entry can hold: an `https://` URL that `code.repo.add` refuses for its user info
+  alone. For an entry whose network remote is any other, no clone and no fetch starts,
+  and the entry shows the fixed reason
+  `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`
+  as the detail of its stage (`error`) where it is not indexed yet, and as the failure
+  of its `fetch` tier, kind `egress`. The reason holds no part of the
+  remote. A remote that is a path on the server or a `file` URL is read as before. The
+  entry stays listed, and what it indexed stays readable. Where the repository has a
+  remote `code.repo.add` takes, the entry's admin removes it and adds it by that remote:
+  `code.repo.remove` erases the entry's namespace, and the add builds the index again.
+  Where it has none, as a repository whose path holds a square bracket has none, ask the
+  operator to list the repository over a path on the server. An operator's entry is
+  rewritten by the operator
+  ([configure the entry](../../operations/code-index-operations.md#configure-the-entry)).
 - Where the deployment's git goes through a forward proxy, `code.repo.add` and
   `code.repo.remote_branches` take a `git_proxy_identity`, the user name the
   repository's git presents to that proxy, from a platform admin only: the caller

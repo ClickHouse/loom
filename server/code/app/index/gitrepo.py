@@ -367,7 +367,7 @@ async def _network_git(
         # The fixed reason, as any failed fetch: the tier's health records it.
         raise GitError(e.reason) from None
     except EgressRefused as e:
-        raise GitError(e.message) from None  # fixed too: Health names the host
+        raise GitError(e.message) from None  # fixed too: no host, no part of the remote
     return done.returncode, done.stdout, done.stderr
 
 

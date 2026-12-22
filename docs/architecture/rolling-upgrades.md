@@ -13798,8 +13798,10 @@ in ClickHouse as before.
      stands in no brackets and its parser, the URL split included, does not refuse
      it. N reads a row N-1 stored with such a remote by the same key and id, adds
      no branch from it (`REMOTE_REFUSED`), and builds no URL of the Forgejo API and
-     no pull request or issue link of a Forgejo entry for it; both builds hand git
-     the remote as stored.
+     no pull request or issue link of a Forgejo entry for it; whether a build starts
+     a clone or a fetch for it is said by the rule "A clone, a fetch or an
+     `ls-remote` of a repository entry starts only for a network remote
+     `code.repo.add` takes".
      On both builds the provider of an entry is the one its remote says where the
      parser takes the remote, and the one its name says beside a remote the parser
      refuses. One refusal differs: where N refuses a remote N-1 takes, the refusal
@@ -13822,6 +13824,40 @@ in ClickHouse as before.
      `tests/unit/test_code_path_snapshot.py` check N's side, and
      `integrations/claude-code-plugin/tests/fork-upstream.test.mjs` the plugins; the
      mixed-version gate does not check this rule.
+620. **A clone, a fetch or an `ls-remote` of a repository entry starts only for a
+     network remote `code.repo.add` takes** (no migration; no stored form differs):
+     N starts a clone, a fetch or an `ls-remote` for a network remote only when the
+     remote is one `code.repo.add` takes, or an `https://` URL it refuses for its
+     user info alone: a user name, or a user name and a token, that holds no `/`,
+     `?`, `#`, `@`, square bracket, backslash, white space or non-printing character,
+     written or percent-encoded. For any other network remote of an entry, a row of
+     the registry or an operator's, N starts no job and records the fixed reason
+     `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`
+     in the entry's stage or as the failure of its `fetch` tier (kind `egress`). A
+     path on the server and a `file:///<path>` URL are read as before, and so is an
+     entry another Loom instance indexes, for which neither build starts git. N-1,
+     the build before this rule, starts the job. The row, its key, its id and its
+     mirror are the same on both builds, and neither build rewrites or removes
+     anything. While workers of both builds run passes, a pass on N records the
+     refusal and a pass on N-1 that fetches clears it; a replica of N-1 shows a
+     stage reason N wrote as `git clone failed`, and N's tier record under kind
+     `egress` with its own fix for that kind. The refusal holds on every host once
+     every worker, and every replica that clones or fetches for a read, runs N.
+     Before the upgrade an operator rewrites an entry's `git_remote` that N starts
+     no job for as a path on the server or as a remote `code.repo.add` takes. The
+     forms N starts no job for are `host:path` with no login, a scheme other than
+     `https` and `ssh` (`git+ssh://` and `ssh+git://` included), a password under
+     `ssh://`, a query or a fragment, a dot segment in the path, a host outside
+     ASCII and `git@[address]:path`. An `https://` URL keeps its user name and
+     token, or the token goes in `github_token`. For an entry added with `code.repo.add` or
+     `code.repo.add_branch` whose remote N starts no job for: where the repository
+     has a remote `code.repo.add` takes, its admin removes the entry, which erases
+     its namespace, and adds it by that remote; where it has none, the operator
+     lists the repository over a path on the server. No fleet gate. After a rollback
+     N-1 starts the jobs again and clears the record at its next pass.
+     `tests/unit/test_egress_senders.py`, `tests/unit/test_code_git_proxy.py` and
+     `tests/unit/test_code_git_proxy_wire.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

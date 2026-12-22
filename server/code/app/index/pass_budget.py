@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from server.code.domain.index.state import UNREAD_REMOTE_REFUSAL
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -94,6 +95,13 @@ class CodeIngestResult:
         key = (cfg.org, cfg.namespace, tier)
         if not self.tier_outcomes.get(key):
             self.tier_outcomes[key] = error
+
+    def fetch_failed(self, cfg: RepoConfig, step: str, why: str) -> None:
+        """The fetch tier failed at `step` (`clone` or `fetch`): the record names the
+        step and the remote before `why`. Loom's refusal of the remote is recorded
+        alone, so the record and every reader of its error line hold no part of it."""
+        refused = why == UNREAD_REMOTE_REFUSAL
+        self.tier_failed(cfg, "fetch", why if refused else f"{step} {cfg.git_remote}: {why}")
 
     def held(self, cfg: RepoConfig) -> None:
         """A held model call stopped the entry this pass: no failure, not served."""
