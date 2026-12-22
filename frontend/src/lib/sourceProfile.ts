@@ -1,0 +1,131 @@
+// A source's link profile as `knowledge.source.inspect` answers it to a namespace admin,
+// and what a dry run or an apply of a change to it answers (docs/guides/source-profiles.md).
+import { ApiError } from "./errors";
+import { isRecord } from "./guards";
+
+/** One rule of a profile's list key. The server checks every field: the editor reads only
+ *  the id, and the summary its kind words. */
+export type ProfileRule = { id: string } & Record<string, unknown>;
+
+/** The stored profile with this server's defaults. A key a later server adds is kept as
+ *  sent and never edited here. */
+export interface SourceProfile {
+  link_edges?: boolean;
+  person_edges?: boolean;
+  links?: ProfileRule[];
+  trust?: ProfileRule[];
+  [key: string]: unknown;
+}
+
+/** The stored profile after an apply. */
+export interface ProfileAnswer {
+  profile_version: number;
+  digest: string;
+  /** False when the profile sent equals the stored one: nothing was written. */
+  changed: boolean;
+}
+
+export interface PreviewLink {
+  relation: string;
+  from: string;
+  to: string;
+  basis: string;
+  authority: "strong" | "lead";
+  authority_rule?: string;
+  asserter: string;
+}
+
+export interface PreviewItem {
+  source_uri: string;
+  title?: string;
+  added: PreviewLink[];
+  removed: PreviewLink[];
+  unchanged: number;
+  refused?: Record<string, number>;
+  invalid?: Record<string, number>;
+  dropped?: Record<string, number>;
+}
+
+/** The rule ids one key of a change adds, removes and changes. */
+export interface RuleChanges {
+  added: string[];
+  removed: string[];
+  changed: string[];
+}
+
+/** What a change would do to a stable sample of the source's readable items; nothing is
+ *  written. */
+export interface ProfilePreview {
+  /** The items read, at most 200. */
+  sampled: number;
+  /** The items with a change, a drop or a refusal, at most 50. */
+  items: PreviewItem[];
+  totals: Record<string, number>;
+  rules: Record<string, RuleChanges>;
+  /** An item or a link list was cut at its bound. */
+  truncated: boolean;
+}
+
+/** The keys this editor changes, in the order it shows them. */
+export const PROFILE_KEYS = ["link_edges", "person_edges", "links", "trust"] as const;
+export type ProfileKey = (typeof PROFILE_KEYS)[number];
+
+/** The same value as JSON with each object's keys sorted: two bodies that differ only in
+ *  key order read as equal. */
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(sorted(value));
+}
+
+function sorted(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sorted);
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map((k) => [k, sorted(value[k])]),
+  );
+}
+
+/** The keys of `draft` whose value differs from `loaded`, among this editor's keys that the
+ *  loaded profile holds: the body of a change, so a key left out keeps what is stored on
+ *  any build. */
+export function changedKeys(loaded: SourceProfile, draft: SourceProfile): Partial<SourceProfile> {
+  const changed: Partial<SourceProfile> = {};
+  for (const key of PROFILE_KEYS) {
+    if (!(key in loaded)) continue;
+    if (canonicalJson(draft[key]) !== canonicalJson(loaded[key])) Object.assign(changed, { [key]: draft[key] });
+  }
+  return changed;
+}
+
+/** The row of list `key` a refusal's `field` names (`profile.links[1].relation` → 1), or
+ *  null when it names none of that list's rows. */
+export function refusedRow(field: string, key: string): number | null {
+  const prefix = `profile.${key}[`;
+  if (!field.startsWith(prefix)) return null;
+  const row = Number.parseInt(field.slice(prefix.length), 10);
+  return Number.isInteger(row) && row >= 0 ? row : null;
+}
+
+/** The field a validation refusal names in its `field`, or "". */
+export function refusalField(error: unknown): string {
+  return error instanceof ApiError && typeof error.detail.field === "string" ? error.detail.field : "";
+}
+
+/** The `<key>` of a 422 `extra_forbidden` at `["profile", <key>]`: a profile key the server
+ *  that answered does not run yet. Null for any other failure. */
+export function unservedProfileKey(error: unknown): string | null {
+  if (!(error instanceof ApiError) || error.status !== 422) return null;
+  const errors = Array.isArray(error.detail.errors) ? error.detail.errors : [];
+  for (const e of errors) {
+    if (!isRecord(e) || e.type !== "extra_forbidden" || !Array.isArray(e.loc)) continue;
+    const [first, key, ...rest] = e.loc;
+    if (first === "profile" && typeof key === "string" && rest.length === 0) return key;
+  }
+  return null;
+}
+
+/** What the editor shows for a profile key the server does not run. */
+export const unservedKeyLine = (key: string) => `This server does not run profile.${key} yet`;
+export const unservedKeyRetry = (key: string) =>
+  `This server does not run profile.${key} yet; try again after the upgrade`;

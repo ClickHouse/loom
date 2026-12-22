@@ -51,6 +51,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"example_json": [], "clear_examples": False}
     base |= {"declared_rps": None, "burst": None, "class_rps": [], "no_rate_budget": None}
     base |= {"recheck_after_s": None}
+    base |= {"profile_file": None, "apply": False, "json": False}
     return SimpleNamespace(**(base | kw))
 
 
@@ -2704,6 +2705,7 @@ def test_every_update_flag_that_changes_the_source_is_refused_beside_pause() -> 
     update = source._subparsers._group_actions[0].choices["update"]  # type: ignore[union-attr]
     dests = {a.dest for a in update._actions}
     own = {"namespace", "org", "server_url", "token", "profile", "name", "paused", "help"}
+    own |= {"profile_file", "dry_run", "apply", "json"}
     assert dests - own == {*cli._UPDATE_CHANGES, *cli._CARD_OPTIONS}
 
 
@@ -3213,3 +3215,169 @@ def test_an_update_adds_and_removes_a_repository_by_its_name(calls: list[Any]) -
     [(_, added), (_, removed)] = calls
     assert added["add_items"] == [{"type": "repository", "id": "acme/web"}]
     assert removed["remove_items"] == [{"type": "repository", "id": "acme/web"}]
+
+
+PROFILE = {"links": [{"id": "fixed_by", "field": "fixed_by", "relation": "fixed_by"}]}
+PREVIEW = {
+    "sampled": 1,
+    "items": [
+        {
+            "source_uri": "linear://acme/ENG-1",
+            "title": "Crash on save",
+            "added": [
+                {
+                    "relation": "fixed_by",
+                    "from": "linear://acme/ENG-1",
+                    "to": "linear://acme/ENG-2",
+                    "authority": "lead",
+                    "asserter": "fixed_by",
+                }
+            ],
+            "removed": [],
+            "unchanged": 0,
+        }
+    ],
+    "totals": {"added": 1, "items_changed": 1},
+    "rules": {"links": {"added": ["fixed_by"], "removed": [], "changed": []}},
+    "truncated": False,
+}
+APPLIED = {"profile_version": 2, "digest": "links=0123456789abcdef", "changed": True}
+
+
+def _profile_file(tmp_path: Path, value: object = PROFILE) -> str:
+    path = tmp_path / "profile.json"
+    path.write_text(json.dumps(value), encoding="utf-8")
+    return str(path)
+
+
+def test_a_profile_file_is_previewed_unless_apply_is_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a run without `--apply` writes, when the preview drops the hint that
+    nothing was written, or when an applied run sends `dry_run`."""
+    path = _profile_file(tmp_path)
+    sent = _answers(monkeypatch, 200, {"name": "handbook", "preview": PREVIEW})
+    assert _run([*UPDATE, "--profile-file", path]) == 0
+    out, err = capsys.readouterr()
+    assert out.splitlines() == [
+        "Previewed 1 item",
+        "  links added: fixed_by",
+        "  totals: added 1, items_changed 1",
+        "  linear://acme/ENG-1: 0 unchanged",
+        "    + fixed_by linear://acme/ENG-1 -> linear://acme/ENG-2 (lead, fixed_by)",
+    ]
+    assert err.strip() == cli.PROFILE_APPLY_HINT
+    assert _run([*UPDATE, "--profile-file", path, "--dry-run"]) == 0
+    capsys.readouterr()
+    sent_apply = _answers(monkeypatch, 200, {"name": "handbook", "profile": APPLIED})
+    assert _run([*UPDATE, "--profile-file", path, "--apply"]) == 0
+    out, err = capsys.readouterr()
+    assert out.strip() == "profile: version 2, digest links=0123456789abcdef, changed true"
+    assert err == ""
+    call = {"op": "knowledge.source.update", "org": "acme", "namespace": "docs"}
+    previewed = {**call, "name": "handbook", "profile": PROFILE, "dry_run": True}
+    assert sent == [previewed, previewed]
+    assert sent_apply == [{**call, "name": "handbook", "profile": PROFILE}]
+
+
+def test_a_profile_answer_prints_as_json_with_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = {"name": "handbook", "preview": PREVIEW}
+    _answers(monkeypatch, 200, answer)
+    assert _run([*UPDATE, "--profile-file", _profile_file(tmp_path), "--json"]) == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out) == answer and err.strip() == cli.PROFILE_APPLY_HINT
+
+
+@pytest.mark.parametrize(
+    ("flags", "line"),
+    [
+        (["--dry-run"], "--dry-run goes with --profile-file"),
+        (["--apply"], "--apply goes with --profile-file"),
+        (["--profile-file", "{p}", "--link", LINK], "run it without --link"),
+        (["--profile-file", "{p}", "--pause"], "run it without --pause"),
+        (["--profile-file", "{p}", "--description", "x"], "run it without --description"),
+    ],
+)
+def test_a_profile_flag_out_of_place_sends_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+    line: str,
+) -> None:
+    """The server changes a profile on its own, so a run that names another change, or
+    a preview switch without a file, is refused before any call."""
+    sent = _answers(monkeypatch, 200, {"name": "handbook"})
+    path = _profile_file(tmp_path)
+    assert _run([*UPDATE, *(f.replace("{p}", path) for f in flags)]) == 2
+    assert sent == [] and line in capsys.readouterr().err
+
+
+def test_dry_run_and_apply_together_are_an_argument_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = _answers(monkeypatch, 200, {"name": "handbook"})
+    with pytest.raises(SystemExit) as refused:
+        _run([*UPDATE, "--profile-file", _profile_file(tmp_path), "--dry-run", "--apply"])
+    assert refused.value.code == 2 and sent == []
+
+
+def test_a_profile_file_that_is_not_an_object_sends_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _answers(monkeypatch, 200, {"name": "handbook"})
+    assert _run([*UPDATE, "--profile-file", _profile_file(tmp_path, [PROFILE])]) == 2
+    assert sent == [] and "expected a JSON object" in capsys.readouterr().err
+
+
+def test_a_server_that_ignores_the_profile_exits_1_with_no_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An older server answers 200 and names the profile in `ignored_args`: nothing was
+    previewed or applied, so the run fails and says so instead of printing the hint."""
+    _answers(monkeypatch, 200, {"name": "handbook", "ignored_args": ["profile", "dry_run"]})
+    assert _run([*UPDATE, "--profile-file", _profile_file(tmp_path)]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and "profile, dry_run" in err and cli.PROFILE_APPLY_HINT not in err
+
+
+def test_a_profile_key_the_server_does_not_know_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refusal = {
+        "detail": {
+            "code": "VALIDATION_FAILED",
+            "message": "Input validation failed",
+            "errors": [
+                {
+                    "type": "extra_forbidden",
+                    "loc": ["profile", "person_edges"],
+                    "msg": "Extra inputs are not permitted",
+                }
+            ],
+        }
+    }
+    _answers(monkeypatch, 422, refusal)
+    path = _profile_file(tmp_path, {"person_edges": True})
+    assert _run([*UPDATE, "--profile-file", path, "--apply"]) == 1
+    assert capsys.readouterr().err.strip() == (
+        "this server does not run profile.person_edges yet; try again after the upgrade"
+    )
+
+
+def test_add_sends_the_profile_and_names_the_update_when_it_was_not_stored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An older server stores the source without the profile: the run fails and names
+    the update that sets it once every replica serves it."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    sent = _answers(monkeypatch, 200, {"name": "decks", "ignored_args": ["profile"]})
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--org", "acme", "--credential-file", str(key)]
+    add += ["--profile-file", _profile_file(tmp_path)]
+    assert _run(add) == 1
+    assert sent[0]["profile"] == PROFILE
+    assert "--profile-file <file> --apply" in capsys.readouterr().err

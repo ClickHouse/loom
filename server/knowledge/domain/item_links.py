@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Annotated, Any, Final, Literal, NamedTuple
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, NamedTuple
 
 from pydantic import Field
 
@@ -50,6 +50,9 @@ from server.core.datetimes import to_naive_utc
 from server.knowledge.domain.addresses import canonical, key
 from server.knowledge.domain.screen import strip_link_signature
 from server.memory.domain.trust import fold_principal
+
+if TYPE_CHECKING:
+    from server.knowledge.domain.source_profile import StoredProfile
 
 # schemas/migrations/317_item_links.sql: the tables.
 LINK_STORE_MIGRATION: Final = 317
@@ -775,7 +778,7 @@ class DeriveInput:
     text: str
     tags: tuple[str, ...]
     metadata: Mapping[str, Any]
-    profile: Any  # the source's profile; None while no profile is stored
+    profile: StoredProfile  # the source's profile: the defaults while none is stored
     writer_is_sync: bool
 
 
@@ -791,10 +794,11 @@ class Contribution:
 
 @dataclass(frozen=True, slots=True)
 class Contributor:
-    """One writer of a derive: the asserter prefixes it writes and the pure step that
-    reads an item. A derive owns only its contributors' prefixes, so a build never
-    tombstones rows another build's contributors wrote."""
+    """One writer of a derive: the profile digest class it reads, the asserter prefixes
+    it writes and the pure step that reads an item. A derive owns only its contributors'
+    prefixes, so a build never tombstones rows another build's contributors wrote."""
 
+    cls: str
     asserters: tuple[str, ...]
     run: Callable[[DeriveInput], Contribution]
 

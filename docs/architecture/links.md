@@ -501,10 +501,11 @@ strong links first, and counts the rest as capped.
 | a declarer | its own class (`board:`, `person:`, `agent:`)                          | `assert_links` and `assert_aliases`; no op calls them yet           |
 
 A derive reads each written source item's stored row, never a fetch: its contributors
-(`Contributor`) read the stored text, tags and fields, and a text step over 16,384
-characters runs off the event loop (`anchoring.off_loop`). No contributor is registered
-yet, so a derive writes the item's lookup alias and its derivation record. The lookup
-alias maps the canonical form of the item's address to its stored address, so a link
+(`Contributor`) read the stored text, tags and fields with the source's profile, and a
+text step over 16,384 characters runs off the event loop (`anchoring.off_loop`). Two are
+registered, both of the `links` class: field rules (`field:` asserters) and URLs in the
+text (`stated:`), as [profiles and trust](#profiles-and-trust) says. A derive also writes
+the item's lookup alias and its derivation record. The lookup alias maps the canonical form of the item's address to its stored address, so a link
 that names the canonical form finds a mirrored copy. A derive never fails the document
 write it follows: a failed wave is logged and counted (`loom.links.derive_deferred`),
 and its items' records read `pending`. The next sync turn the server runs for the source
@@ -698,6 +699,73 @@ retraction failed or was cut (`source_governance._retired_links`).
   removed one's: the removed id's leftovers are not read again, and stay until each item
   is written again or purged.
 
+## Profiles and trust
+
+A source's profile (`server/knowledge/domain/source_profile.py`) drives the contributors
+of the `links` class: `link_edges` (on by default) turns both off; `links` holds field
+rules, each turning the values of one metadata field into links of a registered relation
+to an item, an entity or a person; `person_edges` (off by default) lets a person rule
+run; `trust` lists the origins whose links are strong. The guide is
+[source profiles](../guides/source-profiles.md).
+
+**Contributors.** `declared_links.declared` reads each field rule's values from the
+stored metadata, at most 100 a rule, and asserts one link a value under `field:<name>`,
+from the item to the value's address (`reverse`: the other way). A value that is not
+text or a number, names no valid address or holds a contact is counted (`field_value`,
+`address_invalid`, `contact_dropped`), never asserted, so no entity address holds a
+contact in clear. `declared_links.stated` asserts one `references` link under
+`stated:text` to each absolute URL of the item's prose (fenced code and frontmatter
+skipped), at most 500: each address once over the stored forms a person may paste of the
+same document (`document_addresses`), and none to the item's own address. Both read the
+stored row only.
+
+**Trust.** Each contributor builds a link's origin with `trust_policy.origin_of` (the
+rule id, the field, the item's canonical address and its stored author) and asks
+`trust_policy.decide`, which answers `strong` and the id of the first entry whose set
+fields all match (`container` as a prefix, `author` without case), else `lead`. The
+relation's authority class is settled afterwards, once, in the writer's plan
+(`settle_authority`), so a `lead` relation stays a lead whatever an entry says. The
+entry's id is the link's `authority_rule`.
+
+**Storage.** A profile is rows of `loom.knowledge_source_rules` under the source's
+registration namespace, of kinds `profile` (one row, `p_profile`, with the switches, the
+field rules, the version and the digest) and `trust` (one row per entry, its position
+kept), both in `PROFILE_RULE_KINDS`, which the exclusion reader skips. A source with no
+row runs the defaults at version 0. An apply runs under the namespace's sources lease:
+it reads the live rows, merges the patch, checks it against the namespace's relation
+registry (`source_profile.validate`: a reserved id, a person rule while `person_edges`
+is off, a template, an unknown or retired relation, ends the relation's types refuse, an
+attribute it does not define), audits `knowledge.source.profile_changed` with each rule's
+id and hash and no rule text, and writes the rows at the next version. A profile equal to
+the stored one writes nothing. Keys and kinds of a later build are kept as read. A
+governance drop of the source writes its profile rows removed with its rules.
+
+**Derivation.** A derive reads the profiles of its wave's sources once (`for_sources`,
+one statement per namespace, kept for the sync pass), and each derivation record keeps
+the profile version and a digest per class it ran (`links=<16 hex>`, over the class's
+fields and `trust`). `behind` marks a copy whose record's digest differs from the stored
+profile's for the classes this build runs, so a profile change derives unchanged copies
+again from their stored text; a class another build runs is not compared, and a build
+that runs no class marks none behind. A profile that cannot be read fails the wave, as a
+failed derive does.
+
+**Preview.** A dry run (`source_profile.preview`) samples up to 400 of the source's
+stored addresses in a stable order (`cityHash64`), keeps the first 200 the caller reads,
+and runs the writer's plan on each with the candidate profile (`preview_plan`), writing
+nothing. It answers the rule changes by key, the sums over the sample, and up to 50 items
+with up to 20 added and removed links each.
+
+**Moves.** When a sync finds an item at a new address, `record_move` writes, before the
+fetch, `moved` aliases from the old address and from each address the old one had moved
+from, under the item's new address, skipping any that already resolves to it; the
+writer is the old owner's lookup alias identity. A `moved` alias carries the new item's
+identity columns and goes with it.
+
+**Gate.** A profile write waits for the link writers' gate (`links_open`) and answers
+`rollout_incomplete` (503) before it, so every live replica's exclusion reader skips
+the profile rows; a refused profile on `knowledge.source.add` stores no source.
+A dry run writes nothing and runs before the gate. A build that predates `profile` names
+it and `dry_run` in `ignored_args` and changes nothing.
 ## Reading links
 
 `knowledge.get` with `links` walks the served item's links, or those of the items it
@@ -1119,7 +1187,14 @@ answer as `NotAppliedError` naming `links`, and an HTTP or MCP caller sees `link
   inserts; `end_rows`, `alias_rows`, `owned_alias_addresses`.
 - `server/knowledge/app/item_links_write.py`: `links_open`, `may_hold_rows`, `plan`,
   `assert_links`, `assert_aliases`, `on_wave`, `unsourced`, `retract_source`,
-  `retract_late`, `holds_items`, `behind`, `catch_up`, `carry_on_move`.
+  `retract_late`, `holds_items`, `behind`, `catch_up`, `carry_on_move`, `record_move`,
+  `preview_plan`.
+- `server/knowledge/domain/source_profile.py`: `SourceProfile`, `LinkFieldRule`,
+  `TrustEntry`, `merge`, `digest`, `class_digests`, `digest_current`, `encode`, `decode`.
+- `server/knowledge/domain/declared_links.py`: `declared`, `stated`.
+- `server/knowledge/domain/trust_policy.py`: `Origin`, `origin_of`, `decide`.
+- `server/knowledge/app/source_profile.py`: `for_sources`, `read`, `validate`, `apply`,
+  `preview`.
 - `server/knowledge/app/source_governance.py`: `_retired_links`, the governance pass's
   retraction of what a source removed in the last day still holds.
 - `server/knowledge/app/item_links_read.py`: `scope_for`, `authority_terms`,

@@ -63,6 +63,33 @@ async def read_active(
     return out
 
 
+async def profile_rows(
+    org: str,
+    namespace: str,
+    names: Sequence[str],
+    kinds: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live profile rows of `kinds` of the sources among `names`: one statement for
+    each list of names a parameter carries, over the table key's (org, namespace,
+    source_name) prefix."""
+    client = ch or _default_client()
+    out: list[dict[str, Any]] = []
+    for part in ch_params.chunks(sorted(set(names))):
+        rows = await client.query_all(
+            "SELECT source_name, kind, rule_id, value, state, version, created_by, created_at "
+            f"FROM {TABLE} FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND source_name IN {names:Array(String)} AND kind IN {kinds:Array(String)} "
+            "AND state = 'active' "
+            f"ORDER BY source_name, rule_id LIMIT {_READ}",
+            params={"org": org, "ns": namespace, "names": part, "kinds": list(kinds)},
+        )
+        out += [dict(r) for r in rows]
+    return out
+
+
 async def active_rule_ids(
     org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> set[tuple[str, str, str, str]]:
@@ -213,6 +240,42 @@ def rule_row(src: KnowledgeSource, rule: Rule, *, actor: str, version: int) -> d
         "removed_at": None,
         "reason": rule.reason,
         "requester": rule.requester,
+        "version": version,
+    }
+
+
+def profile_row(
+    src: KnowledgeSource,
+    kind: str,
+    rule_id: str,
+    value: Mapping[str, Any],
+    *,
+    created_by: str,
+    created_at: datetime,
+    version: int,
+) -> dict[str, Any]:
+    """A profile row (`source_profile.encode`), every column: no match keys, note or
+    requester, the value as sorted JSON."""
+    return {
+        "org": src.org,
+        "namespace": src.namespace,
+        "source_name": src.name,
+        "rule_id": rule_id,
+        "source_id": src.source_id or NIL_SOURCE_ID,
+        "agent": "-",
+        "user_id": "-",
+        "session_id": "-",
+        "kind": kind,
+        "value": json.dumps(dict(value), sort_keys=True),
+        "match_keys": [],
+        "note": "",
+        "state": "active",
+        "created_by": created_by,
+        "created_at": utc_instant(created_at),
+        "removed_by": "",
+        "removed_at": None,
+        "reason": "",
+        "requester": "",
         "version": version,
     }
 

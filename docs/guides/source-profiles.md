@@ -1,0 +1,170 @@
+# Write links from a source's metadata
+
+A source's link profile says which of its items' metadata fields name other items,
+people or entities, whether the URLs in their text are links, and which of those links
+are strong. Each sync derives the links from the items' stored copies, so agents can
+follow an issue to the change that fixed it, or a page to the pages it cites, without
+reading the text again. This guide edits a profile on the dashboard, the server CLI and
+HTTP, previews each change before it is written and applies it.
+
+A profile belongs to a source that the server syncs. A source assigned to a worker takes
+none: its items are its worker's.
+
+## What a profile holds
+
+| Key            | Default | What it does                                                                     |
+| -------------- | ------- | -------------------------------------------------------------------------------- |
+| `link_edges`   | `true`  | Off: the profile writes no link of the source's items, from fields or text       |
+| `person_edges` | `false` | On: a field rule with `to: "person"` links an item to the people the field names |
+| `links`        | `[]`    | Field rules: the metadata fields whose values are links                          |
+| `trust`        | `[]`    | Trust entries: the origins whose links are strong                                |
+
+A change is a patch. Each key sent replaces that part of the stored profile, a key left
+out keeps what is stored, and `[]` clears a list. So a change of one field rule sends
+`links` alone, and the other keys stay as they are on every build.
+
+## Field rules
+
+A field rule turns each value of one metadata field into one link from the item:
+
+```json
+{
+  "id": "parent",
+  "field": "parent",
+  "relation": "child_of",
+  "to": "address",
+  "template": "https://tracker.example.com/acme/{value}"
+}
+```
+
+| Field         | What it holds                                                                                                                  |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `id`          | The rule's name in the profile, unique in its list; `text` is reserved                                                         |
+| `field`       | The metadata field, a dotted path for a nested one (`fields.parent`); a list's values each make a link, at most 100            |
+| `relation`    | A relation the namespace's registry holds, or one of its inverse spellings (`child_of` is stored as `parent_of` the other way) |
+| `to`          | `address` (an item), `entity` (an entity of `entity_kind`) or `person`                                                         |
+| `template`    | The address a value names, with `{value}` once; a `person` rule takes none                                                     |
+| `entity_kind` | With `to: "entity"`: the entity's kind, as the relation's ends allow                                                           |
+| `reverse`     | `true`: the link goes from the value's address to the item                                                                     |
+| `attributes`  | Attributes the relation defines, written on every link of the rule                                                             |
+
+A value that is not text or a number, names no valid address, or holds a contact such as
+an email address is counted under the item, never written. A person rule is skipped
+while `person_edges` is off, and its links name the person by the principal the field
+holds.
+
+## URL links
+
+With `link_edges` on, each absolute `http` or `https` URL in an item's prose is a
+`references` link from the item to that address: fenced code and the frontmatter are not
+read, a closing punctuation mark is not part of the URL, and an item states at most 500.
+Each address is linked once, whichever of its forms the text holds (a document's edit and
+view links, with or without a closing `/`), and an item never links to itself. Two URLs
+that differ in their query name two items.
+
+## Trust
+
+A link is strong when the first trust entry that matches its origin says so, and a lead
+otherwise: a link worth following that no trusted origin stated. An entry sets at least
+one of:
+
+| Field       | Matches                                                          |
+| ----------- | ---------------------------------------------------------------- |
+| `rule`      | The field rule's id, or `text` for a URL link                    |
+| `field`     | The metadata field                                               |
+| `container` | A prefix of the item's address                                   |
+| `author`    | The item's author as the source stored it, compared without case |
+
+An entry matches when every field it sets does, so `{"id": "own", "rule": "parent",
+"container": "https://tracker.example.com/acme/"}` makes the `parent` links of the acme
+project's items strong. A relation the registry marks as a lead stays a lead whatever
+the entry says. The preview names the entry that made each link strong.
+
+## Preview, then apply
+
+A dry run checks the change and previews it on a stable sample of up to 200 of the
+source's stored items that you can read, with nothing written: the rule ids it adds,
+removes and changes, the links each item would gain and lose (up to 50 items and 20
+links a side), and the counts of what the registry refuses and what is dropped. A writer
+of the namespace may preview a change, and a namespace administrator applies it. A
+refused rule names its place, such as `profile.links[1].relation`.
+
+Apply writes the profile and records the change in the audit log. A profile equal to the
+stored one writes nothing. Items take the change when they are derived again: at their
+next write, and, for a Google Drive, Notion or recording source, at the sync turns that
+compare its stored copies, which derive unchanged copies again from their stored text, up
+to 2,000 a turn.
+
+A profile is written once every replica runs the link writers. Before that, an apply,
+and an add that carries a profile, are refused with `rollout_incomplete` (503,
+retryable); a dry run, which writes nothing, still answers.
+
+## On the dashboard
+
+Library → **Sources** → a source's details → **Content** holds **Link profile** for a
+namespace administrator: the two switches, the **Field rules** and **Trust** lists, and
+**Dry run** and **Apply**. **Add rule** opens the list's template as JSON, and a row's
+menu edits or removes the rule. **Dry run** sends only the keys you changed; **Apply**
+is enabled once a dry run of exactly those changes succeeded, and any edit asks for a new
+one.
+
+## With the server CLI
+
+Read the stored profile, edit it, preview the change and apply it:
+
+```bash
+loom knowledge source inspect --namespace eng --name tickets --json | jq .profile > profile.json
+# edit profile.json: keep the keys you change, or keep them all
+loom knowledge source update --namespace eng --name tickets --profile-file profile.json
+loom knowledge source update --namespace eng --name tickets --profile-file profile.json --apply
+```
+
+Without `--apply` the update is a dry run and prints the preview. `--json` prints the
+answer as JSON. The file is sent alone: an update that also changes items, tags or
+another setting is refused before any call. `loom knowledge source add --profile-file`
+stores a profile with a new source; a refused profile stores no source.
+
+## Over HTTP
+
+```bash
+curl -s "$LOOM_URL/v1/knowledge.source.update" -H "Authorization: Bearer $LOOM_TOKEN" \
+  -d '{"org": "acme", "namespace": "eng", "name": "tickets", "dry_run": true,
+       "profile": {"links": [{"id": "fixed_by", "field": "fixed_by", "relation": "fixed_by"}]}}'
+```
+
+The answer holds `preview`. The same call without `dry_run` answers `profile` with the
+stored version, its digest and whether it changed. A server that does not run profiles
+yet names `profile` in `ignored_args` and changes nothing.
+
+## Recipes
+
+Link issues to the changes that fixed them, and trust only the source's own field:
+
+```json
+{
+  "links": [{ "id": "fixed_by", "field": "fixed_by", "relation": "fixed_by" }],
+  "trust": [{ "id": "own_fields", "field": "fixed_by" }]
+}
+```
+
+Link items to the people their `assignee` field names, as leads (`mentions` is a lead
+relation):
+
+```json
+{
+  "person_edges": true,
+  "links": [{ "id": "assignee", "field": "assignee", "relation": "mentions", "to": "person" }]
+}
+```
+
+Stop writing links from a source, keeping its rules:
+
+```json
+{ "link_edges": false }
+```
+
+## Related
+
+- [Links](../architecture/links.md#profiles-and-trust): how profiles are stored, derived
+  and checked.
+- [Knowledge documents](../features/knowledge.md#link-profiles).

@@ -838,8 +838,9 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
     """A sync turn reads its source's retention, its acting changes and its exclusion
-    rules, and a source's add, list, inspect and removal read or write its controls,
-    changes, rules, governance row and card (`server.knowledge.store.source_controls`,
+    rules, a derive and an admin's inspect read its link profile, and a source's add,
+    list, inspect and removal read or write its controls, changes, rules, governance row
+    and card (`server.knowledge.store.source_controls`,
     `source_rules`, `source_governance`, `catalog`), a write and a turn read its card and
     its card tags' state, and list and inspect read the namespace's documents retention
     beside it. The unit fakes hold none of them: each read
@@ -914,6 +915,7 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
         },
         rules: {
             "read_active": _no_rows,
+            "profile_rows": _no_rows,
             "active_rule_ids": _no_keys,
             "rules_version": _zero,
             "ruled_sources": _no_keys,

@@ -13,6 +13,7 @@ import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
+import type { SourceProfile } from "./sourceProfile";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -1041,6 +1042,12 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
   /** The `user:` targets of `reads_as` whose lookup failed, which admit no bot until a lookup
    *  answers; answered with `reads_as`, absent from an older server. */
   reads_as_unchecked?: string[] | null;
+  /** Its stored link profile with this server's defaults, answered to a namespace admin
+   *  for a source the server syncs; absent for anyone else, for a worker source and from
+   *  an older server. */
+  profile?: SourceProfile;
+  /** The stored profile's version, 0 while none is stored; absent as `profile` is. */
+  profile_version?: number;
 }
 
 export interface KnowledgeSourceList {

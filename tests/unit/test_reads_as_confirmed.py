@@ -92,7 +92,7 @@ class _World:
         async def without_bot(org: str, mapping: Mapping[str, Sequence[str]]) -> list[str]:
             return []
 
-        monkeypatch.setattr(source_ops, "_require_source_admin", admin)
+        monkeypatch.setattr(source_ops, "require_source_admin", admin)
         monkeypatch.setattr(source_ops, "sources_lease", lease)
         monkeypatch.setattr(source_ops, "_fresh_under_lease", fresh)
         monkeypatch.setattr(source_ops.store, "insert_source", insert)

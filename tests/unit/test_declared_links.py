@@ -1,0 +1,171 @@
+"""The links a source's profile declares of a stored item, and the URLs its text states.
+A defect these fail on: two forms of one URL stated as two links, an item linked to
+itself, a URL in fenced code or the frontmatter stated, a contact in a person field
+written as a link, a person rule run while person edges are off, a scan that is not
+linear in the text, and a metadata field named `text` sharing an asserter with the
+links the text states."""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import pytest
+
+from server.knowledge.domain import source_fields
+from server.knowledge.domain.declared_links import STATED_URLS_MAX, declared, stated
+from server.knowledge.domain.item_links import (
+    Authority,
+    Basis,
+    DeriveInput,
+    ItemRef,
+    LinkAssertion,
+    owned_key,
+)
+from server.knowledge.domain.source_profile import SourceProfile, StoredProfile
+from tests.fixtures.links.adversarial_re2 import SIZE, inputs
+
+OWNER = "https://tracker.example.com/acme/41"
+CHANGE = "https://code.example.com/acme/app/changes/9"
+
+
+def _input(text: str = "", metadata: dict[str, Any] | None = None, **profile: Any) -> DeriveInput:
+    return DeriveInput(
+        item=ItemRef("acme", "eng", OWNER, 1, "tickets"),
+        owner_address=OWNER,
+        title="",
+        text=text,
+        tags=(),
+        metadata=metadata or {},
+        profile=StoredProfile(SourceProfile.model_validate(profile)),
+        writer_is_sync=True,
+    )
+
+
+def _ends(links: tuple[LinkAssertion, ...]) -> list[tuple[str, str, str]]:
+    return [(a.relation, a.from_address, a.to_address) for a in links]
+
+
+def test_ticket_citing_a_change_url_gets_one_reference_link() -> None:
+    text = f"Fixed by {CHANGE}.\nSee also {CHANGE}/ and {CHANGE}#files, then <{CHANGE}>."
+    got = stated(_input(text))
+    assert _ends(got.links) == [("references", OWNER, CHANGE)]
+    (link,) = got.links
+    assert (link.basis, link.authority, link.asserter) == (
+        Basis.STATED,
+        Authority.LEAD,
+        "stated:text",
+    )
+
+
+def test_an_edit_and_a_view_link_of_one_document_are_one_link() -> None:
+    base = "https://docs.google.com/document/d/abc123"
+    got = stated(_input(f"{base}/edit?usp=sharing and {base}/view"))
+    assert len(got.links) == 1
+
+
+def test_two_links_that_differ_in_their_query_are_two_links() -> None:
+    got = stated(_input("https://wiki.example.com/page?id=1 https://wiki.example.com/page?id=2"))
+    assert len(got.links) == 2
+
+
+def test_self_reference_is_no_assertion() -> None:
+    assert stated(_input(f"This is {OWNER} and {OWNER}/ and {OWNER}#comment-3")).links == ()
+
+
+def test_fenced_code_and_frontmatter_urls_are_not_links() -> None:
+    text = f"---\nsource: {CHANGE}/1\n---\nbody\n```\ncurl {CHANGE}/2\n```\nsee {CHANGE}/3\n"
+    assert _ends(stated(_input(text)).links) == [("references", OWNER, f"{CHANGE}/3")]
+
+
+def test_stated_links_stop_at_their_bound() -> None:
+    text = " ".join(f"https://wiki.example.com/p/{i}" for i in range(STATED_URLS_MAX + 2))
+    got = stated(_input(text))
+    assert len(got.links) == STATED_URLS_MAX and got.counts == {"urls_cut": 1}
+
+
+def test_link_edges_off_writes_no_link() -> None:
+    rule = {"id": "fixed_by", "field": "fixed_by", "relation": "fixed_by"}
+    off = _input(f"see {CHANGE}", {"fixed_by": CHANGE}, link_edges=False, links=[rule])
+    assert stated(off).links == () and declared(off).links == ()
+
+
+def test_field_rule_reverse_and_template() -> None:
+    rules = [
+        {"id": "fixed_by", "field": "fixed_by", "relation": "fixed_by", "reverse": True},
+        {
+            "id": "parent",
+            "field": "refs.parent",
+            "relation": "child_of",
+            "template": "https://tracker.example.com/acme/{value}",
+            "attributes": {"via": "field"},
+        },
+    ]
+    metadata = {"fixed_by": [CHANGE, "", 7.5, None], "refs": {"parent": [40, "39"]}}
+    got = declared(_input(metadata=metadata, links=rules))
+    assert _ends(got.links) == [
+        ("fixed_by", CHANGE, OWNER),
+        ("child_of", OWNER, "https://tracker.example.com/acme/40"),
+        ("child_of", OWNER, "https://tracker.example.com/acme/39"),
+    ]
+    assert [a.asserter for a in got.links] == [
+        "field:fixed_by",
+        "field:refs.parent",
+        "field:refs.parent",
+    ]
+    assert got.links[1].attributes == {"via": "field"}
+    assert got.counts == {"field_value": 3}
+
+
+def test_entity_rule() -> None:
+    rule = {
+        "id": "team",
+        "field": "team",
+        "relation": "member_of",
+        "to": "entity",
+        "entity_kind": "team",
+    }
+    got = declared(_input(metadata={"team": "Platform"}, links=[rule]))
+    assert _ends(got.links) == [("member_of", OWNER, "entity:team/Platform")]
+
+
+def test_person_rule_needs_person_edges() -> None:
+    rule = {"id": "owner", "field": "assignee", "relation": "references", "to": "person"}
+    assert declared(_input(metadata={"assignee": "Ada"}, links=[rule])).links == ()
+    on = declared(_input(metadata={"assignee": "Ada"}, links=[rule], person_edges=True))
+    assert _ends(on.links) == [("references", OWNER, "entity:person/ada")]
+
+
+def test_person_rule_drops_a_contact() -> None:
+    rule = {"id": "owner", "field": "assignee", "relation": "references", "to": "person"}
+    got = declared(
+        _input(metadata={"assignee": "Ada@Example.com"}, links=[rule], person_edges=True)
+    )
+    assert got.links == () and got.counts == {"contact_dropped": 1}
+
+
+def test_a_trusted_rule_is_strong_with_its_entry() -> None:
+    rule = {"id": "fixed_by", "field": "fixed_by", "relation": "fixed_by"}
+    trust = [{"id": "own", "rule": "fixed_by"}, {"id": "ada", "author": "ADA"}]
+    got = declared(_input(metadata={"fixed_by": CHANGE}, links=[rule], trust=trust))
+    assert [(a.authority, a.authority_rule) for a in got.links] == [(Authority.STRONG, "own")]
+    by_author = stated(_input(f"see {CHANGE}", {source_fields.AUTHOR_KEY: "ada"}, trust=trust))
+    assert [(a.authority, a.authority_rule) for a in by_author.links] == [(Authority.STRONG, "ada")]
+
+
+def test_field_text_and_stated_text_are_two_rows() -> None:
+    rule = {"id": "cites", "field": "text", "relation": "references"}
+    inp = _input(f"see {CHANGE}", {"text": CHANGE}, links=[rule])
+    links = [*declared(inp).links, *stated(inp).links]
+    assert sorted(a.asserter for a in links) == ["field:text", "stated:text"]
+    assert len({owned_key(a, "acme") for a in links}) == 2
+
+
+@pytest.mark.parametrize("name", sorted(inputs()))
+def test_url_scan_is_linear_on_1_mib_adversarial_input(name: str) -> None:
+    text = inputs()[name]
+    assert len(text) == SIZE
+    started = time.monotonic()
+    stated(_input(text))
+    stated(_input("https://" + "a" * (SIZE - 8)))
+    assert time.monotonic() - started < 1.0

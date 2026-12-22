@@ -754,7 +754,7 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
         if not paused:
             # A resume restarts the worker subject's writes, so it needs the role a
             # re-sent assignment needs, whatever the flag holds now.
-            await source_ops._require_source_admin(held.org, held.namespace)
+            await source_ops.require_source_admin(held.org, held.namespace)
         if changed is not None:
             await store.insert_assigned_source(changed)
         if not paused:

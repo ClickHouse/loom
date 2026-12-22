@@ -377,8 +377,10 @@ admin is told how many rules there are, never their values or notes.
 ### Profile rows
 
 The kinds `reference`, `facet`, `machine_block`, `boilerplate`, `trust` and `profile` of
-`knowledge_source_rules` are reserved for source-profile rows, which this build neither
-writes nor applies. A profile row never keeps an item out, so every exclusion reader
+`knowledge_source_rules` are reserved for source-profile rows. `profile` and `trust` hold
+a source's [link profile](links.md#profiles-and-trust), which `knowledge.source.update`
+and `add` write and the link derive reads; this build neither writes nor applies the
+others. A profile row never keeps an item out, so every exclusion reader
 leaves these kinds out in its statement (`server/knowledge/store/source_rules.py`): the
 sync gate, the governance pass, `knowledge.source.set_rules`, list and inspect. A row of
 one of these kinds therefore never blocks a sync as an unreadable rule, never moves the
@@ -1173,7 +1175,8 @@ answered. The governance worker runs on the leader only. The rule is
 and every rule write waits for it the same way (rule 367). A build that reads every
 row of the rules table as an exclusion rule takes a [profile row](#profile-rows) for one
 it cannot decode and blocks the source, so no profile row may be written while such a
-build serves. For the same reason a rule of the kinds `author`, `label`, `container`,
+build serves: a profile write waits for the link writers' gate, migration 324, which no
+such build reports. For the same reason a rule of the kinds `author`, `label`, `container`,
 `path_prefix` or `min_length` is written, by `set_rules` or by an add, only once every
 live replica runs migration 295 (rule 530); a dry run, and a call that adds only the
 earlier kinds, are answered. A replica without follow-the-store keeps the switch as

@@ -114,7 +114,7 @@ def test_an_empty_mapping_clears_a_stored_one_that_does_not_read(
     no mapping, so a comparison alone writes nothing, and the source keeps the value until
     it is retired."""
     written: list[KnowledgeSource] = []
-    monkeypatch.setattr(source_ops, "_require_source_admin", AsyncMock())
+    monkeypatch.setattr(source_ops, "require_source_admin", AsyncMock())
     monkeypatch.setattr(source_ops, "sources_lease", lambda org, ns: contextlib.nullcontext())
     monkeypatch.setattr(source_ops, "_fresh_under_lease", AsyncMock(side_effect=lambda s, op: s))
     monkeypatch.setattr(source_ops.store, "insert_source", AsyncMock(side_effect=written.append))

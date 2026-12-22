@@ -1,12 +1,49 @@
-"""The source-profile rule kinds: rows of the rules table that never keep an item out, so
-no kind is both a profile kind and an exclusion kind."""
+"""Source profiles: rule kinds that never keep an item out, the rows a profile is stored
+as, its digests, the patch a change is, and the checks a merged profile passes. A defect
+these fail on: a profile kind that is an exclusion kind, a decode that drops a later
+build's keys, a digest that depends on key order, an audit summary that holds a rule's
+text, a change that clears a key it did not send, and a refusal that is not one
+`VALIDATION_FAILED` with its reason and field."""
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
+from typing import Any
 
-from server.knowledge.domain.source_profile import PROFILE_RULE_KINDS, is_profile_kind
+import pytest
+from pydantic import ValidationError as PydanticValidationError
+
+from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
+from server.identity.domain import relations
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceAddInput,
+    KnowledgeSourceAddOutput,
+    KnowledgeSourceUpdateInput,
+    ProfilePreview,
+)
+from server.knowledge.app import item_links_read, item_links_write, source_profile, sources
+from server.knowledge.domain import source_profile as profiles
+from server.knowledge.domain.source_profile import (
+    PROFILE_RULE_KINDS,
+    ProfileUnreadable,
+    SourceProfile,
+    StoredProfile,
+    is_profile_kind,
+)
 from server.knowledge.domain.source_rules import RULE_KINDS
+from server.knowledge.store import source_rules as rules_store
+from server.knowledge.store.documents import DocumentRow
+from tests.fixtures.links.relation_seed_world import world as relation_world
+from tests.unit.source_profile_world import SOURCE, ProfileWorld
+from tests.unit.source_profile_world import profile_world as profile_world  # the fixture
+from tests.unit.test_item_links_write import Store
+from tests.unit.test_item_links_write import doc as links_doc
+from tests.unit.test_item_links_write import links as links  # the fixture
+
+# The store's statement, before the unit suite's stand-in replaces it.
+REAL_PROFILE_ROWS = rules_store.profile_rows
 
 
 def test_no_profile_kind_is_an_exclusion_kind() -> None:
@@ -21,3 +58,465 @@ def test_each_profile_kind_is_a_lower_case_word() -> None:
 def test_a_profile_kind_is_told_from_an_exclusion_kind() -> None:
     assert is_profile_kind("reference") and is_profile_kind("profile")
     assert not is_profile_kind("document") and not is_profile_kind("future_kind")
+
+
+# ---- the profile model, its rows and digests ----
+
+FIXED_BY = {"id": "fixed_by", "field": "fixed_by", "relation": "fixed_by"}
+PARENT = {
+    "id": "parent",
+    "field": "parent",
+    "relation": "child_of",
+    "template": "https://tracker.example.com/acme/{value}",
+}
+OWN = {"id": "own", "rule": "fixed_by"}
+
+
+def _profile(**keys: Any) -> SourceProfile:
+    return SourceProfile.model_validate(keys)
+
+
+def _rows(
+    p: SourceProfile, version: int = 1, extra: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    return [
+        {"kind": kind, "rule_id": rule_id, "value": json.dumps(value), "version": version}
+        for kind, rule_id, value in profiles.encode(p, version, extra=extra or {})
+    ]
+
+
+def test_encode_decode_round_trip() -> None:
+    p = _profile(links=[FIXED_BY, PARENT], trust=[OWN, {"id": "ada", "author": "ada"}])
+    stored = profiles.decode(_rows(p, 3)[::-1])  # the trust rows keep their order
+    assert stored.profile == p and stored.version == 3 and stored.row_version == 3
+    assert stored.digest == profiles.digest(p) and stored.extra == {}
+    assert profiles.decode([]) == StoredProfile(SourceProfile())
+
+
+def test_the_digest_ignores_key_order() -> None:
+    a = SourceProfile.model_validate({"links": [FIXED_BY], "person_edges": True})
+    b = SourceProfile.model_validate(
+        {"person_edges": True, "links": [dict(reversed(FIXED_BY.items()))]}
+    )
+    assert profiles.digest(a) == profiles.digest(b)
+
+
+def test_class_digests_follow_their_fields_and_trust() -> None:
+    base = _profile(links=[FIXED_BY])
+    first = profiles.class_digests(base, ["links", "later"])
+    assert len(first["links"]) == 16 and first["later"] == ""
+    assert profiles.class_digests(_profile(links=[PARENT]), ["links"]) != {"links": first["links"]}
+    with_trust = profiles.class_digests(_profile(links=[FIXED_BY], trust=[OWN]), ["links"])
+    assert with_trust["links"] != first["links"]
+
+
+def test_digest_text_parts_and_currency() -> None:
+    assert profiles.digest_text({"links": "a", "x": ""}) == "links=a"
+    assert profiles.digest_parts("links=a;x=b") == {"links": "a", "x": "b"}
+    assert profiles.digest_parts("") == {}
+    assert profiles.digest_current("links=a", {"links": "a", "x": ""})
+    assert not profiles.digest_current("links=a;x=b", {"links": "a", "x": ""})
+    assert profiles.digest_current("links=a;extractors=b", {"links": "a"})  # another build's
+    assert not profiles.digest_current("", {"links": "a"})
+
+
+def test_an_unknown_profile_key_survives_and_an_unknown_kind_is_skipped() -> None:
+    rows = _rows(_profile(links=[FIXED_BY]), 2, extra={"extractors": [{"default": "x"}]})
+    rows.append({"kind": "reference", "rule_id": "p_reference_a", "value": "{}", "version": 2})
+    stored = profiles.decode(rows)
+    assert stored.extra == {"extractors": [{"default": "x"}]}
+    (kind, _, value), *_ = profiles.encode(stored.profile, 3, extra=stored.extra)
+    assert kind == "profile" and value["extractors"] == [{"default": "x"}]
+
+
+def test_a_row_that_does_not_decode_is_unreadable() -> None:
+    with pytest.raises(ProfileUnreadable):
+        profiles.decode([{"kind": "profile", "rule_id": "p_profile", "value": "[1]"}])
+    with pytest.raises(ProfileUnreadable):
+        profiles.decode([{"kind": "profile", "rule_id": "p_profile", "value": '{"links": 3}'}])
+
+
+def test_the_audit_summary_holds_no_rule_text() -> None:
+    p = _profile(links=[PARENT], trust=[{"id": "ada", "author": "ada.lovelace"}])
+    summary = profiles.audit_summary(p)
+    assert [(s["kind"], s["id"]) for s in summary] == [
+        ("links", "parent"),
+        ("trust", "ada"),
+        ("profile", "switches"),
+    ]
+    assert all(set(s) == {"kind", "id", "version", "sha256", "length"} for s in summary)
+    text = json.dumps(summary)
+    assert "tracker.example.com" not in text and "lovelace" not in text
+
+
+def test_merge_keeps_keys_not_sent() -> None:
+    stored = _profile(links=[FIXED_BY, PARENT], trust=[OWN])
+    cleared = profiles.merge(stored, SourceProfile.model_validate({"trust": []}))
+    assert cleared.links == stored.links and cleared.trust == []
+    same = profiles.merge(stored, SourceProfile.model_validate({}))
+    assert same == stored and profiles.digest(same) == profiles.digest(stored)
+
+
+def test_null_list_key_is_refused() -> None:
+    with pytest.raises(PydanticValidationError):
+        SourceProfile.model_validate({"links": None})
+
+
+def test_ids_are_unique_within_a_list() -> None:
+    with pytest.raises(PydanticValidationError, match="each id once"):
+        _profile(links=[FIXED_BY, FIXED_BY])
+
+
+def test_rule_changes_names_ids() -> None:
+    changed = {**PARENT, "template": "https://tracker.example.com/other/{value}"}
+    after = _profile(links=[changed, {**FIXED_BY, "id": "c"}], person_edges=True)
+    got = profiles.rule_changes(_profile(links=[FIXED_BY, PARENT]), after)
+    assert {k: v.model_dump() for k, v in got.items()} == {
+        "links": {"added": ["c"], "removed": ["fixed_by"], "changed": ["parent"]},
+        "settings": {"added": [], "removed": [], "changed": ["person_edges"]},
+    }
+    assert "other" not in json.dumps({k: v.model_dump() for k, v in got.items()})
+
+
+# ---- the checks of a merged profile ----
+
+
+def _refusal(p: SourceProfile) -> ValidationError:
+    with pytest.raises(ValidationError) as e:
+        source_profile.validate(p, relation_world(retired=("blocks",)))
+    return e.value
+
+
+@pytest.mark.parametrize(
+    ("keys", "reason", "field"),
+    [
+        (
+            {"links": [{**FIXED_BY, "relation": "fixxes"}]},
+            "relation_unknown",
+            "profile.links[0].relation",
+        ),
+        (
+            {"links": [{**FIXED_BY, "relation": "blocks"}]},
+            "relation_retired",
+            "profile.links[0].relation",
+        ),
+        (
+            {"links": [FIXED_BY, {**FIXED_BY, "id": "two", "to": "entity", "entity_kind": "team"}]},
+            "profile_endpoint_type",
+            "profile.links[1].to",
+        ),
+        (
+            {"links": [{**FIXED_BY, "entity_kind": "team"}]},
+            "profile_endpoint_type",
+            "profile.links[0].entity_kind",
+        ),
+        (
+            {"links": [{**FIXED_BY, "attributes": {"weight": "1"}}]},
+            "profile_attribute",
+            "profile.links[0].attributes",
+        ),
+        (
+            {
+                "links": [
+                    {
+                        "id": "t",
+                        "field": "x",
+                        "relation": "tracks",
+                        "attributes": {"weight": "many"},
+                    }
+                ]
+            },
+            "profile_attribute",
+            "profile.links[0].attributes",
+        ),
+        (
+            {"links": [{**FIXED_BY, "template": "{value}/{value}"}]},
+            "profile_template",
+            "profile.links[0].template",
+        ),
+        (
+            {"links": [{**FIXED_BY, "template": "https://x.example.com/"}]},
+            "profile_template",
+            "profile.links[0].template",
+        ),
+        (
+            {
+                "links": [{**FIXED_BY, "to": "person", "template": "{value}@x"}],
+                "person_edges": True,
+            },
+            "profile_template",
+            "profile.links[0].template",
+        ),
+        ({"links": [{**FIXED_BY, "to": "person"}]}, "person_edges_off", "profile.links[0].to"),
+        ({"links": [{**FIXED_BY, "id": "text"}]}, "rule_id_reserved", "profile.links[0].id"),
+    ],
+)
+def test_each_validate_reason(keys: dict[str, Any], reason: str, field: str) -> None:
+    e = _refusal(_profile(**keys))
+    assert (e.code, e.extra["reason"], e.extra["field"]) == ("VALIDATION_FAILED", reason, field)
+    assert e.message.startswith(field + ": ")
+
+
+def test_a_valid_profile_passes() -> None:
+    p = _profile(
+        links=[
+            FIXED_BY,
+            PARENT,
+            {
+                "id": "team",
+                "field": "team",
+                "relation": "member_of",
+                "to": "entity",
+                "entity_kind": "team",
+            },
+            {"id": "owner", "field": "assignee", "relation": "mentions", "to": "person"},
+            {
+                "id": "cause",
+                "field": "reporter",
+                "relation": "caused_by",
+                "to": "person",
+                "reverse": True,
+            },
+        ],
+        person_edges=True,
+    )
+    source_profile.validate(p, relation_world())
+
+
+def test_unknown_relation_text_is_the_helpers() -> None:
+    index = relation_world(retired=("blocks",))
+    e = _refusal(_profile(links=[{**FIXED_BY, "relation": "fixxes"}]))
+    assert e.message == "profile.links[0].relation: " + relations.unknown_text("fixxes", index)
+
+
+def _update(**fields: Any) -> KnowledgeSourceUpdateInput:
+    return KnowledgeSourceUpdateInput.model_validate(
+        {"org": "acme", "namespace": "eng", "name": "tickets", **fields}
+    )
+
+
+@pytest.mark.parametrize(
+    ("fields", "reason"),
+    [
+        ({"dry_run": True}, "dry_run_profile_only"),
+        ({"profile": {"links": []}, "paused": True}, "profile_alone"),
+        ({"profile": {"links": []}, "add_items": [{"id": "x"}]}, "profile_alone"),
+    ],
+)
+def test_profile_refusals_share_one_code(fields: dict[str, Any], reason: str) -> None:
+    with pytest.raises(ValidationError) as e:
+        sources._require_profile_alone(_update(**fields))
+    assert (e.value.code, e.value.extra["reason"]) == ("VALIDATION_FAILED", reason)
+    assert e.value.extra["field"] == ("dry_run" if reason == "dry_run_profile_only" else "profile")
+
+
+def test_profile_with_the_defaults_of_other_fields_is_not_refused() -> None:
+    sources._require_profile_alone(
+        _update(
+            profile={}, add_items=[], remove_links=[], confirm="", dry_run=True, audience="team"
+        )
+    )
+
+
+def test_read_profile_rows_reads_40_sources_in_one_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    class Client:
+        async def query_all(
+            self, sql: str, params: dict[str, Any], **_: Any
+        ) -> list[dict[str, Any]]:
+            sent.append((sql, params))
+            return [
+                {"source_name": n, "kind": "profile", "rule_id": "p_profile", "value": "{}"}
+                for n in params["names"]
+            ]
+
+    monkeypatch.setattr(rules_store, "profile_rows", REAL_PROFILE_ROWS)
+    monkeypatch.setattr(rules_store, "_default_client", Client)
+    names = [f"source-{i:02d}" for i in range(40)]
+    got = asyncio.run(source_profile.read_profile_rows("acme", "eng", names))
+    assert len(sent) == 1 and sorted(got) == names
+    sql, params = sent[0]
+    assert "source_name IN {names:Array(String)}" in sql and params["kinds"] == ["profile", "trust"]
+
+
+# ---- an admin's change and a writer's preview ----
+
+
+async def test_profile_change_needs_namespace_admin_and_is_audited(
+    profile_world: ProfileWorld,
+) -> None:
+    sent = SourceProfile.model_validate({"links": [PARENT], "trust": [OWN]})
+    profile_world.admin = False
+    with pytest.raises(AuthInsufficientError):
+        await source_profile.apply(SOURCE, sent)
+    assert profile_world.rows == [] and profile_world.audits == []
+    profile_world.admin = True
+    answer = await source_profile.apply(SOURCE, sent)
+    assert (answer.profile_version, answer.changed) == (1, True)
+    assert answer.digest == profiles.digest(profiles.merge(SourceProfile(), sent))
+    assert profile_world.order == ["lease", "audit", "rows"]
+    (audit,) = profile_world.audits
+    assert audit["event_type"] == "knowledge.source.profile_changed"
+    assert audit["actor"] == "ops@acme.com" and audit["subject"]["profile_version"] == 1
+    assert [s["id"] for s in audit["subject"]["after"]] == ["parent", "own", "switches"]
+    assert "tracker.example.com" not in json.dumps(audit)
+    again = await source_profile.apply(SOURCE, sent)
+    assert (again.profile_version, again.changed) == (1, False)
+    assert len(profile_world.audits) == 1 and len(profile_world.inserts) == 1
+
+
+async def test_the_defaults_on_a_source_with_none_write_nothing(
+    profile_world: ProfileWorld,
+) -> None:
+    answer = await source_profile.apply(SOURCE, SourceProfile.model_validate({"link_edges": True}))
+    assert (answer.profile_version, answer.changed) == (0, False) and profile_world.rows == []
+
+
+async def test_a_dropped_trust_entry_is_written_removed(profile_world: ProfileWorld) -> None:
+    profile_world.store(
+        SourceProfile.model_validate({"trust": [OWN, {"id": "ada", "author": "ada"}]}), 1
+    )
+    await source_profile.apply(SOURCE, SourceProfile.model_validate({"trust": [OWN]}))
+    removed = [r for r in profile_world.inserts[0] if r["state"] == "removed"]
+    assert [(r["rule_id"], r["value"], r["created_by"]) for r in removed] == [
+        ("p_trust_ada", "{}", "ops@acme.com")
+    ]
+    assert sorted(profile_world.values()) == ["p_profile", "p_trust_own"]
+
+
+async def test_profile_before_gate_refuses_with_retry(profile_world: ProfileWorld) -> None:
+    profile_world.gate = False
+    with pytest.raises(OverloadedError) as e:
+        await source_profile.apply(SOURCE, SourceProfile.model_validate({"links": [FIXED_BY]}))
+    assert e.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
+    assert profile_world.rows == []
+
+
+async def test_an_invalid_change_writes_nothing(profile_world: ProfileWorld) -> None:
+    with pytest.raises(ValidationError):
+        await source_profile.apply(
+            SOURCE, SourceProfile.model_validate({"links": [{**FIXED_BY, "to": "person"}]})
+        )
+    assert profile_world.rows == [] and profile_world.audits == []
+
+
+def _head(uri: str, ns: str = "eng") -> dict[str, Any]:
+    return {"namespace": ns, "source_uri": uri, "superseded_at": None}
+
+
+async def test_preview_writes_nothing_and_hides_unreadable_items(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    readable = [f"https://tracker.example.com/acme/{n}" for n in (1, 2, 3)]
+    hidden = "https://tracker.example.com/acme/secret"
+
+    async def sample(org: str, namespace: str, tag: str, n: int, **_: Any) -> list[str]:
+        assert (namespace, tag, n) == ("eng", "source:tickets", 400)
+        return [readable[0], hidden, *readable[1:]]
+
+    async def scope(org: str, namespace: str, **_: Any) -> Any:
+        return object()
+
+    async def heads(org: str, ns: str, uris: list[str], columns: Any, **_: Any) -> dict[str, Any]:
+        return {u: _head(u) for u in uris}
+
+    async def visible(org: str, scope: Any, owners: Any, ends: Any = ()) -> set[tuple[str, str]]:
+        return {(r["namespace"], r["source_uri"]) for r in owners if r["source_uri"] != hidden}
+
+    def row(uri: str) -> DocumentRow:
+        base = links_doc(uri, tags=("source:tickets",), content=f"see {uri}/fix")
+        return base.model_copy(
+            update={"metadata": json.dumps({"parent": "40"}), "namespace": "eng"}
+        )
+
+    async def rows(org: str, ns: str, uris: list[str], **_: Any) -> list[DocumentRow]:
+        assert hidden not in uris
+        return [row(u) for u in uris]
+
+    monkeypatch.setattr(source_profile.sources_store, "sample_source_uris", sample)
+    monkeypatch.setattr(item_links_read, "scope_for", scope)
+    monkeypatch.setattr(source_profile.documents_store, "head_columns", heads)
+    monkeypatch.setattr(item_links_read, "visible", visible)
+    monkeypatch.setattr(source_profile.documents_store, "get_many_by_uris", rows)
+    monkeypatch.setattr(item_links_write, "load_relations", source_profile.load_relations)
+    got = await source_profile.preview(SOURCE, SourceProfile.model_validate({"links": [PARENT]}))
+    assert got.sampled == 3 and [i.source_uri for i in got.items] == readable
+    first = got.items[0]
+    # `child_of` is stored under its registered name, the ends swapped
+    assert sorted((a.asserter, a.relation, a.from_, a.to) for a in first.added) == [
+        ("field:parent", "parent_of", "https://tracker.example.com/acme/40", readable[0]),
+        ("stated:text", "references", readable[0], f"{readable[0]}/fix"),
+    ]
+    assert got.totals["added"] == 6 and got.totals["items_changed"] == 3
+    assert got.rules["links"].added == ["parent"]
+    assert links.calls == [] and profile_world.rows == [] and profile_world.audits == []
+    assert hidden not in got.model_dump_json()
+
+
+async def test_refused_add_profile_stores_no_source(
+    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refused profile is refused before the source is stored, so the same add with a
+    valid profile is no duplicate; an add without a profile asks for no admin."""
+    added: list[str] = []
+
+    async def add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
+        added.append(input.name)
+        return KnowledgeSourceAddOutput(name=input.name, kind=input.kind, namespace=input.namespace)
+
+    async def get_source(org: str, namespace: str, name: str, **_: Any) -> Any:
+        return SOURCE if name in added else None
+
+    monkeypatch.setattr(sources, "_add", add)
+    monkeypatch.setattr(sources.store, "get_source", get_source)
+
+    def adding(**fields: Any) -> KnowledgeSourceAddInput:
+        base = {"org": "acme", "namespace": "eng", "name": "tickets", "kind": "linear"}
+        return KnowledgeSourceAddInput.model_validate(base | fields)
+
+    profile_world.admin = False
+    with pytest.raises(AuthInsufficientError):
+        await sources.handle_knowledge_source_add(adding(profile={"links": [FIXED_BY]}))
+    profile_world.admin = True
+    with pytest.raises(ValidationError) as e:
+        await sources.handle_knowledge_source_add(
+            adding(profile={"links": [{**FIXED_BY, "relation": "fixxes"}]})
+        )
+    assert e.value.extra["reason"] == "relation_unknown"
+    profile_world.gate = False
+    with pytest.raises(OverloadedError):
+        await sources.handle_knowledge_source_add(adding(profile={"links": [FIXED_BY]}))
+    assert added == [] and profile_world.rows == []
+    profile_world.gate = True
+    dry = await sources.handle_knowledge_source_add(
+        adding(profile={"links": [FIXED_BY]}, dry_run=True)
+    )
+    assert dry.profile is None and profile_world.rows == []
+    out = await sources.handle_knowledge_source_add(adding(profile={"links": [FIXED_BY]}))
+    assert out.profile is not None and out.profile.profile_version == 1
+    assert "profile" in out.model_dump() and "profile" not in dry.model_dump()
+    profile_world.admin = False
+    await sources.handle_knowledge_source_add(adding(name="notes"))
+    assert added == ["tickets", "tickets", "notes"]
+
+
+async def test_an_update_previews_or_applies_the_profile_alone(
+    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def preview(src: Any, sent: SourceProfile) -> ProfilePreview:
+        return ProfilePreview(sampled=0, items=[], totals={})
+
+    async def registration(src: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(source_profile, "preview", preview)
+    monkeypatch.setattr(sources, "card_update_registration", registration)
+    dry = await sources._update(SOURCE, _update(profile={"links": [FIXED_BY]}, dry_run=True))
+    assert dry.preview is not None and dry.profile is None and profile_world.rows == []
+    assert "profile" not in dry.model_dump() and dry.model_dump()["preview"]["sampled"] == 0
+    applied = await sources._update(SOURCE, _update(profile={"links": [FIXED_BY]}))
+    assert applied.profile is not None and applied.profile.changed and applied.preview is None
+    assert "preview" not in applied.model_dump()

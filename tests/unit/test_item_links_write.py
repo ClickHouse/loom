@@ -74,6 +74,7 @@ from server.knowledge.domain.sources import (
     turn_lease_name,
 )
 from server.knowledge.store import item_links as store
+from server.knowledge.store import source_rules as source_rules_store
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.item_links import DerivationRecord
 from server.settings import settings
@@ -99,6 +100,9 @@ class Store:
         # (namespace, source key, bound) of each read of pending items
         self.pending_reads: list[tuple[str, str, int]] = []
         self.tags: list[str] = []
+        # the live profile rows of every source, and each read's (namespace, names)
+        self.profiles: list[dict[str, Any]] = []
+        self.profile_reads: list[tuple[str, list[str]]] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> Store:
         for name in (
@@ -114,6 +118,7 @@ class Store:
             "insert_derivations",
         ):
             monkeypatch.setattr(store, name, self._tagged(getattr(self, name)))
+        monkeypatch.setattr(source_rules_store, "profile_rows", self.profile_rows)
         return self
 
     def _tagged(self, call: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
@@ -122,6 +127,16 @@ class Store:
             return await call(*args, **kwargs)
 
         return tagged
+
+    async def profile_rows(
+        self, org: str, namespace: str, names: Sequence[str], kinds: Sequence[str], **_: Any
+    ) -> list[dict[str, Any]]:
+        self.profile_reads.append((namespace, sorted(names)))
+        return [
+            r
+            for r in self.profiles
+            if r["namespace"] == namespace and r["source_name"] in names and r["kind"] in kinds
+        ]
 
     def _insert(self, table: str, into: list[dict[str, Any]], rows: list[dict[str, Any]]) -> None:
         if table in self.fail:
@@ -428,7 +443,7 @@ def refs_of(i: DeriveInput) -> Contribution:
     )
 
 
-REFS = Contributor(("field:",), refs_of)
+REFS = Contributor("links", ("field:",), refs_of)
 
 
 @pytest.fixture
@@ -905,7 +920,9 @@ async def test_contributors_run_off_the_loop_past_the_threshold(
         ran_on.append(threading.get_ident())
         return Contribution()
 
-    monkeypatch.setattr(item_links_write, "_CONTRIBUTORS", (Contributor(("field:",), step),))
+    monkeypatch.setattr(
+        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), step),)
+    )
     await on_wave([stored(doc("kb://docs/big.md", content="x" * 20_000))])
     await on_wave([stored(doc("kb://docs/small.md", content="x" * 1_000))])
     loop_thread = threading.get_ident()
@@ -949,7 +966,9 @@ async def test_pushed_documents_are_not_derived(
         called.append(i.item.owner_uri)
         return Contribution()
 
-    monkeypatch.setattr(item_links_write, "_CONTRIBUTORS", (Contributor(("field:",), spy),))
+    monkeypatch.setattr(
+        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), spy),)
+    )
     await on_wave([stored(doc("kb://docs/p.md", actor="agent:bot"))])
     await on_wave([stored(doc("kb://docs/q.md", tags=()))])
     assert called == []
@@ -1502,7 +1521,9 @@ def _fails_on(monkeypatch: pytest.MonkeyPatch, failing: Callable[[str], bool]) -
 
     deferred: list[int] = []
     monkeypatch.setattr(item_links_write, "record_links_deferred", deferred.append)
-    monkeypatch.setattr(item_links_write, "_CONTRIBUTORS", (Contributor(("field:",), contribute),))
+    monkeypatch.setattr(
+        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), contribute),)
+    )
     return deferred
 
 
