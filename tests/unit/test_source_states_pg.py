@@ -323,7 +323,7 @@ _FRESH = {
     ("app.connected_sources", "_add"),
     ("app.crawl_sources", "_commit"),
     ("app.mcp_worker_setup_register", "_write"),
-    ("app.sources", "_add_shared"),
+    ("app.sources", "_land_add"),
     ("app.sources", "retire_owner_inactive"),
 }
 # Writers that write the state their caller read: each of their callers must read it.
@@ -338,6 +338,7 @@ _READ_MODIFY_WRITE = {
     ("app.source_sync", "_write_mined"),
     ("app.sources", "request_full_turn"),
     ("app.source_worker_turns", "_commit"),
+    ("app.source_worker_turns", "_qualify_noted"),
     ("app.source_worker_turns", "_record"),
     *_HANDED,
 }

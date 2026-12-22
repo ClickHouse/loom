@@ -138,9 +138,6 @@ BASELINE = {
     "server/knowledge/app/upload_routes.py": 3,
     "server/knowledge/app/writes.py": 1,
     "server/knowledge/domain/datasets.py": 2,
-    # A kind's refusal of the merged options (`KindSpec.check`): Loom-written, naming the
-    # option, the value the caller sent or the source stores for it, and the kind's limit.
-    "server/knowledge/domain/kinds/__init__.py": 1,
     # TranscriptInvalid's text: Loom-written, a field's path and what it must be, never its value
     "server/knowledge/domain/media.py": 2,
     "server/knowledge/domain/query.py": 1,

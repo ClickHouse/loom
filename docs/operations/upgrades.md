@@ -1880,6 +1880,16 @@ audit.
 From the first release after 1.4 back to 1.4, roll back as
 [the full stop](#the-full-stop-from-14) says: restore the backup taken during the stop.
 
+Before rolling back across `333_code_repo_name_stem.sql`, pause `code.repo.add` and
+`code.repo.add_branch` on every deployment sharing the registry. Block new calls on
+both HTTP and MCP and pause any jobs that submit them. Let every admitted call finish,
+including its extra branches, before any older process accepts writes. If you cannot
+isolate these calls, stop the writers with their full shutdown grace period and wait
+for them to exit before starting the previous build. Keep adds paused until only the
+previous build serves. A fleet check can miss an older writer that starts after the
+check. That writer claims only its own namespace and could register the same branch
+twice ([rolling upgrades](../architecture/rolling-upgrades.md), rule 617).
+
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
 back to a build without the document vector index, turn the indexes off and wait until
 their tables are empty: an erasure that build runs does not reach the index's rows. Set

@@ -943,6 +943,22 @@ class KnowledgeSourceSync(BaseModel):
         "window ended, since the source began rolling; each is embedded again and "
         "charged as any sync write.",
     )
+    max_derived_age_s: int = Field(
+        default=0,
+        description="Only for a shared Drive source whose copies are in its namespace: the "
+        "age in seconds of the oldest copy within its window, as the governance pass last "
+        "read it; a copy derived before the source began rolling is not counted. 0 with "
+        "none, for a source that is not rolling, and for every other source, whose overdue "
+        "age only the governance pass's WARNING log line names.",
+    )
+    purged_unrederived: int = Field(
+        default=0,
+        description="Only for a shared Drive source whose copies are in its namespace, 0 "
+        "for every other: the live copies removed at their window's end, a day before it, "
+        "because none was derived again in time, since the source began rolling; the next "
+        "sync that reaches the file writes it again, except in strict mode, which waits "
+        "for the file to change.",
+    )
     # Files the sync pass's listing returned (every file on a full listing, else those
     # changed since the last complete one).
     documents_seen: int = 0
@@ -2686,7 +2702,11 @@ class KnowledgeSourceSyncNowInput(BaseModel):
     (`contract.qualify_requested_at`) until that turn's report lands. It goes alone:
     BAD_CONFIG with `reason` `qualify_alone` beside `full` or `accept_absent`, and
     `qualify_not_applicable` for any other source, whose words its release proves or
-    which no qualification turn reaches."""
+    which no qualification turn reaches. With `profile_digest` it asks to qualify a
+    revision of the spec mounted beside the assigned one instead (`contract.revision`),
+    which `knowledge.source.worker_assign` approves once it qualifies; a later request
+    names the one revision that waits. `profile_digest` without `qualify` is BAD_CONFIG
+    `profile_digest_needs_qualify`."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -2708,6 +2728,14 @@ class KnowledgeSourceSyncNowInput(BaseModel):
         description="Ask the worker's next turn of a source assigned to a worker subject to "
         "qualify its spec, its access probe included; namespace admins only, and sent "
         "without `full` or `accept_absent`. Default false.",
+    )
+    profile_digest: str = Field(
+        "",
+        pattern=r"^([0-9a-f]{64})?$",
+        description="With `qualify`: the SHA-256 of a revision of the source's spec, mounted "
+        "beside the assigned one on a worker that holds both, to qualify before "
+        "`knowledge.source.worker_assign` approves it; '' or the assigned digest qualifies "
+        "the assigned spec.",
     )
 
 
@@ -2880,7 +2908,7 @@ class KnowledgeSourceWorkerAssignOutput(BaseModel):
     contract: ContractView | None = Field(
         default=None,
         description="The source's contract after the call; null when the call set no "
-        "contract field.",
+        "contract field and approved no revision of the source's spec.",
     )
 
 

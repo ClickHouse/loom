@@ -1633,6 +1633,17 @@ def test_list_says_how_long_a_rolling_source_keeps_its_copies(
     assert _list_lines(monkeypatch, capsys, strict) == [
         "decks: 14-day window: copies not re-derived"
     ]
+    # Once the governance pass read its copies: the oldest's age and those removed.
+    swept = {**sync, "max_derived_age_s": 25 * 86400 + 3600, "purged_unrederived": 3}
+    assert _list_lines(monkeypatch, capsys, {**decks, "sync": swept}) == [
+        "decks: 28-day window: 12 copies re-derived; oldest copy 25 d; 3 removed unrederived"
+    ]
+    # Under a day the age is in hours.
+    for age, words in ((5 * 3600 + 60, "5 h"), (59 * 60, "<1 h")):
+        young = {**sync, "max_derived_age_s": age}
+        assert _list_lines(monkeypatch, capsys, {**decks, "sync": young}) == [
+            f"decks: 28-day window: 12 copies re-derived; oldest copy {words}"
+        ]
     # Below the gate, and from an older server: no line.
     for quiet in ({**decks, "sync": {"rolling_since": ""}}, {**decks, "sync": {}}):
         assert _list_lines(monkeypatch, capsys, quiet) == [""]

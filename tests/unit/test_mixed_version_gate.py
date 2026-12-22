@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -2345,6 +2346,175 @@ def test_a_worker_turn_is_not_checked_beside_a_base_build_that_serves_none(
     assert asked == [("N-1", _CLAIM), *turn, ("N", "knowledge.source.remove")]
     out = capsys.readouterr().out
     assert (skipped in out) if skipped else ("skip" not in out)
+
+
+_COMMIT = "knowledge.source.worker.commit"
+_INSPECT = "knowledge.source.inspect"
+_FEATURES = ["contract_v2", "contract_declared"]
+_REVISION = hashlib.sha256(b"mixed-version revision").hexdigest()
+
+
+def _worker_scenario(
+    monkeypatch: pytest.MonkeyPatch, answer: Any
+) -> tuple[Any, list[tuple[str, str, dict[str, Any]]]]:
+    """A scenario whose calls `answer(build, op, body)` answers, and the calls it made."""
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_kw: "token")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = dict.fromkeys(("N-1", "N"))  # type: ignore[assignment]
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    calls: list[tuple[str, str, dict[str, Any]]] = []
+
+    def call(build: str, op: str, body: dict[str, Any], _token: str) -> Any:
+        calls.append((build, op, body))
+        return answer(build, op, body)
+
+    scenario.call = call  # type: ignore[method-assign]
+    return scenario, calls
+
+
+def _links(features: list[str] | None, wrong: str) -> Any:
+    """The answers of a base build listing `features` (None: no claim op) and of N to
+    `link_pattern_across`, but for the one named `wrong`."""
+    stored: dict[str, Any] = {}
+
+    def answer(build: str, op: str, body: dict[str, Any]) -> Any:
+        if op == _CLAIM and build == "N-1":
+            if features is None:
+                raise AssertionError(f'base {op}: 404 {{"detail":"Not Found"}}')
+            return {"status": "none", "server_features": features}
+        if op == _CLAIM:
+            return {
+                "status": "claimed",
+                "claim": "c",
+                "server_features": [*_FEATURES, "link_patterns"],
+            }
+        if op == _COMMIT and build == "N-1":
+            ignored = [] if wrong == "base_stores" else ["link_pattern", "link_pattern_check"]
+            return {"status": "ok", "ignored_args": ignored, "qualification": "stored"}
+        if op == _COMMIT:
+            stored["pattern"] = body["link_pattern"]
+            return {"status": "ok", "qualification": "stored"}
+        if op == _INSPECT:
+            shown = {"pattern": stored["pattern"], "proven": True} if stored else None
+            if wrong == "shown_early":
+                shown = {"pattern": body["name"], "proven": False}
+            return {"contract": {"link_pattern": shown}}
+        return {}
+
+    return answer
+
+
+@pytest.mark.parametrize(
+    ("features", "wrong", "failures", "skipped"),
+    [
+        pytest.param(_FEATURES, "", 0, "", id="checked"),
+        pytest.param(_FEATURES, "base_stores", 1, "", id="base-names-neither-field"),
+        pytest.param(_FEATURES, "shown_early", 2, "", id="n-shows-a-dropped-pattern"),
+        pytest.param(None, "", 0, "serves no worker turn", id="no-claim-op"),
+        pytest.param(["contract_declared"], "", 0, "stores no report", id="base-stores-none"),
+        pytest.param([*_FEATURES, "link_patterns"], "", 0, "N-1 lists", id="base-knows"),
+    ],
+)
+def test_link_pattern_across_checks_what_each_build_answers(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    features: list[str] | None,
+    wrong: str,
+    failures: int,
+    skipped: str,
+) -> None:
+    """Fails when a base build that stores the link fields it does not know, or an N that
+    shows a pattern the base build dropped, passes the case, or when a base build that
+    cannot answer it is checked."""
+    scenario, calls = _worker_scenario(monkeypatch, _links(features, wrong))
+    scenario.link_pattern_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    out = capsys.readouterr().out
+    assert (skipped in out) if skipped else ("skip" not in out)
+    if not skipped:
+        commits = [(build, body) for build, op, body in calls if op == _COMMIT]
+        assert [build for build, _ in commits] == ["N-1", "N"]
+        assert all(body["link_pattern_check"]["outcome"] == "passed" for _, body in commits)
+
+
+def _revisions(features: list[str] | None, wrong: str) -> Any:
+    """The answers of a base build listing `features` (None: no claim op) and of N to
+    `revision_turn_across`, but for the one named `wrong`."""
+    recorded: list[str] = []
+
+    def answer(build: str, op: str, body: dict[str, Any]) -> Any:
+        if op == _CLAIM and body["profile_digests"] == ["0" * 64]:
+            if features is None:
+                raise AssertionError(f'base {op}: 404 {{"detail":"Not Found"}}')
+            return {"status": "none", "server_features": features}
+        if op == _CLAIM:
+            held = body["profile_digests"][0]
+            binds = build == "N" or wrong == "base_binds"
+            qualify = {"stage": "live", "reason": "request", "revision": True} if binds else {}
+            digest = _REVISION if binds else held
+            return {
+                "status": "claimed",
+                "claim": f"{build}-claim",
+                "source": {"profile_digest": digest, "qualify": qualify},
+            }
+        if op == _COMMIT and build == "N-1" and "revision_contract" in body:
+            if wrong == "base_ignores":
+                return {"status": "ok", "ignored_args": ["revision_contract"]}
+            reply = {"code": "UNKNOWN_ARGUMENT", "did_you_mean": {"revision_contract": "contract"}}
+            raise AssertionError(f"base {op}: 422 {json.dumps({'detail': reply})}")
+        if op == _COMMIT and build == "N-1":
+            return {
+                "status": "ok",
+                "qualification": "other_digest" if body.get("qualification") else "",
+            }
+        if op == _COMMIT:
+            recorded.append(body["revision_contract"]["data_sets"][0]["name"])
+            return {"status": "ok", "qualification": "stored_revision"}
+        if op == _INSPECT:
+            qualification = {"stage": "live"} if recorded or wrong == "base_ignores" else None
+            return {
+                "contract": {"revision": {"spec_digest": _REVISION, "qualification": qualification}}
+            }
+        return {}
+
+    return answer
+
+
+@pytest.mark.parametrize(
+    ("features", "wrong", "failures", "skipped"),
+    [
+        pytest.param(_FEATURES, "", 0, "", id="checked"),
+        pytest.param(_FEATURES, "base_ignores", 2, "", id="base-serves-revision-contract"),
+        pytest.param(_FEATURES, "base_binds", 1, "", id="base-binds-the-revision"),
+        pytest.param(None, "", 0, "serves no worker turn", id="no-claim-op"),
+        pytest.param(["contract_v2"], "", 0, "no contract_declared", id="base-declares-none"),
+        pytest.param([*_FEATURES, "link_patterns"], "", 0, "link_patterns", id="base-knows"),
+    ],
+)
+def test_revision_turn_across_checks_what_each_build_answers(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    features: list[str] | None,
+    wrong: str,
+    failures: int,
+    skipped: str,
+) -> None:
+    """Fails when a base build that serves `revision_contract`, or binds a turn to a
+    revision it does not know, passes the case, when the case does not end with N
+    recording the revision's report on the turn it binds again, or when a base build that
+    cannot answer it is checked."""
+    scenario, calls = _worker_scenario(monkeypatch, _revisions(features, wrong))
+    scenario.revision_turn_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    out = capsys.readouterr().out
+    assert (skipped in out) if skipped else ("skip" not in out)
+    if not skipped:
+        claims = [
+            build for build, op, body in calls if op == _CLAIM and len(body["profile_digests"]) == 2
+        ]
+        assert claims == ["N-1", "N", "N"]
+        assert calls[-2][:2] == ("N", _COMMIT) and calls[-2][2]["claim"] == "N-claim"
+    assert calls[-1][:2] == ("N", "knowledge.source.remove")
 
 
 _SEARCH_WITH_PHRASE = "    phrase: str | None = None\n"

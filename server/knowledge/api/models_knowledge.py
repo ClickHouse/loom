@@ -26,7 +26,14 @@ from pydantic import (
 
 from server.code.domain.index.remote import RepoReference
 from server.core.content_tag import CONTENT
-from server.core.evidence import Alternate, Evidence, FetchEvidence, FoldReason, SyncedFrom
+from server.core.evidence import (
+    Alternate,
+    Authority,
+    Evidence,
+    FetchEvidence,
+    FoldReason,
+    SyncedFrom,
+)
 from server.core.ifc import EvidenceClass
 from server.core.input_bounds import ClosedModel
 from server.core.naming import NAMESPACE_MAX_LEN
@@ -76,6 +83,8 @@ from server.knowledge.api.models_docset import (
     LiteralOutcome,
     LiteralPass,
     LiteralText,
+    Preference,
+    Rewrite,
     SeenRef,
     SourceKind,
     SourceName,
@@ -720,6 +729,18 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput):
         fail_fast=True,
         json_schema_extra=MCP_HIDDEN,
     )
+    # Bounded ranking preferences of the hits ranked by relevance: recent (a newer
+    # passage ranks higher, by a decay on its age; never a filter), current (a passage of a
+    # document neither replaced nor archived), authoritative (a passage ranks higher by its
+    # source's grade: most for primary, less for authoritative and corroborating, not at
+    # all unrated). Not applied to an order by date. Empty = none.
+    prefer: list[Preference] = Field(
+        default_factory=list, max_length=3, json_schema_extra=MCP_HIDDEN
+    )
+    # on: also rank hits by a model's hypothetical answer to the query, when the
+    # deployment allows it (`search_rewrite_enabled`); served off otherwise, and named in
+    # `applied`. Default off.
+    rewrite: Rewrite = Field(default="off", json_schema_extra=MCP_HIDDEN)
     # Directory scope: only chunks whose source_uri starts
     # with one of these prefixes. A subtree of a hierarchical corpus
     # (`docs/guides/`, `repo://x/src/`) becomes a primary-key range on
@@ -1576,6 +1597,18 @@ class KnowledgeGetOutput(FetchEvidence):
     # When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds
     # it under `source_modified_at`; None when it holds none, or no such time.
     source_modified_at: str | None = None
+    # When the item was created at its source, ISO UTC, as a search hit of it says; null
+    # when the source does not say, and on an `identified` answer.
+    created_at: str | None = None
+    # How far readers may rely on the document's source, as its namespace's admin graded
+    # it and a search hit of it says; `unrated` for a source with no grade, a document no
+    # source wrote, a deleted one and a read with `known_as_of` or `revision`.
+    authority: Authority = "unrated"
+    # For a live document a source wrote, where the copy came from, as a search hit of it
+    # says: the source and its kind, the document's id at the host, how old the copy's text
+    # is at most and who uploaded it. Null for every other document, for a deleted one and
+    # on a read with `known_as_of` or `revision`.
+    synced_from: SyncedFrom | None = None
     # The scalar values of the document's YAML frontmatter, as text, by key: up to 32
     # keys of 64 characters, values of up to 256. None for a copy of a source and on an
     # `identified` answer, which returns no text.

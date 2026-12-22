@@ -29,6 +29,7 @@ from typing import Any
 
 from server.code.domain.index.remote import parse_remote, repo_key
 from server.code.domain.index.repos import (
+    INDEXER_VALUES,
     WHOLE_TREE,
     RepoConfig,
     registry_repos,
@@ -38,7 +39,9 @@ from server.code.domain.index.repos import (
 )
 from server.code.domain.index.repos import reset_for_tests as reset_snapshot_for_tests
 from server.core import governance_journal, pg, readiness
+from server.core.diagnostics import public_diagnostics
 from server.core.listed_names import quoted_name
+from server.core.logging_config import log_value
 from server.core.secrets_at_rest import seal, unseal
 from server.observability import degradations
 from server.settings import settings
@@ -75,13 +78,23 @@ def _slug(text: str) -> str:
     return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", text.lower())).strip("-")
 
 
-def namespace_for(repo: str, branch: str) -> str:
+def namespace_for(repo: str, branch: str, stem: str = "") -> str:
     """``code-<name>`` for the repository's main line, ``code-<name>-<branch>``
     otherwise — the shape the operator's entries already use
-    (code-clickhouse, code-clickhouse-26-8)."""
-    name = _slug(repo.rsplit("/", 1)[-1])
+    (code-clickhouse, code-clickhouse-26-8). `stem`, when given, is the name in place of
+    the repository's last path segment."""
+    name = stem or _slug(repo.rsplit("/", 1)[-1])
     ns = f"code-{name}" if branch in ("master", "main") else f"code-{name}-{_slug(branch)}"
     return ns[:_NS_MAX].rstrip("-")
+
+
+def inherited_stem(src: RepoConfig) -> str:
+    """The stem a branch added from `src` takes: the entry's own when it gives the entry's
+    own namespace, else none. An older build's upsert leaves the stem of a retired row on
+    the entry that takes its place, and a stem that names another namespace is not this
+    entry's."""
+    own = namespace_for(src.repo, src.git_branch, src.name_stem) == src.namespace
+    return src.name_stem if own else ""
 
 
 def _named(readable: str, *identity: str) -> str:
@@ -213,6 +226,8 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         row_kind=str(r.get("row_kind") or ""),
         # A branch added from the page copies the vectors of the namespace it came from.
         embed_reuse_from=str(r.get("base_namespace") or ""),
+        indexer=_indexer_of(r),
+        name_stem=str(r.get("name_stem") or ""),
         **_indexing(r),
     )
 
@@ -226,6 +241,28 @@ async def refresh_db_repos(*, force: bool = False, ch: Any | None = None) -> lis
     if force or time.monotonic() - _LOADED_AT >= settings.code_repos_refresh_seconds:
         await read_registry(ch)
     return registry_repos()
+
+
+# The rows `_indexer_of` read as external, each logged once per process.
+_unknown_indexer_logged: set[tuple[str, str, str]] = set()
+
+
+def _indexer_of(r: dict[str, Any]) -> str:
+    """`local` or `external` as stored. Any other value, which only a direct write can store,
+    reads as `external`: nothing clones a remote no add checked, and an access row keeps
+    restricting its operator entry. Logged once per row."""
+    indexer = str(r.get("indexer", "local"))
+    if indexer in INDEXER_VALUES:
+        return indexer
+    key = (str(r.get("org")), str(r.get("namespace")), indexer)
+    # Where diagnostics are not public the line is dropped, and logged at a later read.
+    if key not in _unknown_indexer_logged and public_diagnostics():
+        _unknown_indexer_logged.add(key)
+        logger.warning(
+            "code repo %s/%s read as external: its registry row's indexer %s is not local|external",
+            *map(log_value, key),
+        )
+    return "external"
 
 
 def _snapshot(rows: list[dict[str, Any]]) -> tuple[list[RepoConfig], frozenset[tuple[str, str]]]:
@@ -369,6 +406,7 @@ def reset_for_tests() -> None:
     reset_snapshot_for_tests()
     _LOADED_AT = -1e12
     _cursor, _reading = None, None
+    _unknown_indexer_logged.clear()
 
 
 async def active_count(org: str, ch: Any | None = None) -> int:
@@ -406,6 +444,8 @@ async def insert_entry(
     scip_producer: str = "",
     git_proxy_identity: str = "",
     base_namespace: str = "",
+    indexer: str = "local",
+    name_stem: str = "",
     columns: Mapping[str, Any] | None = None,
     ch: Any | None = None,
 ) -> None:
@@ -434,6 +474,8 @@ async def insert_entry(
             "github_token_enc": encrypt_token(github_token),
             "git_proxy_identity": git_proxy_identity,
             "base_namespace": base_namespace,
+            "indexer": indexer,
+            "name_stem": name_stem,
             "created_by": created_by,
             "active": True,
             "created_at": now,
@@ -701,8 +743,8 @@ async def _ls_remote(
     # A path has no provider to name. Any other remote is parsed here for the provider
     # the sentences below name. `code.repo.add_branch` asked this parse of the same text
     # before it called. `code.repo.add` and `code.repo.remote_branches` pass the URL
-    # their own parse built, which this one refuses where the host is a bracketed IPv6
-    # address: the built URL has no brackets.
+    # their own parse built, which this one reads as the same entry: an IPv6 address
+    # keeps its brackets in the built URL.
     provider = "git" if local else parse_remote(remote).provider
     try:
         done = await run_job(

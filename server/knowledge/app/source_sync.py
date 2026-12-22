@@ -1552,6 +1552,7 @@ async def _folder_turn(
         for k, v in checked.items()
         if (rev := listed_at_revision.get(k)) == v or (rev is None and not trusted)
     }
+    prune_expired(turn, listed_at_revision, trusted=trusted)
     if trusted:
         listed_ids = set(listed_at_revision)
         turn.waits = {k: v for k, v in turn.waits.items() if k in listed_ids}
@@ -1616,6 +1617,31 @@ async def rolling_turn(
     )
     turn.kind_state.update(keys)
     turn.kind_state[rolling.QUEUE_KEY] = _rolling_queue(detail.get(rolling.QUEUE_KEY))
+    # A strict source's removed revisions, which no turn fetches again; one that derives
+    # again fetches a removed copy as any new file.
+    turn.kind_state[rolling.EXPIRED_KEY] = rolling.expired_map(detail, window)
+
+
+def expired_skip(turn: TurnResult, file_id: str, revision: str) -> bool:
+    """Whether a strict rolling source's file is skipped, counted, with no fetch: the
+    governance pass removed its copy at `revision` (`rolling.EXPIRED_KEY`)."""
+    if turn.kind_state.get(rolling.EXPIRED_KEY, {}).get(file_id) != revision:
+        return False
+    turn.skipped += 1
+    return True
+
+
+def prune_expired(turn: TurnResult, listed: Mapping[str, str], *, trusted: bool) -> None:
+    """Drop the removed revisions (`rolling.EXPIRED_KEY`) of the files a listing of
+    `listed` (file id -> revision) no longer reaches at them: one listed at another
+    revision, or on a `trusted` listing one not listed at all."""
+    expired = turn.kind_state.get(rolling.EXPIRED_KEY)
+    if expired:
+        turn.kind_state[rolling.EXPIRED_KEY] = {
+            k: v
+            for k, v in expired.items()
+            if (rev := listed.get(k)) == v or (rev is None and not trusted)
+        }
 
 
 def _rolling_queue(stored: Any) -> dict[str, list[Any]]:
@@ -2542,8 +2568,12 @@ async def sync_file(
     write carries (`unread` without it). A native document whose stored text still
     holds its pictures' bytes (an earlier conversion's) is fetched and converted again
     at its same revision when a full listing lists it, and a rolling source's copy that
-    is due (`rederive_due`) is fetched and derived again at its same revision."""
+    is due (`rederive_due`) is fetched and derived again at its same revision. A strict
+    rolling source's file whose copy the governance pass removed at this revision is not
+    fetched again (`rolling.EXPIRED_KEY`)."""
     revision = str(f.get("modifiedTime") or "")
+    if expired_skip(turn, str(f["id"]), revision):
+        return True
     # A copy stored with its pictures' bytes, at this revision and address, is converted
     # again; a moved file takes the ordinary write-and-retire path.
     reconvert = bool(

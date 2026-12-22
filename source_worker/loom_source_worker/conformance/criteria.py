@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from jsonschema import Draft202012Validator, SchemaError
 
+from ..link_pattern import link_id
 from ..sync_types import Page, ReaderError, SourceReader, SyncAccess, SyncDocument
 from .fake_upstream import FAULT_KINDS, NO_FAULTS, Fault, Faults, Recorded, during
 from .fixtures import FIXTURE_FILES_MAX, IDS_MAX, Expect, FixtureSet
@@ -30,6 +31,9 @@ if TYPE_CHECKING:
     from .spec import Word
 
 LIVE_PAGES: Final = 2  # not a setting: the live listing check reads two pages at most
+LINK_CHECK_MAX: Final = 1000  # not a setting: the fixture documents one link check fetches
+# The rules a link pattern breaks on the fixtures, each named with the file it broke on.
+LINK_RULES: Final = frozenset({"no_match", "other_address"})
 LIVE_PROBES: Final = 1  # not a setting: the removal probes the live check makes
 # not a setting: the pages a walk of a recording reads at most, one for each file a
 # recording may hold and one for each id its manifest may name, enough for a reader that
@@ -385,6 +389,27 @@ async def _live_ops_offline(bench: Bench) -> str:
 
 async def _live_ops_live(bench: Bench) -> str:
     return await _live_ops(bench, live=True)
+
+
+async def link_pattern(bench: Bench) -> tuple[str, str]:
+    """The spec's link pattern on the first epoch: each document its listing names, in
+    listing order and LINK_CHECK_MAX at most, whose fetch carries a link resolves through
+    the pattern to that document's own id. ('', '') when that holds; else the rule it
+    broke, `no_match` (the link names no id) or `other_address` (another id), and the
+    exchange file that answered that fetch, or `no_links` and the fixtures directory
+    when no document carries a link."""
+    pattern, epoch = bench.subject.link_pattern, bench.epoch(0)
+    reader = await bench.reader(0)
+    linked = False
+    for document_id in _ids(await _walk(bench, reader))[:LINK_CHECK_MAX]:
+        document = await _fetch(bench, reader, document_id)
+        if not document.link:
+            continue
+        linked = True
+        found = link_id(pattern, document.link)
+        if found != document.id:
+            return ("no_match" if found is None else "other_address"), epoch.last_match
+    return ("", "") if linked else ("no_links", bench.fixtures.name)
 
 
 # The words with a criterion; any other claimed word fails `no_criterion`.

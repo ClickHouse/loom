@@ -1,18 +1,21 @@
 """The source governance worker: applies due source changes, removes documents past
-their source's retention (`server.knowledge.app.source_governance`), runs what a
-released legal hold let go (the release leg, `server.knowledge.app.hold_release`), and
-brings the copies of every card owner to its card's tags (the catalogue leg,
-`server.knowledge.app.catalog_leg`), and rewrites the stored meeting maps that name a
-person on their namespace's attribution opt-out list (the opt-out leg,
-`server.knowledge.app.attribution_optout`), even when source syncing is off
-(docs/architecture/source-governance.md, docs/architecture/legal-holds.md).
+their source's retention (`server.knowledge.app.source_governance`), removes what a
+rolling source holds past its window (the rolling leg,
+`server.knowledge.app.rolling_sweep`), runs what a released legal hold let go (the
+release leg, `server.knowledge.app.hold_release`), and brings the copies of every card
+owner to its card's tags (the catalogue leg, `server.knowledge.app.catalog_leg`), and
+rewrites the stored meeting maps that name a person on their namespace's attribution
+opt-out list (the opt-out leg, `server.knowledge.app.attribution_optout`), even when
+source syncing is off (docs/architecture/source-governance.md,
+docs/architecture/legal-holds.md).
 
-The per-source legs start no source past half the pass's deadline, and a failure of
-theirs is noted on the pass, not raised, so the release leg runs in every pass; the
-catalogue leg runs after it, and the opt-out leg last. A pass that left work it could do
-at once (a source with removals left, a namespace cut by its record bound, changed
-namespaces the pass did not reach, an owner left with copies to retag, a listed
-namespace with maps left to rewrite) marks itself behind, so the next one runs
+The per-source legs start no source past half the pass's deadline and the rolling leg none
+past `ROLLING_SHARE` of it, and a failure of theirs is noted on the pass, not raised, so the
+release leg runs in every pass; the catalogue leg runs after it, and the opt-out leg last.
+A pass that left work it could do at once (a source with removals left, a namespace cut
+by its record bound, a rolling source not reached, changed namespaces the pass did not
+reach, an owner left with copies to retag, a listed namespace with maps left to rewrite)
+marks itself behind, so the next one runs
 `knowledge_source_governance_behind_interval_seconds` later; a pass with nothing left
 waits the worker's interval.
 """
@@ -21,7 +24,13 @@ from __future__ import annotations
 
 import time
 
-from server.knowledge.app import attribution_optout, catalog_leg, hold_release, source_governance
+from server.knowledge.app import (
+    attribution_optout,
+    catalog_leg,
+    hold_release,
+    rolling_sweep,
+    source_governance,
+)
 from server.workers import pass_context
 from server.workers.status import record_pass, set_worker_identity
 
@@ -30,6 +39,7 @@ MAX_PASS_SECONDS = 600.0  # not a setting: within the 900 s cadence
 # not a setting: the per-source legs start no source past half the deadline, so the
 # release leg runs in every pass
 SOURCES_SHARE = 0.5
+ROLLING_SHARE = 0.7  # not a setting: the rolling leg starts no source past it
 RELEASE_SHARE = hold_release.RELEASE_SHARE  # no batch of either leg starts past it
 # not a setting: the catalogue leg's refresh phase starts no source past it, a share of
 # its own that no retag can take
@@ -44,6 +54,8 @@ async def run_pass() -> dict[str, int]:
     with record_pass(WORKER) as rec:
         tally = await _sources_leg(reads, stop_at=started + MAX_PASS_SECONDS * SOURCES_SHARE)
         set_worker_identity(WORKER)
+        rolling = await _rolling_leg(reads, stop_at=started + MAX_PASS_SECONDS * ROLLING_SHARE)
+        set_worker_identity(WORKER)
         leg = await hold_release.run_pass(stop_at=started + MAX_PASS_SECONDS * RELEASE_SHARE)
         set_worker_identity(WORKER)
         catalog = await _catalog_leg(
@@ -55,11 +67,13 @@ async def run_pass() -> dict[str, int]:
         optout = await _optout_leg(stop_at=started + MAX_PASS_SECONDS)
         rec.outcome = {
             "sources": tally.counts(),
+            "rolling": rolling.counts(),
             "release": leg.outcome(),
             "catalog": catalog.counts(),
             "optout": optout.counts(),
         }
     pass_context.public_counts(**tally.counts())
+    pass_context.public_counts(**rolling.counts())
     pass_context.public_counts(**catalog.counts())
     pass_context.public_counts(**optout.counts())
     pass_context.public_counts(
@@ -68,13 +82,19 @@ async def run_pass() -> dict[str, int]:
         held_unreadable=leg.held_unreadable,
         erasures_finished=leg.erasures_finished,
     )
-    if tally.behind or leg.behind or catalog.behind or optout.behind:
+    if tally.behind or rolling.behind or leg.behind or catalog.behind or optout.behind:
         # Per-source, per-namespace and per-owner failures are caught: one must not
         # stretch the behind wait to the partial-retry wait.
         pass_context.mark_behind(despite_failures=True)
-    elif not (tally.any() or leg.any() or catalog.any() or optout.any()):
+    elif not (tally.any() or rolling.any() or leg.any() or catalog.any() or optout.any()):
         pass_context.mark_idle()
-    return {**tally.counts(), **leg.counts(), **catalog.counts(), **optout.counts()}
+    return {
+        **tally.counts(),
+        **rolling.counts(),
+        **leg.counts(),
+        **catalog.counts(),
+        **optout.counts(),
+    }
 
 
 async def _sources_leg(
@@ -86,6 +106,17 @@ async def _sources_leg(
     except Exception as e:  # noqa: BLE001 — the sources leg must not stop the release leg
         pass_context.note_failure(e, "source governance")
         return source_governance.Tally()
+
+
+async def _rolling_leg(
+    reads: source_governance.PassReads, *, stop_at: float
+) -> rolling_sweep.Tally:
+    """The rolling leg's tally; an empty one when a deployment-wide read failed."""
+    try:
+        return await rolling_sweep.run_once(stop_at=stop_at, reads=reads)
+    except Exception as e:  # noqa: BLE001 — the rolling leg must not stop the release leg
+        pass_context.note_failure(e, "rolling sweep")
+        return rolling_sweep.Tally()
 
 
 async def _catalog_leg(

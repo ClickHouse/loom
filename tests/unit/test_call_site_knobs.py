@@ -185,7 +185,7 @@ async def test_a_hyde_call_slower_than_its_setting_falls_back_to_the_query(
     inp = MemorySearchInput(org="o", namespace="n", agent="a", query="where", hyde=True)
     with caplog.at_level(logging.WARNING):
         vec = await embed._embed_search_query(inp, _Embedder(), "where", "", budget, work, clock)  # type: ignore[arg-type]
-    assert vec and "HyDE generation failed" in caplog.text
+    assert vec and "memory.search: hypothetical answer failed" in caplog.text
 
 
 def test_the_shared_http_clients_take_their_timeout_and_pool_from_settings(

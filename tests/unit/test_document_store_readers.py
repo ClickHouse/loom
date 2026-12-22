@@ -418,6 +418,11 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "inner",
         "knowledge.app.inspect._Inspect.document_living",
     ),
+    # a sync's catch-up reads the heads it claimed: a copy left out would read as deleted
+    # and lose every link, explicit ones too
+    "knowledge.app.item_links_write._caught_up": "writer",
+    # a leak probe checks the canary copy its turn put, read only in the source's mirror
+    "knowledge.app.leak_probe._probe": "mirror",
     # the heads a write or the links leg observes a page's sources against, and the live
     # documents an erasure's focus names
     "knowledge.app.link_targets.document_heads": "writer",
@@ -429,6 +434,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "knowledge.app.links_read.serve",
         "knowledge.app.resting_documents.resting_documents",
     ),
+    # whether a live document replaces each of a search's hits, the rule of their
+    # `replaced_by` mark: a flag per hit that names no replacer
+    "knowledge.app.links_read.superseded": "count",
     "knowledge.app.move._arrived_s": "writer",
     "knowledge.app.move._claimed": "writer",
     "knowledge.app.move._copy": "writer",

@@ -284,6 +284,8 @@ NAMESPACE_FIELDS: tuple[str, ...] = (
     "from_namespace",
     "to_namespace",
     "target_namespace",
+    # code.repo.add's, the namespace of the entry it makes
+    "index_namespace",
 )
 
 

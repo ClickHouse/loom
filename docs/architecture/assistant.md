@@ -18,10 +18,23 @@ does: 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID. The answer's 
 row, its log lines and the route's ClickHouse statements carry it, and every response
 echoes it: a stream, a whole answer, a refusal and a 401 alike.
 
+The answer's options are one model, `AskOptions` (`server/assistant/api/models.py`):
+`assistant.ask` takes them as its own fields, and the chat route as the body's `loom`
+object. `answer_chars` asks for about that many characters: the question ends with
+"Write about N characters.", after the cached prefix, with N at most
+`assistant_max_output_chars`. It is a hint the model is told, never a cut. A `loom` value
+that is not an object, an option value the model refuses, or `loom` keys this build does
+not read that cannot all be listed (one is not valid UTF-8, or together they pass the
+bound on listed names, as the op transport refuses such argument names) is refused before
+anything is spent (`option_invalid`, below). Any other `loom` key this build does not read
+is named as `loom.<key>` in the answer's `ignored_args`, on `loom.done` and on the whole
+response.
+
 A stream may open with `{"mirrored": true}`, then interleaves `loom.step` (live answers
 only), `loom.context`, `loom.tool`, `loom.model` and the text's chunks, then sends
-`loom.text_done`, `loom.citations` and `[DONE]`; an `error` event can end it at any
-point. The Python, TypeScript, Rust and Go SDKs skip a `loom.*` event they do not know.
+`loom.text_done`, `loom.citations`, `loom.done` ([how an answer ran](#how-an-answer-ran))
+and `[DONE]`; an `error` event can end it at any point. The Python, TypeScript, Rust and
+Go SDKs skip a `loom.*` event they do not know.
 `tests/unit/test_assistant_contract.py` pins the wire shape of the op and the chat
 route in [`tests/unit/snapshots/assistant_contract.json`](../../tests/unit/snapshots/assistant_contract.json):
 the op's input and output schemas, the request fields and headers the route reads, the
@@ -214,8 +227,9 @@ as a search's own row does. They are counts and states: no source name or filter
 reaches the ledger. A failed answer's row counts the searches it made before it failed.
 The same row carries `out_cache_read_tokens` and `out_cache_write_tokens`, the prompt
 tokens its model turns read from the provider's cache and wrote to it, both lifetimes
-summed ([Prompt caching](#prompt-caching)). A mirrored answer's row is marked and keeps
-none of them (`event_args.marked_request_args`).
+summed ([Prompt caching](#prompt-caching)). The row of an answer that ended carries its
+completion's `out_cost_status` and `out_outcome` too. A mirrored answer's row is marked
+and keeps none of them (`event_args.marked_request_args`).
 
 ### What an abstention lists
 
@@ -245,9 +259,86 @@ no client declares one.
 the cases, a scope in and its exact lines out, that every client's test reads, so a change
 to the rule or a word changes that file first.
 
+### How an answer ran
+
+An answer whose checks passed sends `loom.done` after `loom.citations` and before
+`[DONE]`, and `assistant.ask` and the whole chat response carry the same object as
+`completion` (`server/assistant/app/completion.py`):
+
+| Field                           | Meaning                                                                                                                                                                               |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cost_usd`, `cost_status`       | what the answer cost, and how sure that is: `reported`, `estimated` or `unknown`; `cost_usd` is null when unknown                                                                     |
+| `duration_ms`                   | from the answer's start, once its slot was taken, to its end                                                                                                                          |
+| `queue_ms`                      | from the request's arrival to the answer's start                                                                                                                                      |
+| `usage`                         | over its model turns: `input` read uncached, `output`, `cache_read`, `cache_write`, and `reasoning`, null unless every turn reported a count                                          |
+| `steps`, `tool_calls`           | its model turns, and its tool calls, host context included                                                                                                                            |
+| `run_id`, `model`, `request_id` | the answer's run, the model it answered with, and the request's id                                                                                                                    |
+| `outcome`                       | `ok`, `ok_unsupported` when what it read does not back it, or `no_answer` when it claims nothing; the type also names `ok_partial` and `needs_choice`, which this build does not send |
+
+The cost is the answer's model turns priced from their reported usage, plus its tool
+calls' costs as their receipts observed them, plus every estimate: the reservation of a
+tool send that reported no usage. A model turn that reports no usage fails its answer, so
+no completion holds one. Its status is `estimated` when an estimate is in it and
+`reported` when none is. It is `unknown`, with `cost_usd` null, when the sum is not
+finite: an unknown cost is never 0. A route with no verified price completes no answer:
+each model turn checks the price first, so its first turn fails with `model_failed`. The
+route and its model are fixed when the answer starts, so a live change of
+`assistant_model` applies from the next answer and the completion names the model that
+answered. The price reference is read at each model turn: a live change that leaves the
+running route without a verified price refuses that answer's next model turn. The cost is
+not the ceiling's figure, which counts a reported send at its reservation when that is
+larger.
+`usage.cache_read` and `usage.cache_write` are the figures of the answer's ledger row's
+`out_cache_read_tokens` and `out_cache_write_tokens`. `cost.summary` by `run_id` with
+`operation: assistant.ask` reads that row alone, so its `cache_read_tokens` and
+`cache_write_tokens` are the completion's figures. Without the filter, the run's row also
+counts the model calls of the answer's tool ops, whose rows carry its run id, as its
+`cost_usd` counts their spend. The Usage page's run table reads both, so an answer's run
+shows the answer's own cache reads, which its completion reports, beside the run's cost.
+
+The fields sit under `completion`, so an older SDK that folds an unknown event as a chunk
+reads no `usage` from it and keeps its token counts. Unlike the events before it,
+`loom.done` carries no `choices`: a client that refuses an event with `choices` after
+`loom.citations`, as text arriving after the final event, reads the stream to its end. An
+answer refused in its checks ends with its error event and sends no `loom.done`.
+`loom.assistant.cost_status` counts each completed answer by its status, except a
+mirrored answer, whose work is private
+([telemetry](../features/observability/telemetry.md)).
+
 ### Steps
 
-Host context and model-selected tools have separate `origin` values in progress events.
+A streamed answer says what it is doing as steps: one per tool call, in call order, and
+one the host takes itself when the text starts. Each step carries `op` (`""` for a host
+step), `ok`, `origin` (`host_context` for a read the host planned, `model_tool` for a call
+the model chose, `host` for the host's own step), `duration_ms`, `phase` and `label`
+(`server/assistant/domain/steps.py`). `loom.step` sends every step so far just before each
+`loom.context` and `loom.tool` event, listing that call's step, and once more just before
+the first text chunk that is not blank, with the `answering` step ("Writing the answer")
+last: a model turn that goes on to call tools may stream blank text first. `loom.citations`
+carries the same list as the last `loom.step`. A whole answer carries no steps.
+
+The phase is `searching`, `reading`, `counting`, `querying`, `charting`, `answering` or
+`wrapping_up`, and each op of the assistant's toolset has one, with fixed words for its
+label. The label is one line of at most 80 characters, built only from:
+
+- the `sources` a document search ran with ("Searching Issues, Wiki"): catalogue source
+  names, since the search refuses any name that is not an active source the answer's token
+  reads. A page of a search's hits resolves no source, so it names none;
+- the title of the document a read returned ("Reading Release checklist"), with control
+  and format characters dropped and whitespace collapsed, never otherwise rewritten;
+- the op's fixed words ("Searching memories") for any other call, and the phase's for a
+  failed one ("A read failed"), such as a call the tool refused and answered with what to
+  do instead (a reply past its budget, an expired page).
+
+Names past the line end with " and N more", and a first name too long to fit alone is cut
+with "…". A label never holds the question, the model's text, a call's other arguments
+(`query`, `tags`, `uri_prefix`) or a result's body. The server makes labels per request,
+and neither logs nor stores them; Ask AI keeps them in the browser's conversation history,
+with the answer and its citations. Ask AI shows the latest label as its working line, and
+the labels of the answer's calls under **What it read**. `loom.assistant.first_step_ms`
+times a streamed answer's first step from its opening
+([telemetry](../features/observability/telemetry.md)).
+
 Each tool has a run id and an existing request-ledger row. Model progress records the
 logical turn, physical attempts, duration and usage status. Generations use existing
 trace spans and customer attribution. Streaming text is provisional until `[DONE]`.
@@ -308,14 +399,16 @@ text, statement or path reaches a client.
 | `MODEL_CALLS_DISABLED`                                                                                     | any                                                                                                                               | `disabled`      | Answers are switched off right now.                                                                    | no              |
 | `AUTH_INSUFFICIENT`, over MCP `NAMESPACE_NOT_ACCESSIBLE`                                                   | `token_expires_soon`, `narrowed`, `org_wide`, `no_read` or any other                                                              | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
 | `VALIDATION_FAILED`                                                                                        | `question_too_long`                                                                                                               | `too_long`      | Your message is over 20,000 characters; send the relevant part.                                        | no              |
+| `VALIDATION_FAILED`                                                                                        | `option_invalid`                                                                                                                  | `misconfigured` | The request carries an option Loom does not accept. Fix the named option and ask again.                | no              |
 | `ASSISTANT_SELF_CALL`, `AUTH_INVALID`, `VALIDATION_FAILED`, over MCP `ORG_MISMATCH` and `UNKNOWN_ARGUMENT` | any other                                                                                                                         | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
 | any other                                                                                                  | any                                                                                                                               | `error`         | The assistant is unavailable right now; try again in a minute.                                         | the error's own |
 
 N is the error's `retry_after_s`, at least 1; an `ASSISTANT_UPSTREAM_FAILED` names a wait
 only where it is retryable. An access refusal whose check ran and that names no reason
-reads as `no_read`, and a question over its length refused by the op's input model as
-`question_too_long`. An access check that could not run is the server's fault, not a
-missing grant: it names no reason, keeps `retryable: true` and reads as unavailable. A
+reads as `no_read`, a question over its length refused by the op's input model as
+`question_too_long`, and a refused field of `AskOptions` as `option_invalid`. An access
+check that could not run is the server's fault, not a missing grant: it names no reason,
+keeps `retryable: true` and reads as unavailable. A
 spend that could not be read (`spend_unread`) is refused before anything runs, so it is
 retryable on the op as on the chat route. The misconfigured sentence fits a client whose
 configured token cannot read; Ask AI shows a person missing their own read "You can't
@@ -1068,6 +1161,12 @@ read them as empty and null; a ledger row such a build writes lacks the answer's
 ([rule 609](rolling-upgrades.md)). Ask AI then lists no abstention lines, and a document
 citation without the display fields reads as its address, linked to the Library, with no
 month and year.
+
+A step carries `phase` and `label` where a build before them sent `text`. A dashboard or
+SDK reading such a build's steps finds no label and shows no step, so Ask AI's working
+line stays "Answering…"; a dashboard or SDK from before labels reading a newer build's
+steps finds no `text` and shows none. The answer itself is unaffected, and the server
+stores no label.
 
 Prompt caching changes no stored or wire shape. A replica of the build before it sends
 its own prefix, with the caller context line in the system block, a roster planned from

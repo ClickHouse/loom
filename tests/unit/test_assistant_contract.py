@@ -50,10 +50,11 @@ EVENT_ORDER = [
     ["loom.step", "loom.context", "loom.tool", "loom.model", "chat.completion.chunk"],
     ["loom.text_done"],
     ["loom.citations"],
+    ["loom.done"],
     ["[DONE]"],
 ]
 REQUEST = {
-    "body": ["messages", "stream"],
+    "body": ["loom", "messages", "stream"],
     "headers": ["Authorization", "X-Loom-Namespace", "X-Loom-On-Behalf-Of", "X-Request-Id"],
 }
 
@@ -162,6 +163,8 @@ def _masked(value: Any, key: str = "") -> Any:
         return [_masked(v) for v in value]
     if key in ("id", "run_id") and isinstance(value, str) and value:
         return "<run_id>"
+    if key == "request_id" and isinstance(value, str) and value:
+        return "<request_id>"
     if key == "ms" or key.endswith("_ms"):
         return 0
     if key.endswith("synced_at") and value:
@@ -298,7 +301,11 @@ def test_the_route_reads_each_request_name(client: Any, monkeypatch: pytest.Monk
     def answered(stream: bool) -> Any:
         asked.append(ScriptedModel(["Deploys freeze on Fridays."]))
         monkeypatch.setattr(model, "model_for", lambda *_: asked[-1])
-        body = {"messages": [{"role": "user", "content": QUESTION}], "stream": stream}
+        body = {
+            "messages": [{"role": "user", "content": QUESTION}],
+            "stream": stream,
+            "loom": {"answer_chars": 400},
+        }
         return http.post(ROUTE, headers=headers, json=body)
 
     streamed, whole = answered(True), answered(False)
@@ -310,6 +317,9 @@ def test_the_route_reads_each_request_name(client: Any, monkeypatch: pytest.Monk
         "X-Loom-On-Behalf-Of": (row["subject"], row["impersonated_by"]) == ("bob", "alice"),
         "X-Request-Id": streamed.headers["X-Request-Id"] == row["request_id"] == "req-contract-1",
         "messages": QUESTION in json.dumps(asked[0].requests[0]),
+        "loom": [m for m in asked[0].requests[0] if m["role"] == "user"][-1]["content"].endswith(
+            "Write about 400 characters."
+        ),
         "stream": streamed.headers["content-type"].startswith("text/event-stream")
         and whole.json()["object"] == "chat.completion",
     }
@@ -337,7 +347,9 @@ def test_event_order_holds_in_every_stream() -> None:
         order = [phase[k] for k in (kinds[:-1] if failed else kinds)]
         assert order == sorted(order), (name, kinds)
         if not failed:
-            assert kinds[-2:] == ["loom.citations", "[DONE]"], name
+            assert kinds[-3:] == ["loom.citations", "loom.done", "[DONE]"], name
+        # A failed answer sends no completion: its error event ends the stream.
+        assert ("loom.done" in kinds) is not failed, name
 
 
 def test_sdk_readers_skip_unknown_events() -> None:

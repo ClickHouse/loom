@@ -30,9 +30,9 @@ from pydantic import (
 from server.core import gcra
 from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_access import AccessListIn
-from server.knowledge.api.models_contract import DeclaredContractField
+from server.knowledge.api.models_contract import DeclaredContract, DeclaredContractField
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
-from server.knowledge.domain.source_contract import WORDS, Word
+from server.knowledge.domain.source_contract import LINK_PATTERN_MAX, WORDS, Word
 from server.knowledge.domain.source_exclusions import MAX_ENTRIES
 from server.knowledge.domain.source_fields import MAX_AUTHOR_CHARS, MAX_DATE_CHARS
 from server.knowledge.domain.source_worker_observations import (
@@ -188,7 +188,8 @@ class KnowledgeSourceWorkerClaimInput(BaseModel):
         max_length=FEATURES_MAX,
         description=f"What this worker runs of the turn protocol, at most {FEATURES_MAX} "
         "short lower-case words: `qualify_canary` puts the access probe a qualification "
-        "turn names. A word this server does not know is ignored.",
+        "turn names; `qualify_revision` qualifies a revision of a source's spec it holds "
+        "beside the assigned one. A word this server does not know is ignored.",
     )
 
 
@@ -230,6 +231,11 @@ class KnowledgeSourceWorkerQualify(BaseModel):
     canary: KnowledgeSourceWorkerCanary | None = Field(
         None, exclude_if=lambda canary: canary is None
     )
+    # For a claim that lists `qualify_revision`: the turn's `profile_digest` is a revision
+    # of the spec a namespace admin asked to qualify, held beside the assigned one. The
+    # turn runs the harness and the access probe alone, lists nothing and puts no other
+    # document, and its last commit sends the revision's contract as `revision_contract`.
+    revision: bool = Field(False, exclude_if=lambda revision: not revision)
 
 
 class KnowledgeSourceWorkerTurn(BaseModel):
@@ -244,7 +250,8 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     reader: str
     ref: str
     generation: int
-    # The approved reader profile's SHA-256.
+    # The approved reader profile's SHA-256; on a turn whose `qualify.revision` is set,
+    # the revision's.
     profile_digest: str
     # `selected`: the items are the documents; `listed`: the one item is a container.
     selection: str
@@ -311,7 +318,8 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # a put's `access` takes `discoverability` and stores it. `contract_v2`: a turn may
     # name `qualify`, and the last commit's `qualification` is stored. `put_dates`: a put
     # takes `created_at` and `source_author` and stores them. `contract_declared`: a done
-    # commit's `contract` is stored.
+    # commit's `contract` is stored. `link_patterns`: a done commit's `link_pattern` and
+    # `link_pattern_check` are stored.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()
@@ -447,6 +455,29 @@ class KnowledgeSourceWorkerCheck(ClosedModel):
         max_length=REPORT_REASON_MAX,
         pattern=_REASON,
         description="With `failed`: the rule it broke, a code; '' otherwise.",
+    )
+
+
+class KnowledgeSourceWorkerLinkPatternCheck(ClosedModel):
+    """The harness's check of the link pattern a spec declares on its recorded fixtures:
+    each fixture document's link resolves through the pattern to that document's own id."""
+
+    model_config = _PRIVATE
+
+    outcome: Literal["passed", "failed"] = Field(..., description="Its outcome.")
+    reason: str = Field(
+        "",
+        max_length=REPORT_REASON_MAX,
+        pattern=_REASON,
+        description="With `failed`: the rule it broke, a code such as `link_pattern:no_match`; "
+        "'' otherwise.",
+    )
+    fixture: str = Field(
+        "",
+        max_length=REPORT_FIXTURE_MAX,
+        pattern=r"^[A-Za-z0-9_./-]*$",
+        description="With `failed`: the name of the fixture file the check failed on; '' "
+        "otherwise.",
     )
 
 
@@ -588,6 +619,25 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         description="With `done`, on a turn whose claim named `qualify.canary`: the access "
         "probe was put and stored. Default false.",
     )
+    link_pattern: str | None = Field(
+        None,
+        max_length=LINK_PATTERN_MAX,
+        description="With `done`, from a worker whose claim answer lists `link_patterns`: "
+        "the link pattern the bound spec declares, '' for none. A pattern that breaks a rule "
+        "of the template is stored as none.",
+    )
+    link_pattern_check: KnowledgeSourceWorkerLinkPatternCheck | None = Field(
+        None,
+        description="With `done` and `qualification`, from a worker whose claim answer "
+        "lists `link_patterns`, for a spec that declares a link pattern: the harness's check "
+        "of it on the recorded fixtures, stored with the report.",
+    )
+    revision_contract: DeclaredContract | None = Field(
+        None,
+        description="With `done`, on a turn whose claim named `qualify.revision`: the "
+        "contract the revision declares, sent in place of `contract`, which such a turn "
+        "does not store.",
+    )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
 
@@ -606,10 +656,11 @@ class KnowledgeSourceWorkerCommitOutput(BaseModel):
     # of the source's copies one turn may retire: none of them was retired, and the
     # turn sends no further one. 0 when none is held.
     absent_held: int = 0
-    # For a commit that carried `qualification`: `stored`; `other_digest` when the report
-    # judged another spec than the assigned one, which is not stored; `not_last_commit`
-    # for a commit without `done`. '' for a commit without one.
-    qualification: Literal["", "stored", "other_digest", "not_last_commit"] = ""
+    # For a commit that carried `qualification`: `stored`; `stored_revision` on a turn that
+    # qualified a revision of the spec, stored beside the assigned spec's report;
+    # `other_digest` when the report judged another spec than the turn's, which is not
+    # stored; `not_last_commit` for a commit without `done`. '' for a commit without one.
+    qualification: Literal["", "stored", "stored_revision", "other_digest", "not_last_commit"] = ""
     # With `budget_want_rps`, unless the commit ended the turn: the turn's renewed share;
     # a resend under the same idempotency key answers it again when the budget may no
     # longer hold it, so a worker takes no share from a resend's answer.
@@ -695,7 +746,9 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
     store, is not stored and answers `access_missing` with its `reason`; at the same
     revision, text and tags, a changed list, or one older than half the turn's
     `permission_lag_bound_s`, rewrites the document row alone and answers `unchanged`. On
-    a namespace source `access` is refused as invalid input."""
+    a namespace source `access` is refused as invalid input. A turn whose `qualify` names
+    `revision` puts the access probe alone: any other document is refused as invalid
+    input with `reason` `revision_turn`."""
 
     model_config = _PRIVATE
 
