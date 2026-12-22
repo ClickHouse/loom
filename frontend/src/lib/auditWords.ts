@@ -110,7 +110,9 @@ export const NO_READS_DETAIL =
   "A receipt is written for each item a read returns in a namespace you administer, and lists here once someone reads.";
 export const PAGE_EXPIRED = "This page expired. Start again from the first page.";
 export const FIRST_PAGE = "Start again";
-export const NO_ADMIN = "You administer no namespace in this organisation, so it has no reads to show you.";
+export const NO_ADMIN = "You administer no namespace in this organization, so it has no reads to show you.";
+/** A query that named a namespace the caller reads but does not administer. */
+export const NOT_NAMESPACE_ADMIN = "You do not administer this namespace, so it has no reads to show you.";
 
 /** The request drawer's heading: the drawer sends no filter but the window. */
 export const REQUEST_RECEIPTS = "Every receipt of this request you can see";

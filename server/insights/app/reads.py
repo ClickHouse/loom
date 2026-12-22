@@ -26,9 +26,9 @@ from server.core.ch import get_client
 from server.core.ch_params import none_of
 from server.core.cursor_envelope import filters_digest
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor, not_issued
-from server.core.datetimes import as_aware_utc, utc_now
+from server.core.datetimes import UNIX_EPOCH, as_aware_utc, fits_datetime_column, utc_now
 from server.core.errors import AuthInsufficientError, ValidationError
-from server.core.naming import is_mirror_name
+from server.core.naming import is_mirror_name, present
 from server.core.principals import COLLECTION_PREFIX
 from server.core.read_envelope import NextCall
 from server.identity.app.policy_gate import gate_row
@@ -44,7 +44,6 @@ OP = "audit.reads"
 # months its window touches, so the default stays short. Not a setting: a request option's
 # default, which a caller widens up to the receipt retention.
 DEFAULT_WINDOW = timedelta(hours=24)
-_SECOND = timedelta(seconds=1)
 # An org-wide view keeps only the collections with an admin grant in their tree:
 # `every_namespace_scope` keeps every collection the caller can read.
 _ADMIN_COLLECTIONS = (
@@ -59,18 +58,27 @@ _NO_NAMESPACE = (
 
 def _whole_second(at: datetime) -> datetime:
     """`at` in aware UTC, rounded up to a whole second: `ts` holds whole seconds, so a bound
-    rounded up keeps exactly the rows the exact bound keeps."""
-    at = as_aware_utc(at)
-    return at.replace(microsecond=0) + _SECOND if at.microsecond else at
+    rounded up keeps exactly the rows the exact bound keeps. A bound that a `DateTime`
+    column does not hold, before or after the rounding, is refused before any arithmetic
+    on it."""
+    if fits_datetime_column(at):
+        at = as_aware_utc(at)
+        at = at.replace(microsecond=0) + receipts.TS_STEP if at.microsecond else at
+        if fits_datetime_column(at):
+            return at
+    raise ValidationError(
+        "since and until must fall between 1970-01-01 and 2106-02-07.", reason="window_invalid"
+    )
 
 
 def _window(input: AuditReadsInput) -> tuple[datetime, datetime]:
     """[since, until) as read: until defaults to now and since to until less
     `DEFAULT_WINDOW`; a since older than the receipt retention starts at the oldest receipt
-    kept. An empty window is refused before any read."""
+    kept, and none starts before the epoch, where `ts` begins. An empty window is refused
+    before any read."""
     until = _whole_second(input.until or utc_now())
     since = _whole_second(input.since) if input.since else until - DEFAULT_WINDOW
-    since = max(since, until - timedelta(days=settings.retention_read_receipts_days))
+    since = max(since, until - timedelta(days=settings.retention_read_receipts_days), UNIX_EPOCH)
     if until <= since:
         raise ValidationError(
             "The window ends at or before it starts. Send since before until.",
@@ -88,45 +96,54 @@ async def _admin_on(org: str, namespace: str) -> bool:
     return bool(reach)
 
 
-async def _not_administered(gate: authz.CachedGate, names: Sequence[str]) -> set[str]:
-    """Those of `names` the caller does not administer, as the gate decides a named
-    namespace (`_admin_on`), from grant maps read once each. A refusal whose read failed
-    marks the request the server's: its view is narrower than the caller's reach."""
+async def _refused(gate: authz.CachedGate, names: Sequence[str], role: Role) -> set[str]:
+    """Those of `names` the gate refuses the caller at `role`, as it decides a named
+    namespace (`row_in_scope`, `_admin_on`), from grant maps read once each. A refusal
+    whose read failed marks the request the server's: its view is narrower than the
+    caller's reach."""
     reset()
     with repositories_read_once(names):
-        refused = {ns for ns in names if not await gate.admits(ns, Role.ADMIN)}
+        refused = {ns for ns in names if not await gate.admits(ns, role)}
     if refused:
         refused_unverified()
     return refused
 
 
-def _reach_administers(auth: AuthInfo, org: str) -> bool:
-    """Whether an org admin's own reach admits the caller at admin on every namespace of
-    `org` that is not restricted, a repository or a collection (`authz._platform_covers`):
-    a token with that reach (`authz.org_reach`) and no `ns_write` claim, which bounds the
-    reach at writer and above."""
-    return authz.org_reach(auth, org) and not auth.write_namespaces
+def _write_claim(auth: AuthInfo, org: str) -> list[str] | None:
+    """The namespaces of `org` the token's `ns_write` claim keeps its admin check to, as it
+    keeps every check at writer and above, a platform or org admin's reach and a `*` claim
+    included (`AuthorizationClaims.can_write`): None where nothing keeps it, with no such
+    claim or one of `*` in the token's org; none in another org."""
+    if not auth.write_namespaces:
+        return None
+    if auth.org not in ("*", org):
+        return []
+    if "*" in auth.write_namespaces:
+        return None
+    return [ns for ns in auth.write_namespaces if present(ns)]
 
 
 async def _kept_unadministered(
     gate: authz.CachedGate, org: str, hidden: Sequence[str]
 ) -> list[str] | None:
     """The namespaces of `org` an org-wide view keeps (all but `hidden`) that the caller
-    does not administer, of those the gate may decide apart from an org admin's reach: the
-    restricted namespaces, the repositories, and those its claim names, a claim a live
-    grant caps (`authz.claim_cap`). `every_namespace_scope` keeps each one the caller
+    does not administer, of those the gate may refuse it at admin: the restricted
+    namespaces and the repositories, and where a `*` claim rather than an org admin's
+    reach admits it (`authz.org_reach`), the namespaces the claim names, each capped at a
+    live grant there (`authz.claim_cap`). `every_namespace_scope` keeps each one the caller
     reads. None when the classification cannot be read."""
     try:
         names = {
             *directory().restricted_code_namespaces(org),
             *await directory().restricted_set(org),
             *await directory().repositories(org),
-            *context.named_claims(gate.auth, org),
         }
     except ClassificationUnavailable:
         note_answered_unverified()
         return None
-    return sorted(await _not_administered(gate, sorted(names.difference(hidden))))
+    if not authz.org_reach(gate.auth, org):
+        names.update(context.named_claims(gate.auth, org))
+    return sorted(await _refused(gate, sorted(names.difference(hidden)), Role.ADMIN))
 
 
 async def _administered_collections(auth: AuthInfo, org: str, readable: list[str]) -> list[str]:
@@ -139,11 +156,12 @@ async def reads_scope(org: str, namespace: str | None) -> ReadsScope | None:
     """The receipts the request's caller reads in `org`. A named namespace the caller
     cannot read answers None (an empty page, which confirms nothing), one it reads without
     being its admin a 403. With none named: a platform admin's view of every namespace
-    `audit.list` shows it, with the org's private store; an org-wide admin's view of every
-    namespace less the restricted namespaces, repositories, collections and namespaces
-    its claim names that it does not administer; anyone else's view, an org admin's
-    whose reach a write claim bounds or that its principal does not use itself included,
-    of the namespaces it administers among its own, a 403 when there are none."""
+    `audit.list` shows it, with the org's private store; the view of a caller that reads
+    the org whole by an org admin's reach or a `*` claim (`context.reads_every_namespace`)
+    less the restricted namespaces, repositories, claimed namespaces and collections it
+    does not administer; anyone else's view of the namespaces it administers among its own
+    and those its write claim names, a 403 when there are none. A write claim keeps a
+    platform or org admin's token to that view too (`_write_claim`)."""
     if namespace is not None:
         # The check notes the namespace it admits the caller on, and the transport writes
         # its restricted-access row once the handler has answered (`gates.handled`).
@@ -154,11 +172,14 @@ async def reads_scope(org: str, namespace: str | None) -> ReadsScope | None:
         await gate_row("audit.reads")
         return ReadsScope(" AND namespace = {ns:String}", {"ns": namespace})
     auth = context.current_auth()
-    if auth is None or auth.has_role(Role.PLATFORM_ADMIN):
+    claim = None if auth is None else _write_claim(auth, org)
+    if auth is None or (claim is None and auth.has_role(Role.PLATFORM_ADMIN)):
         view = await context.every_namespace_scope(org)
         return ReadsScope(view.where, dict(view.params), private=True) if view.accessible else None
     gate = authz.CachedGate(auth, org)
-    if _reach_administers(auth, org):
+    # Its reach or `*` claim admits the caller at admin on every namespace of the org but
+    # those `_kept_unadministered` asks the gate about and the collections.
+    if claim is None and context.reads_every_namespace(auth, org):
         # One registry read answers the view's repositories and the admin check of each.
         with repositories_read_once():
             view = await context.every_namespace_scope(org)
@@ -179,11 +200,15 @@ async def reads_scope(org: str, namespace: str | None) -> ReadsScope | None:
             "col_admin": await _administered_collections(auth, org, readable),
         }
         return ReadsScope(where + _ADMIN_COLLECTIONS, params)
-    # Never `resolve_org_scope` alone: a member's list holds its viewer namespaces too,
-    # and an org admin's reach that does not administer the org reads as a member's.
+    # Never `resolve_org_scope` alone: a member's list holds its viewer namespaces too.
     member = await context.rollup_member_namespaces(org)
-    refused = await _not_administered(gate, member)
-    administered = [ns for ns in member if ns not in refused]
+    # The write claim admits its names at admin where the token reads them, as its `*`
+    # claim or own reach does, though the member list names none of them.
+    claimed = sorted(set(claim or ()).difference(member))
+    unread = await _refused(gate, claimed, Role.VIEWER)
+    candidates = sorted({*member, *claimed}.difference(unread))
+    refused = await _refused(gate, candidates, Role.ADMIN)
+    administered = [ns for ns in candidates if ns not in refused]
     if not administered:
         raise AuthInsufficientError(_NO_NAMESPACE)
     return ReadsScope(" AND namespace IN {ns_list:Array(String)}", {"ns_list": administered})

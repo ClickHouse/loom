@@ -392,16 +392,19 @@ Who reads which receipts:
 - A namespace's admin reads that namespace's receipts. Naming a namespace the caller reads
   but does not administer is refused with 403; naming one it cannot read returns the empty
   page, as a namespace that does not exist does.
-- With no `namespace`, the caller reads every namespace of the org it administers. An org
-  admin reads the org's namespaces less the restricted namespaces, repositories,
-  collections and namespaces its token names that it does not administer: a restricted
-  namespace needs its direct admin grant and a token that names it, and a collection an
-  admin grant in its tree. A platform admin reads every namespace `audit.list` shows it. Any
-  other caller reads the namespaces its grants or token make it admin of, and so does an org
-  admin whose token carries a write claim (`ns_write`) or that its principal does not use
-  itself: a token scoped to namespaces or made from another token, a session of another
-  application, or a call acting for another subject. A caller who administers no namespace
-  of the org is refused with 403.
+- With no `namespace`, the caller reads every namespace of the org it administers. A platform
+  admin reads every namespace `audit.list` shows it. An org admin reads the org's namespaces
+  less the restricted namespaces, repositories and collections it does not administer: a
+  restricted namespace needs its direct admin grant and a token that names it, and a
+  collection an admin grant in its tree. So does an org admin's token with a claim of `*`
+  that its principal does not use itself, a session of another application or a call acting
+  for another subject; it also leaves out each namespace its token names where the person's
+  grant is below admin, as that grant caps the claim there. Any other caller, a token scoped
+  to namespaces or made from another token included, reads the namespaces its grants or
+  token make it admin of. A caller who administers no namespace of the org is refused with 403.
+- A write claim (`ns_write`) that names namespaces keeps a token's admin authority to them,
+  a platform or org admin's too: with no `namespace`, the token reads those of them it can
+  read and the namespaces its grants make it admin of, and no private receipts.
 - Only a platform admin also reads the org's private receipts: those of mirror legs, of
   private work and of reserved names. Such a row has `store: "private"`, its namespace reads
   `mirror` or `private`, and it carries no version and no content hash. The answer's
@@ -424,8 +427,9 @@ Who reads which receipts:
 
 The window is read in whole seconds. A `since` older than the receipts kept
 (`retention_read_receipts_days`) is moved up to the oldest one, and the answer's `since`
-says where the read started; a window that ends at or before its start is refused with 422
-and reason `window_invalid`.
+says where the read started. A window that ends at or before its start, or a bound outside
+1970-01-01 to 2106-02-07, which the receipt tables cannot hold, is refused with 422 and reason
+`window_invalid`.
 
 The answer's `next` is the call that reads the next, older page,
 `{"op": "audit.reads", "arguments": {...}}`; send its arguments as they are, until a page

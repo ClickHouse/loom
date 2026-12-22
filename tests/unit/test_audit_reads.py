@@ -3,32 +3,36 @@
 The gates, the scope helpers and the page read are faked, so each case pins one decision
 of the handler: a named namespace the caller cannot read answers an empty page and one it
 only views a 403; a member's org-level view holds the namespaces it administers; an
-org-wide admin's view drops the restricted namespaces, repositories, collections and
-claimed namespaces it only views, and an org admin token whose reach does not administer
-the org reads as a member, so neither is wider than the namespaces it may name; only a
+org-wide admin's view drops the restricted namespaces, repositories, collections and, for
+a `*` claim without an org admin's reach, claimed namespaces it only views, and a token
+whose write claim keeps its admin check reads the namespaces it administers among its own
+and those the claim names, so no view is wider than the namespaces it may name; only a
 platform admin's org-level view reads the private store, whose rows show codes and ids.
-Reading receipts writes no audit row.
+The real gate's answers those fakes stand for are pinned on their own. Reading receipts
+writes no audit row.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError as InputError
 
 from server.auth import authz, context, fail_closed, machines, sharing
+from server.auth import directory as directory_module
 from server.auth.context import OrgScopeFilter, collections_where
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
-from server.core import request_work
+from server.core import grant_cache, request_work
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
 from server.insights.api.models_reads import AuditReadsInput, ReceiptRow
 from server.insights.app import reads
 from server.insights.store import receipts
 from server.observability import audit as audit_log
-from server.operations.base import Role
+from server.operations.base import Role, grant_rank
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.settings import settings
@@ -39,13 +43,14 @@ NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
 MIRROR = "acl-0123456789abcdef01234567"
 
 
-def _auth(roles: tuple[Role, ...], namespaces: tuple[str, ...] = ("*",)) -> AuthInfo:
+def _auth(roles: tuple[Role, ...], namespaces: tuple[str, ...] = ("*",), **k: Any) -> AuthInfo:
     return AuthInfo(
         subject="ada@example.com",
         org=ORG,
         namespaces=namespaces,
         roles=roles,
         is_service_account=False,
+        **k,
     )
 
 
@@ -84,7 +89,8 @@ def _row(i: int, *, store: str = "ordinary", namespace: str = "n1") -> dict[str,
 class World:
     """The faked gates and store: who reads which namespace, who administers which (None:
     the check could not read what decides it), the org's restricted namespaces and
-    repositories, and the rows the page read answers."""
+    repositories, and the rows the page read answers. `asked` and `read` note the
+    namespaces the gate was asked about at admin and at viewer."""
 
     def __init__(self) -> None:
         self.auth: AuthInfo | None = _auth((Role.ADMIN,), ("n1",))
@@ -95,6 +101,7 @@ class World:
         self.repositories: set[str] = set()
         self.classified = True
         self.asked: list[str] = []
+        self.read: list[str] = []
         self.collections: list[str] | None = None
         self.collection_roles: dict[str, Role | None] = {}
         self.rows: list[dict[str, Any]] = []
@@ -104,13 +111,15 @@ class World:
         self.now = NOW
         self.spellings: list[str] = []
 
-    async def read_page(self, org: str, scope: Any, where: str, params: dict, **kw: Any) -> list:
+    async def read_page(
+        self, org: str, scope: Any, where: str, params: dict[str, Any], **kw: Any
+    ) -> list[dict[str, Any]]:
         self.pages.append({"org": org, "scope": scope, "where": where, "params": params, **kw})
         return self.rows[: kw["limit"]]
 
     def gate(self, auth: AuthInfo, org: str) -> Any:
-        """`authz.CachedGate`: admits at admin where `admin` says so, and notes a check
-        whose read failed as the real gate does."""
+        """`authz.CachedGate`: admits at admin where `admin` says so and at viewer where
+        `readable` does, and notes a check whose read failed as the real gate does."""
         world = self
 
         class Gate:
@@ -118,6 +127,9 @@ class World:
                 self.auth = auth
 
             async def admits(self, namespace: str, role: Role) -> bool:
+                if role == Role.VIEWER:
+                    world.read.append(namespace)
+                    return namespace in world.readable
                 assert role == Role.ADMIN
                 world.asked.append(namespace)
                 verdict = world.admin.get(namespace, False)
@@ -280,9 +292,10 @@ async def test_an_org_admins_view_drops_the_collections_it_only_views(world: Wor
 async def test_an_org_admins_view_is_never_wider_than_the_namespaces_it_may_name(
     world: World,
 ) -> None:
-    """The org-wide view keeps restricted namespace r2 (a viewer grant and a claim), two
-    repositories and n9, which the token's claim names; the caller administers r3 and
-    repo-b alone, so r2, repo-a and n9 are left out, as naming any of them is refused."""
+    """The org-wide view keeps restricted namespace r2 (a viewer grant and a claim) and two
+    repositories; the caller administers r3 and repo-b alone, so r2 and repo-a are left
+    out, as naming either is refused. n9, which the claim names, is not asked: the org
+    admin's reach admits it at admin whatever grant caps the claim."""
     world.auth = _auth((Role.ORG_ADMIN,), ("*", "n9"))
     world.restricted = {"r1", "r2", "r3"}
     world.repositories = {"repo-a", "repo-b"}
@@ -291,54 +304,120 @@ async def test_an_org_admins_view_is_never_wider_than_the_namespaces_it_may_name
     (page,) = world.pages
     scope = page["scope"]
     assert " AND namespace NOT IN {ns_unadmin:Array(String)}" in scope.where
-    assert scope.params["ns_unadmin"] == ["n9", "r2", "repo-a"]
+    assert scope.params["ns_unadmin"] == ["r2", "repo-a"]
     # r1 the view leaves out already, and an ordinary namespace is the org admin's.
-    assert sorted(world.asked) == ["n9", "r2", "r3", "repo-a", "repo-b"]
-    world.readable |= {"n9", "r2", "repo-a"}
-    for named in ("n9", "r2", "repo-a"):
+    assert sorted(world.asked) == ["r2", "r3", "repo-a", "repo-b"]
+    world.readable |= {"r2", "repo-a"}
+    for named in ("r2", "repo-a"):
         with pytest.raises(AuthInsufficientError):
             await reads.handle_audit_reads(AuditReadsInput(org=ORG, namespace=named))
 
 
-@pytest.mark.parametrize(
-    "auth",
-    [
-        # The write claim bounds an org admin's reach at writer and above: naming n2,
-        # outside it, is refused at admin.
-        AuthInfo(
-            subject="ada@example.com",
-            org=ORG,
-            namespaces=("*",),
-            roles=(Role.ORG_ADMIN,),
-            is_service_account=False,
-            write_namespaces=("n1",),
-        ),
-        # A third party's sign-in session: its principal does not use the token itself, so
-        # it holds no org admin's reach, and its claim of n2 is capped at a viewer grant.
-        AuthInfo(
-            subject="ada@example.com",
-            org=ORG,
-            namespaces=("*", "n2"),
-            roles=(Role.ORG_ADMIN,),
-            is_service_account=False,
-            session_id="s-1",
-        ),
-    ],
-    ids=["write_claim", "no_own_reach"],
-)
-async def test_an_org_admin_token_whose_reach_does_not_administer_the_org_reads_as_a_member(
-    world: World, auth: AuthInfo
+async def test_a_star_claim_without_an_org_admins_reach_drops_the_claimed_namespaces_it_views(
+    world: World,
 ) -> None:
-    """The token reads every namespace of the org, but the gate refuses it at admin on n2:
-    its org-level view lists the namespaces through the gate at admin, as a member's."""
-    assert context.reads_every_namespace(auth, ORG)
-    world.auth = auth
-    world.admin = {"n1": True}
+    """A session of another application holds no org admin's reach: its `*` claim admits it
+    at admin on the org, but its claim of n9 is capped at a viewer grant, so n9 is left out
+    and naming it is refused."""
+    world.auth = _auth((Role.ORG_ADMIN,), ("*", "n9"), session_id="s-1")
+    assert context.reads_every_namespace(world.auth, ORG)
+    assert not authz.org_reach(world.auth, ORG)
+    world.admin = {}
     await reads.handle_audit_reads(AuditReadsInput(org=ORG))
     (page,) = world.pages
+    assert page["scope"].params["ns_unadmin"] == ["n9"]
+    assert world.asked == ["n9"]
+    world.readable.add("n9")
+    with pytest.raises(AuthInsufficientError):
+        await reads.handle_audit_reads(AuditReadsInput(org=ORG, namespace="n9"))
+
+
+@pytest.mark.parametrize(
+    "roles", [(Role.ORG_ADMIN,), (Role.PLATFORM_ADMIN,)], ids=["org_admin", "platform_admin"]
+)
+async def test_a_write_claim_keeps_an_admins_view_to_the_namespaces_it_administers(
+    world: World, roles: tuple[Role, ...]
+) -> None:
+    """The write claim keeps the token's admin check, whatever its reach, to n1 and r1 and
+    the grants. The member list holds n3 and n4, its admin and viewer grants, as the
+    resolver lists a `*` claim's grants; the claim adds n1, which it reads, and not
+    restricted r1, which its claim does not name. So its view is n1 and n3, with no
+    private store."""
+    world.auth = _auth(roles, write_namespaces=("n1", "r1"))
+    assert context.reads_every_namespace(world.auth, ORG)
+    world.member = ["n3", "n4"]
+    world.readable = {"n1", "n2", "n3", "n4"}
+    world.admin = {"n1": True, "n3": True}
+    out = await reads.handle_audit_reads(AuditReadsInput(org=ORG))
+    (page,) = world.pages
     assert page["scope"].where == " AND namespace IN {ns_list:Array(String)}"
-    assert page["scope"].params == {"ns_list": ["n1"]}
-    assert world.asked == ["n1", "n2"]
+    assert page["scope"].params == {"ns_list": ["n1", "n3"]}
+    assert page["scope"].private is False and out.private_read is False
+    assert world.read == ["n1", "r1"] and world.asked == ["n1", "n3", "n4"]
+
+
+async def test_a_write_claim_of_every_namespace_keeps_the_org_wide_view(world: World) -> None:
+    world.auth = _auth((Role.ORG_ADMIN,), write_namespaces=("*",))
+    await reads.handle_audit_reads(AuditReadsInput(org=ORG))
+    (page,) = world.pages
+    assert "col_admin" in page["scope"].params and world.read == []
+
+
+@pytest.mark.parametrize(
+    ("org", "write", "claim"),
+    [
+        (ORG, (), None),
+        (ORG, ("*",), None),
+        (ORG, ("n1", "-", "n2"), ["n1", "n2"]),
+        ("globex", ("n1",), []),
+        ("globex", ("*",), []),
+    ],
+)
+def test_a_write_claim_keeps_the_admin_check_where_can_write_does(
+    org: str, write: tuple[str, ...], claim: list[str] | None
+) -> None:
+    assert reads._write_claim(_auth((Role.ORG_ADMIN,), write_namespaces=write), org) == claim
+
+
+class _Unclassified:
+    """No namespace of the org is restricted or a repository."""
+
+    async def is_restricted(self, org: str, namespace: str) -> bool:
+        return False
+
+    async def is_repository(self, org: str, namespace: str, **k: Any) -> bool:
+        return False
+
+    def code_entry(self, org: str, namespace: str) -> None:
+        return None
+
+
+@pytest.mark.parametrize(
+    ("auth", "admitted"),
+    [
+        # An org admin's own reach admits it past a claim capped at a viewer grant.
+        (_auth((Role.ORG_ADMIN,), ("*", "n9")), {"n1", "n2", "n9"}),
+        # A `*` claim alone admits it on the org, but not where the grant caps the claim.
+        (_auth((Role.ORG_ADMIN,), ("*", "n9"), session_id="s-1"), {"n1", "n2"}),
+        # A write claim keeps a platform or org admin's reach and a `*` claim to its names.
+        (_auth((Role.ORG_ADMIN,), write_namespaces=("n1",)), {"n1"}),
+        (_auth((Role.PLATFORM_ADMIN,), write_namespaces=("n1",)), {"n1"}),
+        (_auth((Role.ORG_ADMIN,), ("n9",), write_namespaces=("*",)), {"n1", "n2", "n9"}),
+    ],
+    ids=["org_reach", "star_claim", "org_admin_write", "platform_admin_write", "write_star"],
+)
+async def test_the_gate_admits_at_admin_as_the_scope_assumes(
+    monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, admitted: set[str]
+) -> None:
+    """The real gate, with n9 granted at viewer: the answers the fakes above stand for."""
+    grants = grant_cache.GrantMap(ranks={"n9": grant_rank("viewer")})
+    monkeypatch.setattr(grant_cache, "grant_map", AsyncMock(return_value=grants))
+    monkeypatch.setattr(directory_module, "_directory", _Unclassified())
+    monkeypatch.setattr(
+        "server.auth.service_accounts.inheriting_creator", AsyncMock(return_value=None)
+    )
+    gate = authz.CachedGate(auth, ORG)
+    assert {ns for ns in ("n1", "n2", "n9") if await gate.admits(ns, Role.ADMIN)} == admitted
 
 
 async def test_an_org_admins_view_reads_nothing_when_the_classification_is_unread(
@@ -424,6 +503,40 @@ async def test_an_empty_window_is_refused_before_any_read(world: World) -> None:
         await reads.handle_audit_reads(AuditReadsInput(org=ORG, since=at, until=at))
     assert refused.value.to_detail()["reason"] == "window_invalid"
     assert world.pages == []
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        {"until": datetime(1, 1, 1, tzinfo=UTC)},
+        {"since": datetime(9999, 12, 31, 23, 59, 59, 500_000, tzinfo=UTC)},
+        {"since": datetime(1969, 12, 31, 23, 59, 59, tzinfo=UTC)},
+        # Rounded up to the second, it is the first one past the column's end.
+        {"until": datetime(2106, 2, 7, 6, 28, 15, 500_000, tzinfo=UTC)},
+    ],
+    ids=["until_year_1", "since_year_9999", "since_before_1970", "until_rounds_past_2106"],
+)
+async def test_a_bound_a_datetime_column_does_not_hold_is_refused(
+    world: World, bounds: dict[str, datetime]
+) -> None:
+    asked = AuditReadsInput(
+        org=ORG, namespace="n1", since=bounds.get("since"), until=bounds.get("until")
+    )
+    with pytest.raises(ValidationError) as refused:
+        await reads.handle_audit_reads(asked)
+    assert refused.value.to_detail()["reason"] == "window_invalid"
+    assert world.pages == []
+
+
+async def test_a_window_at_the_columns_edges_is_read(world: World) -> None:
+    """The last second the column holds ends a window, and a default start before the
+    epoch starts at it."""
+    end = datetime(2106, 2, 7, 6, 28, 15, tzinfo=UTC)
+    out = await reads.handle_audit_reads(AuditReadsInput(org=ORG, namespace="n1", until=end))
+    assert (out.since, out.until) == (end - timedelta(hours=24), end)
+    early = datetime(1970, 1, 1, 5, tzinfo=UTC)
+    out = await reads.handle_audit_reads(AuditReadsInput(org=ORG, namespace="n1", until=early))
+    assert (out.since, out.until) == (datetime(1970, 1, 1, tzinfo=UTC), early)
 
 
 async def test_the_page_reads_one_more_row_and_next_repeats_the_call(world: World) -> None:

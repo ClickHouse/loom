@@ -318,6 +318,19 @@ describe("states", () => {
     expect(await screen.findByText(words.NO_ADMIN)).toBeTruthy();
   });
 
+  it("says a refusal of a picked namespace is about that namespace alone", async () => {
+    reads.mockImplementation(async (input) => {
+      if (input.namespace) throw new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "no" });
+      return serve([receipt(1)])(input);
+    });
+    showTab();
+    await screen.findByRole("table", { name: words.READS_TABLE });
+    await pick(words.NAMESPACE_FILTER, "ops");
+    await userEvent.click(screen.getByRole("button", { name: words.APPLY_FILTERS }));
+    expect(await screen.findByText(words.NOT_NAMESPACE_ADMIN)).toBeTruthy();
+    expect(screen.queryByText(words.NO_ADMIN)).toBeNull();
+  });
+
   it("shows the upgrade line for the fleet gate and for a server without the op, and nothing else", async () => {
     const gate = new ApiError({ status: 503, code: "OVERLOADED", detail: { reason: "rollout_incomplete" } });
     const absent = new ApiError({ status: 404, code: "UNKNOWN_OP" });

@@ -3147,8 +3147,9 @@ opens a dialog that lists every receipt of that request the reader can see over 
 window, with none of the tab's other filters, 50 a page on pages of its own ("Receipts 1–50
 and more"); closing it leaves the table on its page. A page that expired says "This page
 expired. Start again from the first page." with a button that does, a reader who
-administers no namespace is told so, and while the servers finish an upgrade the tab says that
-instead of retrying.
+administers no namespace is told so, one who picked a namespace it does not administer is told
+that of the namespace, and while the servers finish an upgrade the tab says that instead of
+retrying.
 
 ### The Review queue
 

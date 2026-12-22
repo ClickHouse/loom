@@ -107,13 +107,15 @@ export function columnsOf(rows: ReceiptRow[]): Column[] {
   return ["when", "namespace", "operation", "item", ...optional, "request"];
 }
 
-/** Why a page could not be shown, as the tab words it. */
-type Failure = "expired" | "no_admin" | "rollout" | "other";
+/** Why a page could not be shown, as the tab words it. A refusal of a query that named a
+ *  namespace is about that namespace alone. */
+type Failure = "expired" | "no_admin" | "not_namespace_admin" | "rollout" | "other";
 
-function failureOf(err: unknown): Failure {
+function failureOf(err: unknown, sent: AuditReadsInput): Failure {
   if (isRolloutIncomplete(err) || isOpAbsent(err)) return "rollout";
   if (err instanceof ApiError && err.status === 422 && err.detail.reason === "page_expired") return "expired";
-  if (err instanceof ApiError && err.code === "AUTH_INSUFFICIENT") return "no_admin";
+  if (err instanceof ApiError && err.code === "AUTH_INSUFFICIENT")
+    return sent.namespace ? "not_namespace_admin" : "no_admin";
   return "other";
 }
 
@@ -393,9 +395,11 @@ function ReceiptPages({
   };
 
   if (error) {
-    const failure = failureOf(error);
+    const failure = failureOf(error, sent);
     if (failure === "rollout") return <p className="m-0 text-sm text-text-muted">{ROLLOUT_LINE}</p>;
     if (failure === "no_admin") return <p className="m-0 text-sm text-text-muted">{words.NO_ADMIN}</p>;
+    if (failure === "not_namespace_admin")
+      return <p className="m-0 text-sm text-text-muted">{words.NOT_NAMESPACE_ADMIN}</p>;
     if (failure === "expired")
       return (
         <div role="alert" className="flex flex-wrap items-center gap-3">
