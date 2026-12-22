@@ -212,6 +212,29 @@ def _noted(op: str, effect: str) -> list[str]:
 
 
 @pytest.mark.asyncio
+async def test_a_page_cut_again_parks_none_of_its_own_notes(
+    store: PageStore, decisions: list[Any]
+) -> None:
+    """A page that left a parked hit out says so, and the page after it, which its cut
+    parked, does not: it withheld nothing. The first answer's notes ride every page."""
+    degradations.begin()
+    degradations.partial("rerank", "input_order_kept")
+    first = await _precedents()
+    call = await _cut("decision.precedents", first, DecisionPrecedentsInput(**_sent()), 1)
+    _REWRITTEN.add("decision:b")
+    degradations.begin()
+    page = await _precedents(**call.arguments)
+    assert [p.memory_key for p in page.precedents] == ["decision:c", "decision:d"]
+    assert len(_noted("decision.precedents", sp.CHANGED_SINCE_PAGE)) == 1
+    again = await _cut("decision.precedents", page, DecisionPrecedentsInput(**call.arguments), 1)
+    degradations.begin()
+    rest = await _precedents(**again.arguments)
+    assert [p.memory_key for p in rest.precedents] == ["decision:d"]
+    assert _noted("decision.precedents", sp.CHANGED_SINCE_PAGE) == []
+    assert "rerank: input_order_kept" in degradations.current()
+
+
+@pytest.mark.asyncio
 async def test_a_precedent_of_a_named_namespace_is_read_while_the_caller_reads_it(
     monkeypatch: pytest.MonkeyPatch, store: PageStore, decisions: list[Any]
 ) -> None:

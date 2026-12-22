@@ -68,7 +68,8 @@ PAGE_PREFIX = "page/"
 PAGE_VERSION = 2
 # A parked page as `read_page` reads it: (blob key, offset, page).
 ParkedPage = tuple[str, int, dict[str, Any]]
-# Why a page answers empty with `abstain_code` `page_expired`.
+# Why a page answers empty with `abstain_code` `page_expired`, and the reason of the
+# `<op>: page_expired` note an op's empty page writes in `degraded` (`note_page_expired`).
 PAGE_EXPIRED_REASON = (
     "page handle is unknown, not yet flushed, or has expired; run the search again"
 )
@@ -380,6 +381,8 @@ async def park_op_hits(
     A page that cannot be stored raises: the fit cuts the reply with no `next`, saying so
     in `degraded` (`reply_budget.CUT_NEXT_DROPPED`)."""
     named = sorted({str(getattr(hit, "namespace", "") or "") for hit in dropped} - {""})
+    # A page's own notes on what it served are of that page, not of the hits it parks.
+    own = tuple(f"{op}: {effect}" for effect in (CHANGED_SINCE_PAGE, PAGE_EXPIRED))
     content = encode_page(
         query=query,
         top_k=len(dropped),
@@ -388,7 +391,7 @@ async def park_op_hits(
         first_page=first_page,
         namespaces_searched=named,
         namespaces_skipped=[],
-        degraded=degradations.current(),
+        degraded=[note for note in degradations.current() if not note.startswith(own)],
         reply_cut=True,
         op=op,
         extra=extra,
@@ -410,8 +413,10 @@ class OpPage(NamedTuple):
     page: dict[str, Any]
 
 
-# What an op's page notes in `degraded` for the parked hits it does not serve.
+# What an op's page notes in `degraded` for the parked hits it does not serve, and for a
+# page that is unknown, not yet stored or expired.
 CHANGED_SINCE_PAGE = "changed_since_page"
+PAGE_EXPIRED = "page_expired"
 
 
 async def read_op_page(
@@ -449,7 +454,7 @@ def note_page_expired(op: str) -> None:
     """Say in `degraded` that `op`'s page answers no items because the page is unknown,
     not yet stored or expired (`<op>: page_expired`), so the caller runs the call again
     without it rather than reading an empty page as the end of the list."""
-    degradations.partial(op, "page_expired", PAGE_EXPIRED_REASON)
+    degradations.partial(op, PAGE_EXPIRED, PAGE_EXPIRED_REASON)
 
 
 def page_blob_key(content: str) -> str:

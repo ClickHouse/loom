@@ -637,13 +637,13 @@ The memory section of `search.query` carries its own `cut`, with `reason: "limit
 A `code.search` reply cut by its budget names the call as sent in `cut.next`, with the
 `cursor` of the first result it left out in the ranked pool its results came from, and
 leaves out the answer's own `next_cursor` and `has_more`, which that page's continuation
-reads past. A
-pool that held no more than the page names no cursor of its own, and the cut stores it
-then. The page is read as any cursor page of the search is: the pool's units by their keys,
-with no leg run and no model asked, and its own `next_cursor` reads on. A cursor whose pool
-expired runs the search again, as any cursor does, and says so in `as_of.page_fallback`. A
-symbol route ranks no pool, a search of several namespaces keeps none and a deployment
-with cursors off stores none: the cut of such an answer names no `next`.
+reads past. A pool that held no more than the page names no cursor of its own, and the cut
+stores it then. The page is read as any cursor page of the search is: the pool's units by
+their keys, with no leg run and no model asked, and its own `next_cursor` reads on. A
+cursor whose pool expired runs the search again, as any cursor does, and says so in
+`as_of.page_fallback`. A symbol route ranks no pool, a search of several namespaces keeps
+none and a deployment with cursors off stores none: the cut of such an answer names no
+`next`.
 
 ### Continuing a cut answer
 
