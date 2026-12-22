@@ -150,7 +150,7 @@ _SIGNS: Final = frozenset("-+")
 # as `x=-1`. Every other character of `_OPERATORS` keeps that space: `- -1` is not `--1`,
 # and PostgreSQL reads `%-` and `?-` as one operator each. So `!= -1` and `!=-1` read the
 # same, as do `a <-> b` and `a < -> b` and HCL's `<<-EOT` and `<< -EOT`, though PostgreSQL
-# reads `!=-` and `<->` as one operator each.
+# reads `!=-` and `<->` as one operator each and HCL reads `<<-` as one heredoc opener.
 _BEFORE_SIGN: Final = frozenset("=<>*/")
 # The layout pass. It runs before the text is folded, so a string ends at its line. It
 # matches a string, which `_kept` keeps as written, and whitespace beside punctuation,
