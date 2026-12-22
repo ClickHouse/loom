@@ -302,8 +302,10 @@ challenge pointing at the protected-resource metadata, so a native connector can
 OAuth server (`mcp_auth.py`).
 
 `tools/list` shows the roster chosen by `LOOM_MCP_TOOLSET` (default `core`) or `?toolset=`
-(`server/operations/toolsets.py`). A roster is visibility only: every op stays callable by
-name, except the ops in `_MCP_HIDDEN_OPS`, which MCP neither lists nor calls (HTTP still
+(`server/operations/toolsets.py`). The byte size of each listing is in the
+[tool-schema footprint](../reference/mcp.md#tool-schema-footprint). A roster is visibility
+only: every op stays callable by name, except the ops in `_MCP_HIDDEN_OPS`, which MCP
+neither lists nor calls (HTTP still
 serves them; `LOOM_MCP_CODE_UPLOAD_TOOLS` serves the two compiler-tier upload ops over MCP
 as well). The toolsets are in the [MCP reference](../reference/mcp.md). Three tools
 have hand-written descriptors: `loom_search` (the `search.query` op, rendered as a text

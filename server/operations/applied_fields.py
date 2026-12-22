@@ -114,9 +114,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.source.sync_now": {"qualify": "", "profile_digest": ""},
     # As the add; a server whose card holds no examples answers `card` too, so
     # `ignored_args` alone tells whether `examples` was applied. A server that sets the
-    # contract answers it in `contract`.
+    # contract answers it in `contract`. A server a release behind keeps a recording
+    # source's config and names `config` in `ignored_args`.
     "knowledge.source.update": {
         "repo": "",
+        "config": "",
         "members_notified": "",
         "read_again": "",
         "backfill_days": "",

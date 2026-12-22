@@ -222,6 +222,38 @@ async def test_non_github_remote_is_canonical_and_keeps_its_clone_url(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_the_branch_listing_reads_the_remote_of_a_host_in_brackets(monkeypatch) -> None:
+    """Fails when the remote `parse_remote` gives for a URL on a host written in brackets
+    is one the branch listing cannot parse again, or reaches git, the job's port, the
+    host its network is checked against or the token's URL prefix in another form than
+    the URL as written: `code.repo.add` lists the branch on that remote before it
+    registers, so it would add no repository on such a host."""
+    from server.code.app.index import sandbox
+    from server.code.domain.index.remote import parse_remote, remote_host
+
+    seen: dict[str, Any] = {}
+
+    async def _job(argv: list[str], **job: Any) -> Any:
+        seen.update(argv=list(argv), **job)
+        return SimpleNamespace(returncode=0, stdout=b"abc123\trefs/heads/main\n", stderr=b"")
+
+    monkeypatch.setattr(sandbox, "run_job", _job)
+    spec = parse_remote("https://[2001:db8::1]:8443/acme/api.git")
+    head = await reg.remote_has_branch(spec.repo, "main", "made-up", git_remote=spec.url)
+    assert head == "abc123"
+    assert seen["argv"] == [
+        "git",
+        "ls-remote",
+        "--heads",
+        "https://[2001:db8::1]:8443/acme/api.git",
+        "refs/heads/main",
+    ]
+    assert seen["allow_remote_port"] == 8443
+    assert remote_host(seen["network_git"].remote) == "2001:db8::1"
+    assert "http.https://[2001:db8::1]:8443/acme/.extraheader" in seen["env"].values()
+
+
+@pytest.mark.asyncio
 async def test_add_without_branch_uses_remote_default(monkeypatch) -> None:
     registered: list[dict[str, Any]] = []
     monkeypatch.setattr(admin, "_namespace_taken", AsyncMock(return_value=False))
@@ -261,6 +293,17 @@ async def test_remote_branches_refusals(monkeypatch) -> None:
             CodeRepoRemoteBranchesInput(org=ORG, repo="not-a-repo")
         )
     assert ei.value.to_detail()["code"] == "BAD_REPO"
+    # A URL whose port is no number: the answer holds no part of the value sent.
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_remote_branches(
+            CodeRepoRemoteBranchesInput(
+                org=ORG, repo="https://ci:made-up%40git.example/acme/api.git"
+            )
+        )
+    detail = ei.value.to_detail()
+    assert detail["code"] == "BAD_REPO"
+    assert detail["message"] == "repository must be owner/name or an HTTPS/SSH Git URL"
+    assert "made-up" not in str(detail) and "made-up" not in str(ei.value)
 
     async def _refused(repo: str, token: str, **kw):
         raise ValueError(

@@ -418,6 +418,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "inner",
         "knowledge.app.inspect._Inspect.document_living",
     ),
+    # a sync's catch-up reads the heads it claimed: a copy left out would read as deleted
+    # and lose every link, explicit ones too
+    "knowledge.app.item_links_write._caught_up": "writer",
     # a leak probe checks the canary copy its turn put, read only in the source's mirror
     "knowledge.app.leak_probe._probe": "mirror",
     # the heads a write or the links leg observes a page's sources against, and the live
