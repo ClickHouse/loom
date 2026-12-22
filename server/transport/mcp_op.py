@@ -716,9 +716,8 @@ _PERSON_FIELD_INSTEAD = {
     ),
     "private_repositories_attested": (
         "A person attests that the namespace's readers may read the source's private "
-        "repositories, in the dashboard (Library → Sources) or with `loom knowledge source "
-        "add` (or `update`) `--namespace <ns> --name <source> "
-        f"--private-repositories-attested`. {_NO_WORKAROUND}"
+        "repositories with `loom knowledge source add` (or `update`) `--namespace <ns> "
+        f"--name <source> --private-repositories-attested`. {_NO_WORKAROUND}"
     ),
     "classification": (
         "A person restricts a namespace over HTTP, with `loom namespace set <namespace> "

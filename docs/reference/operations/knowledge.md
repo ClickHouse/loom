@@ -1657,7 +1657,7 @@ Probe a registered document source with its stored credential or its owner's con
 | `participants` | `Literal['', 'available', 'unavailable']` | Slack: `available` when the token holds users:read and users:read.email (members' names and emails); recording: `available` when it reads past meetings' participants; else `unavailable`; '' for other kinds. |
 | `missing_scope` | `str` | With `participants` `unavailable`: the scope the token lacks (Slack: the first of the two). |
 | `users` | `int \| None` | Recording source read by scope: the people whose meetings it reads, exclusions removed; null otherwise. |
-| `repositories` | `list[KnowledgeSourceRepository]` | github only: every repository item, with whether it is private and whether the installation lists it; [] for other kinds. |
+| `repositories` | `list[KnowledgeSourceRepository]` | github only: every repository item, with whether it is private and whether it is the installation's (named by the pages of the installation's list the probe read, or private); [] for other kinds. |
 
 ## `knowledge.source.exclude`
 

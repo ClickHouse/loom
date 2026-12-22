@@ -663,7 +663,7 @@ def test_a_page_past_the_byte_bound_is_asked_again_in_smaller_pages(
 
     world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
     for n in range(1, 31):
-        hub.issue(API, n, updated=n, body=f"Report {n}. " + "x" * 3000 if n <= 3 else "")
+        hub.issue(API, n, updated=n, body=(f"Report {n}. " + "x" * 3000) if n <= 3 else "")
     # Pages of the 30 issues and of the first 25 pass the bound, the first 5 do not, and
     # neither do the 26 from the fifth on.
     monkeypatch.setattr(github_issues, "PAGE_MAX_BYTES", 12_000)

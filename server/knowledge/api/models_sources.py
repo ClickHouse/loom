@@ -781,7 +781,8 @@ class KnowledgeSourceProbe(BaseModel):
     # removed; null otherwise.
     users: int | None = None
     # github only: every repository item checked, with whether it is private and
-    # whether the installation lists it; [] for other kinds.
+    # whether it is the installation's (named by the pages of the installation's list
+    # the probe read, or private); [] for other kinds.
     repositories: list[KnowledgeSourceRepository] = Field(default_factory=list)
 
 
@@ -2847,8 +2848,9 @@ class KnowledgeSourceCheckOutput(BaseModel):
     # Recording source read by scope: the people whose meetings it reads, exclusions
     # removed; null otherwise.
     users: int | None = None
-    # github only: every repository item, with whether it is private and whether the
-    # installation lists it; [] for other kinds.
+    # github only: every repository item, with whether it is private and whether it is
+    # the installation's (named by the pages of the installation's list the probe read,
+    # or private); [] for other kinds.
     repositories: list[KnowledgeSourceRepository] = Field(default_factory=list)
 
 

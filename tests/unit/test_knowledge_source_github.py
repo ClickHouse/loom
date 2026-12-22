@@ -413,7 +413,7 @@ def test_check_answers_each_repository(
     assert out.reachable and [r.repository for r in out.repositories] == [API, WEB]
 
 
-def test_mcp_refuses_the_attestation_and_names_the_dashboard_and_the_cli(
+def test_mcp_refuses_the_attestation_and_names_the_cli(
     key: tuple[str, Any],
 ) -> None:
     add, update = ops_sources.knowledge_source_add, ops_sources.knowledge_source_update
@@ -426,5 +426,7 @@ def test_mcp_refuses_the_attestation_and_names_the_dashboard_and_the_cli(
         "private_repositories_attested",
     )
     instead = mcp_op._PERSON_FIELD_INSTEAD["private_repositories_attested"]
+    assert "`loom knowledge source add` (or `update`)" in instead
     assert "--namespace <ns> --name <source> --private-repositories-attested" in instead
-    assert "dashboard" in instead
+    # The dashboard has no form for the option yet.
+    assert "dashboard" not in instead

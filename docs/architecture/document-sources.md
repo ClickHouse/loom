@@ -4101,10 +4101,10 @@ installation of a GitHub App that the deployment's operator creates and installs
   GitHub's ids of the private repositories it covered, and their SHA-256
   (`kinds.github.attestation`, over each one's id and name); the add's or update's audit
   row holds the same hash, and an entry answers the option as `true`. MCP refuses the
-  option and names the dashboard and the CLI. A turn reads a private repository only
-  while the stored attestation covers its id, so one that turned private, or was made
-  again under its name, after the attestation is `no_access` with reason
-  `private_unattested` until a person attests again.
+  option and names the CLI. A turn reads a private repository only while the stored
+  attestation covers its id, so one that turned private, or was made again under its
+  name, after the attestation is `no_access` with reason `private_unattested` until a
+  person attests again.
 
 The code plane's own GitHub items (`loom.code_gh_items`) are unaffected: the two read
 the same API for different planes and share no table.
