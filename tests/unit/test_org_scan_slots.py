@@ -485,6 +485,7 @@ async def test_a_knowledge_search_keeps_its_request_on_every_counted_read(
         top_k=5,
         sources=[],
         kinds=[],
+        exclude=[],
     )
     with request_work.bind(request_work.RequestWork()), ch_mod.query_tag("knowledge.search r1"):
         with pytest.raises(LookupError):
@@ -643,7 +644,9 @@ async def _knowledge_search() -> None:
 
     with pytest.raises(LookupError):
         await knowledge_search.handle_knowledge_search(
-            _with_org("acme", include_hidden=False, page="", top_k=5, sources=[], kinds=[])
+            _with_org(
+                "acme", include_hidden=False, page="", top_k=5, sources=[], kinds=[], exclude=[]
+            )
         )
 
 
