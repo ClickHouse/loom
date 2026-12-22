@@ -674,6 +674,37 @@ def test_a_key_outage_at_the_group_check_answers_503_and_keeps_the_token(
     assert [r.name for r in roles] == ["PLATFORM_ADMIN"]
 
 
+def test_an_sso_refresh_that_cannot_seal_the_idps_next_token_spends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the IdP rotates a session's token while the sealing root is the target and
+    the key manager has not unwrapped it: neither the next grant nor a put-back could keep
+    the IdP's next token, and a later take-over would send the IdP the spent one."""
+    from server.auth import oidc
+    from server.core import secrets_at_rest
+    from server.settings import settings
+
+    asked: list[str] = []
+
+    async def upstream(grant: dict[str, Any], refresh_token: str, provider: Any) -> oidc.Refreshed:
+        asked.append(grant["upstream_refresh"])
+        return oidc.Refreshed("idp-2", "", "")
+
+    c = _client()
+    rt = _refresh_token(c, upstream_refresh=seal(UPSTREAM_PURPOSE, "idp-1"))
+    monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
+    monkeypatch.setattr(oauth, "_ask_identity_provider", upstream)
+    monkeypatch.setattr(settings, "sealing_kms_key", "wrapped-root")
+    monkeypatch.setattr(secrets_at_rest, "_seal_under_root", True)
+    held = dict(oauth.store.keeper)
+    r = _refresh(c, rt)
+    assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable")
+    assert asked == [] and oauth.store.keeper == held  # the token is still unspent
+    monkeypatch.setattr(secrets_at_rest, "_unwrapped", "r" * 40)  # the key manager answers
+    assert _refresh(c, rt).status_code == 200
+    assert asked == ["idp-1"]
+
+
 def _org_connection(**kw: Any) -> Any:
     from server.auth import org_connections
 

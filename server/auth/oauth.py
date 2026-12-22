@@ -69,7 +69,13 @@ from server.core.errors import (
 )
 from server.core.hashing import sha256_b64url
 from server.core.listed_names import quoted_name
-from server.core.secrets_at_rest import open_sealed, seal, unseal_or_lost
+from server.core.secrets_at_rest import (
+    open_sealed,
+    require_sealable,
+    seal,
+    seal_handle,
+    unseal_or_lost,
+)
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.observability import audit
 from server.settings import Settings, settings
@@ -641,7 +647,7 @@ _failed_callbacks_by_address = Attempts("oidc.failed_callback", 30, 900)
 
 
 def seal_pending(record: dict[str, Any]) -> str:
-    return seal(_PENDING_PURPOSE, json.dumps(record))
+    return seal_handle(_PENDING_PURPOSE, json.dumps(record))
 
 
 def _pending_from(request: Request, state: str) -> dict[str, Any] | None:
@@ -2279,12 +2285,16 @@ async def _admit_refresh(rid: str, g: Grant) -> None:
     refused unspent, with no IdP call and nothing to put back, and held in
     `_suspended_refresh` when the org is suspended, the one state the held check answers.
     An org the registry lacks is refused after the spend (`_refresh_session`), so its token
-    is retired and its IdP token revoked."""
+    is retired and its IdP token revoked. A grant holding an IdP token is refused unspent
+    while no value can be sealed: the IdP rotates that token, and neither the next grant nor
+    a put-back could keep its successor."""
     from server.auth import tenancy
 
     write_deadline.start()  # before the check that admits the org
     try:
         await tenancy.check_registry(g["org"])
+        if g["upstream_refresh"]:
+            require_sealable()
     except OrgSuspendedError as e:
         if e.extra["state"] == "suspended":
             _suspended_refresh.put(rid, (g["org"], g["client_id"]), ttl_s=g["exp"] - time.time())

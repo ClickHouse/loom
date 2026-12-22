@@ -252,7 +252,7 @@ def _doctor_keyring_check(settings: Any) -> tuple[str, str, str]:
     from datetime import datetime
 
     from server.auth import keyring, pg_keyring
-    from server.core import pg
+    from server.core import pg, secrets_at_rest
 
     if pg.enabled():
         try:
@@ -273,7 +273,11 @@ def _doctor_keyring_check(settings: Any) -> tuple[str, str, str]:
     if st["root_row"] == "other":
         problems.append("LOOM_JWT_SECRET here is not the root the keyring was recorded under")
     if st["unsealable"]:
-        problems.append(f"{', '.join(st['unsealable'])} do not unseal with this LOOM_JWT_SECRET")
+        kids = ", ".join(st["unsealable"])
+        if secrets_at_rest.sealing_state()[0] == "unavailable":
+            problems.append(f"{kids} open once the key manager unwraps the sealing root")
+        else:
+            problems.append(f"{kids} do not unseal with {secrets_at_rest.root_names()}")
     if not st["signing_kid"]:
         why = (
             "'default' is retired"
@@ -284,6 +288,97 @@ def _doctor_keyring_check(settings: Any) -> tuple[str, str, str]:
     if problems:
         return ("signing_keyring", WARN, "; ".join(problems))
     return ("signing_keyring", PASS, f"signs as {st['signing_kid']}; {len(rows)} row(s)")
+
+
+# not a setting: a bound on one diagnostic read, which may run the key manager's command
+_SEALING_READ_S = 60.0
+
+
+def _sealing_line(grade: str, detail: str) -> tuple[str, str, str]:
+    """A `sealing_root` line, which ends with the line saying tracker feed credentials are
+    not checked."""
+    from server.core.sealed_columns import FEED_NOT_CHECKED
+
+    return ("sealing_root", grade, f"{detail}. {FEED_NOT_CHECKED}")
+
+
+def _doctor_sealing_config_check() -> tuple[str, str, str] | None:
+    """The `sealing_root` outcomes that need no ClickHouse: a configuration readiness refuses
+    fails and an unset root warns; None for a root readiness accepts."""
+    from server.auth import sealing
+    from server.core import secrets_at_rest
+
+    if refusal := sealing.configuration_refusal():
+        return _sealing_line(FAIL, refusal)
+    if not secrets_at_rest.configured():
+        return _sealing_line(
+            WARN,
+            "no sealing root is set: stored credentials are sealed under LOOM_JWT_SECRET; "
+            f"set one in two rolls: {secrets_at_rest.FIRST_SET}",
+        )
+    return None
+
+
+def _doctor_sealing_check() -> tuple[str, str, str]:
+    """The `sealing_root` doctor line: a configuration readiness refuses or a key manager
+    that does not unwrap the root fails; an unset root, or stored values still under an
+    older root (counted by root, at most `_SCAN_MAX` of them), warn. Every outcome ends
+    with the line saying tracker feed credentials are not checked."""
+    import asyncio
+
+    from server.auth import sealing
+    from server.cli import secrets as secrets_cli
+    from server.core import secrets_at_rest
+    from server.core.ch import get_client
+
+    if config := _doctor_sealing_config_check():
+        return config
+
+    async def read() -> tuple[Any, bool] | None:
+        client = get_client()
+        try:
+            await connect_declared(
+                client, org_free=reads("loom doctor counts sealed values"), check_authority=True
+            )
+            await sealing.unwrap_once()
+            if secrets_at_rest.sealing_state()[0] != "ready":
+                return None
+            return await secrets_cli.stored_roots(client)
+        finally:
+            first = sys.exception()
+            try:
+                await disconnect(client)
+            except BaseException:  # keep the diagnostic failure when close also fails
+                if first is None:
+                    raise
+
+    try:
+        found = asyncio.run(asyncio.wait_for(read(), timeout=_SEALING_READ_S))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        reason = str(e) or f"no answer within {_SEALING_READ_S:g} s"
+        return _sealing_line(WARN, f"not checked: {type(e).__name__}: {reason}")
+    if found is None:
+        refusal = sealing.configuration_refusal() or secrets_cli.NOT_UNWRAPPED
+        return _sealing_line(
+            FAIL, f"{refusal}: stored credentials under the sealing root do not open"
+        )
+    counts, capped = found
+    total = sum(counts.values())
+    cut = f" (the first {total} read)" if capped else ""
+    older = [(root, n) for root, n in sorted(counts.items()) if root not in ("sealing", "none")]
+    behind = []
+    if older:
+        named = ", ".join(f"{n} under {secrets_at_rest.root_name(root)}" for root, n in older)
+        behind.append(f"{named} of {total} value(s){cut}: run `loom secrets reseal`")
+    if lost := counts.get("none", 0):
+        # No reseal rewrites a value no root opens: `--dry-run` names each to enter again.
+        behind.append(
+            f"{lost} of {total} value(s){cut} open under no root: enter them again, as "
+            "`loom secrets reseal --dry-run` names them"
+        )
+    if behind:
+        return _sealing_line(WARN, "; ".join(behind))
+    return _sealing_line(PASS, f"sealed under the sealing root; {total} value(s){cut}")
 
 
 def _doctor_bucket_lifecycle_check(settings: Any) -> tuple[str, str, str]:
@@ -849,23 +944,30 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
     """The doctor lines that read ClickHouse; skipped (`settings` None) when it
     did not answer."""
     if settings is None:
+        skipped = "skipped (ClickHouse not reachable)"
         return [
-            (name, PASS, "skipped (ClickHouse not reachable)")
-            for name in (
-                "otel_erasure_index",
-                "signing_keyring",
-                "trusted_proxies",
-                "keeper",
-                "replica_consistency",
-                "block_number_columns",
-                "restore_backlog",
-                "session_search",
-                "sources_capped",
-                "settings_notices",
-            )
+            ("otel_erasure_index", PASS, skipped),
+            # Its configuration needs no ClickHouse, and readiness refuses a start on it.
+            _doctor_sealing_config_check() or _sealing_line(PASS, skipped),
+            *(
+                (name, PASS, skipped)
+                for name in (
+                    "signing_keyring",
+                    "trusted_proxies",
+                    "keeper",
+                    "replica_consistency",
+                    "block_number_columns",
+                    "restore_backlog",
+                    "session_search",
+                    "sources_capped",
+                    "settings_notices",
+                )
+            ),
         ]
     return [
         _doctor_otel_erasure_index_check(settings),
+        # Before the keyring's: a key-manager root it unwraps opens the signing keys.
+        _doctor_sealing_check(),
         _doctor_keyring_check(settings),
         _doctor_trusted_proxies_check(settings),
         _doctor_keeper_check(settings),

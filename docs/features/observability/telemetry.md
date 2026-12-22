@@ -710,6 +710,16 @@ attributes.
 | `loom.org_identity.sso_orgs`    | gauge | orgs with an enabled sign-in connection, at the process's last read                 |
 | `loom.org_identity.issuer_orgs` | gauge | orgs with an enabled end-user token issuer of their own, at the process's last read |
 
+### Stored secrets
+
+Each process counts a stored value that opens under no root it holds
+([the sealing root](../../architecture/security.md#the-sealing-root)), by the purpose it
+was sealed for.
+
+| Metric                       | Type    | Meaning                                                                               |
+| ---------------------------- | ------- | ------------------------------------------------------------------------------------- |
+| `loom.secrets.unseal_failed` | counter | stored values that opened under no root, by `purpose`; each one must be entered again |
+
 ### Session protection
 
 A request to an op that reads session content, sent without the session-protection

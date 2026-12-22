@@ -649,6 +649,7 @@ async def test_reseal_rechecks_row_after_scanning_before_erasure(
     scanned = env.reg
     pages = AsyncMock(side_effect=[[scanned], []])
     monkeypatch.setattr(app.store, "sealed_page", pages)
+    monkeypatch.setattr(app, "under_target", lambda purpose, value: False)  # another root's
 
     @asynccontextmanager
     async def erase_before_claim(*args: object, **kwargs: object):
@@ -662,6 +663,29 @@ async def test_reseal_rechecks_row_after_scanning_before_erasure(
 
 
 @pytest.mark.asyncio
+async def test_reseal_takes_no_lease_for_a_setup_under_the_current_seal_root(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reseal runs on every chart upgrade once a sealing root is set: a setup the page
+    holds under the current seal root is neither leased nor read again."""
+    await setup_notion(env)
+    await capture(env)
+    assert env.reg.secret_enc
+    monkeypatch.setattr(app.store, "sealed_page", AsyncMock(side_effect=[[env.reg], []]))
+    leased: list[tuple[object, ...]] = []
+
+    @asynccontextmanager
+    async def lease(*args: object, **kwargs: object):
+        leased.append(args)
+        yield
+
+    monkeypatch.setattr(app.sources, "sources_lease", lease)
+    before = len(env.writes)
+    assert await app.reseal_registry(dry_run=False) == (0, [])
+    assert leased == [] and len(env.writes) == before
+
+
+@pytest.mark.asyncio
 async def test_reseal_uses_current_generation_and_fleet_gate(
     env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -670,6 +694,7 @@ async def test_reseal_uses_current_generation_and_fleet_gate(
     await setup_notion(env)
     generation = env.reg.generation
     monkeypatch.setattr(app.store, "sealed_page", AsyncMock(side_effect=[[scanned], []]))
+    monkeypatch.setattr(app, "under_target", lambda purpose, value: False)
     monkeypatch.setattr(app, "resealed", lambda purpose, value: value)
     assert await app.reseal_registry(dry_run=False) == (1, [])
     assert env.reg.generation == generation

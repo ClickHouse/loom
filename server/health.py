@@ -107,7 +107,7 @@ def _health_provider_fields(
     LOOM_REQUIRE_REAL_PROVIDERS.
     """
     from server.assistant.app.service import assistant_state
-    from server.auth import attempts, keyring, revocation
+    from server.auth import attempts, keyring, revocation, sealing
     from server.auth import claims as signin_claims
     from server.code.app.index import ingest_trigger, tier_health
     from server.code.app.index.sandbox import LAYOUT_REFUSED, layout_refusal, sandbox_state
@@ -136,7 +136,7 @@ def _health_provider_fields(
     lease = _leader.current()
     analysis_ok, analysis_error, analysis_fix = analysis_state()
     assistant_ok, assistant_error = assistant_state()
-    from server.core import deployment_config, rmt_carry, settings_overrides
+    from server.core import deployment_config, rmt_carry, secrets_at_rest, settings_overrides
     from server.insights.app import provider_barrier
 
     # The gauge passes no read: the last one stands.
@@ -158,6 +158,8 @@ def _health_provider_fields(
             otel_metrics_unindexed=otel_metrics_unindexed,
             revocation_age_s=revocation.snapshot_age_seconds(),
             keyring=keyring.status(),
+            sealing_state=secrets_at_rest.sealing_state()[0],
+            sealing_refusal=sealing.configuration_refusal(),
             config_drift=tuple(deployment_config.drift()),
             repo_sandbox=sandbox_state(),
             # The refusal names a host path; `/v1/health` answers without a token, so it
