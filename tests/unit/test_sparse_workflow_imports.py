@@ -30,46 +30,56 @@ def _lab_tests() -> list[Path]:
     raise AssertionError("dev/contributor-lab/check.py no longer assigns _TESTS")
 
 
-def _source(module: str, root: Path) -> Path | None:
-    base = root.joinpath(*module.split("."))
+def _source(module: str, repo: Path) -> Path | None:
+    base = repo.joinpath(*module.split("."))
     for path in (base.with_suffix(".py"), base / "__init__.py"):
         if path.is_file():
             return path
     return None
 
 
-def _module(path: Path, root: Path) -> str:
-    parts = path.relative_to(root).with_suffix("").parts
+def _module(path: Path, repo: Path) -> str:
+    parts = path.relative_to(repo).with_suffix("").parts
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
-def _run_roots(job: dict, root: Path) -> list[Path]:
+def _run_roots(job: dict, repo: Path) -> list[Path]:
     """The tests/ files a job's run steps name: a `tests.<mod>` module (`-p tests.unit.conftest`,
     `python -m unittest tests.contracts.test_ci_diagnostics`) and a `tests/` path, a directory
-    standing for the test_*.py files under it. A module that is no file comes back as a path
-    that does not exist, which `_with_conftests` refuses."""
+    standing for the test_*.py files under it. A module that is no file comes back as the
+    `.py` file it would be, which `_job_roots` refuses."""
     roots: list[Path] = []
     for step in job["steps"]:
         for token in step.get("run", "").split():
             token = token.strip("\"'")
             if token.startswith("tests."):
-                roots.append(_source(token, root) or root / token)
+                module = repo.joinpath(*token.split(".")).with_suffix(".py")
+                roots.append(_source(token, repo) or module)
             elif token.startswith("tests/"):
-                path = root / token
+                path = repo / token
                 roots.extend(sorted(path.rglob("test_*.py")) if path.is_dir() else [path])
     return roots
 
 
-def _with_conftests(roots: list[Path], root: Path) -> list[Path]:
+def _with_conftests(roots: list[Path], repo: Path) -> list[Path]:
     """The roots and each conftest.py in their directories up to tests/, which pytest loads."""
-    absent = [path for path in roots if not path.is_file()]
-    assert not absent, f"the job runs files that do not exist: {absent}"
     found = set(roots)
     for path in roots:
-        for parent in path.relative_to(root).parents:
-            if parent.parts[:1] == ("tests",) and (root / parent / "conftest.py").is_file():
-                found.add(root / parent / "conftest.py")
+        for parent in path.relative_to(repo).parents:
+            if parent.parts[:1] == ("tests",) and (repo / parent / "conftest.py").is_file():
+                found.add(repo / parent / "conftest.py")
     return sorted(found)
+
+
+def _job_roots(job: dict, repo: Path, run_elsewhere: list[Path]) -> list[Path]:
+    """The files a job runs, with the conftests pytest loads for them: those its run steps
+    name, and `run_elsewhere`, which a script one of its steps starts runs. A job that runs
+    none, or names a file that does not exist, fails the check."""
+    roots = _run_roots(job, repo) + run_elsewhere
+    assert roots, "no run step of the sparse checkout's job names a tests/ file"
+    absent = [path.relative_to(repo).as_posix() for path in roots if not path.is_file()]
+    assert not absent, f"the job runs files that do not exist: {absent}"
+    return _with_conftests(roots, repo)
 
 
 def _imported(module: str, path: Path) -> set[str]:
@@ -90,11 +100,11 @@ def _imported(module: str, path: Path) -> set[str]:
     return names
 
 
-def _closure(roots: list[Path], root: Path) -> dict[str, str]:
+def _closure(roots: list[Path], repo: Path) -> dict[str, str]:
     """Each tests/ file the roots load, with its parent packages, mapped to why the job needs
     it: the job loads it, or the nearest file importing it does (a breadth-first walk)."""
     found: dict[str, str] = {}
-    queue = deque((_module(path, root), "loaded by the job") for path in roots)
+    queue = deque((_module(path, repo), "loaded by the job") for path in roots)
     while queue:
         module, reason = queue.popleft()
         parts = module.split(".")
@@ -102,10 +112,10 @@ def _closure(roots: list[Path], root: Path) -> dict[str, str]:
             continue
         for depth in range(1, len(parts) + 1):
             name = ".".join(parts[:depth])
-            path = _source(name, root)
+            path = _source(name, repo)
             if path is None:
                 continue
-            relative = path.relative_to(root).as_posix()
+            relative = path.relative_to(repo).as_posix()
             if relative not in found:
                 found[relative] = reason
                 imports = sorted(_imported(name, path))
@@ -126,27 +136,36 @@ def _sparse_checkout(workflow: dict) -> tuple[str, dict, dict]:
     return found[0]
 
 
-def _lists(workflow: dict) -> dict[str, tuple[list[str], str]]:
-    """Each list that must carry a file: its location, its entries and how a line reads."""
+def _lists(workflow: dict) -> dict[str, tuple[list[str], str, bool]]:
+    """Each list that must carry a file: its location, its entries, how a line reads and
+    whether it is the sparse checkout."""
     triggers = workflow[True]  # PyYAML reads a bare `on:` key as True.
     lists = {
-        f"on.{event}.paths": (list(triggers[event]["paths"]), "- {}")
+        f"on.{event}.paths": (triggers[event]["paths"], "- {}", False)
         for event in ("pull_request", "push")
     }
     job_id, _, step = _sparse_checkout(workflow)
     where = f'jobs.{job_id} step "{step["name"]}" sparse-checkout'
-    lists[where] = (step["with"]["sparse-checkout"].split(), "/{}")
+    lists[where] = (step["with"]["sparse-checkout"].split(), "/{}", True)
     return lists
 
 
-def _covered(path: str, entries: list[str]) -> bool:
-    """Whether the entries carry the file. An entry matches the file or a directory holding it
-    (`dir/`, `dir/**`), and the last matching entry wins, so a `!` entry after it takes the
-    file out again, as in a sparse checkout and a path filter."""
+def _covered(path: str, entries: list[str], *, sparse: bool) -> bool:
+    """Whether the entries carry the file. An entry matches the file itself or, ending in
+    `/**`, every file under its directory. The sparse checkout reads patterns as gitignore
+    does, from the repository root, so a bare `dir/` matches its files there; a path filter
+    matches the whole path, so a bare `dir/` matches no file. The last matching entry wins,
+    so a `!` entry after a match takes the file out again."""
     covered = False
     for entry in entries:
-        pattern = entry.removeprefix("!").removeprefix("/").removesuffix("**")
-        if path == pattern or (pattern.endswith("/") and path.startswith(pattern)):
+        pattern = entry.removeprefix("!")
+        if sparse:
+            pattern = pattern.removeprefix("/")
+        if pattern.endswith("/**") or (sparse and pattern.endswith("/")):
+            matches = path.startswith(pattern.removesuffix("**"))
+        else:
+            matches = path == pattern
+        if matches:
             covered = not entry.startswith("!")
     return covered
 
@@ -155,19 +174,16 @@ def _missing(workflow: dict, needed: dict[str, str]) -> list[str]:
     """A line for each needed file a list leaves out: the list, the line to add and why."""
     return [
         f"  {where}: add `{line.format(path)}` ({reason})"
-        for where, (entries, line) in _lists(workflow).items()
+        for where, (entries, line, sparse) in _lists(workflow).items()
         for path, reason in sorted(needed.items())
-        if not _covered(path, entries)
+        if not _covered(path, entries, sparse=sparse)
     ]
 
 
 def _roots(name: str, workflow: dict) -> list[Path]:
-    roots = _run_roots(_sparse_checkout(workflow)[1], ROOT)
-    if name == _LAB:
-        # Its run step starts dev/contributor-lab/bootstrap.sh, whose check.py runs these.
-        roots += _lab_tests()
-    assert roots, f"{name}: no run step of the sparse checkout's job names a tests/ file"
-    return _with_conftests(roots, ROOT)
+    # The lab's run step starts dev/contributor-lab/bootstrap.sh, whose check.py runs `_TESTS`.
+    run_elsewhere = _lab_tests() if name == _LAB else []
+    return _job_roots(_sparse_checkout(workflow)[1], ROOT, run_elsewhere)
 
 
 @pytest.mark.parametrize("name", _WORKFLOWS)
@@ -181,10 +197,10 @@ def test_the_sparse_checkout_and_path_filters_carry_every_imported_tests_module(
     assert not missing, f"{name} leaves out tests/ modules its job imports:\n" + "\n".join(missing)
 
 
-def _tree(root: Path, files: dict[str, str]) -> None:
+def _tree(repo: Path, files: dict[str, str]) -> None:
     for name, text in files.items():
-        (root / name).parent.mkdir(parents=True, exist_ok=True)
-        (root / name).write_text(text)
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text)
 
 
 def test_relative_imports_resolve_from_a_package_root(tmp_path: Path) -> None:
@@ -221,23 +237,26 @@ def test_a_file_a_list_leaves_out_is_reported_with_its_importer(tmp_path: Path) 
             "tests/suite/test_a.py": "from tests.helper import x\n",
         },
     )
-    carried = ["tests/__init__.py", "tests/conftest.py", "tests/plugin.py", "tests/suite/"]
+    carried = ["tests/__init__.py", "tests/conftest.py", "tests/plugin.py"]
+    sparse = "\n".join([*("/" + path for path in carried), "/tests/suite/"])
     workflow = {
-        True: {event: {"paths": carried} for event in ("pull_request", "push")},
+        True: {
+            event: {"paths": [*carried, "tests/suite/**"]} for event in ("pull_request", "push")
+        },
         "jobs": {
             "check": {
                 "steps": [
                     {
                         "name": "Check out",
                         "uses": "actions/checkout@v7",
-                        "with": {"sparse-checkout": "\n".join("/" + path for path in carried)},
+                        "with": {"sparse-checkout": sparse},
                     },
                     {"run": "pytest -p tests.plugin tests/suite -q"},
                 ]
             }
         },
     }
-    roots = _with_conftests(_run_roots(workflow["jobs"]["check"], tmp_path), tmp_path)
+    roots = _job_roots(workflow["jobs"]["check"], tmp_path, [])
     files = ("tests/conftest.py", "tests/plugin.py", "tests/suite/test_a.py")
     assert roots == [tmp_path / name for name in files]
     reason = "(imported by tests/suite/test_a.py)"
@@ -249,17 +268,36 @@ def test_a_file_a_list_leaves_out_is_reported_with_its_importer(tmp_path: Path) 
 
 
 @pytest.mark.parametrize(
-    ("entries", "covered"),
+    ("entries", "sparse", "covered"),
     [
-        (["tests/**"], True),
-        (["/tests/"], True),
-        (["tests/a"], False),
-        (["tests/**", "!tests/a.py"], False),
-        (["/tests/", "!/tests/a.py"], False),
-        (["!tests/a.py", "tests/**"], True),
+        (["tests/a.py"], False, True),
+        (["tests/**"], False, True),
+        (["tests/"], False, False),
+        (["tests/a"], False, False),
+        (["tests/**", "!tests/a.py"], False, False),
+        (["!tests/a.py", "tests/**"], False, True),
+        (["/tests/a.py"], True, True),
+        (["/tests/"], True, True),
+        (["/tests/a"], True, False),
+        (["/tests/", "!/tests/a.py"], True, False),
+        (["!/tests/a.py", "/tests/"], True, True),
     ],
 )
 def test_the_last_matching_entry_decides_whether_a_list_carries_a_file(
-    entries: list[str], covered: bool
+    entries: list[str], sparse: bool, covered: bool
 ) -> None:
-    assert _covered("tests/a.py", entries) is covered
+    assert _covered("tests/a.py", entries, sparse=sparse) is covered
+
+
+def test_a_job_whose_run_steps_name_no_tests_file_fails(tmp_path: Path) -> None:
+    job = {"steps": [{"run": "python3 dev/check.py"}]}
+    with pytest.raises(AssertionError, match="names a tests/ file"):
+        _job_roots(job, tmp_path, [])
+
+
+def test_a_root_that_is_no_file_fails_with_its_path(tmp_path: Path) -> None:
+    _tree(tmp_path, {"tests/__init__.py": "", "tests/suite/test_a.py": ""})
+    job = {"steps": [{"run": "pytest -p tests.gone tests/suite tests/moved.py"}]}
+    with pytest.raises(AssertionError) as refused:
+        _job_roots(job, tmp_path, [])
+    assert "do not exist: ['tests/gone.py', 'tests/moved.py']" in str(refused.value)
