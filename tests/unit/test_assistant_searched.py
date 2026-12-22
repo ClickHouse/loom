@@ -231,6 +231,19 @@ def test_the_date_a_window_compares_is_a_filter_only_beside_a_window() -> None:
     assert searched([_Receipt("knowledge.search", date="created")]) == [ALL_SOURCES]
 
 
+def test_a_search_that_leaves_the_documents_out_names_nothing() -> None:
+    """A `search.query` whose `sections` leave `knowledge` out reads no source, so it is
+    never reported as a search of every source; one that reads the documents is."""
+    receipts = [
+        _Receipt("search.query", sections=["memory"]),
+        _Receipt("search.query", sections=["memory", "tracker"], sources=["a"]),
+        _Receipt("search.query", sections=["knowledge", "memory"], sources=["a"]),
+        _Receipt("search.query"),
+    ]
+    assert searched(receipts) == ["a", ALL_SOURCES]
+    assert searched(receipts[:2]) == []
+
+
 PAGE = "page/0123456789abcdef0123@5"
 
 

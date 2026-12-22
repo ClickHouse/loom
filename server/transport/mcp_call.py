@@ -56,6 +56,7 @@ from server.identity.app.namespace_autoregister import NewNameRefused
 from server.memory.app import read_receipts
 from server.memory.app.receipt_commit import ReceiptsUnavailable
 from server.observability import capture_consent, genai, invocation, otel
+from server.observability.assistant_call import answer_run, assistant_call, set_assistant_call
 from server.observability.budgets import request_time_left_s
 from server.observability.consumer import (
     ASSISTANT_CONSUMER,
@@ -96,7 +97,6 @@ from server.transport.arg_feedback import (
     refused_result,
     tool_error,
 )
-from server.transport.assistant_call import answer_run, assistant_call, set_assistant_call
 from server.transport.lean_results import (
     STRUCTURED_READERS,
     fit_for_assistant,
