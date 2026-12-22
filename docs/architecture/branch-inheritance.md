@@ -202,15 +202,20 @@ from one the branch's own access blocks.
 every branch that takes its readers, in the same call. The branches are the ones
 `trunk_branches` (`server/identity/app/directory.py`) finds before the first write: a
 branch the gate does not let inherit, by its value, classification or join rule, keeps its
-own access. A narrowing change also tries each branch whose reason is `unknown`
-(`_undecided_by_snapshot`), as for one registered since the org's classification snapshot
-was read: its write decides, by the branch's rows under its own claims, whether it takes
-the trunk's readers. A widening change leaves such a branch as it is. The answer names the
-changed branches in `applied_to` and those left as they are in `left_unchanged`, each
-holding only the branches `code.repos` lists to the caller, so it never names a restricted
-branch the listing hides. The call's audit row stores every branch it changed in
-`applied_to` (`request_work.note_audit`), and each reader is named only those `code.repos`
-lists to that reader: `audit.list` and `erasure.export` count the others in
+own access. `trunk_branches` splits them by the org's classification snapshot, which each
+process keeps for 30 seconds, so it can hold a classification or a join rule as it was
+before a change another process made. A widening change writes the branches the snapshot
+says take the trunk's readers: one it misses stays narrower than its trunk. A narrowing
+change tries those branches and every other branch whose registry entry is classified as
+the trunk's entry (`_classified_as_trunk`), and each write decides, by the branch's rows
+under its own claims, whether the branch takes the trunk's readers. A branch whose entry
+is classified otherwise, and that the snapshot says keeps its own readers, is left as it
+is: written `standard`, a restricted entry asks for `confirm` before any claim. The answer
+names the changed branches in `applied_to` and those left as they are in `left_unchanged`,
+each holding only the branches `code.repos` lists to the caller, so it never names a
+restricted branch the listing hides. The call's audit row stores every branch it changed
+in `applied_to` (`request_work.note_audit`), and each reader is named only those
+`code.repos` lists to that reader: `audit.list` and `erasure.export` count the others in
 `hidden_branches` (`caller_audit_subject`), and the audit tail of `namespace.snapshot`
 names none. The set does not wait for the fleet gate, since the trunk's readers are what
 the branches would take. The trunk is the one `branch_trunk` names, grouped by repository
@@ -234,8 +239,9 @@ call leaves out and decides the order. Each write checks it again under its own 
   again, the call finds that branch. `code.repo.add_branch` registers a branch under the
   account claim of the entry it is added from, so a branch registered from the trunk, or
   from a branch a narrowing wrote before the trunk, with the access that entry held
-  before the call's write, is in that read. A branch registered after that write is no
-  wider than the access written.
+  before the call's write, is in that read. A branch that `code.repo.add_branch` adds
+  after that write, from the trunk or from a branch the call wrote, is no wider than the
+  access written.
 
 The writes run one target at a time, each under its own account claim, in the order that
 never leaves a branch wider than its trunk:

@@ -136,6 +136,9 @@ async def test_a_trunk_change_finds_its_branches_before_the_fleet_runs_the_relea
     assert await identity_directory.trunk_branches(ORG, DEV) == ((), ())
     with pytest.raises(ClassificationUnavailable):
         await identity_directory.trunk_branches(ORG, TRUNK)
+    # The trunk's own write lists them all, with no snapshot to read.
+    assert identity_directory.branches_of(ORG, TRUNK) == {DEV, OLD, SHUT}
+    assert identity_directory.branches_of(ORG, DEV) == frozenset()
 
 
 def test_each_entry_names_the_trunk_a_call_on_it_reaches_from(world: _World) -> None:

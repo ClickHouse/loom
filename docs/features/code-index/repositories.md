@@ -143,9 +143,17 @@ Rules:
 - A branch takes what its entry holds when the branch is registered: the entry's access,
   token and path rules are read once the remote has answered, and no access change or
   removal of the entry lands between that read and the registration. A server whose copy
-  of the registry is older decides none of it. Where the entry's remote, token or git
-  proxy identity changed while the remote was asked, `code.repo.add_branch` registers
-  nothing and answers 503 `GRANT_BUSY`; send it again. A branch added from a
+  of the registry is older decides none of it. Its copy of the org's classifications,
+  kept for 30 seconds, can only narrow the branch: while it holds the entry restricted,
+  as before another server opened the entry, the branch is registered restricted,
+  narrower than its entry and never wider. Where the entry's remote, token or git proxy
+  identity changed while the remote was asked, `code.repo.add_branch` registers nothing
+  and answers 503 `GRANT_BUSY`; send it again. It answers the same where another change
+  holds the entry's claim for 10 seconds. A branch add cut off at its write, when the
+  server stops or the write outlasts the add's claims, may still land with the access it
+  read. So every claim it holds is left to expire, up to 60 seconds after the add took
+  it, and until then `code.repo.add_branch`, `code.repo.set_access` and
+  `code.repo.remove` on that entry answer 503 `GRANT_BUSY`. A branch added from a
   self-service entry takes that entry's registry row: its remote, classification, whether
   it is open to join, path rules and access token. A branch of an operator-configured
   entry takes the entry's configuration, token included, under the classification and
@@ -1205,17 +1213,21 @@ branch that takes its readers, in one `code.repo.set_access` call. Of the branch
 that keep their own readers in `left_unchanged`. A branch that stops taking the trunk's
 readers while the call runs keeps its own access too. A narrowing change writes the
 branches before the trunk, so a call that stops part way leaves no branch wider than its
-trunk; repeat it. It also reaches a branch whose `inheritance_blocked_by` is `unknown`, as
-one registered seconds before the call, where that branch takes the trunk's readers by its
-own rows. A widening change writes the trunk first, so a call that stops part way leaves
-each branch it had not reached with its own, narrower access: repeated, the call names
-those branches in `left_unchanged` and leaves them, and each is opened or loosened on its
-own. A call that finds the trunk's access changed while it ran answers 503 `GRANT_BUSY`;
-send it again. So does a call that finds, as it writes the trunk, a branch registered
-since it found the trunk's branches: sent again, it finds that branch, changes it where
-the branch takes the trunk's readers and leaves it otherwise. The audit row names every
-branch the call changed, and `audit.list` names to each reader only the branches
-`code.repos` lists to that reader, counting the others in `hidden_branches`.
+trunk; repeat it. It does not go by the server's copy of the classifications and join
+rules alone, which can be 30 seconds old: besides the branches that copy says take the
+trunk's readers, it tries every other branch whose entry is classified as the trunk's, and
+changes each one that takes the trunk's readers by its own rows. A widening change writes
+the trunk first, so a call that stops part way leaves each branch it had not reached with
+its own, narrower access: repeated, the call names those branches in `left_unchanged` and
+leaves them, and each is opened or loosened on its own. A call that finds the trunk's
+access changed while it ran answers 503 `GRANT_BUSY`; send it again. So does a call that
+finds, as it writes the trunk, a branch registered since it found the trunk's branches:
+sent again, it finds that branch, changes it where the branch takes the trunk's readers
+and leaves it otherwise. So does a call that cannot take, within 10 seconds, the claim of
+the trunk or of a branch it tries: a branch add cut off at its write holds its entry's
+claim for up to 60 seconds. The audit row names every branch the call changed, and
+`audit.list` names to each reader only the branches `code.repos` lists to that reader,
+counting the others in `hidden_branches`.
 
 `code.repos` names each row's trunk in `trunk_namespace`: the row's own namespace on the
 trunk, and empty where the repository has no trunk, on a branch registered before its

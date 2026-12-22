@@ -36,6 +36,7 @@ from server.core.errors import (
     AuthInsufficientError,
     ErasureRunningError,
     GrantBusyError,
+    LoomServerError,
     RepoQuotaError,
     ValidationError,
 )
@@ -2349,23 +2350,97 @@ async def test_a_branch_add_whose_read_under_the_claims_fails_registers_nothing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["CREDENTIAL_REFUSED", "sealing_unavailable"])
+async def test_a_branch_whose_entry_s_token_stops_opening_while_its_remote_is_asked_is_not_registered(
+    plane, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """Fails when a branch is registered although its entry's stored token, read again
+    under the claims, opens with no root of this process (`CREDENTIAL_REFUSED`) or waits
+    for the sealing root (503): the branch's row would store no token, or the one the
+    remote was asked with. The refusal is that read's, and leaves no grant and no claim."""
+    from server.auth import grant_claims
+    from server.core.secrets_at_rest import SealingUnavailable
+    from server.settings import settings
+    from tests.unit.claims_fake import MemoryClaims
+
+    claims = MemoryClaims()
+    monkeypatch.setattr(grant_claims, "take", claims.take)
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
+    )
+    of_entry = grant_claims._account(ORG, "code-widgets")[0]
+    refused_at_read: list[tuple[bool, str]] = []  # the entry's claim held, the refusal
+    base = reg.branch_base
+
+    async def _base(cfg: Any) -> Any:
+        try:
+            entry = await base(cfg)
+        except LoomServerError as e:
+            refused_at_read.append((of_entry in claims.held, str(e.to_detail().get("code"))))
+            raise
+        refused_at_read.append((of_entry in claims.held, ""))
+        return entry
+
+    monkeypatch.setattr(reg, "branch_base", _base)
+
+    def waits(*_: Any, **__: Any) -> str:
+        raise SealingUnavailable()
+
+    def stops_opening() -> None:
+        if answer == "CREDENTIAL_REFUSED":
+            monkeypatch.setattr(settings, "sealing_secret", "another-root-secret")
+            monkeypatch.setattr(settings, "sealing_secret_previous", "")
+        else:
+            monkeypatch.setattr(reg, "unseal", waits)
+
+    asked = _while_the_remote_is_asked(monkeypatch, stops_opening)
+    granted = len(plane.grants)
+
+    with pytest.raises(LoomServerError) as ei:
+        await admin.handle_code_repo_add_branch(_release())
+
+    refused = ei.value.to_detail()
+    if answer == "CREDENTIAL_REFUSED":
+        assert (ei.value.status_code, refused["code"]) == (422, "CREDENTIAL_REFUSED")
+    else:
+        assert isinstance(ei.value, SealingUnavailable)
+        assert (ei.value.status_code, refused["reason"]) == (503, "sealing_unavailable")
+    assert asked == [("acme/widgets", "ghp_one")]
+    # The read before the remote was asked answered; the one under the claims refused.
+    assert refused_at_read == [(False, ""), (True, str(refused["code"]))]
+    assert [r["namespace"] for r in _registered(plane)] == ["code-widgets"]
+    assert len(plane.grants) == granted
+    assert not claims.held
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("of_registry_row", "of_directory_row"),
-    [("open", "approval"), ("approval", "open")],
-    ids=["its-directory-row-asks-for-approval", "its-registry-row-asks-for-approval"],
+    [("open", "approval"), ("approval", "open"), ("closed", "approval")],
+    ids=[
+        "its-directory-row-asks-for-approval",
+        "its-registry-row-asks-for-approval",
+        "its-registry-row-alone-is-closed",
+    ],
 )
-async def test_a_branch_takes_the_stricter_join_rule_of_its_entry_s_two_rows(
+async def test_a_branch_is_open_to_join_only_where_both_of_its_entry_s_rows_are(
     plane, monkeypatch: pytest.MonkeyPatch, of_registry_row: str, of_directory_row: str
 ) -> None:
     """Fails when a branch is open to join although one of its entry's rows asks for
-    approval. The directory row is the rule a join of the entry reads: a branch open
-    beside it would be joined without the approval the entry asks for."""
+    approval, or closed although its entry's directory row is not. The directory row is
+    the rule a join of the entry reads: a branch open beside it would be joined without
+    the approval the entry asks for, and one closed beside it would refuse the join
+    request the entry takes. An entry keeps no `closed` of its registry row, so a
+    registry row closed over a directory row by approval gives a branch by approval."""
     from server.identity.app import namespace_classification as nc
 
     nc.reset()  # this process's classification snapshot outlives a test
+    added_as = "approval" if of_registry_row == "closed" else of_registry_row
     await admin.handle_code_repo_add(
-        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy=of_registry_row)
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy=added_as)
     )
+    # `code.repo.add` takes no `closed`: the row holds it as an access change stores it.
+    _registered(plane)[0]["join_policy"] = of_registry_row
     _directory(monkeypatch)["code-widgets"] = {
         "org": ORG,
         "namespace": "code-widgets",

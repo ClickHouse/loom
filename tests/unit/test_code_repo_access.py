@@ -344,7 +344,6 @@ async def test_set_access_on_a_removed_page_branch_writes_nothing(monkeypatch) -
     cfg = _cfg("code-weave-dev", classification="standard", source="registry")
     ch = _CH({"org": ORG, "namespace": "code-weave-dev"}, registry=_LIVE | {"active": False})
     monkeypatch.setattr(reg, "refresh_db_repos", refresh)
-    monkeypatch.setattr(reg, "read_registry", _registry_read)
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda o, n: cfg)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
@@ -400,7 +399,6 @@ async def test_set_source_writes_the_binding_state_and_the_override_is_read_firs
         return None
 
     monkeypatch.setattr(reg, "refresh_db_repos", refresh)
-    monkeypatch.setattr(reg, "read_registry", _registry_read)
     monkeypatch.setattr(
         "server.code.domain.index.repos.repo_for_namespace",
         lambda org, ns: cfg if ns == "code-weave" else None,
