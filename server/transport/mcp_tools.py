@@ -1245,7 +1245,7 @@ def _memory_section_lines(
         quiet = event or lbl.startswith(served_label.UPSTREAM_MARK)
         code = "" if quiet else code_change.hit_note(h)
         by = author_label([writer]) if writer else ""
-        why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
+        why = why_note(h) if explain else ""
         rest = rest_mark(h)
         said = served_label.lead(lbl) + (f"{lead} " if lead else "")
         note = ""
@@ -1257,7 +1257,7 @@ def _memory_section_lines(
             f"{excerpt}{rest}{note}"
             # A step beside the label would be a second instruction on one line.
             + (f" [use: {step}]" if (step := _next_step(h)) and not lbl else "")
-            + ((f" [why: {why}]" if explain else f" ({why})") if why else "")
+            + (f" [why: {why}]" if why else "")
         )
         out.extend(f"    {line}" for line in check_lines(h.get("check_flags") or ()))
         for claim in claims:

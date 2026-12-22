@@ -64,3 +64,29 @@ def test_a_refusal_ends_the_run_with_its_code_and_reason(
     argv = ["--reuse-csv", str(kept), "--build", "x", "--dataset", str(dataset)]
     assert src.main(argv) == 3
     assert "the token's home is lme-b, not lme-a" in capsys.readouterr().err
+
+
+async def test_memory_search_reads_the_question_namespace_at_its_default_shape(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Each memory.search call reads the question's namespace alone, whatever the
+    deployment's default scope, and sends no `bodies` and no `explain`, so the reply
+    measured is the server's default."""
+    sent: list[tuple[str, dict[str, object]]] = []
+
+    class _Server:
+        def post(self, path: str, body: dict[str, object]) -> dict[str, object]:
+            sent.append((path, body))
+            return {"results": [{"memory_key": "a", "explanation": "dense leg"}]}
+
+    async def searched(*_: object) -> dict[str, object]:
+        return {"structuredContent": {"memory": {"results": []}}}
+
+    monkeypatch.setattr(src, "_loom_search", searched)
+    sizes = await src.measure(_Server(), "acme", [("lme-a", "when")])  # type: ignore[arg-type]
+    assert [body["top_k"] for _, body in sent] == list(src.MEMORY_SEARCH_TOP_KS)
+    for path, body in sent:
+        assert path == "/v1/memory.search" and body["namespace"] == "lme-a"
+        assert body["namespace_scope"] == "this" and not {"bodies", "explain"} & set(body)
+    reply = {"results": [{"memory_key": "a", "explanation": "dense leg"}]}
+    assert sizes["memory.search top_k=10"] == [(src.chars(reply), len('"dense leg"'))]

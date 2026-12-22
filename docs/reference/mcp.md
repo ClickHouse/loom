@@ -581,7 +581,7 @@ with a `coding` or `tasks` part does not list it; a call that sends it is served
 rendered from the whole hits. A toolset with a `coding` or `tasks` part does not list
 them; a call that sends them is served.
 
-`body_budget_tokens` is the tokens `bodies: "unit"` spends on whole memory values
+`body_budget_tokens` caps the tokens `bodies: "unit"` spends on whole memory values
 ([sections](../features/unified-search.md#sections-the-deadline-and-coverage)). No
 listing names it; a call that sends it is served.
 

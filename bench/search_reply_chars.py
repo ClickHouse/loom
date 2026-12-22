@@ -102,7 +102,14 @@ async def measure(
         memory = (result.get("structuredContent") or {}).get("memory") or {}
         sizes[LOOM_SEARCH].append((chars(result), explain_chars(memory.get("results") or [])))
         for top_k in MEMORY_SEARCH_TOP_KS:
-            body = {"org": org, "namespace": namespace, "agent": "*", "query": question}
+            body = {
+                "org": org,
+                "namespace": namespace,
+                "agent": "*",
+                "query": question,
+                # The question's namespace alone, whatever the deployment's default scope.
+                "namespace_scope": "this",
+            }
             out = server.post("/v1/memory.search", {**body, "top_k": top_k})
             call = f"memory.search top_k={top_k}"
             sizes.setdefault(call, []).append((chars(out), explain_chars(out.get("results") or [])))
