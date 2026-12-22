@@ -2,8 +2,8 @@
 
 `fake_messages` holds the questions, `fake_posts` every post with its metadata's part,
 and `fake_holds` the turns whose post never returns: the post is committed, then the
-call blocks, as a replica killed between posting and recording would leave it. It
-delivers no events; the test writes the turns.
+call blocks, as a replica killed between posting and recording would leave it. Every
+conversation is a direct one. It delivers no events; the test writes the turns.
 """
 
 from __future__ import annotations
@@ -14,6 +14,8 @@ from pathlib import Path
 
 import asyncpg
 from loom_chat_app.adapters.base import (
+    ConversationInfo,
+    ConversationRef,
     FoundPost,
     MessageRef,
     Person,
@@ -22,7 +24,7 @@ from loom_chat_app.adapters.base import (
     Target,
     ThreadMessage,
 )
-from loom_chat_app.adapters.testing import member, render
+from loom_chat_app.adapters.testing import DIRECT, member, render
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.renderer import ir
 
@@ -74,6 +76,18 @@ class PgPlatform:
 
     async def person(self, user_id: str) -> Person:
         return member(user_id)
+
+    async def conversation(self, ref: ConversationRef) -> ConversationInfo:
+        return DIRECT
+
+    async def members(self, ref: ConversationRef) -> list[str]:
+        return []
+
+    async def post_private(self, target: Target, user_id: str, payload: ir.Rendered) -> None:
+        raise NotImplementedError("a direct conversation takes no private post")
+
+    async def mark(self, ref: MessageRef, mark: str) -> None:
+        return None
 
     def render(self, doc: ir.Document) -> ir.Payload:
         return render(doc)

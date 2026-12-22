@@ -22,7 +22,6 @@ from fake_loom import FakeLoom
 from loom_chat_app import metrics
 from loom_chat_app.adapters.base import MessageRef, PlatformEvent, ThreadMessage
 from loom_chat_app.adapters.testing import MemoryPlatform
-from loom_chat_app.admission import Admission
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.loom_client import LoomClient
@@ -197,7 +196,13 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
     token = tmp_path / "token"
     token.write_text("token-1")
 
-    def make(*, ui: dict[str, Any] | None = None, **store: Any) -> ChatAppConfig:
+    def make(
+        *,
+        ui: dict[str, Any] | None = None,
+        identity: dict[str, Any] | None = None,
+        limits: dict[str, Any] | None = None,
+        **store: Any,
+    ) -> ChatAppConfig:
         return ChatAppConfig.model_validate(
             {
                 "loom": {
@@ -208,6 +213,8 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
                 },
                 "platform": {"adapter": "testing"},
                 "store": {"embedded_file": str(tmp_path / "turns.db"), **store},
+                "identity": {"email_domains": ["example.com"], **(identity or {})},
+                "limits": limits or {},
                 "ui": ui or {},
             }
         )
@@ -231,16 +238,16 @@ def make_runner(
 ) -> Callable[..., Runner]:
     def make(
         holder: str = "replica-a",
-        admission: Admission | None = None,
         ui: dict[str, Any] | None = None,
+        identity: dict[str, Any] | None = None,
+        limits: dict[str, Any] | None = None,
         **store: Any,
     ) -> Runner:
         return Runner(
-            make_config(ui=ui, **store),
+            make_config(ui=ui, identity=identity, limits=limits, **store),
             backend.store,
             platform,
             loom_client,
-            admission or Admission(),
             holder=holder,
         )
 

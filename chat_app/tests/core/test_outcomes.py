@@ -18,15 +18,22 @@ from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.store.base import Store
 
-from core.turns import QUESTION, both_passes, put, turn
+from core.turns import QUESTION, TTL, both_passes, put, turn
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
 ROWS: list[dict[str, Any]] = json.loads(
     (Path(__file__).parents[1] / "fixtures" / "outcomes.json").read_text(encoding="utf-8")
 )
-# The two answers to a turn key another request holds, which the app acts on itself.
-OWN = {("ANSWER_ALREADY_STARTED", "running"), ("ANSWER_ALREADY_STARTED", "completed")}
+# The answers the app acts on itself: the two to a turn key another request holds, no
+# room for the answer, and a person Loom refuses to act for.
+OWN = {
+    ("ANSWER_ALREADY_STARTED", "running"),
+    ("ANSWER_ALREADY_STARTED", "completed"),
+    ("OVERLOADED", ""),
+    ("OVERLOADED", "answer_slots"),
+    ("AUTH_INSUFFICIENT", "subject_refused"),
+}
 PROBES = (
     "Traceback (most recent call last)",
     "/etc/loom/secret.pem",
@@ -103,6 +110,66 @@ async def test_an_error_posts_loom_s_next_step_and_nothing_else_of_it(
         assert probe not in written
     want = {failed.reason: 1} if row["outcome"] == "misconfigured" else {}
     assert misconfigured == want
+
+
+@pytest.mark.parametrize(("reason", "kept"), [("answer_slots", "answer_slots"), ("", "overloaded")])
+async def test_no_room_in_loom_waits_again_with_the_attempt_not_counted_and_no_post(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    reason: str,
+    kept: str,
+) -> None:
+    row = next(r for r in ROWS if r["code"] == "OVERLOADED" and r["reason"] == reason)
+    fake_loom.errors[QUESTION] = (row["status"], detail(row))
+    runner = make_runner()
+    tid = await put(store, platform)
+    await both_passes(store, runner)
+    waiting = await turn(store, tid)
+    assert (waiting.state, waiting.reason, waiting.attempts) == ("admitted", kept, 0)
+    assert platform.posts == []
+    # Loom named a wait: the turn is not due before it.
+    assert await store.pick(runner.holder, TTL) is None
+    del fake_loom.errors[QUESTION]
+    await backend.make_due()
+    answering = await store.pick(runner.holder, TTL)
+    assert answering is not None
+    await runner.run_turn(answering)
+    assert (await turn(store, tid)).state == "posted"
+
+
+async def test_no_room_past_the_turn_s_wait_tells_the_asker_the_app_is_busy(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    row = next(r for r in ROWS if r["code"] == "OVERLOADED" and r["reason"])
+    fake_loom.errors[QUESTION] = (row["status"], detail(row))  # wait 7 s
+    tid = await put(store, platform)
+    await both_passes(store, make_runner(limits={"queue_wait_s": 5}))
+    busy = await turn(store, tid)
+    assert (busy.state, busy.outcome, busy.reason) == ("failed", "rate_limited", "queue_wait")
+    [note] = platform.posts
+    assert note.text == "I'm busy right now; try again in a minute."
+    assert len(fake_loom.requests) == 1
+
+
+async def test_a_person_loom_refuses_to_act_for_is_told_in_the_app_s_words(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    row = next(r for r in ROWS if r["reason"] == "subject_refused")
+    fake_loom.errors[QUESTION] = (row["status"], detail(row))
+    tid = await put(store, platform)
+    await both_passes(store, make_runner(ui={"help_pointer": HELP}))
+    refused = await turn(store, tid)
+    assert (refused.state, refused.outcome, refused.reason) == (
+        "failed",
+        "refused",
+        "subject_refused",
+    )
+    [note] = platform.posts
+    assert note.payload.entry == "revoked"
+    assert note.text == "Your account can't use this app. For help: #help."
 
 
 async def test_a_misconfigured_turn_counts_once_however_many_attempts_its_note_takes(

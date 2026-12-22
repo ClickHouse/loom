@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 import yaml
 from conftest import T0, Backend, eventually
+from fake_loom import FakeLoom
 from loom_chat_app import cli
 from loom_chat_app.adapters import testing
 from loom_chat_app.adapters.base import PlatformEvent
@@ -59,6 +60,7 @@ class Command:
             },
             "platform": {"adapter": "testing"},
             "store": store,
+            "identity": {"email_domains": ["example.com"]},
         }
         self.capsys = capsys
 
@@ -207,6 +209,27 @@ async def test_serve_refuses_an_adapter_that_names_itself_otherwise(
     code, out, err = await command("--json", "serve")
     assert (code, out) == (2, "")
     assert json.loads(err) == {"refused": "unknown_adapter", "key": "platform.adapter"}
+
+
+@pytest.mark.parametrize("backend", ["embedded"], indirect=True)
+async def test_serve_refuses_at_start_what_loom_says_it_cannot_serve(
+    command: Command, fake_loom: FakeLoom
+) -> None:
+    fake_loom.capabilities = {"audit_reads_required": "bots"}
+    command.config["loom"]["url"] = fake_loom.url
+    command.config["identity"] = {"unmapped": "service"}
+    code, out, err = await command("--json", "serve")
+    assert (code, out) == (2, "")
+    assert json.loads(err) == {
+        "refused": "unmapped_service_refused",
+        "key": "identity.unmapped",
+        "reason": "audit_reads_required",
+    }
+    code, out, err = await command("serve")
+    assert (code, out) == (2, "")
+    assert err.startswith(
+        "config refused: unmapped_service_refused at identity.unmapped: audit_reads_required: "
+    )
 
 
 @pytest.mark.parametrize("backend", ["embedded"], indirect=True)

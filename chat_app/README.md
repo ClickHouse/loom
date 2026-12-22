@@ -2,7 +2,8 @@
 
 The chat app answers direct messages on a chat platform with Loom's assistant. It runs
 apart from the Loom server and reaches Loom only through the Python SDK
-(`clickhouse-loom`), asking as its own subject acting for the person who asked. Each chat
+(`clickhouse-loom`), asking as its own subject acting for the person who asked, once it
+has checked the conversation, the person and its limits. Each chat
 event is stored once as a turn, and turns run in order across replicas. How it works is
 in the [architecture page](../docs/architecture/chat-app.md), and running it on its first
 platform in [chat app operations](../docs/operations/chat-app.md).
@@ -17,29 +18,40 @@ The app reads one YAML file: `--config PATH`, else `LOOM_CHAT_APP_CONFIG`, else
 `/etc/loom-chat-app/config.yaml`. A static error refuses the file before anything starts,
 with `config refused: <code> at <key>: <detail>` and exit code 2. The message never holds a
 value from the file. The codes are `unreadable`, `not_a_mapping`, `duplicate_key`,
-`unknown_key`, `missing_key`, `out_of_bounds`, `invalid_value`, `unknown_adapter` and
-`help_pointer_form`.
+`unknown_key`, `missing_key`, `out_of_bounds`, `invalid_value`, `unknown_adapter`,
+`help_pointer_form` and `email_domains_empty`. `serve` then asks Loom what only Loom can
+tell, and refuses the same way with `unmapped_service_refused` and a reason
+(`audit_reads_required`, `restricted_namespace` or `unchecked`) before it opens the
+platform's event connection.
 
-| Key                           | Default                      | Meaning                                                                                       |
-| ----------------------------- | ---------------------------- | --------------------------------------------------------------------------------------------- |
-| `loom.url`                    | required                     | the Loom server, an address without `user:password@`                                          |
-| `loom.org`                    | required                     | the org the app asks in                                                                       |
-| `loom.namespace`              | required                     | the home namespace answers read: printable ASCII with no space at either end                  |
-| `loom.namespaces`             | `[]`                         | further namespaces, at most 100, each under the same rule; checked at load, not sent          |
-| `loom.consumer`               | `loom-chat-app`              | the consumer stamped on each request                                                          |
-| `loom.client_id`              | `""`                         | a bot's client id; with `loom.key_file`, the app signs in as that bot and renews its token    |
-| `loom.key_file`               | none                         | the bot's private key file                                                                    |
-| `loom.token_file`             | none                         | a bearer token another process keeps renewed; read again when the file changes                |
-| `platform.adapter`            | required                     | the platform adapter's name                                                                   |
-| `platform.credential_files`   | `{}`                         | the adapter's credential files by name; `slack` needs `bot_token` and `app_token`             |
-| `ui.help_pointer`             | `""`                         | where a person gets help, on one line of at most 200 characters with no end mark              |
-| `store.dsn_file`              | none                         | a file holding a Postgres DSN: the shared store, for two or more replicas                     |
-| `store.embedded_file`         | `/var/lib/chat-app/turns.db` | the SQLite file of the embedded store, used without `store.dsn_file`, for exactly one replica |
-| `store.retention_days`        | 7 (1–90)                     | days a turn or a fallback feedback row is kept                                                |
-| `store.lease_ttl_s`           | 30 (3–300)                   | seconds a replica's lease on a turn lasts unless renewed                                      |
-| `store.max_attempts`          | 5 (1–20)                     | attempts before a turn is dead                                                                |
-| `store.shutdown_grace_s`      | 60 (1–600)                   | seconds a stopping replica gives its turns in flight                                          |
-| `limits.inflight_per_replica` | 8 (1–256)                    | turns one replica runs at once in each pass                                                   |
+| Key                           | Default                      | Meaning                                                                                                                |
+| ----------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `loom.url`                    | required                     | the Loom server, an address without `user:password@`                                                                   |
+| `loom.org`                    | required                     | the org the app asks in                                                                                                |
+| `loom.namespace`              | required                     | the home namespace answers read: printable ASCII with no space at either end                                           |
+| `loom.namespaces`             | `[]`                         | further namespaces, at most 100, each under the same rule; checked at load, not sent                                   |
+| `loom.consumer`               | `loom-chat-app`              | the consumer stamped on each request                                                                                   |
+| `loom.client_id`              | `""`                         | a bot's client id; with `loom.key_file`, the app signs in as that bot and renews its token                             |
+| `loom.key_file`               | none                         | the bot's private key file                                                                                             |
+| `loom.token_file`             | none                         | a bearer token another process keeps renewed; read again when the file changes                                         |
+| `platform.adapter`            | required                     | the platform adapter's name                                                                                            |
+| `platform.credential_files`   | `{}`                         | the adapter's credential files by name; `slack` needs `bot_token` and `app_token`                                      |
+| `identity.email_domains`      | `[]`, at most 100            | the email domains whose confirmed addresses are Loom subjects; a leading dot takes subdomains; required under `refuse` |
+| `identity.required_grant`     | `true`                       | answer a person only once Loom confirms they hold a grant of their own                                                 |
+| `identity.unmapped`           | `refuse`                     | a person the app cannot map: `refuse`, or `service` to ask as the app naming them                                      |
+| `identity.automations`        | `[]`, at most 100            | the platform bot ids whose posts are asked as the app                                                                  |
+| `ui.help_pointer`             | `""`                         | where a person gets help, on one line of at most 200 characters with no end mark                                       |
+| `ui.marks.limited`            | `hourglass`                  | the platform mark, such as a reaction name, on a question past `limits.per_person`                                     |
+| `store.dsn_file`              | none                         | a file holding a Postgres DSN: the shared store, for two or more replicas                                              |
+| `store.embedded_file`         | `/var/lib/chat-app/turns.db` | the SQLite file of the embedded store, used without `store.dsn_file`, for exactly one replica                          |
+| `store.retention_days`        | 7 (1–90)                     | days a turn or a fallback feedback row is kept                                                                         |
+| `store.lease_ttl_s`           | 30 (3–300)                   | seconds a replica's lease on a turn lasts unless renewed                                                               |
+| `store.max_attempts`          | 5 (1–20)                     | attempts before a turn is dead                                                                                         |
+| `store.shutdown_grace_s`      | 60 (1–600)                   | seconds a stopping replica gives its turns in flight                                                                   |
+| `limits.inflight_per_replica` | 8 (1–256)                    | answers one replica runs at once; as many admission passes run beside them                                             |
+| `limits.queue_wait_s`         | 30 (0–600)                   | seconds a turn waits for an answer slot before the asker is told the app is busy                                       |
+| `limits.per_person.questions` | 6 (1–100)                    | questions one person may ask in `limits.per_person.window_s`                                                           |
+| `limits.per_person.window_s`  | 60 (10–3600)                 | the window of `limits.per_person.questions`, in seconds                                                                |
 
 The credential is exactly one of `loom.client_id` with `loom.key_file`, or
 `loom.token_file`, and it is the only one the app sends: no `LOOM_API_KEY`, `loom login`
@@ -67,6 +79,8 @@ platform:
     app_token: /run/secrets/chat-app-token
 store:
   dsn_file: /run/secrets/chat-store-dsn
+identity:
+  email_domains: [example.com]
 ui:
   help_pointer: "#help"
 ```
@@ -81,10 +95,10 @@ chat-app [--config PATH] [--json] forget --person ID [--workspace W]
 chat-app [--config PATH] [--json] preview ENTRY [--adapter NAME] [--var K=V]
 ```
 
-- `serve` runs one replica: it takes the platform's events, answers turns and posts,
-  until SIGTERM or SIGINT. Then it drains: no new event or turn is taken, the turns in
-  flight get `store.shutdown_grace_s` to end, the rest go back to the store, and it
-  exits 0. When the platform's event stream ends first, it drains the same way and
+- `serve` runs one replica: it first runs the checks only Loom can answer, then takes
+  the platform's events, answers turns and posts, until SIGTERM or SIGINT. Then it
+  drains: no new event or turn is taken, the turns in flight get
+  `store.shutdown_grace_s` to end, the rest go back to the store, and it exits 0. When the platform's event stream ends first, it drains the same way and
   exits 4. Any other error that ends intake drains the same way and then ends the process
   with that error. It logs one JSON object per line on stderr, with or without `--json`.
 - `replay TURN_ID` sends a dead turn back to be answered, with its attempts reset. The
@@ -103,7 +117,8 @@ chat-app [--config PATH] [--json] preview ENTRY [--adapter NAME] [--var K=V]
 Output is text by default; `--json` prints one JSON object per line instead. The exit
 codes are the same either way: 2 for a config refusal and 3 when the store cannot be
 reached, each with its message on stderr, and 4 when `serve` stopped because the
-platform's event stream ended.
+platform's event stream ended. A refusal under `--json` is
+`{"refused": <code>, "key": <key>}`, with `"reason"` when the code has one.
 
 ## Install
 

@@ -1,17 +1,21 @@
-"""A chat platform held in memory: messages, people, posts with their payload and
-metadata, acks and an event queue. Tests drive it through `emit`, `messages`, `people`,
-`person_error` and `posts`."""
+"""A chat platform held in memory: conversations, members, messages, people, posts with
+their payload and metadata, private posts, marks, acks and an event queue. Tests drive it
+through `emit`, `conversations`, `members_of`, `messages`, `people`, the `*_error`
+fields, `posts`, `marks` and `lookups`."""
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
+from collections import Counter
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from loom_chat_app import inventory
 from loom_chat_app.adapters.base import (
+    ConversationInfo,
+    ConversationRef,
     FoundPost,
     MessageRef,
     Person,
@@ -37,12 +41,16 @@ def render(doc: ir.Document) -> ir.Payload:
     return ir.Payload({"text": text}, text)
 
 
+DIRECT = ConversationInfo("direct", external=False)
+
+
 @dataclass(frozen=True)
 class MemoryPost:
     target: Target
     payload: ir.Rendered
-    metadata: Mapping[str, str]
+    metadata: Mapping[str, str]  # {} for a private post
     posted: Posted
+    private_to: str = ""  # the one user who sees a private post
 
     @property
     def text(self) -> str:
@@ -56,8 +64,15 @@ class MemoryPlatform:
     # A person not listed is a `member` of the workspace.
     people: dict[str, Person] = field(default_factory=dict)
     person_error: PlatformError | None = None  # raised by every person lookup when set
+    # A conversation not listed is a direct conversation with the app.
+    conversations: dict[str, ConversationInfo] = field(default_factory=dict)
+    conversation_error: PlatformError | None = None
+    members_of: dict[str, list[str]] = field(default_factory=dict)
+    members_error: PlatformError | None = None
     posts: list[MemoryPost] = field(default_factory=list)
+    marks: list[tuple[MessageRef, str]] = field(default_factory=list)
     acks: list[PlatformEvent] = field(default_factory=list)
+    lookups: Counter[str] = field(default_factory=Counter)  # calls by method
     _queue: asyncio.Queue[PlatformEvent] = field(default_factory=asyncio.Queue)
 
     def scopes_used(self) -> frozenset[str]:
@@ -77,9 +92,22 @@ class MemoryPlatform:
         return self.messages.get(ref)
 
     async def person(self, user_id: str) -> Person:
+        self.lookups["person"] += 1
         if self.person_error is not None:
             raise self.person_error
         return self.people.get(user_id) or member(user_id)
+
+    async def conversation(self, ref: ConversationRef) -> ConversationInfo:
+        self.lookups["conversation"] += 1
+        if self.conversation_error is not None:
+            raise self.conversation_error
+        return self.conversations.get(ref.conversation, DIRECT)
+
+    async def members(self, ref: ConversationRef) -> list[str]:
+        self.lookups["members"] += 1
+        if self.members_error is not None:
+            raise self.members_error
+        return list(self.members_of.get(ref.conversation, []))
 
     def render(self, doc: ir.Document) -> ir.Payload:
         return render(doc)
@@ -92,6 +120,16 @@ class MemoryPlatform:
         posted = Posted(target.conversation, f"post-{len(self.posts) + 1}")
         self.posts.append(MemoryPost(target, payload, dict(metadata), posted))
         return posted
+
+    async def post_private(self, target: Target, user_id: str, payload: ir.Rendered) -> None:
+        if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
+            raise TypeError("post only inventory payloads")
+        posted = Posted(target.conversation, f"private-{len(self.posts) + 1}")
+        self.posts.append(MemoryPost(target, payload, {}, posted, private_to=user_id))
+
+    async def mark(self, ref: MessageRef, mark: str) -> None:
+        if (ref, mark) not in self.marks:
+            self.marks.append((ref, mark))
 
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
         return [

@@ -25,12 +25,21 @@ class Method:
     verb: Literal["GET", "POST_JSON", "POST_FORM"] = "POST_FORM"
 
 
+# Reading a conversation's kind or members in any kind of conversation.
+_CONVERSATION_READ: Final = frozenset({"channels:read", "groups:read", "im:read", "mpim:read"})
+
 METHODS: Final[Mapping[str, Method]] = MappingProxyType(
     {
         "apps.connections.open": Method("app", frozenset()),
         "auth.test": Method("bot", frozenset()),
+        "chat.postEphemeral": Method("bot", frozenset({"chat:write"}), "POST_JSON"),
         "chat.postMessage": Method("bot", frozenset({"chat:write"}), "POST_JSON"),
-        "conversations.replies": Method("bot", frozenset({"im:history"}), "GET"),
+        "conversations.info": Method("bot", _CONVERSATION_READ, "GET"),
+        "conversations.members": Method("bot", _CONVERSATION_READ, "GET"),
+        "conversations.replies": Method(
+            "bot", frozenset({"im:history", "channels:history", "groups:history"}), "GET"
+        ),
+        "reactions.add": Method("bot", frozenset({"reactions:write"})),
         "users.info": Method("bot", frozenset({"users:read", "users:read.email"}), "GET"),
     }
 )

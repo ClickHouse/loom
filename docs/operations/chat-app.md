@@ -1,9 +1,9 @@
 # Chat app
 
 This guide runs the chat app on its first chat platform: creating the platform app,
-giving the chat app its credentials, checking what it posts, and answering an erasure
-request. The chat app answers direct messages with Loom's assistant, acting for the
-person who asked. How it works is in the
+giving the chat app its credentials, choosing whom it answers and how much, checking
+what it posts, and answering an erasure request. The chat app answers direct messages
+with Loom's assistant, acting for the person who asked. How it works is in the
 [chat app architecture](../architecture/chat-app.md); every configuration key is in its
 [README](../../chat_app/README.md).
 
@@ -23,20 +23,27 @@ make each answer read only what that person may read:
    ends its earlier tokens.
 
 Without the flag, acting for a person is attribution: the ledger names the person, but
-the answer reads what the bot reads, for everyone who can message the app, a guest or
-an external member with a verified email included. `/v1/whoami` sent with the app's
-token and `X-Loom-On-Behalf-Of` reports `acting_for_mode: strict` once both steps are
-done. Either way, Loom's ledger row of an answer names the person as the subject and the
-chat app as the party that asked.
+the answer reads what the bot reads, for everyone who can message the app. `/v1/whoami`
+sent with the app's token and `X-Loom-On-Behalf-Of` reports `acting_for_mode: strict`
+once both steps are done. Either way, Loom's ledger row of an answer names the person as
+the subject and the chat app as the party that asked.
+
+Without step 1 Loom ignores the acting-for header, and the app refuses every mapped
+person: each reads that the assistant is unavailable, the turn settles with the reason
+`not_trusted_caller`, and the app logs a `not_trusted_caller` error line.
 
 ## The platform app
 
 1. Create the app from its manifest,
    `chat_app/loom_chat_app/adapters/slack/manifest.yaml`, in the platform's app
    settings ("from a manifest"). The manifest asks for exactly the scopes the adapter
-   uses, `chat:write`, `im:history`, `users:read` and `users:read.email`, subscribes to
-   direct messages (`message.im`) and turns on socket mode, so the chat app opens an
-   outbound connection and takes no inbound traffic.
+   uses: `app_mentions:read`, `channels:history`, `channels:read`, `chat:write`,
+   `groups:history`, `groups:read`, `im:history`, `im:read`, `mpim:read`,
+   `reactions:write`, `users:read` and `users:read.email`. It subscribes to direct
+   messages (`message.im`) and mentions of the app (`app_mention`), and turns on socket
+   mode, so the chat app opens an outbound connection and takes no inbound traffic. An
+   app installed from an earlier manifest takes the new scopes only once it is
+   installed again.
 2. Install the app to the workspace and copy its bot token.
 3. Create an app-level token with the `connections:write` scope, which opens the event
    connection.
@@ -66,8 +73,73 @@ line of at most 200 characters, with no end mark of its own. A note the person c
 act on alone, such as the one for a person the platform has no verified email for, ends
 with "For help: `<pointer>`.". Empty, the default, leaves the sentence out.
 
-A person is answered only when the platform has confirmed their email. Everyone else is
-told privately that the app cannot tell who they are, and Loom is not asked.
+## Whom it answers
+
+```yaml
+identity:
+  email_domains: [example.com, .corp.example.com]
+  required_grant: true
+  unmapped: refuse
+  automations: [B0123456789]
+```
+
+The app asks Loom acting for a person only when the platform confirmed their email and
+its domain is one of `identity.email_domains` (an entry that starts with a dot also
+takes its subdomains). Under `unmapped: refuse`, the default, the list is required: a
+config without it is refused with `email_domains_empty`. Before anything reaches Loom
+the app refuses, telling the asker privately:
+
+| The asker reads                                                          | When                                                            |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| "I can't tell who you are, so I can't answer."                           | no confirmed email in the domains, under `unmapped: refuse`     |
+| "Your account can't use this app."                                       | the platform deactivated them, or Loom refuses to act for them  |
+| "I can't answer guests of this workspace."                               | they are a guest of the workspace                               |
+| "You don't have access to any source I answer from yet; ask for access." | Loom says they hold no grant of their own (`required_grant`)    |
+| "I answer in channels and direct messages."                              | a direct conversation of several people                         |
+| "I don't answer in conversations shared with other organisations."       | a conversation shared with, or pending to, another organisation |
+| "I couldn't check this conversation; please try again."                  | the platform did not answer the conversation's lookup           |
+| "Answers in this conversation aren't set up yet."                        | any conversation but a direct one with the app                  |
+
+The sentences a person cannot act on alone end with "For help: <pointer>.".
+
+- `required_grant: true`, the default, answers a person only once Loom confirms they
+  hold a grant of their own on a namespace of the app's token, so a person who reaches
+  the sources only through everyone's access is told to ask for access. Turn it off to
+  answer anyone Loom acts for.
+- `unmapped: service` answers a person the app cannot map as the app itself, naming
+  their platform id to Loom in `X-Loom-Unmapped-Person`. `chat-app serve` refuses to
+  start under it, with `unmapped_service_refused`, while Loom records each read with its
+  person (`audit_reads_required` other than `off`) or while a namespace the app answers
+  from is open neither to everyone nor to the public: those answers would reach people
+  no grant admits.
+- `automations` lists the platform bot ids whose posts are answered, as the app itself.
+  Every other bot's post is ignored.
+
+## How much it answers
+
+```yaml
+limits:
+  inflight_per_replica: 8
+  queue_wait_s: 30
+  per_person:
+    questions: 6
+    window_s: 60
+ui:
+  marks:
+    limited: hourglass
+```
+
+- `inflight_per_replica` answers run at once on each replica. A question beyond them
+  waits in the store for any replica with a free slot, up to `queue_wait_s` seconds;
+  past that the asker reads "I'm busy right now; try again in a minute.", and the
+  question is not answered later. A Loom that answers `OVERLOADED` sends the question
+  back to wait for as long as Loom asks, within the same wait.
+- `per_person` lets one person ask `questions` questions in `window_s` seconds. The
+  first question past it reads "You can ask 6 questions every 60 seconds. Ask this one
+  again in a moment." and gets the `ui.marks.limited` reaction; a later one in the
+  window only the reaction. Neither is answered later.
+- A question over 20,000 characters reads "Your message is over 20,000 characters; send
+  the relevant part."
 
 ## Checking what it posts
 
@@ -87,7 +159,14 @@ Without `--adapter` it uses the config's adapter. An unknown adapter, entry or v
 Alert on `loom.chat_app.misconfigured_turns{reason}`. It counts each turn Loom refused
 as misconfigured, such as a token Loom will not let act for a person, or a person Loom
 cannot resolve. The asker's note says the team has been told; this counter is how the
-team is told. `loom.chat_app.answers{outcome,reason}` counts every settled turn, and
+team is told. Alert too on any `not_trusted_caller` error line: Loom does not list the
+app's subject as a trusted caller, and every mapped person is refused.
+
+`loom.chat_app.refusals{reason}` counts the turns refused for their conversation, their
+person or a limit; a rise in `queue_wait` or `per_person` says the limits are too tight
+for the traffic, and `loom.chat_app.queued` with `loom.chat_app.in_flight` show how full
+the slots are. `loom.chat_app.requeued{reason}` counts the questions Loom had no room
+for. `loom.chat_app.answers{outcome,reason}` counts every settled turn, and
 `loom.chat_app.dead_turns` the turns waiting for `chat-app replay`.
 
 ## Erasure requests

@@ -962,6 +962,8 @@ class Transport:
         json: Mapping[str, Any] | None = None,
         params: Mapping[str, Any] | None = None,
         content: bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+        request_id: str | None = None,
     ) -> httpx.Response:
         """One request to a route outside the op registry (`/v1/me/...`,
         `/v1/admin/...`, `/v1/health`, `/v1/knowledge.upload`): the body goes as
@@ -973,21 +975,28 @@ class Transport:
         whose answer does not echo it (`check_download_audience`); returns the response
         for the caller to read. `path` is a path on this server: the credential goes
         nowhere else. The audience goes to the download alone: every other such route
-        answers no content and refuses it."""
+        answers no content and refuses it. `request_id` is sent as `X-Request-Id` when
+        it is of the form the server keeps, else a new uuid is (`post_with_meta`). A
+        header of `headers`, such as `X-Loom-On-Behalf-Of`, never replaces or doubles
+        one the SDK sets or a client default, in any letter case, and a header a request
+        cannot carry, or an `Authorization`, raises the `input` `LoomError` of
+        `_caller_headers` before anything is sent."""
         require_automatic_allowed(self.session_protection)
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
         self._require_path(path)
-        request_id = str(uuid.uuid4())
-        headers = {**self._ident_headers, "X-Request-Id": request_id}
+        caller = _caller_headers(path, headers)
+        request_id = _request_id_to_send(path, request_id)
+        own = {**self._ident_headers, "X-Request-Id": request_id}
         if content is not None:
-            headers["Content-Type"] = "application/octet-stream"
-        self._scope_audience(headers)
+            own["Content-Type"] = "application/octet-stream"
+        sent = merge_caller_headers(caller, own, (*self._client.headers, SESSION_PROTECTION_HEADER))
+        self._scope_audience(sent)
         no_audience = path.partition("?")[0] != DOWNLOAD_ROUTE
         waited_s = 0.0
         while True:
             request = self._client.build_request(
-                method, path, json=json, params=params, content=content, headers=headers
+                method, path, json=json, params=params, content=content, headers=sent
             )
             if no_audience:
                 request.headers.pop(AUDIENCE_HEADER, None)
@@ -1024,12 +1033,22 @@ class Transport:
         json: Mapping[str, Any] | None = None,
         params: Mapping[str, Any] | None = None,
         content: bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+        request_id: str | None = None,
     ) -> dict[str, Any]:
         """`request`, decoded: the JSON object the route answers."""
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
         with automatic_for(automatic), observation_scope(roots):
-            resp = await self.request(method, path, json=json, params=params, content=content)
+            resp = await self.request(
+                method,
+                path,
+                json=json,
+                params=params,
+                content=content,
+                headers=headers,
+                request_id=request_id,
+            )
             return self._response_object(path, resp, resp.headers.get("X-Request-Id", ""))
 
     @contextlib.asynccontextmanager

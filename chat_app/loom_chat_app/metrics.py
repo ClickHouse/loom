@@ -47,9 +47,16 @@ LOOM_DUPLICATES = counter("loom.chat_app.loom_duplicates", ("reason",))
 # Turns that ended on a note telling the asker the team has been told: this counter is
 # how the team is told.
 MISCONFIGURED_TURNS = counter("loom.chat_app.misconfigured_turns", ("reason",))
+# Turns the app refused before asking Loom, or Loom refused for the person, by reason.
+REFUSALS = counter("loom.chat_app.refusals", ("reason",))
+# Turns Loom had no room for that went back to wait, by Loom's reason.
+REQUEUED = counter("loom.chat_app.requeued", ("reason",))
 OPEN_TURNS = gauge("loom.chat_app.open_turns", ("state",))
 # Turns in `dead`: each needs `chat-app replay` or a look at why it failed.
 DEAD_TURNS = gauge("loom.chat_app.dead_turns")
+# The answer slots this replica holds.
 IN_FLIGHT = gauge("loom.chat_app.in_flight")
+# Open turns whose next pass is due: waiting for a slot, or for a replica to pick them.
+QUEUED = gauge("loom.chat_app.queued")
 # The oldest due open turn's wait since its next attempt was due.
 STORE_LAG = gauge("loom.chat_app.store_lag", unit="s")

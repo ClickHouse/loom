@@ -201,4 +201,4 @@ def test_a_status_0_failure_is_retried_only_when_no_answer_came_or_it_broke_off(
     error: LoomError, retryable: bool
 ) -> None:
     assert error.status == 0
-    assert LoomFailure.of(error, request("turn-1")).retryable is retryable
+    assert LoomFailure.of(error, "chat-0").retryable is retryable

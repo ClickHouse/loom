@@ -299,7 +299,9 @@ process.
   `ValueError` and nothing is sent; the message repeats the value only when it is 1 to 64
   characters of printable ASCII. A route of the server that is no op goes through
   `bot.transport.request(method, path)`, where `path` is the whole path, such as
-  `/v1/example/route`, and the body goes as given in `json=`. A path that does not start
+  `/v1/example/route`, and the body goes as given in `json=`. `headers=` adds request
+  headers, such as `X-Loom-On-Behalf-Of`, none of which replaces a header the SDK sets,
+  and `request_id=` is the id sent as `X-Request-Id`. A path that does not start
   with one `/` raises `ValueError` and nothing is sent, from the transport's `request`,
   `stream`, `post` and `post_with_meta` alike.
 - **Response metadata.** `call_with_meta(...)` returns a `CallResult` with

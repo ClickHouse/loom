@@ -1,4 +1,5 @@
-"""The chat app on its first platform: direct messages in, verified answers out."""
+"""The chat app on its first platform: direct messages and mentions in, verified answers
+out."""
 
 from __future__ import annotations
 
@@ -10,6 +11,9 @@ from typing import Any, Final
 from loom_chat_app import inventory
 from loom_chat_app.adapters.base import (
     POST_TYPE,
+    ConversationInfo,
+    ConversationKind,
+    ConversationRef,
     FoundPost,
     MessageRef,
     Person,
@@ -25,6 +29,9 @@ from loom_chat_app.renderer import ir
 
 PERSON_TTL_S: Final = 600.0
 REPLIES_PAGE: Final = 200
+MEMBERS_PAGE: Final = 1000
+# A conversation of more members than this many pages is not read: its lookup fails.
+MEMBERS_PAGES_MAX: Final = 20
 # What `conversations.replies` answers for a message or thread that is gone.
 _GONE: Final = frozenset({"thread_not_found", "message_not_found"})
 # The person cache's clock, apart from the event loop's so a test can move it alone.
@@ -45,6 +52,25 @@ def _person(user_id: str, user: Mapping[str, Any]) -> Person:
         deactivated=bool(user.get("deleted")),
         external=bool(user.get("is_stranger")),
         display_name=str(profile.get("display_name") or user.get("real_name") or ""),
+        workspace=str(user.get("team_id") or ""),
+    )
+
+
+def _kind(channel: Mapping[str, Any]) -> ConversationKind:
+    if channel.get("is_im"):
+        return "direct"
+    if channel.get("is_mpim"):
+        return "group_direct"
+    return "private" if channel.get("is_private") else "public"
+
+
+def _shared(channel: Mapping[str, Any]) -> bool:
+    """Shared with, or pending to, another organisation: a share within the
+    organisation's own workspaces is not."""
+    return bool(
+        channel.get("is_ext_shared")
+        or channel.get("is_pending_ext_shared")
+        or (channel.get("is_shared") and not channel.get("is_org_shared"))
     )
 
 
@@ -92,6 +118,35 @@ class SlackAdapter:
             people.popitem(last=False)
         people[user_id] = (now, person)
 
+    async def conversation(self, ref: ConversationRef) -> ConversationInfo:
+        channel = (await self._web.call("conversations.info", channel=ref.conversation)).get(
+            "channel"
+        )
+        if not isinstance(channel, Mapping):
+            raise PlatformError("invalid_response")
+        kind = _kind(channel)
+        external = _shared(channel)
+        if kind == "direct" and not external:
+            # The other party of a direct conversation with the app is the asker.
+            other = await self.person(str(channel.get("user") or ""))
+            external = other.external or bool(other.workspace and other.workspace != ref.workspace)
+        return ConversationInfo(kind, external)
+
+    async def members(self, ref: ConversationRef) -> list[str]:
+        found: list[str] = []
+        cursor = ""
+        for _ in range(MEMBERS_PAGES_MAX):
+            page = {"cursor": cursor} if cursor else {}
+            resp = await self._web.call(
+                "conversations.members", channel=ref.conversation, limit=MEMBERS_PAGE, **page
+            )
+            found += [str(m) for m in resp.get("members") or () if isinstance(m, str)]
+            meta = resp.get("response_metadata")
+            cursor = str(meta.get("next_cursor") or "") if isinstance(meta, Mapping) else ""
+            if not cursor:
+                return found
+        raise PlatformError("too_many_members")
+
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         # The thread's root always comes first, so the message is picked by its key.
         try:
@@ -137,6 +192,23 @@ class SlackAdapter:
         }
         resp = await self._web.call("chat.postMessage", **body)
         return Posted(str(resp.get("channel") or target.conversation), str(resp.get("ts") or ""))
+
+    async def post_private(self, target: Target, user_id: str, payload: ir.Rendered) -> None:
+        if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
+            raise TypeError("only an inventory payload is posted")
+        body: dict[str, Any] = {**payload.body, "channel": target.conversation, "user": user_id}
+        if target.thread_key:
+            body["thread_ts"] = target.thread_key
+        await self._web.call("chat.postEphemeral", **body)
+
+    async def mark(self, ref: MessageRef, mark: str) -> None:
+        try:
+            await self._web.call(
+                "reactions.add", channel=ref.conversation, timestamp=ref.key, name=mark
+            )
+        except PlatformError as e:
+            if e.code != "already_reacted":
+                raise
 
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
         if not target.thread_key:
