@@ -104,6 +104,9 @@ class HoldConflicts(BaseModel):
     # Documents the hold keeps whose deletion an exclusion rule still active asked for,
     # deferred until no hold covers them.
     rule_matched: int = 0
+    # Documents the hold keeps whose purge a revoked credential asked for, in the
+    # namespace or its mirror, deferred until no hold covers them.
+    revocation_purge: int = 0
 
 
 class Hold(BaseModel):
@@ -228,6 +231,9 @@ class KnowledgeLegalHoldPlaceOutput(AudienceEcho):
     hold: Hold
     # False on a dry run.
     placed: bool
+    # One sentence per rolling source the hold names: its copies stay past their window,
+    # and the purge a revoked credential asks for waits until the hold is released.
+    warnings: list[str] = Field(default_factory=list)
 
 
 class KnowledgeLegalHoldUpdateInput(PerItemInput, AudienceInput):
@@ -268,6 +274,8 @@ class KnowledgeLegalHoldUpdateOutput(AudienceEcho):
     would_run: WouldRun
     # False on a dry run and when nothing changed.
     changed: bool
+    # As on a place: one sentence per rolling source the hold names after the change.
+    warnings: list[str] = Field(default_factory=list)
 
 
 class KnowledgeLegalHoldReleaseInput(PerItemInput, AudienceInput):

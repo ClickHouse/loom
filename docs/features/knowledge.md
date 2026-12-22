@@ -409,6 +409,14 @@ operation.
   requests are offered only on a restricted namespace; Edit items changes each team's
   data sets, and the source's details list its teams
   ([a tracker's teams](#syncing-a-trackers-teams)).
+- A tracker source read with an app's client credentials:
+  `loom knowledge source add --kind linear --credential-file <file>` or
+  `loom knowledge source rotate --credential-file <file>`, the file holding
+  `{"client_id", "client_secret"}`; `loom call knowledge.source.add` and
+  `knowledge.source.rotate`, and `knowledge.source.check`, which mints the app's token to
+  read. In the dashboard, Add a source → Linear → Credential → App client credentials.
+  Not served over MCP: add and rotate carry a credential ([a tracker app's
+  credentials](#a-tracker-apps-client-credentials)).
 - A Slack source's follow item: `loom knowledge source add --item-json` or
   `loom knowledge source update --item-json` with
   `{"type": "follow", "include": [...], "exclude": [...]}`, which takes no attestation;
@@ -471,7 +479,9 @@ are shared to read-only, whose credential is the account's JSON key;
 `linear`, the documents of a project tracker's projects, or its teams' issues with their
 comments, projects, project updates and documents ([a tracker's
 teams](#syncing-a-trackers-teams)), read with a read-only API key of an account that sees
-them; `notion`, a page store's pages and databases, read with
+them or with an app's client credentials ([a tracker app's
+credentials](#a-tracker-apps-client-credentials)); `notion`, a page store's pages and
+databases, read with
 an integration that has read content access and that the pages and databases are shared
 with, whose credential is the integration's token; `recording`, the transcripts of a
 meeting store's recordings ([recordings](#a-recording-source)); and `slack`, named public
@@ -4453,9 +4463,10 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   `include` is refused `BAD_CONFIG` (`reason: "include"`). Customer requests are offered
   and read only on a restricted namespace (`reason: "namespace_not_restricted"`
   elsewhere), and their copies are removed once the namespace is no longer restricted.
-- **The key.** A shared source only, with a read-only API key; a team's key resolves to
-  the one team the key's account sees under it. The check refuses a team the account
-  cannot see, and says how many private teams it withholds.
+- **The credential.** A shared source only, with a read-only API key or an app's client
+  credentials ([a tracker app's credentials](#a-tracker-apps-client-credentials)); a
+  team's key resolves to the one team the credential sees under it. The check refuses a
+  team the credential cannot see, and says how many private teams it withholds.
 - **Issues.** Each issue is one document titled `<identifier> <title>`, its comments
   its turns, with `team:`, `project:`, `state:`, `label:` and `priority:` tags. A person
   is keyed by the tracker's user id, so speaker erasure finds their comments. An issue
@@ -4480,6 +4491,32 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
 
 The design is in [tracker teams and
 workspaces](../architecture/document-sources.md#tracker-teams-and-workspaces).
+
+### A tracker app's client credentials
+
+A shared `linear` source takes, in place of an API key, the client id and secret of an app
+installed with the read scope, as the JSON credential
+`{"client_id": "…", "client_secret": "…"}`:
+
+```bash
+loom knowledge source add --namespace eng --name tracker --kind linear \
+  --item team:ENG --credential-file app.json
+loom knowledge source rotate --namespace eng --name tracker --credential-file app.json
+```
+
+- **The token.** Each process mints the app's token with the client-credentials grant
+  and the `read` scope at its first request, and refuses a token that grants any other
+  scope, checked at every mint. The token stays in the process's memory until a day
+  before it expires (at half its life when it lives under two days) and is never stored,
+  logged or returned: the sealed credential is the client id and secret. A token the
+  tracker refuses is dropped and minted again at the next request; a refused mint ends
+  the turn `credential_invalid`, and `check` answers it as a refused credential.
+- **The dashboard.** Add a source → Linear → Credential → App client credentials takes
+  the two fields; the rotate dialog takes the JSON.
+- **Rolling upgrade.** An `add` or `rotate` with app credentials answers 503 `OVERLOADED`
+  (`reason: "rollout_incomplete"`) until every process runs the build that reads them,
+  since an older one would send the JSON as an API key; a dry run does not wait
+  ([rolling upgrades](../architecture/rolling-upgrades.md), rule 661).
 
 ## Searching
 

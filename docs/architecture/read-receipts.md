@@ -1590,7 +1590,14 @@ answers are private and their rows are in `loom.read_receipts_private`.
 A namespace erasure and a user erasure each take both stores in one `read_receipts.delete`
 step over `RECEIPT_TABLES` (`server/erasure/store/steps_ledgers.py`), and each store has a
 census row in each scope. A person erasure takes its receipts in `speaker.receipts`
-([a person erasure](#a-person-erasure)). A user erasure:
+([a person erasure](#a-person-erasure)). The purge of a rolling source whose credential
+was revoked deletes the receipts of the source's copies by their addresses and those that
+name the source, and once the release of a hold that kept a copy removes it, the purge's
+next pass deletes the copy's receipts ([revocation of a rolling source](source-governance.md#revocation-of-a-rolling-source)).
+A recalled document's receipt names no source, so for a copy in a mirror they also delete
+the recalled documents' receipts at the address the copy is answered under in the source's
+namespace, except where the namespace holds a document of its own at that address: such a
+receipt cannot say which of the two it read, and it is kept. A user erasure:
 
 ```mermaid
 flowchart LR

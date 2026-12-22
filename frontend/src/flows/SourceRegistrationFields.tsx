@@ -26,8 +26,10 @@ import {
   isRolling,
   keptWithoutRetention,
   KIND_OPTIONS,
+  LINEAR_CREDENTIAL_OPTIONS,
   LINEAR_DATA_SETS,
   LINEAR_SCOPE_OPTIONS,
+  linearApp,
   linearTeams,
   MAX_BACKFILL_DAYS,
   MAX_GDRIVE_ITEMS,
@@ -520,12 +522,43 @@ export function SourceRegistrationFields({
                 {destination?.hint && <p className="text-xs text-text-muted">{destination.hint}</p>}
               </>
             ) : (
-              <PasswordField
-                label={credentialLabel(form.kind)}
-                value={form.credential}
-                autoComplete="new-password"
-                onChange={(v) => set("credential", v)}
-              />
+              <>
+                {form.kind === "linear" && (
+                  <ChoiceGroup
+                    label="Credential"
+                    value={form.linearCredential}
+                    onChange={(value) => set("linearCredential", value)}
+                    options={LINEAR_CREDENTIAL_OPTIONS}
+                  />
+                )}
+                {linearApp(form) ? (
+                  <>
+                    <TextField
+                      label="Client ID"
+                      autoComplete="off"
+                      value={form.clientId}
+                      onChange={(v) => set("clientId", v)}
+                    />
+                    <PasswordField
+                      label="Client secret (stored encrypted, never shown again)"
+                      value={form.clientSecret}
+                      autoComplete="new-password"
+                      onChange={(v) => set("clientSecret", v)}
+                    />
+                    <p className="text-xs text-text-muted">
+                      An app installed with the read scope. Loom mints its token, accepts only a read-only one and never
+                      stores it.
+                    </p>
+                  </>
+                ) : (
+                  <PasswordField
+                    label={credentialLabel(form.kind)}
+                    value={form.credential}
+                    autoComplete="new-password"
+                    onChange={(v) => set("credential", v)}
+                  />
+                )}
+              </>
             )}
             {/* A shared credential has one rule, whatever is added; a connected account's rule
                 follows the provider and the account, so only Check's answer states it. A worker
