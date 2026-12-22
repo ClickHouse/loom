@@ -36,6 +36,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeGetOutput,
 )
 from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
+from server.memory.domain import prompt_fence
 from server.observability.budget_shape import note_budget_shape
 from server.operations.reply_shape import REPLY_CHARS_WIRE_MAX
 
@@ -140,7 +141,7 @@ async def handle_items(
                     raise _widened(read, held, budget)
                 answer, keep_proofs = read
                 if room is not None:  # measured under a budget alone
-                    size = units.reply_chars(answer.model_dump(mode="json"))
+                    size = _sent_size(answer, fenced=budget.fences_copied_text)
                     if used + size > room:
                         if served:
                             break
@@ -153,6 +154,18 @@ async def handle_items(
             if len(served) < start + len(chunk):
                 break  # an item did not fit: it and the rest are deferred
     return _answer(input, served, items[len(served) :], budget)
+
+
+def _sent_size(answer: FetchItemOut, *, fenced: bool) -> int:
+    """What `answer` takes in the reply, as `units.reply_chars` measures it. When the
+    transport sends it `fenced` (`ReplyBudget.fences_copied_text`, MCP), a document copied
+    from outside Loom is measured fenced, with the line that says what the markers mean,
+    as its page was fitted (`document_reads._without_text`)."""
+    sent = answer.model_dump(mode="json")
+    if not fenced:
+        return units.reply_chars(sent)
+    sent, count = prompt_fence.fence_untrusted(sent, prompt_fence.new_nonce())
+    return units.reply_chars(sent) + (len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0)
 
 
 def _missing(source_uri: str, namespace: str, keep: frozenset[str] | None) -> FetchItemOut:

@@ -6125,7 +6125,9 @@ loom docs cat docs/runbook.md knowledge:support/faq.md
   a page of it, whose own `cut.next` reads on as for a read of one document. A budget too
   small for the first document, or a page of it, beside the rest is refused with
   `reason: "reply_budget_too_small"`, naming the least budget that serves it and offering
-  to narrow by `items` (fewer, or each with its own range) or `fields`.
+  to narrow by `items` (fewer, or each with its own range) or `fields`. Over MCP a
+  document copied from outside Loom is measured as MCP sends it, its text fenced, so
+  fewer such documents fit a budget than over HTTP.
 - **Refused together.** `items` with `source_uri`, `lines`, `chars`, `known_as_of`,
   `revision`, `include_turns`, `turns_cursor`, `draft`, `draft_id`, `reply_offset`,
   `reply_set` or `reply_unit` answers 422 `reason: "items_with_source_uri"`, its

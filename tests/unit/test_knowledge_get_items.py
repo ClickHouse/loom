@@ -64,6 +64,7 @@ from server.knowledge.domain import fetch_page
 from server.knowledge.domain.catalog_card import card_uri
 from server.knowledge.store import documents
 from server.memory.app import read_receipts as rr
+from server.memory.domain import prompt_fence
 from server.memory.domain.read_receipts import (
     CATALOG_CARD,
     DOCUMENT,
@@ -424,6 +425,43 @@ async def test_items_past_the_budget_defer_with_a_working_next(world: dict[str, 
     rest = await _get(KnowledgeGetInput(org=ORG, **arguments), BUDGET)
     served = [item.content for item in rest.items or [] if not item.deferred]
     assert served and served == [TEXTS[uri] for uri in names[kept : kept + len(served)]]
+
+
+async def test_copied_items_are_measured_as_mcp_fences_them(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when items copied from outside Loom are measured unfenced: MCP sends their
+    text fenced, with the line that says what the markers mean, so under a budget that
+    holds three of them as HTTP sends them fewer are served, and the reply as MCP sends it
+    stays within the budget."""
+    plain = documents.get_one
+
+    async def copied(*args: Any, **kw: Any) -> Any:
+        row = await plain(*args, **kw)
+        return None if row is None else row.model_copy(update={"source_class": "imported"})
+
+    monkeypatch.setattr(documents, "get_one", copied)
+    asked = _items(*(f"docs/{n}.md" for n in range(6)), reply_chars=BUDGET)
+    sizes = [
+        units.reply_chars(item.model_dump(mode="json")) for item in (await _get(asked)).items or []
+    ]
+    # What the rest take as deferred is measured at the widest `reply_chars`, whatever it is.
+    chars = fetch_items._held(asked, asked.items or [], ReplyBudget(BUDGET, "call")) + sum(
+        sizes[:3]
+    )
+    asked = asked.model_copy(update={"reply_chars": chars})
+    over_http = await _get(asked, chars)
+    with bind_budget(ReplyBudget(chars, "call", fences_copied_text=True)):
+        over_mcp = await document_reads.handle_knowledge_get(asked)
+
+    def served(out: KnowledgeGetOutput) -> int:
+        return sum(not item.deferred for item in out.items or [])
+
+    assert served(over_http) == 3 and 0 < served(over_mcp) < 3
+    sent, count = prompt_fence.fence_untrusted(
+        over_mcp.model_dump(mode="json"), prompt_fence.new_nonce()
+    )
+    assert count and units.reply_chars(sent) + len(prompt_fence.UNTRUSTED_NOTE) + 1 <= chars
 
 
 async def test_a_chain_of_cut_next_reads_every_item(world: dict[str, Any]) -> None:

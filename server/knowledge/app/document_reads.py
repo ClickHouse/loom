@@ -1080,9 +1080,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     # call of several reads each item as a call of one with the same `fields`.
     keep = _resolve_projection(FetchItemOut, input.fields, always=FETCH_ALWAYS)
     if input.items is not None:
-        if input.include_hidden:  # before any item is read
-            document_rules.require_person("include_hidden")
-        return await fetch_items.handle_items(input, handle_knowledge_get, keep)
+        return await _items_answer(input, keep)
     address = catalog_fetch.card_of(input)
     # The card is read before its refused fields are checked: an address that names no
     # card the reader is shown is a document's, which takes them.
@@ -1326,6 +1324,16 @@ def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
         note_budget_shape(
             discussion_hits.TURNS_SHAPE if input.include_turns else discussion_hits.DISCUSSION_SHAPE
         )
+
+
+async def _items_answer(
+    input: KnowledgeGetInput, keep: frozenset[str] | None
+) -> KnowledgeGetOutput:
+    """The answer of a call that names `items`, each read as a read of one document is
+    (`fetch_items`) and projected to `keep`."""
+    if input.include_hidden:  # before any item is read
+        document_rules.require_person("include_hidden")
+    return await fetch_items.handle_items(input, handle_knowledge_get, keep)
 
 
 def _check_items(input: KnowledgeGetInput) -> None:
