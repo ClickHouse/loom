@@ -180,7 +180,7 @@ async def live_consents(org: str | None, *, ch: _CHClient | None = None) -> list
     in key order."""
     by_org = "org = {org:String} AND " if org is not None else ""
     return await (ch or _default_client()).query_all(
-        "SELECT org, bot_id, person_id, consent_id, kind, group_name, namespaces, granted_at "
+        "SELECT org, bot_id, person_id, consent_id, ns_roles, granted_at "
         f"FROM {CONSENTS} FINAL WHERE {by_org}revoked = 0 AND expires_at > now64(3) "
         "ORDER BY org, bot_id, person_id, consent_id",
         params={"org": org} if org is not None else {},

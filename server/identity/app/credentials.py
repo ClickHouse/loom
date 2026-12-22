@@ -320,7 +320,7 @@ async def _delegation_rows(org: str | None) -> list[Row]:
     out = []
     for r in await store.live_consents(org):
         bot = str(r["bot_id"])
-        namespaces = [str(ns) for ns in r["namespaces"]] or [""]
+        namespaces = [str(ns) for ns, _role in r["ns_roles"]] or [""]
         out.append(
             Row(
                 source=DELEGATIONS.name,
@@ -328,7 +328,7 @@ async def _delegation_rows(org: str | None) -> list[Row]:
                 kind="delegation",
                 org=str(r["org"]),
                 owner_scope="org",
-                owner=str(r["person_id"] or r["group_name"]),
+                owner=str(r["person_id"]),
                 uses=tuple(Use("bot", ns, bot) for ns in namespaces),
                 age_start=rules.stored_time(r["granted_at"]),
             )

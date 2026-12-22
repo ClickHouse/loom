@@ -431,6 +431,7 @@ async def test_a_registry_token_resealed_in_postgres_marks_its_org_changed(
 
     from server.cli import secrets
     from server.core import pg
+    from server.core.sealed_columns import STORED_PG
 
     previous = [seal("code_repos.token", t) for t in ("ghp_a", "ghp_b")]
     monkeypatch.setattr(settings, "jwt_secret_previous", settings.jwt_secret)
@@ -459,7 +460,8 @@ async def test_a_registry_token_resealed_in_postgres_marks_its_org_changed(
         yield _Conn()
 
     monkeypatch.setattr(pg, "transaction", transaction)
-    repos = next(row for row in secrets.PG_SEALED if row[0] == "loom.code_repos")
+    e = next(c for c in STORED_PG if c.table == "loom.code_repos")
+    repos = (e.table, e.key, e.column, e.path, e.purpose, e.where)
 
     assert await secrets._reseal_pg_table(*repos, dry_run=True) == (2, [])
     assert events == []

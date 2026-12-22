@@ -378,8 +378,9 @@ REMOVAL_BY_KIND: Final[Mapping[CredentialKind, str]] = {
         "backend."
     ),
     "delegation": (
-        "Goes when it expires, when a platform admin disables the bot "
-        "(/v1/admin/bots.disable), or when an erasure of the person ends it."
+        "Goes when it expires, when the person or an admin revokes it (delegation.revoke), "
+        "when a platform admin disables the bot (/v1/admin/bots.disable), or when an erasure "
+        "of the person ends it."
     ),
     "bot_key": (
         "Goes when a platform admin disables the bot (/v1/admin/bots.disable) or an operator "

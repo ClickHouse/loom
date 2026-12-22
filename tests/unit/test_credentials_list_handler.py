@@ -135,8 +135,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                 "bot_id": "b",
                 "person_id": "ana",
                 "consent_id": "c9",
-                "group_name": "",
-                "namespaces": ["n"],
+                "ns_roles": [("n", "viewer")],
                 "granted_at": NOW - timedelta(days=1),
             }
         ]
