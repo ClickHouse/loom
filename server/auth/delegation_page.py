@@ -6,7 +6,7 @@ approves or denies.
    `delegation`, at the identity provider, or shows the password form, which posts to
    `POST /oauth/delegate`. The sign-in names the link's org, so only that org's accounts
    are read. Every page that reads a link, and the identity provider's callback before it
-   reads the account (`refused_sign_in`), checks that this cell holds the link's org and
+   reads the account (`link_refusal`), checks that this cell holds the link's org and
    that the org is active (`tenancy.ensure_held`, with no principal, so nothing is
    placed), as the op gate checks it for `delegation.grant`.
 2. `consent_page` runs once the person is signed in (`oauth._signed_in_as`, or after the
@@ -278,11 +278,10 @@ async def _open(state: str, request_id: str, shown: str = "") -> consent.LinkSta
     return link
 
 
-async def refused_sign_in(pending: Mapping[str, Any]) -> Response | None:
-    """The page that answers an identity provider sign-in of this kind before its account
-    is read or attested, when the link it carries no longer opens (`_open`: expired,
-    delegation off, or an org this cell does not hold active); None to carry on to
-    `consent_page`, which opens the link again."""
+async def link_refusal(pending: Mapping[str, Any]) -> Response | None:
+    """For an identity provider sign-in of this kind, before its account is read or
+    attested: the page `_open` answers instead of the link it carries, or None to carry on
+    to `consent_page`, which opens the link again."""
     opened = await _open(str(pending.get("link", "")), _request_id())
     return opened if isinstance(opened, Response) else None
 

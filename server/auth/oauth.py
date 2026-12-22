@@ -1095,7 +1095,7 @@ async def finish_sign_in(
         from server.auth import delegation_page
 
         # The consent link's checks, its org's cell among them, before any account is read.
-        if (refused := await delegation_page.refused_sign_in(pending)) is not None:
+        if (refused := await delegation_page.link_refusal(pending)) is not None:
             await revoke_at(pending, upstream)  # the approval keeps no IdP token
             return refused
     resolved = await _account_for(email, pending, upstream, connection) if email else None

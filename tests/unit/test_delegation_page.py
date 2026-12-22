@@ -17,7 +17,18 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 
-from server.auth import authz, claims, consent, fail_closed, login, machines, oauth, scim, tenancy
+from server.auth import (
+    authz,
+    claims,
+    consent,
+    fail_closed,
+    login,
+    machines,
+    oauth,
+    oidc,
+    scim,
+    tenancy,
+)
 from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import token_id
 from server.core.errors import (
@@ -582,11 +593,14 @@ async def test_a_link_of_an_org_the_cell_check_refuses_signs_in_and_records_noth
         )
     ]
     # The identity provider's callback, before the account is read, and a sign-in that
-    # resumes after an account link or a first sign-in, once it is.
+    # resumes after an account link or a first sign-in, once it is. The refused callback
+    # revokes the IdP token it holds: the approval keeps none.
+    revoked = AsyncMock(return_value=True)
+    monkeypatch.setattr(oidc, "revoke", revoked)
     pending = {"kind": "delegation", "link": state, "org": "acme"}
     email = "ada@example.com"
     for page in (
-        await oauth.finish_sign_in(pending, email, {"email": email}, ""),
+        await oauth.finish_sign_in(pending, email, {"email": email}, "idp-refresh"),
         await oauth._signed_in_as(pending, ("ada", "acme", ["ada"], ["writer"]), "", email),
     ):
         pages.append((page.status_code, page.body.decode()))
@@ -594,7 +608,27 @@ async def test_a_link_of_an_org_the_cell_check_refuses_signs_in_and_records_noth
         assert code == status and heading in text and "eu-1" not in text
         assert 'name="password"' not in text and 'name="ticket"' not in text
     assert asked == [("acme", None)] * 5
+    assert [c.args for c in revoked.await_args_list] == [("idp-refresh",)]
     assert store.rows == []
+
+
+async def test_an_identity_provider_sign_in_of_a_link_that_opens_reads_the_account(
+    site: dict[str, Any], store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the callback's link check refuses a link that opens in an org this cell
+    holds, or keeps the account from being read: the sign-in reads it and ends on the
+    authorization page."""
+    identity = ("ada", "acme", ["ada"], ["writer"])
+    account_for = AsyncMock(return_value=identity)
+    monkeypatch.setattr(oauth, "_account_for", account_for)
+    monkeypatch.setattr(oauth.sso_links, "attest_domain", AsyncMock())
+    pending = {"kind": "delegation", "link": _link(), "org": "acme"}
+    email = "ada@example.com"
+    page = await oauth.finish_sign_in(pending, email, {"email": email}, "")
+    body = page.body.decode()
+    assert page.status_code == 200 and f"Signed in as <b>{email}</b>" in body
+    assert 'name="ticket"' in body and "<td>support</td><td>writer</td>" in body
+    assert account_for.await_count == 1 and store.rows == []
 
 
 async def test_a_ticket_of_another_kind_is_refused_and_left_as_it_was(

@@ -1395,7 +1395,7 @@ ROUTES: dict[str, str] = {
     "names, read from this cell's alias rows: a ticket of an org held elsewhere finds none",
     "/oauth/callback GET": "sign-in: JIT writes an account only in an org the cell holds "
     "(`jit._provision_jit`), and a consent link's sign-in checks the link's org's cell first "
-    "(`delegation_page.refused_sign_in`)",
+    "(`delegation_page.link_refusal`)",
     "/oauth/delegate GET": "named",
     "/oauth/delegate POST": "named",
     "/oauth/delegate/decide POST": "named",
