@@ -256,19 +256,26 @@ class OpsIncident(BaseModel):
     # deletion bound, `card_probe_failing`, one whose card's examples last found
     # nothing or rely on a field its last complete listing lacked, or `requalify_failed`,
     # a worker source whose qualification run no longer proves a word an earlier run
-    # proved; listed to a caller that reads the org whole).
-    kind: Literal["readiness", "provider", "worker", "requests", "quota", "source_contract"]
+    # proved; listed to a caller that reads the org whole), or `admission` (this server's
+    # rate limiter failed, so calls were refused, or admitted unmetered under
+    # `ratelimit_on_error`).
+    kind: Literal[
+        "readiness", "provider", "worker", "requests", "quota", "source_contract", "admission"
+    ]
     # Which one: the readiness check, the provider, the worker, the SLO class (`code`,
     # `search`, `read`, `write`, `admin`), the limit's unit (`memories`, `documents`,
-    # `code_repos`) or `<namespace>/<source>`.
+    # `code_repos`), `<namespace>/<source>`, or the limiter's gate (`early`, `namespace`,
+    # `route`, `route_org`, `session_end`, `initialize`, `hint`).
     subject: str
-    # `error` when calls fail or answer without the part that failed, or the org is at its
-    # limit; `warn` when answers are thinner or staler than normal, or the org nears it.
+    # `error` when calls fail or answer without the part that failed, the org is at its
+    # limit, or calls were admitted unmetered; `warn` when answers are thinner or staler
+    # than normal, the org nears its limit, or the limiter's errors refused calls.
     severity: Literal["warn", "error"]
     # What is failing, in one line: the readiness check's reason, the provider's error
     # kind, the worker's streak and its last error's kind, the class's failed and total
-    # calls, the share of the limit the org holds, or the source's reason and its bound;
-    # never a provider's or a worker's error text, nor the org's count.
+    # calls, the share of the limit the org holds, the source's reason and its bound, or
+    # the limiter's admitted and refused calls with its error's kind; never a provider's
+    # or a worker's error text, nor the org's count.
     detail: str
     # Seconds since the failure was last seen; null when its source keeps no time.
     age_s: float | None = None

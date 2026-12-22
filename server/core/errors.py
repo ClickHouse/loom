@@ -1641,8 +1641,11 @@ class RateLimitedError(LoomServerError):
     Postgres authority, `reason: "group_reads_org_busy"`), or the assistant's share of the
     namespace's daily model cost cap is spent (`reason: "daily_cap"`, `retry_after_s`
     3600); `retry_after_s` is the hint the SDK's retry layer honours. A refusal by a token
-    bucket names the bucket in `tier`: `namespace`, `slot`, `org`, `actor`, `subject` or
-    `trust_domain`."""
+    bucket names the bucket in `tier`: `namespace`, `slot`, `org`, `actor`, `subject`,
+    `trust_domain`, or a bot's own `bot_rate` or `bot_daily_requests`. A bot over its own
+    quota answers with `reason` `bot_rate` (its rate), `bot_daily_requests` (its requests in
+    a rolling 24 hours) or `bot_daily_cost` (its spend in the last 24 hours, with
+    `limit_usd`, `spent_usd` and a 3600 s wait), each naming the `bot` and its bound."""
 
     code = "RATE_LIMITED"
     status_code = 429
@@ -1807,6 +1810,11 @@ class BackendUnavailableError(LoomServerError):
     answers it with `reason: "governance_outbox_unavailable"` when its governance record
     could not be written first (`GovernanceOutboxUnavailable`): nothing was removed, and the
     refusal is `retryable`.
+
+    A call whose rate limiter failed answers it with `reason: "rate_limiter_unavailable"`
+    and a 5 s wait while `ratelimit_on_error` refuses such calls (its default): nothing ran.
+    A call of a bot with a daily cost quota answers it with `reason: "bot_spend_unread"` and
+    a 5 s wait when the bot's spend could not be read: nothing ran.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.

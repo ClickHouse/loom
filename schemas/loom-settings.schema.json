@@ -402,7 +402,7 @@
           "maximum": 3600,
           "minimum": 0,
           "type": "number",
-          "description": "Seconds the last read still answers a check that goes ahead uncapped when its read fails (a request's paid call) while the next reads fail; at least budget_spend_cache_seconds."
+          "description": "Seconds the last read still answers a check that goes ahead uncapped when its read fails (a request's paid call), and a bot's daily cost quota, while the next reads run or fail; at least budget_spend_cache_seconds."
         },
         "budget_violation_audit_burst": {
           "default": 5,
@@ -8192,6 +8192,16 @@
           "default": "{\"bench\": 0.5}",
           "type": "string",
           "description": "JSON {class: fraction}: a traffic class carved into its own bucket of the base cap × fraction, so a bench sweep never spends production's budget. Class = token `traffic_class` claim, else namespace row (for a call with a token), else request hint, else interactive. Absent class = 1.0 (base bucket)."
+        },
+        "ratelimit_on_error": {
+          "default": "refuse",
+          "enum": [
+            "refuse",
+            "admit_interactive",
+            "admit"
+          ],
+          "type": "string",
+          "description": "On a rate limiter error: refuse (503 rate_limiter_unavailable), admit_interactive (a person's own interactive reads) or admit (every call)."
         },
         "ratelimit_shared": {
           "default": "auto",

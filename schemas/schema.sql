@@ -8968,8 +8968,8 @@ AS WITH
 SELECT
     org,
     namespace,
-    if(grouping(uid) = 0, 'u', 'n') AS scope,
-    uid AS user_id,
+    multiIf(grouping(bot) = 0, 'b', grouping(uid) = 0, 'u', 'n') AS scope,
+    if(grouping(bot) = 0, bot, uid) AS user_id,
     operation,
     hour,
     sum(upstream_cost_usd) AS cost_usd,
@@ -8980,6 +8980,7 @@ FROM
         org,
         namespace,
         if((user_id IN ('', '-')), '', user_id) AS uid,
+        bot,
         operation,
         toDateTime(toStartOfHour(ts)) AS hour,
         upstream_cost_usd
@@ -8990,6 +8991,7 @@ FROM
         org,
         namespace,
         if((user_id IN ('', '-')), '', user_id) AS uid,
+        bot,
         operation,
         toDateTime(toStartOfHour(ts)) AS hour,
         upstream_cost_usd
@@ -8999,8 +9001,9 @@ FROM
 GROUP BY
     GROUPING SETS (
         (org, namespace, operation, hour),
-        (org, namespace, uid, hour))
-HAVING NOT ((grouping(uid) = 0) AND (uid = ''))
+        (org, namespace, uid, hour),
+        (org, bot, hour))
+HAVING (NOT ((grouping(uid) = 0) AND (uid = ''))) AND (NOT ((grouping(bot) = 0) AND (bot = '')))
 UNION ALL
 WITH
     greatest((

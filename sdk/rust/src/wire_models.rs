@@ -108415,6 +108415,8 @@ pub enum OpsIncidentKind {
     Quota,
     #[serde(rename = "source_contract")]
     SourceContract,
+    #[serde(rename = "admission")]
+    Admission,
     #[serde(other)]
     Unknown,
 }

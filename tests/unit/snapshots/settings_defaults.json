@@ -1401,6 +1401,7 @@
  "question_precedent_min_similarity": 0.85,
  "ratelimit_actor_fraction": 1.0,
  "ratelimit_class_fractions": "{\"bench\": 0.5}",
+ "ratelimit_on_error": "refuse",
  "ratelimit_shared": "auto",
  "ratelimit_shared_path": "",
  "ratelimit_shared_slots": 16384,
