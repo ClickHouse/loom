@@ -28,6 +28,10 @@ CONFIG_ENTRY_READERS = {
     "code/app/index/maintainers.py",
     # The restricted namespaces a SQL surface grant may not reach.
     "insights/app/sql_access.py",
+    # Where each configuration entry reads its chunk content from, and which restricted
+    # ones let go of their repository's store: no access is read or granted there.
+    "code/app/index/repo_registry.py",
+    "code/app/index/store_sweep.py",
 }
 # The snapshot's internals and the raw configuration: only repos.py reads them.
 INTERNALS = {

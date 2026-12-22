@@ -359,6 +359,7 @@ def _cfg(git_dir: str) -> Any:
     return SimpleNamespace(
         org=ORG,
         namespace=NS,
+        repo="team/app",
         git_dir=git_dir,
         content_store="",
         pinned=False,

@@ -66,6 +66,12 @@ _CLASSIFIED: dict[str, str] = {
         "branch, the pin its own namespace after the copy"
     ),
     "server/code/store/index/content_store.py:own_chunk_rows": "binds the branch's view itself",
+    "server/code/store/index/content_store.py:holds_own_rows": (
+        "asks whether a configuration entry holds rows of its own, which decides its route"
+    ),
+    "server/insights/app/provider_rebuild_snapshot.py:snapshot_rebuild_manifest": (
+        "counts every live member row: each names its chunk under the model it was written by"
+    ),
     "server/code/store/index/content_store.py:drop_chunk_rows": _OWN,
     "server/code/store/index/content_store.py:write_chunk_rows": (
         "the write: member rows and the store's rows of new chunks for a shared branch"
