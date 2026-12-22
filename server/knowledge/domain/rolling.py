@@ -61,14 +61,16 @@ REDERIVED_KEY: Final = "rederived_total"
 # source's copies it removed, a document map: file id -> the revision removed, which no
 # turn fetches again; the age of the oldest live copy and the copies removed with none
 # derived again; whether the decisions mined from the source before its window are
-# stamped, and the addresses a legal hold left unstamped; and, for a removed source,
-# that every copy it left is gone.
+# stamped, the addresses a legal hold left unstamped, and where a stamping that stopped
+# early resumes (the keyset position of its edges, [] with none under way); and, for a
+# removed source, that every copy it left is gone.
 EXPIRY_SWEPT_KEY: Final = "rolling_expiry_at"
 EXPIRED_KEY: Final = "rolling_expired"
 MAX_AGE_KEY: Final = "max_derived_age_s"
 PURGED_KEY: Final = "purged_unrederived"
 DECISIONS_DONE_KEY: Final = "rolling_decisions_done"
 DECISIONS_HELD_KEY: Final = "rolling_decisions_held"
+DECISIONS_AFTER_KEY: Final = "rolling_decisions_after"
 REMOVED_DONE_KEY: Final = "rolling_removed_done"
 
 # Why a store outside the two purge maps (`document_purge.PURGED_TABLES`, the decision
@@ -138,6 +140,7 @@ def cleared() -> dict[str, Any]:
         PURGED_KEY: 0,
         DECISIONS_DONE_KEY: False,
         DECISIONS_HELD_KEY: [],
+        DECISIONS_AFTER_KEY: [],
         REMOVED_DONE_KEY: False,
     }
 
@@ -315,6 +318,7 @@ __all__ = [
     "ATTESTATION_KEY",
     "CEILING_DAYS",
     "DAYS_KEY",
+    "DECISIONS_AFTER_KEY",
     "DECISIONS_DONE_KEY",
     "DECISIONS_HELD_KEY",
     "DEFAULT_DAYS",

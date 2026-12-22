@@ -166,18 +166,22 @@ privacy-removes with cause `rolling_expired`, mechanism `retention`, 200 address
 
 The purge worker then deletes every version and copy before the window ends. A sweep
 starts no read, removal or purge past the leg's deadline; one cut there records no sweep
-time, so the next pass takes its source first. Whatever stops a sweep, what it removed
-is recorded. A strict source's removed revisions are kept in its sync state
-(`rolling_expired`, by file id), and no turn fetches that revision again; a new revision
-is fetched as usual. A source that derives again fetches a removed copy at its next turn
-that lists the file, as a new file.
+time, so the next pass takes its source first. Whatever stops a sweep once it has read
+the copies, a failure included, what it removed counts in the pass, the metric, the log
+line and the source's state. A strict source's due revisions are kept in its sync state
+(`rolling_expired`, by file id) before its first removal, so a process stopped
+mid-sweep loses none, and no turn fetches that revision again; a new revision is fetched
+as usual. A source that derives again fetches a removed copy at its next turn that lists
+the file, as a new file.
 Legal holds that cannot be read remove nothing; a held document gets a `deferred` record
 and its audit row, once, and the hold's release removes it while its copy is still past
 its age or its source is gone, and cancels the record once a derivation since wrote the
 address again or the source keeps its copies. A record in a mirror names no source of
 its namespace, so its release removes the copy, and the mirrored source's next turn
 fetches the file again. Each sweep records the age of the oldest copy within its window
-(`sync.max_derived_age_s`, a copy derived before `rolling_since` left out), and an active
+(`sync.max_derived_age_s`, a copy derived before `rolling_since` left out). As the rest
+of a source's sync counts, it and `sync.purged_unrederived` are shown for a shared source
+in its namespace alone; another source's age is read in the log line below. An active
 source whose oldest copy waits two hours past its re-derive age (halfway to its expire
 age, where the margin leaves less than four hours between the two), once every copy
 derived before `rolling_since` is past its expire age, counts in the gauge
@@ -214,7 +218,11 @@ a person stood behind. The step stamps nothing a second time in the window, so a
 decision is not judged again; a source that leaves rolling and comes back is stamped in
 its new window. A hold on the source defers the step; an address a document hold covers
 is left and stamped by the first sweep after the release. A sweep the deadline cuts
-between two pages of edges leaves the step to the next sweep.
+between two pages of edges leaves the rest to the next sweep, which resumes past the last
+page stamped whole (`rolling_decisions_after`) and reads none of those pages again; a
+page with an edge rewritten since its read is read again. No extractor mines a mirrored source, so
+its step is done at once: the edges citing its name in its namespace are another
+source's.
 
 ## Recording links
 

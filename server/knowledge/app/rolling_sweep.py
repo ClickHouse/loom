@@ -116,10 +116,10 @@ class Tally:
 
 async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
     """One pass of the leg over the active rolling sources (the pass's shared `reads`) and
-    the removed ones: their sync states read once, then each
-    source whose sweep is due, least recently swept first, until `stop_at`. Nothing until
-    every live replica keeps the window (`GDRIVE_ROLLING_MIGRATION`). The overdue gauge
-    takes the pass's count once it reached every source."""
+    the removed ones: their sync states read once, then each source whose sweep is due,
+    least recently swept first, until `stop_at`. Nothing until every live replica keeps
+    the window (`GDRIVE_ROLLING_MIGRATION`). The overdue gauge takes the pass's count once
+    it reached every source."""
     tally = Tally()
     with query_tag(QUERY_TAG):
         if not await machines.fleet_at(get_client(), GDRIVE_ROLLING_MIGRATION):
@@ -128,30 +128,29 @@ async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
         active = await reads.active_sources()
         found = [s for s in active if rolling.rolling_kind(s.kind) and not is_worker_source(s)]
         found += [s for s in await store.removed_sources(ROLLING_KINDS) if not is_worker_source(s)]
-        sources = [s for s in await _homed(found) if has_home(s)]
-        states = await store.read_states_across({_state_key(s): s.source_id for s in sources})
-        details = {
-            _state_key(s): json_object(states.get(_state_key(s), {}).get("detail", ""))
-            for s in sources
-        }
+        keyed = [(s, _state_key(s)) for s in await _homed(found) if has_home(s)]
+        states = await store.read_states_across({key: s.source_id for s, key in keyed})
+        details = [(s, json_object(states.get(key, {}).get("detail", ""))) for s, key in keyed]
         now = utc_now()
-        for src in sorted(sources, key=lambda s: _order(s, details[_state_key(s)])):
-            detail = details[_state_key(src)]
+        for src, detail in sorted(details, key=lambda sd: _order(*sd)):
             if not _due(src, detail, now):
                 tally.overdue += _overdue(src, detail, now)
                 continue
             if budget.exhausted():
                 tally.behind = True
                 break
+            # The sweep counts on it as it goes, so a sweep that raised still reports what
+            # it removed.
+            swept = Tally()
             try:
-                swept = await _sweep_leased(src, budget)
+                await _sweep_leased(src, budget, swept)
             except leases.LeaseBusy:
-                swept = Tally()  # a turn holds it: next pass
+                pass  # a turn holds it: next pass
             except Exception as e:  # noqa: BLE001 — one source's sweep must not stop the others
                 pass_context.note_failure(e, "rolling sweep")
-                swept = Tally()
             if not swept.sources + swept.removed_sources:
-                # Not swept (held by a turn, failed, holds unread): its last sweep's age stands.
+                # Its copies unread (held by a turn, failed, holds unread): its last sweep's
+                # age stands.
                 swept.overdue = _overdue(src, detail, now)
             tally.add(swept)
         if not tally.behind:
@@ -215,25 +214,26 @@ def _overdue(src: KnowledgeSource, detail: Mapping[str, Any], now: datetime) -> 
     return int(_clock(detail, window, now)[0].overdue(timedelta(seconds=age)))
 
 
-async def _sweep_leased(src: KnowledgeSource, budget: PassBudget) -> Tally:
+async def _sweep_leased(src: KnowledgeSource, budget: PassBudget, out: Tally) -> None:
     """`sweep` under the source's turn lease (LeaseBusy while a turn holds it), as the
-    sync worker's identity."""
+    sync worker's identity, counted on `out`."""
     async with leases.cluster_lease(
         turn_lease_name(src.org, src.namespace, src.name), ttl_s=TURN_LEASE_TTL_S
     ):
         with customer.for_org(src.org, namespace=src.namespace), pipeline_actor(SYNC_WORKER_ACTOR):
             set_worker_identity(WORKER, org=src.org, namespace=src.namespace)
             pass_context.set_namespace(src.namespace)
-            return await sweep(src, budget=budget)
+            await sweep(src, budget=budget, out=out)
 
 
-async def sweep(src: KnowledgeSource, *, budget: PassBudget) -> Tally:
+async def sweep(src: KnowledgeSource, *, budget: PassBudget, out: Tally | None = None) -> Tally:
     """One source's sweep, its state read again under the turn lease the caller holds:
     remove the copies, retired copies and versions past their expire age, stamp the
     decisions mined before the window, and record what it found. It starts no read,
-    removal or purge past `budget` (`out.behind`), and records what it removed however it
-    stops."""
-    out = Tally()
+    removal or purge past `budget` (`out.behind`). Once it has read the copies, it counts,
+    reports and records what it removed however it stops, on `out` when given, which a
+    caller still holds when the sweep raises."""
+    out = Tally() if out is None else out
     detail = await _read_state(src)
     now = utc_now()
     if not _due(src, detail, now):
@@ -251,31 +251,38 @@ async def sweep(src: KnowledgeSource, *, budget: PassBudget) -> Tally:
             "rolling copies of %s/%s not swept: legal holds unread: %s", src.namespace, src.name, e
         )
         return out
+    pass_id = new_pass_id()
+    with sequential_reads():  # a replica behind a turn would show a copy derived again as old
+        live = await store.source_revisions(src.org, ns, tag, searchable_only=False)
+    stored = rolling.expired_map(detail, window)
+    expired = dict(stored)
+    expire, own, max_age = _scan(live, clock, None if window.rederive else expired)
+    if expired != stored:
+        # Before any removal, so no turn fetches a removed revision again even when the
+        # process stops mid-sweep; a due copy the sweep leaves live goes at the next one.
+        await _write_state(src, {rolling.EXPIRED_KEY: expired})
     if src.active:
         out.sources = 1
     else:
         out.removed_sources = 1
-    pass_id = new_pass_id()
-    with sequential_reads():  # a replica behind a turn would show a copy derived again as old
-        live = await store.source_revisions(src.org, ns, tag, searchable_only=False)
-    expired = rolling.expired_map(detail, window)
-    expire, own, max_age = _scan(live, clock, None if window.rederive else expired)
-    retired, versions = await _stale(src, ns, tag, clock, own, set(expire), budget, out)
-    waiting = (
-        await document_removals.deferred_uris(src.org, ns, source_name=src.name)
-        if (expire or retired) and not out.behind
-        else set()
-    )
     prior = detail.get(rolling.PURGED_KEY)
     changes: dict[str, Any] = {**keys, rolling.MAX_AGE_KEY: max_age, rolling.EXPIRED_KEY: expired}
-    # A document a hold already keeps has its record: the hold's release finishes it.
-    live_due = [u for u in expire if u not in waiting]
-    retired_due = [u for u in retired if u not in waiting]
     try:
+        retired, versions = await _stale(src, ns, tag, clock, own, set(expire), budget, out)
+        waiting = (
+            await document_removals.deferred_uris(src.org, ns, source_name=src.name)
+            if (expire or retired) and not out.behind
+            else set()
+        )
+        # A document a hold already keeps has its record: the hold's release finishes it.
+        live_due = [u for u in expire if u not in waiting]
+        retired_due = [u for u in retired if u not in waiting]
         await _remove(src, ns, live_due, held, pass_id, budget, out)
         await _remove(src, ns, retired_due, held, pass_id, budget, out, retired=True)
         await _purge_versions(src, ns, tag, versions, held, budget, out)
-        decisions_done = await _decisions(src, detail, clock, held, pass_id, budget, changes, out)
+        decisions_done = await _decisions(
+            src, ns, detail, clock, held, pass_id, budget, changes, out
+        )
         if not out.behind:
             # A cut sweep records no time, so the next pass takes the source again.
             changes[rolling.EXPIRY_SWEPT_KEY] = clock.now.isoformat()
@@ -291,11 +298,10 @@ async def sweep(src: KnowledgeSource, *, budget: PassBudget) -> Tally:
                 # record its release finishes: no later sweep has anything to find.
                 changes[rolling.REMOVED_DONE_KEY] = True
     finally:
-        # Whatever stopped the sweep, the copies it removed are counted and a strict
-        # source's removed revisions recorded, so no turn fetches one of them again.
+        # Whatever stopped the sweep, what it removed is reported and counted.
+        _report(src, clock, max_age, out)
         changes[rolling.PURGED_KEY] = (prior if type(prior) is int else 0) + out.purged_unrederived
         await _write_state(src, changes)
-    _report(src, clock, max_age, out)
     return out
 
 
@@ -502,6 +508,7 @@ async def _purge_versions(
 
 async def _decisions(
     src: KnowledgeSource,
+    ns: str,
     detail: Mapping[str, Any],
     clock: rolling.Clock,
     held: HeldSet,
@@ -513,11 +520,19 @@ async def _decisions(
     """Stamp the extractor's decisions citing the source with the privacy cause, once a
     window (`rolling.DECISIONS_DONE_KEY`), once the decision cascade's backfill could have
     given each decision mined before the window its edge (`FORCED_SWEEP_EVERY` after the
-    clock's start). A hold on the source defers the step with no read; an address a hold
-    covers is left and kept for the next sweeps (`rolling.DECISIONS_HELD_KEY`), which read
-    only those. A stamp that lost a race to another write, or that the deadline cut between
-    two pages, leaves the step for the next sweep. Whether the step is done."""
+    clock's start). A mirrored source, whose `ns` (where `held` was read) is its mirror,
+    has nothing mined: its step is done at once. A hold on the source defers the step with
+    no read; an address a hold covers is left and kept for the next sweeps
+    (`rolling.DECISIONS_HELD_KEY`), which read only those once every page is stamped. A
+    stamp that lost a race to another write, or that the deadline cut between two pages,
+    leaves the rest of the step for the next sweep, which resumes past the last page
+    stamped whole (`rolling.DECISIONS_AFTER_KEY`). Whether the step is done."""
     if detail.get(rolling.DECISIONS_DONE_KEY) is True:
+        return True
+    if ns != src.namespace:
+        # No extractor mines a mirrored source (`mines`): an edge citing its name in its
+        # namespace is another source's, under holds this sweep did not read.
+        changes[rolling.DECISIONS_DONE_KEY] = True
         return True
     if (
         clock.now < clock.since + FORCED_SWEEP_EVERY
@@ -526,7 +541,10 @@ async def _decisions(
     ):
         return False
     stored = detail.get(rolling.DECISIONS_HELD_KEY)
-    narrow = [u for u in stored if isinstance(u, str)] if isinstance(stored, list) else []
+    kept = [u for u in stored if isinstance(u, str)] if isinstance(stored, list) else []
+    after = _position(detail.get(rolling.DECISIONS_AFTER_KEY))
+    # With no stamping under way, the addresses a hold left are read alone.
+    narrow = after is None and bool(kept)
     marked = await decision_lineage.mark_source(
         src.org,
         src.namespace,
@@ -534,23 +552,37 @@ async def _decisions(
         cause=CAUSE,
         pass_id=pass_id,
         held=lambda uri: bool(held.covers(src.name, uri)),
-        uris=narrow or None,
+        uris=kept if narrow else None,
+        after=after or ("", ""),
         stop=lambda: _cut(budget, out),
     )
     out.decisions_marked = marked.marked
+    still = marked.held if narrow else sorted({*kept, *marked.held})
     if not marked.complete:
+        if not narrow:
+            changes[rolling.DECISIONS_AFTER_KEY] = list(marked.after)
+            changes[rolling.DECISIONS_HELD_KEY] = still
         return False
-    out.decisions_held = len(marked.held)
-    changes[rolling.DECISIONS_HELD_KEY] = marked.held
-    changes[rolling.DECISIONS_DONE_KEY] = not marked.held
-    if marked.held:
+    out.decisions_held = len(still)
+    changes[rolling.DECISIONS_AFTER_KEY] = []
+    changes[rolling.DECISIONS_HELD_KEY] = still
+    changes[rolling.DECISIONS_DONE_KEY] = not still
+    if still:
         log.warning(
             "decisions of %s/%s kept past the window by a legal hold: %d",
             src.namespace,
             src.name,
-            len(marked.held),
+            len(still),
         )
-    return not marked.held
+    return not still
+
+
+def _position(stored: object) -> tuple[str, str] | None:
+    """A stored keyset position of a source's edges (`rolling.DECISIONS_AFTER_KEY`), or
+    None when no stamping is under way."""
+    if isinstance(stored, list) and len(stored) == 2 and all(isinstance(v, str) for v in stored):
+        return stored[0], stored[1]
+    return None
 
 
 async def _read_state(src: KnowledgeSource) -> dict[str, Any]:

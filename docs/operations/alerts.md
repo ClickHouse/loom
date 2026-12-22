@@ -683,9 +683,11 @@ worker is off or behind.
 First steps: the alert carries no tenant label, so find the namespaces and sources in the
 WARNING lines `rolling copies of <namespace>/<source> overdue: oldest derived <n> s`, logged
 by the process that holds the workers' lease (the workers pod under the chart's
-`workers.enabled`), where the governance pass runs. For each namespace named, `loom knowledge
-source list --namespace <ns>` shows each rolling source's oldest copy
-(`sync.max_derived_age_s`) and `sync.status`, and `loom workers status` the passes of `knowledge_source_sync` and
+`workers.enabled`), where the governance pass runs. For each namespace named,
+`loom knowledge source list --namespace <ns>` shows each source's `sync.status` and, for a
+shared Drive source in its namespace, its oldest copy (`sync.max_derived_age_s`); a
+connected, crawl or mirrored source shows no age, so the WARNING line is where its age is
+read. `loom workers status` shows the passes of `knowledge_source_sync` and
 `knowledge_source_governance`. Rotate a refused credential or wait out the rate limit;
 lower `rolling_days` only with the content owner's agreement.
 

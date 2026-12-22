@@ -581,6 +581,7 @@ class _Marks:
         self.by_documents: list[list[str]] = []
         self.sets: list[tuple[list[LineageEdge], dict[str, Any]]] = []
         self.short = 0
+        self.lost: set[str] = set()  # keys rewritten since their read: not written
         monkeypatch.setattr(decision_sources, "edges_of_source", self.edges_of_source)
         monkeypatch.setattr(decision_sources, "edges_of_documents", self.edges_of_documents)
         monkeypatch.setattr(decision_sources, "set_edge_state", self.set_edge_state)
@@ -603,7 +604,7 @@ class _Marks:
 
     async def set_edge_state(self, edges: Any, **kw: Any) -> int:
         self.sets.append((list(edges), kw))
-        return len(edges) - self.short
+        return sum(e.key[4] not in self.lost for e in edges) - self.short
 
 
 def _cited(key: str, uri: str = "a.md", **over: Any) -> LineageEdge:
@@ -649,7 +650,7 @@ async def test_mark_source_pages_by_key_and_narrows_to_addresses(
     out = await decision_lineage.mark_source(
         "o", "docs", "drive", cause="rolling_expired", pass_id="p1", held=lambda u: False
     )
-    assert out.marked == 5
+    assert (out.marked, out.complete, out.after) == (5, True, ("decision:4", "4.md"))
     assert marks.pages == [("", ""), ("decision:1", "1.md"), ("decision:3", "3.md")]
     marks.sets.clear()
     await decision_lineage.mark_source(
@@ -679,8 +680,35 @@ async def test_mark_source_stops_between_pages_once_told_to(
         held=lambda u: False,
         stop=lambda: len(marks.pages) == 2,
     )
-    # Each page read is stamped whole; the next call reads again from the start.
-    assert (out.marked, out.complete) == (4, False)
+    # Each page read is stamped whole; the next call resumes past the last one.
+    assert (out.marked, out.complete, out.after) == (4, False, ("decision:3", "3.md"))
+    assert marks.pages == [("", ""), ("decision:1", "1.md")]
+    marks.sets.clear()
+    out = await decision_lineage.mark_source(
+        "o",
+        "docs",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p2",
+        held=lambda u: False,
+        after=out.after,
+    )
+    assert (out.marked, out.complete) == (1, True)
+    assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:4"]]
+
+
+async def test_mark_source_stops_at_a_page_written_short_and_resumes_at_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the pages go on past a page with an edge rewritten since its read, or the
+    position moves past that page: its edge must be read again."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
+    marks = _Marks(monkeypatch, [_cited(f"decision:{n}", f"{n}.md") for n in range(5)])
+    marks.lost = {"decision:2"}
+    out = await decision_lineage.mark_source(
+        "o", "docs", "drive", cause="rolling_expired", pass_id="p1", held=lambda u: False
+    )
+    assert (out.marked, out.complete, out.after) == (3, False, ("decision:1", "1.md"))
     assert marks.pages == [("", ""), ("decision:1", "1.md")]
 
 

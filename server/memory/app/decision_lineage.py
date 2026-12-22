@@ -418,12 +418,15 @@ MARK_PAGE: Final = 10_000  # not a setting: the edges one read of a source's edg
 @dataclass(slots=True)
 class Marked:
     """What `mark_source` did: the edges it stamped, the addresses a hold left unstamped
-    (sorted), and whether it stamped every edge: False when an edge was rewritten since its
-    read or `stop` ended the pages early, which the next call reads again."""
+    (sorted), whether it stamped every edge (False when an edge was rewritten since its
+    read or `stop` ended the pages early), and the keyset position its pages reached: past
+    the last page whose every edge was written, where the next call resumes, so it reads
+    no page stamped whole again."""
 
     marked: int = 0
     held: list[str] = field(default_factory=list)
     complete: bool = True
+    after: tuple[str, str] = ("", "")
 
 
 async def mark_source(
@@ -435,13 +438,15 @@ async def mark_source(
     pass_id: str,
     held: Callable[[str], bool],
     uris: Sequence[str] | None = None,
+    after: tuple[str, str] = ("", ""),
     stop: Callable[[], bool] | None = None,
 ) -> Marked:
     """Stamp `cause`, a privacy cause, on the markable edges (`MARKABLE_STATES`) of the
     extractor's decisions in `namespace` citing `source_name`'s documents of the namespace
     that carry no privacy cause yet and whose address `held` does not cover: every such
-    edge, a page of `MARK_PAGE` at a time until `stop` answers true between two pages, or
-    with `uris` those of these addresses alone.
+    edge past the keyset position `after`, a page of `MARK_PAGE` at a time until a page
+    is written short or `stop` answers true between two pages, or with `uris` those of
+    these addresses alone.
     The stamp is the decision cascade's own phase-1 mark: state, `kept_by`, `changed_at`
     and the judged version stay, and the cascade then decides each decision by its rules,
     purging an unfrozen one and keeping one a person stood behind. ValueError for a cause
@@ -471,17 +476,19 @@ async def mark_source(
         found = await store.edges_of_documents(org, namespace, uris, namespace=namespace)
         await stamp([e for e in found if e.source_name == source_name])
     else:
-        after = ("", "")
+        out.after = after
         while page := await store.edges_of_source(
-            org, namespace, source_name, after=after, limit=MARK_PAGE
+            org, namespace, source_name, after=out.after, limit=MARK_PAGE
         ):
             await stamp(page)
+            if not out.complete:
+                break  # an edge rewritten since its read: the next call reads this page again
+            out.after = (page[-1].key[4], page[-1].source_uri)
             if len(page) < MARK_PAGE:
                 break
             if stop is not None and stop():
                 out.complete = False
                 break
-            after = (page[-1].key[4], page[-1].source_uri)
     out.held = sorted(kept)
     return out
 

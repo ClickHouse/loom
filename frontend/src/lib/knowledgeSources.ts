@@ -115,11 +115,13 @@ export interface KnowledgeSourceSync {
   /** Drive only: the copies derived again before their window ended, since the source
    *  began rolling. Absent from an older server. */
   rederived_total?: number;
-  /** Drive only: the age in seconds of the oldest copy within its window, as the
-   *  governance pass last read it; 0 with none. Absent from an older server. */
+  /** A shared Drive source in its namespace only: the age in seconds of the oldest copy
+   *  within its window, as the governance pass last read it; 0 with none and for every
+   *  other source. Absent from an older server. */
   max_derived_age_s?: number;
-  /** Drive only: the copies removed at their window's end, a day before it, with none
-   *  derived again, since the source began rolling. Absent from an older server. */
+  /** A shared Drive source in its namespace only, 0 for every other: the copies removed
+   *  at their window's end, a day before it, with none derived again, since the source
+   *  began rolling. Absent from an older server. */
   purged_unrederived?: number;
   documents_seen: number;
   changed: number;

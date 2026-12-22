@@ -34,7 +34,7 @@ from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain import rolling
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import Removal
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import document_purge, documents
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as store
@@ -42,7 +42,7 @@ from server.memory.app import decision_lineage
 from server.memory.app.decision_cascade import FORCED_SWEEP_EVERY
 from server.memory.domain.lineage import LineageEdge
 from server.memory.store import decision_sources
-from server.observability import metrics_gauges
+from server.observability import metrics, metrics_gauges
 from server.workers import pass_context
 
 NOW = datetime(2026, 12, 1, 12, tzinfo=UTC)
@@ -105,6 +105,7 @@ class World:
         self.others: set[str] = set()
         self.owed: set[str] = set()  # addresses whose head ClickHouse has not received yet
         self.held = HeldSet({}, {})
+        self.held_in: dict[str, HeldSet] = {}  # a namespace's holds other than `held`
         self.holds_unreadable = False
         self.busy: set[str] = set()
         self.fleet = True
@@ -112,6 +113,7 @@ class World:
         self.short = 0
         self.calls: dict[str, list[Any]] = defaultdict(list)
         self.gauge: list[int] = []
+        self.recorded: list[dict[str, int]] = []
         self.failures: list[tuple[str, str, str]] = []
         self.cut_after: tuple[str, int] | None = None
         m = monkeypatch
@@ -141,6 +143,7 @@ class World:
         m.setattr(source_ops, "sources_lease", self._lease)
         m.setattr(leases, "cluster_lease", self._turn_lease)
         m.setattr(metrics_gauges, "set_rolling_overdue", self.gauge.append)
+        m.setattr(metrics, "record_rolling", lambda **kw: self.recorded.append(kw))
 
     # ---- the world's contents
 
@@ -253,7 +256,7 @@ class World:
     async def _held_set(self, org: str, ns: str) -> HeldSet:
         if self.holds_unreadable:
             raise HoldsUnreadable("down")
-        return self.held
+        return self.held_in.get(ns, self.held)
 
     async def _deferred_uris(self, org: str, ns: str, *, source_name: str) -> set[str]:
         return set(self.deferred)
@@ -586,10 +589,10 @@ async def test_a_source_left_unswept_keeps_its_overdue_count(
     assert (tally.sources, tally.overdue) == (0, 1) and world.gauge == [1, 1]
     world.holds_unreadable = False
 
-    async def failing(*_a: Any, **_k: Any) -> list[str]:
-        raise RuntimeError("stale read failed")
+    async def failing(*_a: Any, **_k: Any) -> list[dict[str, str]]:
+        raise RuntimeError("copies unread")
 
-    monkeypatch.setattr(rolling_store, "stale_addresses", failing)
+    monkeypatch.setattr(store, "source_revisions", failing)
     tally = await world.sweep()
     assert (tally.sources, tally.overdue) == (0, 1) and world.gauge == [1, 1, 1]
     assert [f[0] for f in world.failures] == ["rolling sweep"]
@@ -666,6 +669,60 @@ async def test_a_connected_sources_decisions_are_stamped_too(
     assert world.failures == []
 
 
+async def test_a_mirrored_sources_step_stamps_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the step stamps the edges citing a mirrored source's name in its
+    namespace under the mirror's holds: no extractor mines a mirrored source, so they are
+    another source's, and a document hold in the namespace would not keep them."""
+    src = replace(_src(), access=MIRRORED_ACCESS, mirror="docs-mirror")
+    world = World(monkeypatch, src)
+    key = ("acme", "docs-mirror", src.source_id)  # a mirrored source's state is its mirror's
+    world.states[key] = {rolling.SINCE_KEY: (NOW - FORCED_SWEEP_EVERY).isoformat()}
+    held_uri = "https://example.com/held"
+    world.edges = [_edge("decision:a", held_uri)]
+    world.held_in = {"docs": HeldSet({}, {held_uri: (1,)})}
+    tally = await world.sweep()
+    assert tally.sources == 1 and tally.decisions_marked == 0
+    assert world.calls["edges_of_source"] == [] and world.calls["set_edge_state"] == []
+    assert world.states[key][rolling.DECISIONS_DONE_KEY] is True
+    assert world.failures == []
+
+
+async def test_a_cut_stamping_resumes_past_its_last_page(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a sweep resumes a stamping the deadline cut from the first edge: a
+    decision the cascade kept and released since (its edge live with no cause) would be
+    stamped a second time in the window, and every earlier page read again."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
+    src = _drive(world)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    held_uri = "https://example.com/held"
+    world.edges = [
+        _edge("decision:0", kept_by="pinned"),
+        _edge("decision:1", held_uri),
+        _edge("decision:2"),
+    ]
+    world.held = HeldSet({}, {held_uri: (1,)})
+    world.cut_after = ("set_edge_state", 1)
+    tally = await world.sweep()
+    assert tally.behind and tally.decisions_marked == 1
+    state = world.state(src)
+    assert state[rolling.DECISIONS_AFTER_KEY] == ["decision:1", held_uri]
+    assert state[rolling.DECISIONS_HELD_KEY] == [held_uri]
+    # The cascade keeps the pinned decision and turns its edge live with no cause.
+    world.edges = [replace(e, cause="") for e in world.edges]
+    world.cut_after = None
+    world.calls.clear()
+    tally = await world.sweep()
+    assert world.calls["edges_of_source"] == [("decision:1", held_uri)]
+    assert [keys for keys, _ in world.calls["set_edge_state"]] == [["decision:2"]]
+    state = world.state(src)
+    assert state[rolling.DECISIONS_AFTER_KEY] == []
+    # The address a hold left on the first page is still kept for the release.
+    assert state[rolling.DECISIONS_HELD_KEY] == [held_uri] and tally.decisions_held == 1
+    assert state[rolling.DECISIONS_DONE_KEY] is False
+
+
 async def test_a_short_stamp_leaves_the_step_for_the_next_sweep(world: World) -> None:
     src = _drive(world)
     world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
@@ -673,10 +730,12 @@ async def test_a_short_stamp_leaves_the_step_for_the_next_sweep(world: World) ->
     world.short = 1
     await world.sweep()
     assert rolling.DECISIONS_DONE_KEY not in world.state(src)
+    # The page written short is read again.
+    assert world.state(src)[rolling.DECISIONS_AFTER_KEY] == ["", ""]
     world.short = 0
     world.now += rolling_sweep.SWEEP_EVERY
     await world.sweep()
-    assert len(world.calls["edges_of_source"]) == 2
+    assert world.calls["edges_of_source"] == [("", ""), ("", "")]
     assert world.state(src)[rolling.DECISIONS_DONE_KEY] is True
 
 
@@ -906,10 +965,11 @@ async def test_the_deadline_stops_the_version_purge_and_the_decision_pages(
 
 
 async def test_a_failure_after_the_removals_still_records_them(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Fails when a step after the removals that raises loses a strict source's removed
-    revisions, so its next turn fetches a removed copy again, or the count of them."""
+    revisions, so its next turn fetches a removed copy again, or the count of them in the
+    source's state, the pass's counts, the metric or the log."""
     world = World(monkeypatch, _src(rolling_rederive=False))
     src = _drive(world)
     world.rolling_since(src)
@@ -922,9 +982,40 @@ async def test_a_failure_after_the_removals_still_records_them(
         raise RuntimeError("purge failed")
 
     monkeypatch.setattr(document_purge, "purge_documents", failing)
-    tally = await world.sweep()
+    with caplog.at_level(logging.INFO, logger=rolling_sweep.__name__):
+        tally = await world.sweep()
     assert world.removed_uris() == ["https://example.com/plan"]
-    assert [f[0] for f in world.failures] == ["rolling sweep"] and tally.sources == 0
+    assert [f[0] for f in world.failures] == ["rolling sweep"]
+    assert (tally.sources, tally.purged_unrederived) == (1, 1)
+    assert world.recorded == [dict(purged_unrederived=1, expired_retired=0, versions_purged=0)]
+    assert any("1 removed unrederived" in r.getMessage() for r in caplog.records)
     state = world.state(src)
     assert state[rolling.EXPIRED_KEY] == {"f-plan": "r1"} and state[rolling.PURGED_KEY] == 1
     assert rolling.EXPIRY_SWEPT_KEY not in state  # the next pass sweeps it again
+
+
+async def test_a_strict_sources_revisions_are_recorded_before_the_first_removal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a strict source's due revisions are written only after its removals: a
+    process stopped between a removal and that write loses them, and the next turn fetches
+    the removed revision again."""
+    world = World(monkeypatch, _src(rolling_rederive=False))
+    src = _drive(world)
+    world.rolling_since(src)
+    world.copy("https://example.com/plan", EXPIRE)
+    remove = world._privacy_remove
+    seen: list[Any] = []
+
+    async def stopped(org: str, ns: str, uris: Sequence[str], **kw: Any) -> RemoveResult:
+        seen.append(world.state(src).get(rolling.EXPIRED_KEY))
+        return await remove(org, ns, uris, **kw)
+
+    monkeypatch.setattr(document_removals, "privacy_remove", stopped)
+    await world.sweep()
+    assert seen == [{"f-plan": "r1"}]
+    # With nothing newly due, the sweep writes its state once.
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["write"] == ["drive"]
