@@ -313,21 +313,30 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # without the literal filters, and names `contains`, `contains_whole`, `match` and
     # `uri_prefix` in `ignored_args`, and answers past `reply_chars`. `exclude`,
     # `collapse_documents` and the unchecked `prefer` and `rewrite` as for knowledge.search.
+    # One a release behind searches its default scope for `namespaces`, and serves the
+    # documents without `session_ids`, `source_classes`, `formats` or `block_types`; it
+    # names each in `ignored_args`. The ranking options change the order, not what is
+    # read, so they are not checked.
     "search.query": {
+        "block_types": "",
         "collapse_documents": "",
         "contains": "",
         "contains_whole": "",
         "date": "",
         "exclude": "",
         "exclude_tags": "",
+        "formats": "",
         "include_turns": "",
         "kinds": "",
         "lifecycle": "",
         "live_deadline_ms": "",
         "match": "",
+        "namespaces": "",
         "order": "",
         "reply_chars": "",
+        "session_ids": "",
         "since": "",
+        "source_classes": "",
         "sources": "",
         "tags_every": "",
         "until": "",

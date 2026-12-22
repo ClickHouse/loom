@@ -13960,6 +13960,11 @@ fn search_query() {
         "search.query:coverage"
     );
     assert_eq!(
+        encoded["namespaces_unread_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "search.query:namespaces_unread_count"
+    );
+    assert_eq!(
         encoded["tracker"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "search.query:tracker"

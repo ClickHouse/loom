@@ -33,8 +33,9 @@ Search every plane of the caller's Loom content in one call.
 | `exclude_tags` | `list[str]` | *(computed)* | Leave out memory rows and documents carrying any one of these tags, as written (at most 64, default none); profile, conversations and tracker search ignore it, and live sources are not searched with it. |
 | `kinds_first` | `list[str]` | *(computed)* | The first page's memory rows whose `kind:<name>` tag names one of these come first, around the rows that keep their places (the home fact that leads, rows placed by something other than rank), each group in rank order; empty = rank order. |
 | `namespace_scope` | `Literal['this', 'all_mine'] \| None` | `None` | Memory, knowledge, profile and conversation scope: `this` reads the addressed namespace (for knowledge, a collection and the collections inside it the caller reads), `all_mine` adds readable memory-kind namespaces; unset is `all_mine`, or… |
-| `known_as_of` | `datetime \| None` | `None` | ISO time: answer from what was recorded by then. |
-| `as_of` | `datetime \| None` | `None` | ISO date: answer about what held on that date. |
+| `namespaces` | `list[str]` | *(computed)* | Search only these namespaces (at most 100; `@me` is the end user's personal collection), in every section, instead of `namespace_scope`'s; the addressed namespace only when listed. |
+| `known_as_of` | `datetime \| None` | `None` | ISO time: answer from what was recorded by then, memory and the documents of the addressed namespace; profile, conversations, tracker and live sources are skipped (`coverage.legs[].reason` `not_at_record_time`). |
+| `as_of` | `datetime \| None` | `None` | ISO date: answer about what held on that date, from memory alone: documents have no such date. |
 | `since` | `AwareDatetime \| None` | `None` | Keep only memory rows and documents dated at or after this time, ISO 8601 with an offset: a row's valid_at (a meeting decision's said time), a document's date by `date`, else the write time. |
 | `until` | `AwareDatetime \| None` | `None` | Keep only memory rows and documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `date` | `Literal['modified', 'created'] \| None` | `None` | The date `since` and `until` compare: unset, each document's own (a recording copy's meeting start, every other document's last change); modified, the source's last change, else the write time; created, when the document was created at its… |
@@ -58,11 +59,48 @@ Search every plane of the caller's Loom content in one call.
 | `collapse_documents` | `bool` | `False` | Keep at most one knowledge hit per document, its best-ranked passage, whose `siblings_folded` counts the chunks of the others too; default false. |
 | `prefer` | `list[Literal['recent', 'current', 'authoritative']]` | *(computed)* | Bounded ranking preferences of the knowledge hits ranked by relevance: recent (a newer passage ranks higher, by a decay on its age; never a filter), current (a passage of a document neither replaced nor archived), authoritative (a passage… |
 | `rewrite` | `Literal['off', 'on']` | `'off'` | on: also rank knowledge hits by a model's hypothetical answer to the query, when the deployment allows it (`search_rewrite_enabled`); served off otherwise, and named in `applied`. |
+| `search_mode` | `Literal['hybrid', 'semantic', 'lexical']` | `'hybrid'` | The knowledge section's mode. hybrid: the vector leg, the BM25 lexical leg and the exact-key leg fused by reciprocal rank; semantic: vector only; lexical: BM25 only. |
+| `lexical_weight` | `float` | `1.0` | Weight of the knowledge section's lexical leg in hybrid fusion, 0 to 1; default 1. |
+| `narrow_spans` | `bool` | `False` | Also return, per knowledge hit, the two-sentence window of the chunk nearest the query as `span`; default false. |
+| `collapse_sections` | `bool` | `True` | Keep one knowledge hit per (document, section), the best-ranked chunk, which counts the others it folded; false returns raw chunks. |
+| `session_ids` | `list[str]` | *(computed)* | Only documents written in one of these sessions; the other sections are skipped (`filtered_out`). |
+| `source_classes` | `list[str]` | *(computed)* | Only document chunks of these classes, e.g. ["asserted"]; the other sections are skipped (`filtered_out`). |
+| `formats` | `list[str]` | *(computed)* | Only documents in these formats (`sql`, `markdown`, ..., or '' for a document with none); the other sections are skipped (`filtered_out`). |
+| `block_types` | `list[str]` | *(computed)* | Only document chunks of these block types (`heading`, `paragraph`, `code`, ...); the other sections are skipped (`filtered_out`). |
+| `brute_force` | `bool` | `False` | Rank the documents by brute force even where a namespace's index is on: slower, highest recall. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+Options this op takes and [`knowledge.search`](knowledge.md#knowledgesearch) does not:
+
+| Option | Why |
+| --- | --- |
+| `agent` | The reading agent of the memory section. |
+| `as_of` | A memory validity time, which documents have none of. |
+| `bodies` | What each memory hit carries. |
+| `explain` | Shows why each memory hit ranked and every section a leading answer holds back; knowledge.search has neither. |
+| `include_scoped` | A memory option: rows kept for one session, branch or person. |
+| `kinds_first` | A memory option: rows of these kinds first. |
+| `live` | Asks the connected sources; knowledge.search reads stored documents. |
+| `live_deadline_ms` | Bounds the connected sources that live asks. |
+| `min_similarity` | The similarity floor of the knowledge section, which knowledge.search does not apply. |
+| `recipe` | A memory search preset. |
+| `reviewed_only` | A memory filter: rows a person other than their writer attested. |
+| `sections` | Picks the corpora; knowledge.search reads documents alone. |
+
+Options both take that this op reads otherwise than [`knowledge.search`](knowledge.md#knowledgesearch):
+
+| Option | How |
+| --- | --- |
+| `dedupe` | Copies of one passage fold by default; knowledge.search folds none by default. |
+| `namespace_scope` | Unset reads all_mine, or this with a time field; knowledge.search defaults to all_mine. |
+| `namespaces` | A name the caller cannot read, or that does not exist, is left out and counted in namespaces_unread_count, where knowledge.search refuses the call. |
+| `order` | Unset follows the query, relevance with a word and recent without; knowledge.search defaults to relevance. |
+| `query` | A query with no word lists newest first under a filter; knowledge.search keeps relevance order unless order is recent. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `coverage` | `Coverage \| None` | What the answer covers: each section's leg (searched, partly searched past a namespace limit, cut off by the deadline, unavailable, or skipped by the request), the hits held back behind a leading answer, and one sentence. |
+| `namespaces_unread_count` | `int \| None` | How many names of the request's `namespaces` were not searched because the caller cannot read them or they do not exist, counted alike and never named. |
 | `tracker` | `dict[str, Any] \| None` | Issue/PR matches, less the `duplicate_dropped` rows that a served knowledge hit names, or a scoped defect report's duplicate-check verdict even with no matches; absent for empty general search or an unavailable, failed or timed-out leg. |
 | `live` | `LiveSearchResults \| None` | Ephemeral connected-source hits; absent unless the optional live leg answered. |
 | `applied` | `list[Applied]` | Request options served differently from how they were asked, such as a `live_deadline_ms` past its ceiling; absent when every option was served as sent. |

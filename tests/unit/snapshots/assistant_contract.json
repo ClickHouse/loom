@@ -1699,6 +1699,10 @@
         [
           "ASSISTANT_UPSTREAM_FAILED",
           "tool_failed"
+        ],
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
+          "tool_outside_plan"
         ]
       ]
     },
