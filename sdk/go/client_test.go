@@ -634,20 +634,17 @@ func TestTheAudienceHeaderCountsInAnyCase(t *testing.T) {
 		t.Fatal("the audience header is read by its name in any case, and only when it is not blank")
 	}
 	request := []byte(`{"query":"q"}`)
-	check := func(answer string) *Error {
-		return notApplied("memory.search", 200, request, []byte(answer), header, "rid")
+	check := func(op, answer string) *Error {
+		return notApplied(op, 200, request, []byte(answer), header, "rid")
 	}
-	if e := check(`{"results":[]}`); e != nil {
-		t.Fatalf("memory.search names no audience in its row, so it is not checked: %v", e)
+	if e := check("ops.capabilities", `{}`); e != nil {
+		t.Fatalf("ops.capabilities names no audience in its row, so it is not checked: %v", e)
 	}
-	kept := appliedFieldOperations["memory.search"]
-	appliedFieldOperations["memory.search"] = []appliedField{{"audience", "audience"}}
-	t.Cleanup(func() { appliedFieldOperations["memory.search"] = kept })
-	e := check(`{"results":[]}`)
+	e := check("memory.search", `{"results":[]}`)
 	if e == nil || !reflect.DeepEqual(e.Fields(), []string{"audience"}) || e.Stored() || e.Status != 200 || e.RequestID != "rid" {
 		t.Fatalf("error = %+v, want audience not applied on a read", e)
 	}
-	if e := check(`{"results":[],"audience":["group:g1"]}`); e != nil {
+	if e := check("memory.search", `{"results":[],"audience":"group:g1"}`); e != nil {
 		t.Fatalf("an echoed audience was applied: %v", e)
 	}
 }

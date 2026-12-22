@@ -28,7 +28,7 @@ from fastapi.responses import JSONResponse
 
 from server.auth import agents
 from server.auth.authz import check_acted_for, check_authorized
-from server.auth.bearer import missing_bearer, verify_bearer_header
+from server.auth.bearer import missing_bearer, verify_request_bearer
 from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth, personal_namespace
 from server.auth.single_user import bind_http_peer
@@ -107,9 +107,7 @@ async def knowledge_upload(
     namespace), as the ops check it; an admitted upload to a restricted
     namespace leaves the audit row an op leaves. Answers the upload's id,
     sha256, size, detected format and expiry."""
-    auth = await verify_bearer_header(
-        request.headers.get("Authorization"), acts_for_end_users=True, serves_delegation=True
-    )
+    auth = await verify_request_bearer(request, acts_for_end_users=True, serves_delegation=True)
     if auth is None and settings.auth_actually_required():
         raise missing_bearer()
     name = filename.strip().replace("\\", "/").rsplit("/", 1)[-1]

@@ -48,7 +48,14 @@ UPDATE = os.environ.get("LOOM_UPDATE_ASSISTANT_SNAPSHOT") == "1"
 # its text. An error event may end the stream in any phase.
 EVENT_ORDER = [
     ["mirrored"],
-    ["loom.step", "loom.context", "loom.tool", "loom.model", "chat.completion.chunk"],
+    [
+        "loom.step",
+        "loom.context",
+        "loom.tool",
+        "loom.wrap_up",
+        "loom.model",
+        "chat.completion.chunk",
+    ],
     ["loom.text_done"],
     ["loom.citations"],
     ["loom.done"],
@@ -109,7 +116,7 @@ def _refused_tool(_name: str, _arguments: dict[str, Any]) -> Response:
 
 QUESTION = "When do deploys freeze?"
 FOUND = LegCoverage(leg="knowledge", state="searched", hits=1)
-OUTCOMES = ("ok", "no_answer", "too_broad", "timeout", "error")
+OUTCOMES = ("ok", "ok_partial", "no_answer", "too_broad", "timeout", "error")
 
 
 def _outcome(name: str) -> dict[str, Any]:
@@ -125,6 +132,22 @@ def _outcome(name: str) -> dict[str, Any]:
                 f"Deploys freeze from Friday noon {CITED}.",
             ],
             "tools_answer": _answering(FOUND),
+        },
+        # A supported answer that wrapped up: the host's two searches and the model's
+        # first call take three of four tool calls, so its second call is refused and the
+        # model is asked to answer from what it holds.
+        "ok_partial": {
+            "turns": [
+                Turn(
+                    calls=[
+                        ("loom_knowledge_search", {"query": "freeze", "sources": ["team-wiki"]}),
+                        ("loom_memory_search", {"query": "freeze"}),
+                    ]
+                ),
+                f"Deploys freeze from Friday noon {CITED}.",
+            ],
+            "tools_answer": _answering(FOUND),
+            "assistant_max_tool_calls": 4,
         },
         # An abstention: what it searched, and a documents leg cut by the fan-out's limit.
         "no_answer": {

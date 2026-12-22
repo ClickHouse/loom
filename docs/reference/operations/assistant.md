@@ -16,6 +16,7 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `question` | `str` | required | The question about this namespace, answered as the caller, at most 20,000 characters. |
@@ -26,6 +27,7 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `mirrored` | `bool` | True when this answer is private to the caller's protected session; false by default. |
 | `answer` | `str` | The assistant's answer, with its citations as the agent wrote them. |
 | `run_id` | `str` | The answer's id: the run its tool calls are ledgered under (agent_events.run_id). |
@@ -35,6 +37,8 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `unknown_names` | `list[str]` | Op names the answer writes in backticks, and LOOM_* names anywhere in it, that this build neither serves nor documents: names it may have invented. |
 | `searched` | `list[str]` | What the answer's searches covered, one entry per distinct set of filters: the sources named, else 'all sources', then the other filters in parentheses. |
 | `coverage` | `Coverage \| None` | The union of the coverage blocks of the answer's searches; null when it made no search that reports one. |
+| `wrapped_up` | `bool` | True when the answer was asked to finish from the evidence it held before a hard budget ended it; false by default. |
+| `not_checked` | `list[AssistantNotChecked]` | The calls the answer asked for after it began wrapping up, which were not sent, in call order, at most 64; empty by default. |
 | `completion` | `AssistantCompletion \| None` | How the answer ran: its cost, time, usage, ids and outcome. |
 
 <!-- prettier-ignore-end -->

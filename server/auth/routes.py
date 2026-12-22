@@ -14,7 +14,7 @@ import jwt as pyjwt
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from server.auth import bot_flags
+from server.auth import bot_flags, reach
 from server.auth.bearer import auth_unavailable, bearer_token, refused_acting_for
 from server.auth.context import reads_past_claims
 from server.auth.gateway import effective_auth
@@ -127,6 +127,9 @@ async def whoami(request: Request) -> dict[str, object]:
     that extends it, signed from the token's claims with no read.
     `sender_constrained`: the token is bound to a proof key, so it is served only with
     `Authorization: DPoP` and a proof of that key (`server.auth.dpop`).
+    `audience`: who a content read of this request would be answered for, as a content op
+    echoes it: the token's `aud_principal`, else the `X-Loom-Audience` header (a malformed
+    one answers 422 `audience_unresolved`), else null. It is never resolved here.
     When no token is present (auth_required=False dev mode), returns
     {"authenticated": false}.
 
@@ -189,6 +192,11 @@ async def whoami(request: Request) -> dict[str, object]:
         "impersonated_by": acting.impersonated_by,
         "bot_flags": await bot_flags.state(),
         "sender_constrained": bool(info.bound_key),
+        "audience": (
+            reach.parse_audience(
+                acting.aud_principal or request.headers.get(reach.AUDIENCE_HEADER) or ""
+            )
+        ).echo(),
     }
     if info.subject.startswith("sa:"):
         body["flags"] = bot_flags.flags_out(info.bot_flags, row=False)

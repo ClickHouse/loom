@@ -732,6 +732,49 @@ WHERE lower(subject) = 'public' AND revoked_at IS NULL AND status = 'active';
 Under the Postgres memory authority, run the same two statements in Postgres, without
 `FINAL`.
 
+## The public principal and content audiences
+
+From this release `public` is the public principal, which every caller holds, and a
+content read may name the audience of its answer
+([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
+Migration 347 gives every live grant row stored under `public` a revoked version, as
+`grants.revoke` does, and under the Postgres memory authority Postgres migration 150
+revokes the same rows on its head: such a row was the grant of an older account whose
+login handle is `public`, and would otherwise open its collection to every caller. Run
+the listing statements in [the reserved subject `public`](#the-reserved-subject-public)
+first, and give each such person an account under another handle with the grants the
+rows held. A rollback does not restore the revoked rows.
+
+The ledger's `bot` column now names the bot each request ran as, and a bot's
+`daily_cost_usd` quota counts its spend from those rows. Until this release no row named
+a bot, so the quota counted nothing; from it every request the bot is behind counts, the
+assistant chat route's answers included, and a bot past its quota in a rolling 24 hours
+is refused 429 `RATE_LIMITED` with reason `bot_daily_cost`. Before upgrading, list the
+bots whose quota sets `daily_cost_usd` (`/v1/admin/bots.list`) and raise or clear a
+bound such a bot would pass (`/v1/admin/ratelimit.set`); `cost.summary` grouped by `bot`
+shows their spend from the upgrade on.
+
+While a replica of the previous build serves, a read sent with `audience` may reach it:
+that build names the field in `ignored_args`, does not read the `X-Loom-Audience`
+header, and answers for the caller alone, with no `audience` echo. `ops.capabilities`
+reports `audience: pending` until every live process runs this release, then
+`enforced`. A client that posts answers to an audience waits for `enforced`, or checks
+the echo on every answer.
+
+Before a rollback below this release:
+
+1. Revoke every live grant under `public`: `grants.revoke` with `subject` `public` takes
+   the rows under `public` alone, and the second statement in
+   [the reserved subject `public`](#the-reserved-subject-public) lists them. The
+   previous build reads such a row as the grant of an account whose login handle is
+   `public`, which opens the collection and every collection below it to that account's
+   verified email.
+2. Once `ops.capabilities` reports `audience: enforced`, this release records a person
+   audience in the ledger by login handle (`user:<handle>`). The previous build's user
+   erasure matches a ledger audience only as `user:<user id>`, so an erasure it runs by
+   email leaves those rows: once this release serves again, run again each user erasure
+   the previous build completed after the rollback.
+
 ## The sealing root
 
 From this release stored credentials, signing keys and the audit key open only under the

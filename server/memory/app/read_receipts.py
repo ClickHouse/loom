@@ -770,8 +770,10 @@ async def note_catch_up(
 def _request_reader(input: Any) -> store.Reader:
     """Who read, from the request: the token's subject and id, the agent the read counts
     as, the user and session it read as (`_read_as`), the run, the op the caller invoked,
-    the consumer the request named and the unmapped person a trusted caller named."""
-    from server.auth import unmapped_person
+    the consumer the request named, the unmapped person a trusted caller named, and from
+    the request's bound reach the bot that read as or for a person and the audience its
+    answer was served for (`Audience.wire`; none when the caller read for itself)."""
+    from server.auth import reach, unmapped_person
     from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
     from server.observability.genai import admitted_identity, current_operation
@@ -783,6 +785,11 @@ def _request_reader(input: Any) -> store.Reader:
     named_to_transport = admitted_identity()
     subject = _caller_subject()
     user_id, session_id = _read_as(input, subject, named_to_transport)
+    bound = reach.current()
+    # A bot reading for itself is the receipt's actor and names no bot, so its read
+    # counts as its own (`card_reads`).
+    bot = bound.bot if bound is not None and bound.mode != "own" else ""
+    audience = bound.audience.wire() if bound is not None else ""
     # A token's claim can hold a lone surrogate (a request that names its run, agent,
     # user or session with one is refused by the transports): an insert cannot encode
     # one, and fails with every row it carries.
@@ -802,6 +809,8 @@ def _request_reader(input: Any) -> store.Reader:
         # value. A token's claim binds it; otherwise it is the request's own word.
         consumer=as_valid_unicode(recall_credit.current_named_consumer()),
         person=unmapped_person.person(),
+        bot=as_valid_unicode(bot),
+        audience=(audience,) if audience else (),
     )
 
 

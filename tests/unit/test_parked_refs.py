@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import reach
 from server.auth.context import principal_of, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.evidence import card_ref
@@ -410,6 +411,65 @@ async def test_a_page_names_its_list_and_what_validates_the_call(
     args = parked_blobs[0]["blob"]["args"]
     assert "page" not in args and "reply_chars" not in args
     assert args["tags"] == ["plan"] and args["top_k"] == 7 and args["query"] == "launch plan"
+
+
+def _cut_search(op: str, **sent: Any) -> tuple[Any, Any]:
+    """A call of `op` sent with `sent` and its answer, all of whose hits but the first a
+    cut drops."""
+    from server.knowledge.api.models_conversations import (
+        ConversationSearchInput,
+        ConversationSearchOutput,
+    )
+
+    if op == "search.query":
+        input: Any = SearchInput(org=ORG, namespace=NS, query="launch", **sent)
+        return input, _search_answer([_memory_hit("a"), _memory_hit("b")])
+    if op == "conversation.search":
+        input = ConversationSearchInput(org=ORG, namespace=NS, agent="*", query="launch", **sent)
+        return input, ConversationSearchOutput(hits=[_turn_hit(n) for n in (1, 2, 3)])
+    hits = [
+        _SearchHit(
+            ref=f"doc-ref-{i}",
+            source_uri=f"doc://{i}",
+            chunk_idx=0,
+            content="the launch plan",
+            tags=[],
+            distance=0.2,
+            similarity=0.8,
+            namespace=NS,
+        )
+        for i in (1, 2)
+    ]
+    input = KnowledgeSearchInput(org=ORG, namespace=NS, query="launch", **sent)
+    return input, KnowledgeSearchOutput(results=hits, embedding_model="m")
+
+
+@pytest.mark.parametrize("op", ["search.query", "knowledge.search", "conversation.search"])
+async def test_a_page_cut_under_an_audience_reads_on_under_the_same_audience(
+    parked_blobs: list[dict[str, Any]], op: str
+) -> None:
+    """Fails when the call that reads a page drops the audience the cut request named,
+    here by its header or token claim rather than its argument: the page is stored under
+    who asked for whom (`principal_of`), so a call without it would find the page
+    expired. A call that named none names none."""
+
+    dropped = {"search.query": 5, "knowledge.search": 1, "conversation.search": 2}[op]
+
+    async def cut(**sent: Any) -> NextCall | None:
+        input, answer = _cut_search(op, reply_chars=900, **sent)
+        with parked.ref_book():
+            _note_documents()
+            return await parked.park(
+                op=op, auth=_auth(), input=input, result=answer, kept=1, dropped=dropped
+            )
+
+    with reach.bound(reach.Reach(org=ORG, audience=reach.parse_audience("group:g"))):
+        call = await cut()
+        owner = principal_of(_auth())
+    assert call is not None and call.arguments["audience"] == "group:g"
+    assert parked_blobs[0]["blob"]["principal"] == owner != principal_of(_auth())
+    plain = await cut()
+    assert plain is not None and "audience" not in plain.arguments
 
 
 async def test_a_named_set_parks_its_readable_names_alone(
