@@ -46,10 +46,10 @@ access ([worker status](monitoring.md#worker-status)).
   `timeoutSeconds`, 15 minutes by default), so a
   release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `objectives`, `clickhouse`, `process`, `workers`, `code-tiers`,
-  `vector-index`, `auth`, `retention`, `meter`, `sources`, `access` and `governance` always render; `postgres` and `delivery`
-  render with `postgres.host`, under the Postgres memory authority. The thresholds are
-  starting values: the ones the chart takes from `alerts.prometheusRule` state their formula
-  in `values.yaml`.
+  `vector-index`, `auth`, `retention`, `meter`, `sources`, `access` and `governance` always
+  render; `postgres` and `delivery` render with `postgres.host`, under the Postgres memory
+  authority. The thresholds are starting values: the ones the chart takes from
+  `alerts.prometheusRule` state their formula in `values.yaml`.
 - The usage meter's rules (the `meter` group) cover server and worker processes. A `loom`
   command exports no metrics: its lost meter increments are in its own ERROR line
   ([billing](billing.md#what-can-be-lost)).
@@ -1617,16 +1617,15 @@ point at an upstream slower than the search's deadline. Setting
 ## LoomGovernanceJournalFailing
 
 A governance outbox row has waited more than 60 seconds for the governance journal
-([governance journal](../architecture/governance-journal.md)). Every change is still
-served: its row waits in the outbox, and the `governance_journal_drainer` worker appends it
-once the store takes it, exactly once. Until then a restore to a point after the change
-would not replay it. The drainer reports
-`loom.governance.outbox_oldest_undrained_seconds` from the process that holds the journal
-lease: the age of the oldest row past the journal's watermark, or, while that process has
-not read the watermark yet, of the oldest row committed since it took the lease. With no
-journal store, while the genesis waits for every replica to run the outbox migration, and
-from every process that does not hold the lease, it reports nothing and the rule stays
-quiet.
+([governance journal](../architecture/governance-journal.md)). Every change is still served:
+its row waits in the outbox, and the `governance_journal_drainer` worker appends it once the
+store takes it, exactly once. Until then a restore to a point after the change would not
+replay it. The drainer reports `loom.governance.outbox_oldest_undrained_seconds` from the
+process that holds the journal lease: the age of the oldest row past the journal's
+watermark, or, while that process has not read the watermark yet, of the oldest row
+committed since it took the lease. With no journal store, while the genesis waits for every
+replica to run the outbox migration, and from every process that does not hold the lease, it
+reports nothing and the rule stays quiet.
 
 First step: read the reason `/v1/health/ready` lists for the not-required check
 `governance_journal`, or run `loom doctor`, whose `governance_journal` line names the
@@ -1662,17 +1661,25 @@ not verify. The faults:
 
 - `loom.governance_journal_head does not name the journal's last record (<n>)`, in
   Postgres: the head row, which the server's role may update, names a record other than
-  the journal's last row, record `<n>`. An append would chain from the head row, so none
-  runs. The export names `record <m> (loom.governance_journal_head)` with `gap`. As the
-  server's role, set the head row back to the last row, then find out what moved it:
+  the journal's last row, record `<n>`, or is gone. An append would chain from the head
+  row, so none runs. The export names `record <m> (loom.governance_journal_head)` with
+  `gap`. As the server's role, which owns the head table, write the head row again from the
+  last row, then find out what moved it:
 
   ```sql
-  UPDATE loom.governance_journal_head h SET seq = j.seq, record_hash = j.record_hash
-  FROM (SELECT seq, record_hash FROM loom.governance_journal ORDER BY seq DESC LIMIT 1) j
-  WHERE h.id = 1;
+  INSERT INTO loom.governance_journal_head (id, seq, record_hash)
+  VALUES (
+      1,
+      coalesce((SELECT max(seq) FROM loom.governance_journal), 0),
+      coalesce(
+          (SELECT record_hash FROM loom.governance_journal ORDER BY seq DESC LIMIT 1),
+          decode(repeat('00', 32), 'hex')
+      )
+  )
+  ON CONFLICT (id) DO UPDATE SET seq = excluded.seq, record_hash = excluded.record_hash;
   ```
 
-  With an empty journal, set `seq` to 0 and `record_hash` to 32 zero bytes instead.
+  With an empty journal, it writes `seq` 0 and 32 zero bytes, as the migration does.
 
 - `journal object <n> does not follow the one before (…)` or
   `journal object <n> names no first record`, on a bucket: object `<n>`, written after the

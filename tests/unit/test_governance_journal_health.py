@@ -135,14 +135,19 @@ def test_an_undeclared_or_shared_failure_domain_warns_with_its_reason(
     assert "governance_journal_failure_domain" in h.repair and ANCHOR.search(h.repair)
 
 
-def test_an_unreachable_store_fails(store: MemoryJournalStore, status: StatusRows) -> None:
-    status.add("deploy:workers", 3, {})
+def test_an_unreachable_store_fails_and_shows_the_drainers_counts(
+    store: MemoryJournalStore, status: StatusRows
+) -> None:
+    """Fails when the answer for an unreachable store leaves out the outbox wait the
+    drainer's failed passes still measure, which the alert fires on."""
+    status.add("deploy:workers", 3, {"oldest_undrained_seconds": 75})
     store.down = True
     h = _health()
     assert h.reason == (
         "governance_journal_unavailable: bucket unreachable (EndpointConnectionError)"
     )
-    assert (h.ok, h.status()) == (False, "fail")
+    assert (h.ok, h.reachable, h.status()) == (False, False, "fail")
+    assert h.oldest_undrained_seconds == 75
     assert "credentials and network" in h.repair and ANCHOR.search(h.repair)
 
 
@@ -204,7 +209,8 @@ def test_a_head_row_moved_off_the_last_record_is_named_as_a_fault_of_a_store_tha
 ) -> None:
     """Fails when a fault the store shows reads as an unreachable store: its repair would
     send an operator to the network, and `loom doctor` would leave out the setup of a store
-    that answered."""
+    that answered. Fails too when the answer leaves out the genesis, which the fault does
+    not touch, or the outbox wait the drainer's failed passes measure."""
     ring = journal_env(monkeypatch)
     db = JournalPg()
     db.install(monkeypatch)
@@ -215,7 +221,7 @@ def test_a_head_row_moved_off_the_last_record_is_named_as_a_fault_of_a_store_tha
     monkeypatch.setattr(journal_store, "open_store", lambda *a, **k: reader)
     monkeypatch.setattr(settings, "governance_journal_failure_domain", "zone-b")
     health_mod._reset_for_tests()
-    status.add("deploy:workers", 3, {"store_fault": 1})
+    status.add("deploy:workers", 3, {"store_fault": 1, "oldest_undrained_seconds": 75})
     h = _health()
     assert h.reason == (
         "governance_journal_unavailable: loom.governance_journal_head does not name the "
@@ -223,6 +229,9 @@ def test_a_head_row_moved_off_the_last_record_is_named_as_a_fault_of_a_store_tha
     )
     assert (h.ok, h.reachable, h.status()) == (False, True, "fail")
     assert h.repair == health_mod.REPAIRS["fault"]
+    assert h.genesis_appended_at is not None and h.current_kid == "ak-1"
+    assert h.oldest_undrained_seconds == 75
+    assert "no genesis yet" not in h.detail()
 
 
 def test_a_fault_the_drainer_met_is_named_before_the_wait_it_causes(

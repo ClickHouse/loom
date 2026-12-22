@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple
 
 from server.core import governance_journal_store as journal_store
 from server.core import object_store, pg, readiness
@@ -150,6 +150,22 @@ def _domain_reason(domain: str) -> str:
     return SHARED_DOMAIN if domain.strip().lower() == "clickhouse" else ""
 
 
+class _Failure(NamedTuple):
+    """A failed store read: the check's reason and repair, and whether the store answered
+    (it shows a fault) or not (an outage)."""
+
+    reason: str
+    repair: str
+    reachable: bool
+
+
+def _store_failure(e: BaseException) -> _Failure:
+    reason = f"{UNAVAILABLE}: {journal_store.reason(e)}"
+    if isinstance(e, journal_store.JournalFault):
+        return _Failure(reason, REPAIRS["fault"], True)
+    return _Failure(reason, REPAIRS["unreachable"], False)
+
+
 async def health(*, ch: Any = None) -> JournalHealth:
     """The journal's state now. Never raises: a failed read is the reason."""
     kind = journal_store.configured()
@@ -178,7 +194,7 @@ async def health(*, ch: Any = None) -> JournalHealth:
     domain_reason = _domain_reason(domain)
     target: Literal["met", "not_met"] = "not_met" if domain_reason else "met"
 
-    def answer(ok: bool, reason: str, repair: str, *, reachable: bool = True) -> JournalHealth:
+    def answer(ok: bool, reason: str, repair: str, reachable: bool = True) -> JournalHealth:
         return JournalHealth(
             store=kind or None,
             reachable=reachable,
@@ -191,30 +207,35 @@ async def health(*, ch: Any = None) -> JournalHealth:
 
     st = journal_store.open_store(kind, read_only=True)
     assert st is not None  # a configured kind opens
+    # A failed store read is the answer once what still reads is in: the genesis past a
+    # fault the store shows, and the drainer's counts past either, which the alert fires on.
+    failure: _Failure | None = None
     try:
         await st.ping()
-        genesis = await _genesis(st)
-        if genesis is not None:
-            base["current_kid"] = (await st.key_history()).current_kid()
-    except journal_store.JournalFault as e:  # the store answered: its setup still reads
-        return answer(False, f"{UNAVAILABLE}: {journal_store.reason(e)}", REPAIRS["fault"])
-    except Exception as e:  # noqa: BLE001 — an unreachable store is this check's answer
-        reason = f"{UNAVAILABLE}: {journal_store.reason(e)}"
-        return answer(False, reason, REPAIRS["unreachable"], reachable=False)
-    if genesis is not None:
-        base["genesis_appended_at"] = genesis.appended_at
-        base["coverage_start"] = genesis.coverage_start
+    except Exception as e:  # noqa: BLE001 — a failed store read is this check's answer
+        failure = _store_failure(e)
+    if failure is None or failure.reachable:
+        try:
+            genesis = await _genesis(st)
+            if genesis is not None:
+                base["genesis_appended_at"] = genesis.appended_at
+                base["coverage_start"] = genesis.coverage_start
+                base["current_kid"] = (await st.key_history()).current_kid()
+        except Exception as e:  # noqa: BLE001 — a failed store read is this check's answer
+            failure = failure or _store_failure(e)
     try:
         # The lease holder's passes: one that stood aside for the lease declares no counts.
         finished, detail = await status_store.newest_pass(
             WORKER, within=PASS_WINDOW, counted="configured", ch=ch
         )
     except Exception:  # noqa: BLE001 — an unread status store fails closed
-        return answer(False, UNREAD_PASS, REPAIRS["no_pass"])
+        return answer(False, *(failure or _Failure(UNREAD_PASS, REPAIRS["no_pass"], True)))
     counts = status.stored_public_counts(WORKER, detail)
     base["head_seq"] = counts.get("head_seq")
     base["oldest_undrained_seconds"] = counts.get("oldest_undrained_seconds")
     base["lag_seconds"] = counts.get("lag_seconds")
+    if failure is not None:
+        return answer(False, *failure)
     if finished is None or (datetime.now(UTC) - finished).total_seconds() > STALE_S:
         return answer(False, NO_PASS, REPAIRS["no_pass"])
     if counts.get("audit_key_gone"):

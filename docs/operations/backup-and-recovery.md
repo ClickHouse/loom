@@ -1254,11 +1254,11 @@ GRANT SELECT, INSERT ON loom.governance_journal TO loom_server;
 
 The head and the month data keys stay the server role's. The chain ends at the journal
 table's last row, so a head row moved off it fails verification, the drainer's passes and
-the health check. A later migration that changes
-the journal table runs as its owner. `loom doctor` warns while the server's role owns the
-table and fails while that role lacks a privilege it needs on any of the three tables. A Postgres store covers restores of ClickHouse only:
-a restore of that Postgres to an earlier point takes the journal back with it, and replays
-none of it.
+the health check. A later migration that changes the journal table runs as its owner.
+`loom doctor` warns while the server's role owns the table and fails while that role lacks a
+privilege it needs on any of the three tables. A Postgres store covers restores of
+ClickHouse only: a restore of that Postgres to an earlier point takes the journal back with
+it, and replays none of it.
 
 `loom doctor` prints a `governance_journal` line: the store, its genesis and coverage
 start, the declared failure domain, then the store's setup (object lock with no default

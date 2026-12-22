@@ -99,15 +99,15 @@ The outbox follows the memory authority, whatever table a removal touches:
 | ClickHouse       | `loom.governance_outbox`, a `MergeTree` by `(committed_at, record_id)` |
 | Postgres         | Postgres `loom.governance_outbox`, keyed by `(org, record_id)`         |
 
-The ClickHouse table is partitioned by day and takes no TTL, mutation or lightweight
-delete, so rows leave only as whole day partitions; an org's deletion keeps its rows
-(build N-1's excepted, see [rolling upgrades](#rolling-upgrades)).
-The [drainer](#the-drainer) copies each row into the journal store and drops a day once it
-ended 8 days ago and the journal holds each of its rows. The default store (`''`) is on
-wherever originals go to the document bucket or Postgres holds live memory, so those deployments write rows
-from the upgrade on, with nothing set: one row per removal (one per page of ids), of
-some 200 bytes plus a body of ids, usually under 1 KB. A deployment that serves ten
-removals a second adds under a million rows, a few hundred MB before compression, a day.
+The ClickHouse table is partitioned by day and takes no TTL, mutation or lightweight delete,
+so rows leave only as whole day partitions; an org's deletion keeps its rows (build N-1's
+excepted, see [rolling upgrades](#rolling-upgrades)). The [drainer](#the-drainer) copies
+each row into the journal store and drops a day once it ended 8 days ago and the journal
+holds each of its rows. The default store (`''`) is on wherever originals go to the document
+bucket or Postgres holds live memory, so those deployments write rows from the upgrade on,
+with nothing set: one row per removal (one per page of ids), of some 200 bytes plus a body
+of ids, usually under 1 KB. A deployment that serves ten removals a second adds under a
+million rows, a few hundred MB before compression, a day.
 
 `record_id`, `kind`, `effect` (`restrictive` for a removal), `filed_on` (`namespace`,
 `org` or `deployment`), `change_id` (the request id), `actor` and the identity columns
@@ -448,15 +448,15 @@ deletes its earlier versions, and `--check-open` reads each.
 In Postgres, `loom.governance_journal` holds one row per note (`seq`, `record_id` unique,
 `kind`, `committed_at`, `appended_at`, `key_id`, the hashes and the note), appended in one
 transaction under a lock on `loom.governance_journal_head`; `loom.governance_journal_keys`
-holds the month data keys, which `loom secrets reseal` reseals with the other stored
-values. Triggers refuse every update, delete and truncate, and the server's role holds
-only `SELECT` and `INSERT` on the journal table once its ownership moves to another role
-([setup](../operations/backup-and-recovery.md#governance-journal-store)). The chain ends
-at the journal's last row, never where the head row says, since the server's role may
-update that row: a head row that disagrees with the last row fails verification (`gap`),
-each drainer pass and the health check. One statement reads both, so an append that
-commits beside the check never shows as a moved head row. A Postgres
-store covers ClickHouse restores only: a restore of that Postgres takes its journal back too.
+holds the month data keys, which `loom secrets reseal` reseals with the other stored values.
+Triggers refuse every update, delete and truncate, and the server's role holds only `SELECT`
+and `INSERT` on the journal table once its ownership moves to another role
+([setup](../operations/backup-and-recovery.md#governance-journal-store)). The chain ends at
+the journal's last row, never where the head row says, since the server's role may update
+that row: a head row that disagrees with the last row fails verification (`gap`), each
+drainer pass and the health check. One statement reads both, so an append that commits
+beside the check never shows as a moved head row. A Postgres store covers ClickHouse
+restores only: a restore of that Postgres takes its journal back too.
 
 ## Notes and the chain
 
@@ -567,21 +567,21 @@ rather than append a second genesis.
 
 `loom reconcile` verifies the journal from the last note appended an hour before its replay
 start through the head before any step, and exits 4 when it does not verify, naming the
-record and the fault, and for a fault the store shows the object or row that shows it.
-An anchor whose bisection meets a record that does not read starts from record 1, so the
-fault is named, never reported as a read failure.
-`loom governance-journal export` writes the notes and the audit keys for an offline check
-with a standard signed-note verifier.
+record and the fault, and for a fault the store shows the object or row that shows it. An
+anchor whose bisection meets a record that does not read starts from record 1, so the fault
+is named, never reported as a read failure. `loom governance-journal export` writes the
+notes and the audit keys for an offline check with a standard signed-note verifier.
 
 Readiness lists `governance_journal` as not required: it fails when the store is
 unreachable, when the store shows a record written over, removed or out of its chain (its
 own read, or a drainer pass that reports `store_fault`), when no drainer pass finished in
 the last 60 seconds, when an outbox row has waited longer, and when the deployment has no
-journal store (Loom Lite, or ClickHouse
-alone with originals outside S3), which `ops.incidents` then shows as a standing `warn`
-incident. The store's failure domain undeclared or shared with ClickHouse passes readiness
-and warns. `ops.health` and `loom doctor` show the same, with the repair: `fail` for an
-unavailable journal, `warn` for a recovery target not met, no store included.
+journal store (Loom Lite, or ClickHouse alone with originals outside S3), which
+`ops.incidents` then shows as a standing `warn` incident. The store's failure domain
+undeclared or shared with ClickHouse passes readiness and warns. `ops.health` and
+`loom doctor` show the same, with the repair: `fail` for an unavailable journal, `warn` for
+a recovery target not met, no store included. A failed store read still shows the drainer's
+last counts, and the genesis when the store answered.
 
 ## Erasure
 
@@ -590,13 +590,13 @@ The outbox holds no memory content, and is classified as such in the erasure cen
 and subject ids, an erasure's scope and a blacklist pattern stay plain in a row until the
 row is journalled and sealed, and an org's deletion keeps them: a row stays until its day
 ended 8 days ago and the journal holds each of its rows, when the day leaves the outbox. In
-the journal those values are sealed under the month's data key, and the journal's tables
-are classified with no memory content. The erasure saga's own record goes to the outbox
-before the saga's first write, and its receipt before its completed row.
-`loom reconcile` writes an erasure's record before it runs the erasure again or requeues
-it (after a Postgres restore, once the erasure's refusal rows are copied back), and a
-redaction it runs again writes a `memory.redact` record before it scrubs a version,
-whether the version is below the head or is the restored copy's head.
+the journal those values are sealed under the month's data key, and the journal's tables are
+classified with no memory content. The erasure saga's own record goes to the outbox before
+the saga's first write, and its receipt before its completed row. `loom reconcile` writes an
+erasure's record before it runs the erasure again or requeues it (after a Postgres restore,
+once the erasure's refusal rows are copied back), and a redaction it runs again writes a
+`memory.redact` record before it scrubs a version, whether the version is below the head or
+is the restored copy's head.
 
 ## Rolling upgrades
 
