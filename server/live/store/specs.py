@@ -68,6 +68,8 @@ class ActiveOp:
     probed_at: datetime | None = None
     # Why the last probe failed; "" when it passed or none ran.
     probe_reason: str = ""
+    # The probes in a row that failed; 0 after a passing one.
+    consecutive_failures: int = 0
 
     @property
     def shown_state(self) -> ProbeState:
@@ -305,7 +307,7 @@ async def active_operations(
     with decision_reads():
         found = await (ch or _default_client()).query_all(
             "SELECT namespace, source_name, spec_digest, operation, definition, probe_state, "
-            "probed_at, probe_reason "
+            "probed_at, probe_reason, consecutive_failures "
             f"FROM {SPECS} FINAL WHERE {_KEYS} AND operation != '' AND deleted = 0 "
             "ORDER BY namespace, source_name, operation LIMIT {lim:UInt32}",
             params={"org": org, **params},
@@ -350,6 +352,7 @@ def active_op(op: Operation, r: Mapping[str, Any]) -> ActiveOp:
         str(r["probe_state"]),
         probed_at=instant(probed) if isinstance(probed, datetime) else None,
         probe_reason=str(r.get("probe_reason") or ""),
+        consecutive_failures=int(r.get("consecutive_failures") or 0),
     )
 
 

@@ -2219,6 +2219,9 @@ device approval and refresh grants. `verified_email` is optional session metadat
 Keeper record and `loom.oauth_state` (`String DEFAULT ''`). A build without the field can
 read the record and drop it on rewrite; the receiving build treats omission as empty and
 checks the actual subject and accounts, never a guessed email or a verification exemption.
+With single sign-on off, a refresh of a grant that came through no org connection and
+carries a verified email is refused, as one that holds an identity provider token is: the
+session signed in through single sign-on, and nothing vouches for it.
 The held compare-and-set value remains the exact raw value read. A local provisioning
 outage uses the existing refresh put-back path, preserving the same token, family and
 current sealed upstream credential. Account activity and roles are still rechecked, so
@@ -4237,7 +4240,10 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   source: a process that holds none answers its namespaces as unavailable, and
   `tracker.source.inspect` by name, `tracker.source.check` and
   `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED` before the source is asked.
-  `tracker.source.rotate` enters the credential again.
+  `tracker.source.rotate` enters the credential again. A sign-in session's refresh
+  token from the identity provider is sealed the same way. When it does not open, the
+  session is refused at its next refresh and its owner signs in again, whether single
+  sign-on is on or off, and a sign-in in flight starts again.
 - **Ledger arguments.** `loom.agent_events` stores free-text arguments as
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.

@@ -597,11 +597,21 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             if input.narrow_spans and top:
                 await live._narrow_spans(embedder, query_vec, top)
             await _mark(org, ns, top, restores, heads, found)
+            # Before the discussion, which then describes the part a snippet serves.
+            hit_evidence.place_snippets(
+                top,
+                chars=input.snippet_chars,
+                contains=input.contains,
+                whole=input.contains_whole,
+                terms=live.query_words(input),
+            )
             await discussion_hits.attach_discussion(
                 org, top, include_turns=input.include_turns, narrow=input.narrow_spans
             )
             for hit in top:
                 hit.next = hit_evidence.default_next(hit, input.known_as_of)
+            # No place is known at a record time: a cut hit keeps the read of its document.
+            hit_evidence.snip(top)
             undone = sorted(restores.in_second)
             found.in_second = len(undone) + await store.retired_in_second(
                 org, ns, asked.k_s, besides=undone

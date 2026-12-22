@@ -27,7 +27,9 @@ its column out, with the reason on the card.
 card per registration with the operations the caller's role and subject admit, read in
 three statements whatever the number of registrations, and an index line of each
 registration and operation, which holds no probe state, once every live replica runs
-`schema_cards.CATALOG_LINES_MIGRATION`.
+`schema_cards.CATALOG_LINES_MIGRATION`. A serving registration's card reads `failed` while
+one of its operations, shown to the reader or not, failed its scheduled probe
+`probes.PROBE_FAILURES_FAILED` times in a row.
 
 `write_probe` stores what a golden-parameter probe found on its operation's row, which the
 card shows: the check worker's probe phase calls it, under the namespace's registration
@@ -71,7 +73,7 @@ from server.core.errors import (
     QuotaExceededError,
     ValidationError,
 )
-from server.core.read_envelope import NextCall, SourceState
+from server.core.read_envelope import NextCall
 from server.core.ttl_cache import MISS, TtlCache
 from server.live.app import broker, checklist, registrations
 from server.live.app.reach import LiveReach
@@ -90,6 +92,7 @@ if TYPE_CHECKING:
     from server.knowledge.api.models_catalog import CatalogCard, LiveOperationView
     from server.knowledge.app.address_copies import StoredFields
     from server.knowledge.app.catalog import IndexLine
+    from server.knowledge.domain.catalog_card import CardState
 
 log = logging.getLogger(__name__)
 
@@ -807,13 +810,16 @@ def _op_view(row: SourceRow, active: ActiveOp) -> LiveOperationView:
     )
 
 
-def _state(row: SourceRow) -> SourceState:
+def _state(row: SourceRow, ops: Sequence[ActiveOp]) -> CardState:
     """A registration's state as a catalogue card names it: a ready one serving is
-    current, a pending one unknown, and a refused or stale one not syncing."""
+    current, or failed while one of its active operations `ops`, whether or not the reader
+    is shown it, failed its scheduled probe `probes.PROBE_FAILURES_FAILED` times in a row; a
+    pending one unknown, and a refused or stale one not syncing."""
     serving, _ = registrations.serving_state(row, utc_now())
-    if serving == "ready":
-        return "current"
-    return "unknown" if serving == "pending" else "not_syncing"
+    if serving != "ready":
+        return "unknown" if serving == "pending" else "not_syncing"
+    failed = probes.registration_failed(a.consecutive_failures for a in ops)
+    return "failed" if failed else "current"
 
 
 async def _admitted(
@@ -884,7 +890,7 @@ class LiveCards:
                     kind=f"live_{row.engine}",
                     engine="native",
                     owner="namespace",
-                    state=_state(row),
+                    state=_state(row, active),
                     description=description,
                     date_kind="event",
                     mode=ModeView(computed=live, capability_ceiling=live, terms_ceiling=live),
