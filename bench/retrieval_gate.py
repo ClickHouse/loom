@@ -94,7 +94,8 @@ def arm_values(
 
 
 def _read(value: Any) -> Any:
-    """A knob's value as the server reads it: a string stripped (`rerank`'s reading)."""
+    """A knob's or a recorded setting's value as the server reads it: a string stripped
+    (`rerank` and `knowledge_search_rerank_default` are)."""
     return value.strip() if isinstance(value, str) else value
 
 
@@ -115,9 +116,9 @@ def check_pair(
     differ in more than their one arm, a request knob (`arm_field`) or a runtime setting
     (`arm_setting`): `params` or recorded `settings` that differ on another key, an arm
     that holds one value in both as the server reads it (`_read`), and a report that names
-    no value for the arm. A knob a
-    report left out, or sent blank or null, ran at the op's default, which may be the
-    other arm's value, and a setting it did not record cannot be shown to have run."""
+    no value for the arm. A knob a report left out, or sent blank or null, ran at the op's
+    default, which may be the other arm's value, and a setting it did not record cannot be
+    shown to have run."""
     if (arm_field is None) == (arm_setting is None):
         raise ValueError("one arm: a field or a setting")
     differ = _differ(baseline, treatment, "instrument")
