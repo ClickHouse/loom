@@ -35,11 +35,13 @@ def main(argv: list[str] | None = None) -> int:
 
     # SDK commands use their session; Lite's child reads its data directory's file.
     if raw[:1] != ["lite"] and not runs_sdk_command(raw):
+        # Read before the copy, which may set LOOM_ENV_FILE before a value it stops at.
+        env_file = env_file_path()
         try:
             _load_dotenv_like_the_container()
         except (OSError, ValueError) as e:
             # Unreadable, undecodable, or a value the environment refuses (a NUL byte).
-            print(f"✗ cannot load {env_file_path()}: {e}", file=sys.stderr)
+            print(f"✗ cannot load {env_file}: {e}", file=sys.stderr)
             return 2
     from server.cli.app import main as server_main
 

@@ -301,6 +301,19 @@ def test_a_file_the_copy_cannot_apply_stops_the_command_naming_it(
     assert capsys.readouterr().err.startswith("✗ cannot load .env: ")
 
 
+def test_the_stop_names_the_file_read_though_its_copy_named_another(
+    cwd: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A file whose LOOM_ENV_FILE line comes before a value the environment refuses: the
+    copy sets LOOM_ENV_FILE before it stops, and the line still names the file read.
+    Fails when the line reads the path again after the copy."""
+    from server.cli import _entrypoint
+
+    (cwd / ".env").write_bytes(b"LOOM_ENV_FILE=other.env\nZZ_DOTENV_A=a\x00b\n")
+    assert _entrypoint.main(["--version"]) == 2
+    assert capsys.readouterr().err.startswith("✗ cannot load .env: ")
+
+
 def test_a_python_dotenv_whose_reader_moved_raises(
     cwd: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
