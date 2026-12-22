@@ -55,15 +55,18 @@ UNPROJECTED: dict[str, str] = {
         " memory's text"
     ),
     "InboxListInput": (
-        "at most 500 inboxes, each its settings: a description of at most 2000 characters,"
+        "at most 500 inboxes, each with its settings: a description of at most 2000 characters,"
         " a webhook URL of at most 2048 and at most 200 posters"
     ),
-    "MemoryHistoryInput": "one key's revisions, read whole to audit its timeline",
+    "MemoryHistoryInput": (
+        "at most 500 revisions of one key a page, each with the value the history panel"
+        " compares with the current one"
+    ),
     "SessionBriefListInput": (
         "at most 50 brief summaries a page, a goal and status each but never the brief's"
         " text, which `brief_chars` counts"
     ),
-    "TaskHistoryInput": "one task's events in order, read whole as its timeline",
+    "TaskHistoryInput": "at most 1000 events of one task in order, read whole as its timeline",
     "BlacklistListInput": "a short admin list; no page reads it in part",
     "EntityHistoryInput": (
         "several lists of short decision and join entries in one answer, read whole; "
@@ -127,8 +130,7 @@ PROJECTED = {
 
 def _list_inputs() -> dict[str, type[BaseModel]]:
     """{class name: model} for each list-shaped input model a wire model module defines,
-    whatever its bases; the test reads `limit` and `fields` from `model_fields`, so an
-    inherited field counts and `fields` of any type does."""
+    whatever its bases."""
     pat = re.compile(r"\w*(?:List|Threads|Repos|History|Search)\w*Input")
     out: dict[str, type[BaseModel]] = {}
     for path in _wire_model_files():
@@ -141,12 +143,14 @@ def _list_inputs() -> dict[str, type[BaseModel]]:
                 and value.__module__ == module.__name__
             ):
                 # A name is the census's key: two models of one name would share a reason.
-                assert out.setdefault(name, value) is value, f"two list inputs named {name}"
+                assert name not in out, f"two list inputs named {name}"
+                out[name] = value
     return out
 
 
 def test_every_list_with_a_limit_takes_fields_or_is_named() -> None:
     inputs = _list_inputs()
+    # Read from `model_fields`: an inherited field counts, and `fields` of any type does.
     with_limit = {n for n, model in inputs.items() if "limit" in model.model_fields}
     unprojected = {n for n in with_limit if "fields" not in inputs[n].model_fields}
     assert PROJECTED <= set(inputs), sorted(PROJECTED - set(inputs))
