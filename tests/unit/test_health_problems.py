@@ -1292,6 +1292,7 @@ def test_a_configuration_held_sealed_grades_the_environments_embedder_as_unread(
     naming why which serves is not known, as `loom doctor` grades that answer, not the
     error of a process that refuses to start. Fails with the hold left out of the graded
     state."""
+    from server.auth import sealing
     from server.core.secrets_at_rest import SealingUnavailable
     from server.insights.app import provider_runtime
     from server.settings import settings
@@ -1299,7 +1300,8 @@ def test_a_configuration_held_sealed_grades_the_environments_embedder_as_unread(
     monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-small")
     monkeypatch.setattr("server.embedding.embedder.provider_key", lambda p: "")
     monkeypatch.setattr("server.embedding.embedder.gateway.keyless", lambda: False)
-    monkeypatch.setattr(provider_runtime, "_sealed_held", "c2" if held else "")
+    monkeypatch.setattr(provider_runtime, "_sealed_held", held)
+    monkeypatch.setattr(sealing, "configuration_refusal", lambda: "")
     body = health_client.get("/v1/health").json()
     [missing] = [p for p in body["problems"] if p["code"] == "embedder_key_missing"]
     assert missing["severity"] == ("warn" if held else "error")
@@ -1325,7 +1327,7 @@ def test_a_configuration_held_behind_a_refused_root_names_the_refusal(
     monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-small")
     monkeypatch.setattr("server.embedding.embedder.provider_key", lambda p: "")
     monkeypatch.setattr("server.embedding.embedder.gateway.keyless", lambda: False)
-    monkeypatch.setattr(provider_runtime, "_sealed_held", "c2")
+    monkeypatch.setattr(provider_runtime, "_sealed_held", True)
     monkeypatch.setattr(sealing, "configuration_refusal", lambda: refusal)
     body = health_client.get("/v1/health").json()
     [missing] = [p for p in body["problems"] if p["code"] == "embedder_key_missing"]
@@ -1345,7 +1347,7 @@ def test_a_configuration_held_sealed_grades_the_environments_fake_as_a_warn(
     from server.settings import settings
 
     monkeypatch.setattr(settings, "require_real_providers", True)
-    monkeypatch.setattr(provider_runtime, "_sealed_held", "c2" if held else "")
+    monkeypatch.setattr(provider_runtime, "_sealed_held", held)
     body = health_client.get("/v1/health").json()
     [fake] = [p for p in body["problems"] if p["code"] == "fake_embedder"]
     assert fake["severity"] == ("warn" if held else "error")

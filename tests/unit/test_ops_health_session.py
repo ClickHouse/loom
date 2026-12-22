@@ -242,7 +242,7 @@ def test_ops_health_names_the_hold_of_a_configuration_held_sealed(
     else:
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setattr("server.llm.gateway.keyless", lambda: False)
-    monkeypatch.setattr(provider_runtime, "_sealed_held", "c2" if held else "")
+    monkeypatch.setattr(provider_runtime, "_sealed_held", held)
     monkeypatch.setattr(sealing, "configuration_refusal", lambda: "")
     monkeypatch.setattr(ch_module, "get_client", lambda: _OpsCH())
 
@@ -275,7 +275,7 @@ def test_the_line_of_a_configuration_held_sealed_gives_the_sealing_root_problems
     from server.insights.app import provider_runtime
 
     monkeypatch.setattr(settings, "extraction_queue_enabled", True)
-    monkeypatch.setattr(provider_runtime, "_sealed_held", "c2")
+    monkeypatch.setattr(provider_runtime, "_sealed_held", True)
     monkeypatch.setattr(sealing, "configuration_refusal", lambda: refusal)
     monkeypatch.setattr(ch_module, "get_client", lambda: _OpsCH())
 

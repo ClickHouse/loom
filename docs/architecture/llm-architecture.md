@@ -119,10 +119,11 @@ is held, so nothing embeds, and the process starts for the dashboard that saves 
 replacement. It is skipped too while the committed configuration is sealed under a sealing
 root the process does not hold, as the key manager has not unwrapped it or the root it
 answered is refused (`provider_runtime.sealed_configuration_held`): its load holds model
-work, and the configuration refresh applies it once the root opens. A reset of a saved
-configuration to the environment's is refused with 409 while the environment's embedder
-lacks its key in that server's environment, or is a `local` model and that server lacks
-`fastembed`.
+work, and the configuration refresh applies it once the root opens, with no embedder
+check: model work resumes, and an embedder of it without its key answers each call
+`PROVIDER_REFUSED` until a restart's check refuses it. A reset of a saved configuration to
+the environment's is refused with 409 while the environment's embedder lacks its key in
+that server's environment, or is a `local` model and that server lacks `fastembed`.
 
 | Provider     | Module                           | Model names                                                                | Needs                                                                                                                               | Notes                                                                                                                    |
 | ------------ | -------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |

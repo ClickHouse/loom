@@ -326,7 +326,7 @@ def test_a_process_that_starts_while_the_key_manager_is_down_serves_and_opens_la
     monkeypatch.setattr(provider_runtime, "configurations", AsyncMock(return_value=[config]))
     monkeypatch.setattr(provider_runtime, "get_model_work_gate", lambda: gate)
     monkeypatch.setattr(provider_runtime, "_maintenance_config_id", None)
-    monkeypatch.setattr(provider_runtime, "_sealed_held", "")
+    monkeypatch.setattr(provider_runtime, "_sealed_held", False)
     monkeypatch.setattr(provider_runtime, "_applied_version", "")
     monkeypatch.setattr(provider_runtime, "_environment_settings", None)
     source = {

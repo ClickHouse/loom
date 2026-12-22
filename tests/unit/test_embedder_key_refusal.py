@@ -524,13 +524,23 @@ async def test_the_environment_embedder_refuses_where_nothing_saved_serves(
 ) -> None:
     """None saved, a reset to the environment's, a change still pending with none
     committed, or no table before the first migrations: nothing loaded later supplies the
-    key, so the boot refuses before it enrolls."""
+    key, so the boot refuses before it enrolls, asking the key manager nothing, as no
+    envelope opens. Fails when a reset waits on a key manager that does not answer."""
+    from server.auth import sealing
+
     monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
     reads = _saved(monkeypatch, answer)
+    asked: list[bool] = []
+
+    async def unwrap_once(*, backoff: bool = True) -> None:
+        asked.append(backoff)
+
+    monkeypatch.setattr(sealing, "unwrap_once", unwrap_once)
     with caplog.at_level(logging.ERROR, logger="server.boot"):
         with pytest.raises(embedder.EmbedderKeyMissing):
             await boot.require_embedder_before_enrolling(object())
     assert reads == [True]
+    assert asked == []
     assert any("OPENAI_API_KEY" in r.getMessage() for r in caplog.records)
 
 
@@ -657,12 +667,16 @@ async def test_a_configuration_sealed_under_a_root_not_held_holds_model_work_unc
     start while it is held, though neither the environment's embedder nor that
     configuration's has its key. Each warning says why the root is not held: a refused
     sealing configuration's refusal, else the key manager's silence. Once the root opens,
-    the load applies the configuration and the check refuses, naming it. Fails when the
-    boot refuses for the environment's embedder while the configuration is held, asks the
-    key manager after reading it, or blames the key manager for a refused root."""
+    the refresh pass's load applies the configuration and model work resumes: each
+    embedding call answers PROVIDER_REFUSED naming it and health reports
+    `embedder_key_missing` as an error, as on a replica whose configuration is replaced by
+    one without the key, and the check a restart runs refuses with the same message. Fails when the boot refuses for the environment's embedder while the
+    configuration is held, asks the key manager after reading it, or blames the key
+    manager for a refused root."""
     from server.auth import sealing
     from server.core.secrets_at_rest import SealingUnavailable
     from server.insights.app import provider_runtime
+    from server.observability.problems import HealthState, collect_problems
 
     monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
     rows = [_sealed({})]
@@ -688,7 +702,7 @@ async def test_a_configuration_sealed_under_a_root_not_held_holds_model_work_unc
         await boot.require_embedder_before_enrolling(object())
         assert asked == ["unwrap uncounted", "open"]
         assert await _after_enrolling(monkeypatch, rows) is None
-    assert provider_runtime.sealed_configuration_held() == "c2"
+    assert provider_runtime.sealed_configuration_held() is True
     assert provider_runtime.get_model_work_gate().closed
     assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == [
         "embedder check before enrolling: the saved model configuration is sealed under a "
@@ -697,10 +711,20 @@ async def test_a_configuration_sealed_under_a_root_not_held_holds_model_work_unc
         f"sealed under a sealing root this process does not hold ({why})",
     ]
     unwrapped = True
-    await provider_runtime.load_active_configuration(hold_sealed=True)
-    assert provider_runtime.sealed_configuration_held() == ""
+    await provider_runtime.load_active_configuration(rows)  # the refresh pass's load
+    assert provider_runtime.sealed_configuration_held() is False
+    assert not provider_runtime.get_model_work_gate().closed
+    with pytest.raises(embedder.EmbedderKeyMissing) as served:
+        embedder.get_embedder()
+    assert served.value.code == "PROVIDER_REFUSED"
+    # `/v1/health`'s state once nothing is held sealed: the applied embedder is an error.
+    state = HealthState(models_served=True, saved_embedder=embedder.applied_saved_embedder())
+    assert {p.code: p.severity for p in collect_problems(settings, state)}[
+        "embedder_key_missing"
+    ] == "error"
     with pytest.raises(embedder.EmbedderKeyMissing) as refused:
         boot.require_embedder()
+    assert refused.value.message == served.value.message
     assert refused.value.message.startswith(
         "The configuration saved in Settings → Models & keys serves text-embedding-3-large"
     )

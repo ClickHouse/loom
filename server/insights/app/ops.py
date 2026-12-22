@@ -679,7 +679,7 @@ async def _served_session_search_checks(ch: Any) -> list[OpsHealthCheck]:
         ch,
         saved_embedder=applied_saved_embedder(),
         refused=refused_configuration(),
-        held_sealed=bool(sealed_configuration_held()),
+        held_sealed=sealed_configuration_held(),
     )
 
 

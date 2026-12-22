@@ -35,9 +35,9 @@ _environment_settings: dict[str, Any] | None = None
 # Why the stored configuration was not applied ('' when it was): /v1/health says so.
 _refused = ""
 _maintenance_config_id: str | None = None
-# The committed configuration held unopened, sealed under a sealing root this process does
-# not hold ('' when none): `sealed_configuration_held`.
-_sealed_held = ""
+# Whether the committed configuration is held unopened, sealed under a sealing root this
+# process does not hold: `sealed_configuration_held`.
+_sealed_held = False
 
 
 def environment_settings() -> dict[str, Any]:
@@ -207,9 +207,8 @@ def committed_setup(active: dict[str, Any]) -> ProviderSetupInput | None:
     it: an envelope no root this process holds opens, or a reset whose embedding space
     differs from the environment's. SealingUnavailable for an envelope sealed under a
     sealing root this process does not hold: the key manager has not unwrapped it, or the
-    root it answered is refused. The load,
-    `served_settings` and the boot's embedder check before enrolling
-    (`boot.require_embedder_before_enrolling`) read it."""
+    root it answered is refused. The load, `served_settings` and the boot's embedder
+    check before enrolling (`boot.require_embedder_before_enrolling`) read it."""
     if active["state"] == "environment":
         expected = json.loads(active.get("progress", "{}")).get("environment")
         if expected and embedding_space.identity(json.loads(expected)) != environment_embedding():
@@ -224,13 +223,13 @@ def committed_setup(active: dict[str, Any]) -> ProviderSetupInput | None:
         raise RuntimeError(f"{unopened_refusal()} before starting Loom.") from None
 
 
-def sealed_configuration_held() -> str:
-    """The committed configuration this process holds unopened, as it is sealed under a
-    sealing root this process does not hold (the key manager has not unwrapped it, or the
-    root it answered is refused); '' when there is none. Its load
-    holds model work (`load_active_configuration`'s `hold_sealed`) and the refresh loop
-    applies it once the root opens, so which embedder serves is not known before; the
-    boot's embedder check after the load (`boot.require_embedder`) skips meanwhile."""
+def sealed_configuration_held() -> bool:
+    """Whether this process holds the committed configuration unopened, as it is sealed
+    under a sealing root this process does not hold (the key manager has not unwrapped
+    it, or the root it answered is refused). Its load holds model work (`hold_sealed`),
+    and the refresh loop applies it once the root opens, so which embedder serves is not
+    known before; the boot's embedder check after the load (`boot.require_embedder`)
+    skips meanwhile."""
     return _sealed_held
 
 
@@ -364,11 +363,11 @@ async def load_active_configuration(
     except SealingUnavailable:
         if not hold_sealed:
             raise
-        _sealed_held = str(active["config_id"])
+        _sealed_held = True
         if pending is None and _maintenance_config_id is None:
             _hold_admission(str(active["config_id"]))
         return
-    _sealed_held = ""
+    _sealed_held = False
     target = _embedding_target(setup)
     changed = target != current_embedding()
     if setup is not None and _refuse(setup, pending is None, str(active["config_id"])):
