@@ -1020,7 +1020,7 @@ there.
 - To keep a branch's readers its own, give it a join rule stricter than its trunk's, or
   another classification, with `code.repo.set_access`.
 - Branches take their trunk's readers only once every live Loom process runs migration
-  337 ([upgrades](../../operations/upgrades.md#branches-take-their-trunks-readers)).
+  339 ([upgrades](../../operations/upgrades.md#branches-take-their-trunks-readers)).
 
 `code.repos` lists each branch's `inherits_trunk_access`, `inheritance` (`inherits`,
 `from_upgrade` or `off`) and, for `off`, `inheritance_blocked_by`, and the repository's card
@@ -1102,8 +1102,8 @@ the same edits from a terminal, are in [repository groups](repository-groups.md)
 
 ## How Loom reads a repository reference
 
-Every operation that takes a repository reference (`repo`, `repos`, `repo_name`,
-`document_repo`, a skill's `source.repo`), `loom decisions extract --repo` and the
+Every operation that takes a repository reference (`repo`, `repos`, `code_repos`,
+`repo_name`, `document_repo`, a skill's `source.repo`), `loom decisions extract --repo` and the
 `--repo` and `--source-repo` options of the `loom` commands the Python SDK serves read
 the value by one rule, and so do the coding-agent plugins for a checkout's remotes and
 the repository their settings name (`LOOM_REPO_REMOTE`, `LOOM_CODE_REPO`, `code_repo`). Characters that render as nothing are removed wherever they stand

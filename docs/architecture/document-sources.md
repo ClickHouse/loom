@@ -120,9 +120,19 @@ try.
 **A source whose upstream turned its API off.** A turn that meets the upstream's answer
 that its admin turned the API off ends at once `upstream_disabled`, a failing status, and
 charges no item. The pass skips the source until an admin updates it or asks for a sync
-after that answer, or a passing check of the API the turns call clears the status with a
-request recorded
+after that answer, or a passing check or scheduled probe of the API the turns call clears
+the status with a request recorded
 ([an upstream that turned its API off](failure-and-recovery.md#source-freshness-and-an-upstream-that-turned-its-api-off)).
+
+**A source that failed is probed on a schedule.** The `knowledge_source_probes` worker
+probes each source in `failed` or `upstream_disabled` whose credential Loom holds, once
+per `LOOM_SOURCE_PROBE_INTERVAL_SECONDS`, the schedule the live operations' probes keep,
+under the source's turn lease and upstream budget. It records what it found as the
+source's `sync.probe` (status, time, failures in a row and a fixed reason), which
+`knowledge.source.list` and `inspect` show, and a passing probe of a turned-off API
+releases the source as a passing check does
+([scheduled probes](failure-and-recovery.md#scheduled-probes)). A connected, crawl,
+mirrored or worker source is not probed: its credential is its owner's or its worker's.
 
 A sync request's `requested_at` is stamped to the microsecond, with the fraction always
 written. A turn that completes clears the request it read at its start, compared by

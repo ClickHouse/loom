@@ -134,6 +134,9 @@ that answered, and their matches stay.
 | `live`             | Default false. Add ephemeral hits from the asker's connected sources and the namespaces' live sources on a first-page search without tags, excluded tags or a date window.                                                                                                                                               |
 | `live_deadline_ms` | Milliseconds the live section may take, 1–600,000; unset uses `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S` ([below](#live-connected-sources)).                                                                                                                                                                                 |
 | `reviewed_only`    | Default false. Keep only the memory rows a person other than their writer verified; the other sections are not searched ([below](#reviewed-rows-only)).                                                                                                                                                                  |
+| `snippet_chars`    | 40–4,000: cut each document hit's text to a window around the match ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                               |
+| `fields`           | Only these hit fields; each hit keeps what addresses it ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                                           |
+| `format`           | `objects` (default) or `table`: each section's hits as `columns`, `rows` and `constants` ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                          |
 
 ### Live connected sources
 
@@ -162,7 +165,7 @@ protected-client handling.
 
 The same section also runs the search operations of the live sources in the namespaces
 the search reads, one leg per live source after the connected sources' legs, and returns
-their rows in the section's `rows`
+their rows in the section's `op_results`
 ([search operations](./live-queries.md#search-operations)).
 
 Coverage is bounded: Drive folders contribute direct children, and explicit file
@@ -410,6 +413,41 @@ An answer names the call that reads more in a `next`, which a client makes as it
 A page is readable for `LOOM_SEARCH_PAGE_TTL_S` seconds (1,800 by default), and only by the caller who made it. A page
 that is unknown, expired or made by another caller answers no hits with `abstain_code: "page_expired"` and runs no
 section; over MCP it is an `isError` result. Run the search again without `page`.
+
+### Shaping a reply
+
+`search.query` takes `knowledge.search`'s three shaping fields
+([shaping a reply](./knowledge.md#shaping-a-reply)). None of them changes which hits an
+answer holds or their order:
+
+- `snippet_chars` (40 to 4,000) cuts the content of each document hit of the knowledge
+  section to a window around the `contains` match, else around the most query words. A
+  cut hit carries `snippet_truncated: true` and a `next` that reads the whole passage.
+  Memory, conversation, tracker and catalogue hits are not cut.
+- `fields` keeps only the named hit fields, in every section. Each hit also keeps what
+  addresses it (a document's `source_uri`, a memory's `memory_key`, an issue's `kind`,
+  `number` and `url`, a catalogue card's `type` and `name`, a connected source's result's
+  `id` and `url`), its `namespace`, `ref`, `next` and `source_class` where it has them.
+  A name that no section's hits carry answers 422 `VALIDATION_FAILED` with reason
+  `unknown_field`, before any section runs. Profile hits and the live section's
+  `op_results` stay whole, and a field name only they carry is refused.
+- `format: "table"` sends each section's hits as `columns`, `rows` and `constants` in
+  place of `results`; a section with no hit keeps `results: []`. Each section's
+  coverage, cut and reader block, and the live section's `op_results`, stay as they
+  are.
+
+Over MCP, the text of a hit copied from outside Loom or read live is fenced in a shaped
+answer as in a whole one ([provenance](provenance.md#copied-text-reaching-a-model)).
+
+A section's next page, and a page of a reply cut to its budget, keep the call's
+`fields` and `format`. Over MCP, `loom_search` lists the three fields, except on the
+`coding` and `tasks` listings, which serve them unlisted, and shapes its structured
+content; its text summary is rendered from the whole hits, so a reply budget holds no
+more hits than it does without `fields` and `format`, and neither its cut line nor a
+refusal offers `fields` to narrow the call. Over HTTP the budget measures the answer as it
+is sent, so it holds more hits when they are shaped. The typed results of
+the SDKs cannot read a projected or table answer
+([shaping a reply](./knowledge.md#shaping-a-reply)).
 
 ### Example
 
