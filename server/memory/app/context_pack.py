@@ -2238,6 +2238,8 @@ async def _pack_procedures(st: _PackState) -> None:
             rows=[(str(m.namespace or input.namespace), str(m.memory_key)) for m in matches],
             guidance=[getattr(m, "use_guidance", None) for m in matches],
             source_count=len(matches),
+            # A procedure names its row's class in its guidance.
+            copied=any(_copied(getattr(m, "use_guidance", None)) for m in matches),
             extra_meta=explore_meta or None,
         )
 

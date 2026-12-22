@@ -73,7 +73,7 @@ def fence_section(name: str, body: str) -> str:
 def fence_room(name: str) -> int:
     """The characters `fence_section` adds around a body of section `name`: a nonce is as
     long under any secret, and writing a link as text never lengthens it."""
-    return len(prompt_fence.fence_block("data", name, "", "0" * 8))
+    return len(prompt_fence.fence_block("data", name, "", "0" * prompt_fence.NONCE_CHARS))
 
 
 _LABEL_UNSAFE = re.compile(r'[\s\[\]=%",]')
@@ -312,15 +312,11 @@ def _trim(text: str, char_budget: int) -> tuple[str, bool]:
     return _kept(text, char_budget - 16).rstrip() + "\n...[truncated]", True
 
 
-# The opening marker line of a fenced section (`fence_section`), its nonce captured.
-_FENCE_OPEN = re.compile(r"<<data [\w.:/#@+-]+ ([0-9a-f]{8})>>\n")
-
-
 def _kept(text: str, room: int) -> str:
     """What a cut of `text` to `room` characters keeps (`item_safe_cut`). A cut that falls
-    inside a fenced section, its opening marker included, closes the fence inside `room`
-    after the text that fits, or leaves the fence out from its opening marker when no
-    text of it fits, so no fence is left open and none is cut in half."""
+    inside a fenced section (`fence_section`), its opening marker included, closes the
+    fence inside `room` after the text that fits, or leaves the fence out from its opening
+    marker when no text of it fits, so no fence is left open and none is cut in half."""
     cut = item_safe_cut(text, room)
     fence = _open_fence(text, cut)
     if fence is None:
@@ -336,7 +332,7 @@ def _open_fence(text: str, cut: int) -> re.Match[str] | None:
     """The opening marker of the fence a cut of `text` at `cut` falls in: the last one that
     starts before it, when its closing marker does not end before it; None otherwise."""
     fence = None
-    for opening in _FENCE_OPEN.finditer(text):
+    for opening in prompt_fence.DATA_FENCE_OPEN.finditer(text):
         if opening.start() >= cut:
             break
         fence = opening
@@ -580,7 +576,7 @@ def added_chars(
     names: frozenset[str],
     default_tokens: dict[str, int],
     extra_chars: dict[str, int],
-    copied: frozenset[str] = frozenset(),
+    copied: frozenset[str],
 ) -> dict[str, int]:
     """What each rendered section of `names` adds to the character budget the pack is
     trimmed to: its body, fenced when it is `copied` (`fence_room`), its two tags and the
@@ -610,7 +606,7 @@ def home_tokens(rendered: str, present: list[tuple[str, str]], added: dict[str, 
 
 
 def _render_pack(
-    ordered: list[tuple[str, str]], char_budget: int, copied: frozenset[str] = frozenset()
+    ordered: list[tuple[str, str]], char_budget: int, copied: frozenset[str]
 ) -> tuple[list[tuple[str, str]], list[str], str, bool]:
     """The data note and the tagged sections joined and trimmed to the pack's char budget:
     (present sections, their tagged parts, rendered, was_truncated). The tagged parts print
