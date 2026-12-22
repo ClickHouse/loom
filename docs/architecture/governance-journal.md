@@ -75,6 +75,8 @@ the SHA-256 of its address. A free-text value, an erasure's scope or a blacklist
 is recorded as given up to 4 KB of JSON, else by its SHA-256 and length (`text_field`):
 the erasure ledger and the pattern's row keep the whole text. An erasure's record has the
 id `uuid5(OUTBOX_NS, "erasure:" + erasure_id)`, the same for every run of its saga.
+It is also the id of the record `loom reconcile` writes before it runs an erasure again
+or requeues it.
 
 `committed_at` is the store's clock, never the server's: ClickHouse's `now64(6)` or
 Postgres's `clock_timestamp()`.
@@ -139,7 +141,11 @@ has an entry in `governance_journal.REMOVAL_PATHS`:
 A replace or housekeeping path runs inside `not_journalled(path)`, around its delete calls
 or the worker pass that makes them, and an erasure saga's steps run inside
 `journalled_by("erasure.request")`, as do the runners and the index rebuild that finish an
-erasure's documents once their legal hold is released (`hold_waits.run_released`). `tests/unit/test_governance_removal_paths.py` finds
+erasure's documents once their legal hold is released (`hold_waits.run_released`).
+So do the steps of an erasure `loom reconcile` runs again (`replay._run_steps`), the
+checks `loom erasure-re-verify --completed-since` makes of a completed erasure
+(`_re_verify_completed`) and the deletes of the cached answers a speaker erasure drops
+(`speaker_saga._drop_answer_caches`). `tests/unit/test_governance_removal_paths.py` finds
 each function that deletes from a content table: through its own statements, the string
 constants it names (its module's or imported ones, f-strings and tuples of table names
 included), or a delete helper it calls with the table, as `redaction.delete_by_key`
@@ -323,6 +329,9 @@ org's deletion keeps them, so an erased person's ids stay in the outbox with no 
 Once rows are journalled, a row stays for at most the keep period (the longest backup
 interval plus 7 days) after it, when its day leaves the outbox. The erasure saga's own
 record goes to the outbox before the saga's first write.
+`loom reconcile` writes an erasure's record before its first write of that erasure, and a
+redaction it runs again writes a `memory.redact` record before it scrubs a version,
+whether the version is below the head or is the restored copy's head.
 
 ## Rolling upgrades
 
