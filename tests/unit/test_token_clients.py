@@ -18,3 +18,15 @@ def test_the_mint_builds_the_setups_the_dashboard_prints() -> None:
         for client, want in case["setups"].items():
             got = token_clients.client_config(client, case["mcp_url"], "T")
             assert {k: got[k] for k in want} == want, (case["mcp_url"], client)
+
+
+def test_a_url_that_names_a_toolset_keeps_it_in_every_setup() -> None:
+    """Fails when a coding client's setup trades the toolset a URL names for `coding`, or
+    adds a second one beside it."""
+    cases = json.loads(FIXTURE.read_text())
+    named = [case["mcp_url"] for case in cases if "?toolset=" in case["mcp_url"]]
+    assert named == ["http://x/mcp?toolset=context", "http://x/mcp?toolset=coding+context"]
+    for url in named:
+        for client in token_clients.MCP_CLIENTS:
+            text = json.dumps(token_clients.client_config(client, url, "T"))
+            assert text.count("toolset=") == text.count(url) > 0, (url, client)

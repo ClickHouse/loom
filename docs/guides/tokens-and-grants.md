@@ -556,6 +556,35 @@ Blank names become `token-<day>-<hex>`. Every token the person made is listed wi
 reads and, when it records one, where it saves, and revoking it there ends it in every
 tool at once; a collection there is named by its title.
 
+### Toolset
+
+The setups a new token comes with mount an MCP listing, its toolset
+([choosing a toolset](../features/integrations/mcp-clients.md#choosing-a-toolset)). The
+**Toolset** choice of the dialog that shows a new token, under **Connect**, sets it for the
+setup shown, and `loom token create --toolset` and `create_token(toolset=...)` for the
+answer's `mcp_url` and `clients`:
+
+| Choice                             | `?toolset=`      | The client lists                                                                         |
+| ---------------------------------- | ---------------- | ---------------------------------------------------------------------------------------- |
+| Client default                     | none             | the `coding` tools in a coding agent, the server's default listing in any other client   |
+| Read only (`context`)              | `context`        | `loom_search`, `loom_fetch`, `loom_query` and `loom_op`, which serve reads only over MCP |
+| Memory and read (`core+context`)   | `core+context`   | the `core` memory tools beside the read tools                                            |
+| Coding and read (`coding+context`) | `coding+context` | the `coding` tools beside the read tools                                                 |
+
+A toolset is a setup, not a grant: it is not stored with the token, and the token's grants
+are the same on any URL, so another choice never needs a new token. The dashboard keeps the
+last choice for the next token and does not send it with the mint. A mint that names one
+gets it back as `toolset`, in the spelling the listing uses (`Coding context` is
+`coding+context`); a name that is no listing is a 422 and makes no token. A server a release
+behind makes the token without it and answers no `toolset`: `loom token create` prints the
+token, then `not applied by this server: toolset`, and exits 1, and the SDKs raise
+`NotAppliedError` with the token in its `answer`. Add `?toolset=<name>` to that token's MCP
+URL by hand.
+
+The Claude Code plugin's step keeps the coding tools it is built for: it takes Client
+default or Coding and read, and installs the plugin on the `coding` toolset under any other
+choice, which still applies to the `claude mcp add` command below it.
+
 ## Delegated tokens
 
 `service_accounts.create` (the dashboard's **New token** form, `loom token create`, the SDKs) and
@@ -656,6 +685,25 @@ It names one namespace with the `writer` role, the caller administers that names
 server requires sign-in, and a captured token cannot issue another; a token it delegates
 carries no origin. A token whose `capture_origin` claim names another integration, or that
 is not a service account's, is refused.
+
+### My coding agent token
+
+A **My coding agent** token acts as you, for your own coding agent on any machine: its
+sessions count as yours, as when you sign in, and it reads mirrored documents as you
+([reader identity](#personal-agent-reader-identity)). Make one from **Settings → Tokens**
+(the **Credential type** of the **New token** form), with `loom token create --personal`
+after `loom login`, or with `create_token(personal=True)` on the session `loom.login()`
+stores. A token from `LOOM_API_KEY`, a file or a `/me#token=` link cannot make one.
+
+Its code reads follow the rule of every [delegated token](#delegated-tokens): it reads
+every repository the org may read, and any other repository you joined whatever
+namespaces it lists. A restricted repository is read only when the token names it, as
+every restricted namespace is.
+
+```bash
+loom login
+loom token create --personal --toolset coding+context --namespace app --namespace app-notes
+```
 
 ### Personal-agent reader identity
 

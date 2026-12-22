@@ -146,7 +146,9 @@
           "name",
           "role",
           "ttl_days",
-          "saves_to"
+          "saves_to",
+          "toolset",
+          "personal"
         ],
         "default_namespace": [],
         "revoke_token": [

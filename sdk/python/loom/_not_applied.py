@@ -73,16 +73,20 @@ def missing_fields(
     ]
 
 
-def not_applied_error(op: str, fields: Sequence[str], stored: bool) -> NotAppliedError:
+def not_applied_error(
+    op: str, fields: Sequence[str], stored: bool, *, answer: Mapping[str, Any] | None = None
+) -> NotAppliedError:
     """The error for an answer of `op` that did not apply `fields` (bare names):
     `OlderReplicaError` when `expected_revision` is among them, else `NotAppliedError`
-    with the message every Loom SDK prints. `stored` is True when the write stood."""
+    with the message every Loom SDK prints. `stored` is True when the write stood;
+    `answer` is the 2xx answer the error carries when the caller needs it (`.answer`)."""
     names = tuple(fields)
     if GUARD_FIELD in names:
         return OlderReplicaError(
             f"{op}: stored without the expected_revision check by an older replica; read it back",
             names,
             stored,
+            answer,
         )
     done = "stored the write" if stored else "answered"
     return NotAppliedError(
@@ -90,6 +94,7 @@ def not_applied_error(op: str, fields: Sequence[str], stored: bool) -> NotApplie
         f"{'it' if len(names) == 1 else 'them'}",
         names,
         stored,
+        answer,
     )
 
 
