@@ -174,7 +174,7 @@ class FakePool:
     connections: list[FakeConnection] = field(default_factory=list)
 
     @asynccontextmanager
-    async def acquire(self, *, timeout: float) -> AsyncIterator[FakeConnection]:  # noqa: ASYNC109 — the driver's signature
+    async def acquire(self) -> AsyncIterator[FakeConnection]:
         self.acquired += 1
         if self.acquire_error is not None:
             raise self.acquire_error

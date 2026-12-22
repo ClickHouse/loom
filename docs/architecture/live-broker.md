@@ -732,24 +732,24 @@ parser and the ad hoc path lex with (`sqltext.lex(text, dialect)`).
   `SET ROLE`, no write privilege on a table or sequence, no `SELECT` outside the objects,
   no `CREATE` on a schema or the database, no foreign server or `dblink` function it may
   use, a statement timeout of the role's own at most `max_execution_s`, a connection
-  limit of 1 to 32, and each object readable, a column grant included, its readable
-  columns alone described. The read-only default and the statement timeout are read from
-  `pg_db_role_setting`, the most specific of the settings stored for the role in the
-  database, for the role and for the database, which every new login applies; a session
-  keeps the values of its own login, so the session's are never judged. A failing item
-  names up to 10 of what it found and the statements that fix them, every name quoted. A
-  catalog read that fails fails its item as unread. A login the role's connection limit
-  refuses runs the check on an idle connection of the process's pool for the same login,
-  password and address, which is reset on its return: Loom's own pools are what fill
-  that limit. That connection judges items 4 to 13 but not the login, which the
-  checklist answers as not judged, since no new login ran: a failing item refuses as on
-  a new login, a re-check keeps the stored passing login result and does not renew
-  `check_ok_at`, or writes nothing when none is stored, and an add or a rotate it passes
-  stores nothing and answers 503 `connections_in_use`. With none idle, the check does
-  not run: add, rotate, check and approve answer 503 `connections_in_use` and store
-  nothing, and the worker tries again on its next pass. A re-add that changes `database`
-  moves the source, as another host does: the database decides which tables a connection
-  sees.
+  limit of 1 to 32, and each object readable with `USAGE` on its schema, a column grant
+  included, its readable columns alone described. The read-only default and the
+  statement timeout are read from `pg_db_role_setting`, the most specific of the
+  settings stored for the role in the database, for the role and for the database,
+  which every new login applies; a session keeps the values of its own login, so the
+  session's are never judged. A failing item names up to 10 of what it found and the
+  statements that fix them, every name quoted. A catalog read that fails fails its item
+  as unread. A login the role's connection limit refuses runs the check on an idle
+  connection of the process's pool for the same login, password and address, which is
+  reset on its return: Loom's own pools are what fill that limit. That connection judges
+  items 4 to 13 but not the login, which the checklist answers as not judged, since no
+  new login ran: a failing item refuses as on a new login, a re-check keeps the stored
+  passing login result and does not renew `check_ok_at`, or writes nothing when none is
+  stored, and an add or a rotate it passes stores nothing and answers 503
+  `connections_in_use`. With none idle, the check does not run: add, rotate, check and
+  approve answer 503 `connections_in_use` and store nothing, and the worker tries again
+  on its next pass. A re-add that changes `database` moves the source, as another host
+  does: the database decides which tables a connection sees.
 - **Calls.** A pool per (org, source id, generation, host) and process, at most 64, up
   to `limits.max_in_flight` connections each, opened as calls need them and closed after
   60 s idle. A pool connects to the address pinned when it was built, and is kept while
@@ -764,10 +764,13 @@ parser and the ad hoc path lex with (`sqltext.lex(text, dialect)`).
   operation's header against its declared columns, reads 256 rows at a time and rolls
   back. The released connection runs `DISCARD ALL`, or is terminated when that fails.
   Every connection starts with `standard_conforming_strings` on, so the server reads a
-  string as the guard did. A leg cut at its deadline answers at once, while the driver
-  cancels the statement behind it (`cancel_confirmed` null). The role's connection
-  limit reads `skipped: budget` and counts no breaker failure; a failure is classed by
-  its SQLSTATE alone, and no server message is logged or answered.
+  string as the guard did. A call stops just before its leg's deadline, so the runner
+  answers its own cut before the broker's at that deadline, and the leg answers at once
+  while the driver cancels the statement behind it (`cancel_confirmed` null). The role's
+  connection limit reads `skipped: budget` and counts no breaker failure; a failure is
+  classed by its SQLSTATE alone, and no server message is logged or answered. An ad hoc
+  statement's error that carries a SQLSTATE, and its cut, free the breaker's probe, as
+  on ClickHouse.
 - **Golden check.** Each operation, bound to its golden parameters, is prepared in one
   read-only transaction on one connection; the attributes the server describes must
   equal the declared columns, one row is fetched, and the transaction rolls back. The

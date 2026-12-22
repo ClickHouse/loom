@@ -1,8 +1,9 @@
 """The Postgres runner runs one statement per call in a read-only transaction it rolls
 back: one budget draw before the connection, nothing drawn or sent for an estimate alone,
-the role's connection limit read as a skip that leaves the breaker closed, a header that
-drifted from the spec refused, values written as a reply writes them, and a call cut at
-its deadline answered at once while the driver cancels the statement."""
+the role's connection limit read as a skip that leaves the breaker closed, as does an ad
+hoc statement's own failure, a header that drifted from the spec refused, values written
+as a reply writes them, and a call cut at its deadline answered at once while the driver
+cancels the statement."""
 
 from __future__ import annotations
 
@@ -252,6 +253,48 @@ async def test_a_call_cut_at_its_deadline_answers_at_once(monkeypatch: pytest.Mo
     assert time.monotonic() - started < 2.0
     assert (result.state, result.reason) == ("cut_off", "deadline")
     assert result.stats is not None and result.stats.cancel_confirmed is None
+
+
+# A statement the server refuses, and one still running at the leg's deadline: each with
+# the request's time and what its leg reads.
+_FAILURES: dict[str, tuple[Script, float, tuple[str, str]]] = {
+    "refused": (
+        Script(error=asyncpg.PostgresError.new({"C": "22012", "S": "ERROR"})),
+        5.0,
+        ("unavailable", "upstream_error"),
+    ),
+    "cut": (Script(rows=[HANG]), 0.5, ("cut_off", "deadline")),
+}
+
+
+@pytest.mark.parametrize("failure", sorted(_FAILURES))
+async def test_an_ad_hoc_statement_never_opens_the_breaker_operations_share(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """A reader's statement that the server refused, or that ran to the leg's deadline,
+    failed on its own: such legs leave the breaker closed, and the next operation runs."""
+    monkeypatch.setattr(settings, "live_breaker_failures", 1)
+    script, wait_s, outcome = _FAILURES[failure]
+    serve(monkeypatch, ROW, FakePool(script))
+    for _ in range(settings.live_breaker_failures + 1):
+        [result] = await _run(_adhoc("SELECT 1 / 0 AS n"), wait_s=wait_s)
+        assert (result.state, result.reason) == outcome
+    assert broker._breaker(REG).state == "CLOSED"
+    serve(monkeypatch, ROW, FakePool(Script(rows=[(2, "b")])))
+    [result] = await _run(_leg())
+    assert result.state == "searched"
+
+
+@pytest.mark.parametrize("failure", sorted(_FAILURES))
+async def test_an_operation_that_fails_upstream_counts_against_the_breaker(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    monkeypatch.setattr(settings, "live_breaker_failures", 1)
+    script, wait_s, outcome = _FAILURES[failure]
+    serve(monkeypatch, ROW, FakePool(script))
+    [result] = await _run(_leg(), wait_s=wait_s)
+    assert (result.state, result.reason) == outcome
+    assert broker._breaker(REG).state == "OPEN"
 
 
 async def test_rows_past_the_bound_prove_more_exist(monkeypatch: pytest.MonkeyPatch) -> None:

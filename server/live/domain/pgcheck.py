@@ -151,7 +151,8 @@ OTHER_HOSTS_SQL: Final = (
 OBJECTS_SQL: Final = (
     "SELECT n.nspname AS schema, c.relname AS name, c.relkind::text AS kind, "
     "obj_description(c.oid, 'pg_class') AS comment, "
-    "has_any_column_privilege(current_user, c.oid, 'SELECT') AS readable "
+    "has_schema_privilege(current_user, n.oid, 'USAGE') AS schema_usage, "
+    "has_any_column_privilege(current_user, c.oid, 'SELECT') AS table_select "
     "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
     f"WHERE {_RELATIONS} AND (n.nspname || '.' || c.relname) = ANY($1::text[]) "
     "ORDER BY 1, 2"
@@ -165,6 +166,7 @@ COLUMNS_SQL: Final = (
     "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
     "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped "
     f"WHERE {_RELATIONS} AND (n.nspname || '.' || c.relname) = ANY($1::text[]) "
+    "AND has_schema_privilege(current_user, n.oid, 'USAGE') "
     "AND has_column_privilege(current_user, c.oid, a.attnum, 'SELECT') "
     f"ORDER BY 1, 2, a.attnum LIMIT {COLUMNS_READ_MAX}"
 )
@@ -387,6 +389,21 @@ def connection_limit(limit: int, login: str) -> CheckResult:
     return _result("pg_connection_limit", ok, subject=str(limit), fix=fix)
 
 
+def _missing_grants(table: Mapping[str, Any], login: str) -> list[tuple[str, str]]:
+    """What the role lacks to read `table`, a row of `OBJECTS_SQL`, each with the statement
+    that grants it: USAGE on its schema, which a read of any table in it needs, then
+    SELECT on it."""
+    who = pg_ident(login)
+    missing = []
+    if not table["schema_usage"]:
+        grant = f"GRANT USAGE ON SCHEMA {pg_ident(table['schema'])} TO {who};"
+        missing.append(("no USAGE on its schema", grant))
+    if not table["table_select"]:
+        grant = f"GRANT SELECT ON {_relation(table['schema'], table['name'])} TO {who};"
+        missing.append(("no SELECT", grant))
+    return missing
+
+
 def objects_result(
     objects: Sequence[str],
     tables: Sequence[Mapping[str, Any]],
@@ -394,20 +411,24 @@ def objects_result(
     login: str,
 ) -> tuple[CheckResult, str]:
     """Item 13 and the objects' description: (whether every registered table exists and
-    the role reads it, or some of its columns, the description as JSON, which names the
-    columns the role reads). `tables` are `OBJECTS_SQL`'s rows and `columns`
-    `COLUMNS_SQL`'s; a column read that stopped at `COLUMNS_READ_MAX` marks the tables it
-    cut."""
-    found = {
-        f"{t['schema']}.{t['name']}": {
+    the role reads it, or some of its columns, with USAGE on its schema, the description
+    as JSON, which names the columns the role reads). `tables` are `OBJECTS_SQL`'s rows
+    and `columns` `COLUMNS_SQL`'s; a column read that stopped at `COLUMNS_READ_MAX` marks
+    the tables it cut."""
+    found = {f"{t['schema']}.{t['name']}": t for t in tables}
+    missing = {o: _missing_grants(found[o], login) for o in objects if o in found}
+    entries = [f"{o} (not found)" for o in objects if o not in found]
+    entries += [f"{o} ({', '.join(w for w, _ in m)})" for o, m in missing.items() if m]
+    fix = _fix([grant for m in missing.values() for _, grant in m])
+    described_tables = [
+        {
             "database": t["schema"],
             "name": t["name"],
             "engine": _RELKINDS.get(str(t["kind"]), ""),
             "comment": t["comment"] or "",
-            "readable": bool(t["readable"]),
         }
         for t in tables
-    }
+    ]
     described_columns = [
         {
             "database": c["schema"],
@@ -419,16 +440,10 @@ def objects_result(
         }
         for c in columns
     ]
-    missing = [o for o in objects if o not in found]
-    unreadable = [o for o in objects if o in found and not found[o]["readable"]]
-    entries = [f"{o} (not found)" for o in missing] + [f"{o} (no SELECT)" for o in unreadable]
-    fix = _fix(
-        [f"GRANT SELECT ON {_relation(*o.split('.', 1))} TO {pg_ident(login)};" for o in unreadable]
-    )
     result = _result("pg_objects", not entries, subject=_subject(entries), fix=fix)
     described = checks.describe_objects(
         objects,
-        list(found.values()),
+        described_tables,
         described_columns,
         columns_cut=len(columns) >= COLUMNS_READ_MAX,
     )

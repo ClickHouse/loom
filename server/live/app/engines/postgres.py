@@ -85,6 +85,9 @@ IDLE_S: Final = 60.0
 CLOSE_GRACE_S: Final = 5.0
 # not a setting: a protocol bound, alike on every deployment
 CONNECT_S: Final = 10.0
+# not a setting: how long before the leg's deadline a call stops, so the runner answers
+# its cut before the broker cuts the leg at that same deadline
+_STOP_EARLY_S: Final = 0.05
 # The rows one fetch of a call's cursor reads.
 _PREFETCH: Final = 256
 # What the server's activity view and logs name Loom's connections by.
@@ -349,17 +352,24 @@ def _identifier(exc: BaseException, row: SourceRow, op: Operation | None) -> str
     return next((n for n in found if n and n in names), "")
 
 
-def _failure(e: BaseException, ctx: LegContext, row: SourceRow, op: Operation | None) -> LegFailure:
-    """The leg's failure for what its call raised: the role's connection limit is a skip
-    on the budget, a dropped connection or a closing pool runs once more, a wait past the
-    leg's deadline is cut there, and anything else is an `upstream_error` of its class."""
+def _failure(e: BaseException, row: SourceRow, op: Operation | None, *, cut: bool) -> LegFailure:
+    """The leg's failure for what its call raised: a call stopped at the leg's deadline
+    (`cut`) is cut there, the role's connection limit is a skip on the budget, a dropped
+    connection or a closing pool runs once more, a connection that did not open in time
+    is a `timeout`, and anything else is an `upstream_error` of its class.
+
+    An ad hoc statement's error that the server answered with a SQLSTATE, and its cut at
+    the deadline, are the statement's own and free the breaker's probe: a reader's
+    statements never open the breaker that the source's named operations share. A
+    dropped connection, or one that did not open, still counts."""
+    own = False if op is None else None
+    if cut:
+        return LegFailure("cut_off", "deadline", breaker=own)
     if isinstance(e, LegFailure):
         return e
     if isinstance(e, asyncpg.TooManyConnectionsError):
         return LegFailure("skipped", "budget", breaker=False)
     if isinstance(e, TimeoutError):
-        if ctx.remaining_s() <= 0:
-            return LegFailure("cut_off", "deadline")
         return LegFailure(
             "unavailable", "upstream_error", detail={"class": "timeout", "identifier": ""}
         )
@@ -375,12 +385,13 @@ def _failure(e: BaseException, ctx: LegContext, row: SourceRow, op: Operation | 
         | asyncpg.InterfaceError,
     ):
         return LegFailure("unavailable", "upstream_error", transient=True)
-    cls = error_class(e)
-    log.debug("live postgres statement failed: sqlstate %s", getattr(e, "sqlstate", ""))
+    state = getattr(e, "sqlstate", None)
+    log.debug("live postgres statement failed: sqlstate %s", state or "")
     return LegFailure(
         "unavailable",
         "upstream_error",
-        detail={"class": cls, "identifier": _identifier(e, row, op)},
+        detail={"class": error_class(e), "identifier": _identifier(e, row, op)},
+        breaker=own if state else None,
     )
 
 
@@ -393,19 +404,14 @@ class _Read:
     as_of: datetime
 
 
-async def _read(
-    row: SourceRow, pinned: Pinned, ctx: LegContext, leg: Leg, sql: str, args: Sequence[Any]
-) -> _Read:
+async def _read(row: SourceRow, pinned: Pinned, leg: Leg, sql: str, args: Sequence[Any]) -> _Read:
     """The rows of `sql` on a connection of the pool of `row` at `pinned`, in a read-only
     transaction that is rolled back, up to the call's row bound and
     `live_result_max_bytes`, and within what the process may hold of results. An
     operation's statement must answer its declared columns (`columns_mismatch` else); an
     ad hoc one answers its own, each name distinct."""
     op = leg.operation
-    async with (
-        _pool(row, pinned) as pool,
-        pool.acquire(timeout=max(ctx.remaining_s(), 0.001)) as con,
-    ):
+    async with _pool(row, pinned) as pool, pool.acquire() as con:
         tr = con.transaction(readonly=True)
         await tr.start()
         try:
@@ -446,12 +452,13 @@ async def _rollback(tr: Any) -> None:
 
 async def run(leg: Leg, ctx: LegContext) -> EngineAnswer:
     """Run the leg's approved operation with its parameters in declared order, or its ad
-    hoc statement, until the leg's deadline. A call for its estimate alone answers
-    `Estimate.unestimated` before anything is drawn or sent, as every answer carries it.
-    One draw from the leg's budget precedes the pool and its connection. Cut by the
-    broker, the call is left to its own task, which holds the pool: the driver cancels
-    the statement and the pool resets or terminates its connection, and the leg answers
-    at once."""
+    hoc statement, until `_STOP_EARLY_S` before the leg's deadline, waiting for a
+    connection included, so that the runner answers its own cut (`_failure`). A call for
+    its estimate alone answers `Estimate.unestimated` before anything is drawn or sent,
+    as every answer carries it. One draw from the leg's budget precedes the pool and its
+    connection. Cut, here or by the broker, the call is left to its own task, which holds
+    the pool: the driver cancels the statement and the pool resets or terminates its
+    connection, and the leg answers at once."""
     row = await registrations.leg_row(leg.registration)
     op = leg.operation
     shown = Estimate.unestimated(estimate_ceiling(op, row.limits))
@@ -469,15 +476,17 @@ async def run(leg: Leg, ctx: LegContext) -> EngineAnswer:
     except upstream_draw.BudgetDenied as e:
         raise LegFailure("rate_limited", None, retry_after_s=e.retry_after_s, breaker=False) from e
     started = time.monotonic()
-    call = asyncio.ensure_future(_read(row, pinned, ctx, leg, sql, args))
+    call = asyncio.ensure_future(_read(row, pinned, leg, sql, args))
+    stop = asyncio.timeout_at(ctx.deadline - _STOP_EARLY_S)
     try:
-        read = await asyncio.shield(call)
-    except asyncio.CancelledError:
-        call.cancel()
-        call.add_done_callback(retrieve_task)
-        raise
+        async with stop:
+            read = await asyncio.shield(call)
     except Exception as e:  # noqa: BLE001 — every driver failure becomes a fixed class, never its text
-        raise _failure(e, ctx, row, op) from None
+        raise _failure(e, row, op, cut=stop.expired()) from None
+    finally:
+        if not call.done():
+            call.cancel()
+            call.add_done_callback(retrieve_task)
     stats = LegStats(elapsed_ms=int((time.monotonic() - started) * 1000), upstream_calls=1)
     return read.builder.answer(stats=stats, as_of=read.as_of, estimate=shown)
 

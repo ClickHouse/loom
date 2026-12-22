@@ -60,7 +60,14 @@ _CATALOG: dict[str, list[dict[str, Any]]] = {
         }
     ],
     pgcheck.OBJECTS_SQL: [
-        {"schema": "public", "name": "orders", "kind": "r", "comment": None, "readable": True}
+        {
+            "schema": "public",
+            "name": "orders",
+            "kind": "r",
+            "comment": None,
+            "schema_usage": True,
+            "table_select": True,
+        }
     ],
     pgcheck.COLUMNS_SQL: [
         {

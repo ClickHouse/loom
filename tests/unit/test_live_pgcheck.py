@@ -40,6 +40,19 @@ _SETTINGS = [
 ]
 
 
+def _table(name: str, *, schema_usage: bool = True, table_select: bool = True) -> Any:
+    """A row of `OBJECTS_SQL`: a table of `public`, and whether the role holds USAGE on the
+    schema and SELECT on the table."""
+    return {
+        "schema": "public",
+        "name": name,
+        "kind": "r",
+        "comment": None,
+        "schema_usage": schema_usage,
+        "table_select": table_select,
+    }
+
+
 def _catalog(**kw: Any) -> pgcheck.Catalog:
     fields: dict[str, Any] = {
         "settings": _SETTINGS,
@@ -49,10 +62,7 @@ def _catalog(**kw: Any) -> pgcheck.Catalog:
         "outside": [],
         "creates": [],
         "hosts": [],
-        "tables": [
-            {"schema": "public", "name": n, "kind": "r", "comment": None, "readable": True}
-            for n in ("orders", "items")
-        ],
+        "tables": [_table(n) for n in ("orders", "items")],
         "columns": [
             {
                 "schema": "public",
@@ -182,21 +192,32 @@ def test_a_read_only_role_passes_items_4_to_13_in_order() -> None:
             "ALTER ROLE \"loom_reader\" SET statement_timeout = '60s';",
         ),
         (
-            {
-                "tables": [
-                    {
-                        "schema": "public",
-                        "name": "orders",
-                        "kind": "r",
-                        "comment": "",
-                        "readable": False,
-                    }
-                ]
-            },
+            {"tables": [_table("orders", table_select=False)]},
             13,
             "A registered table is not readable.",
             "public.items (not found), public.orders (no SELECT)",
             'GRANT SELECT ON "public"."orders" TO "loom_reader";',
+        ),
+        (
+            {"tables": [_table("orders", schema_usage=False), _table("items")]},
+            13,
+            "A registered table is not readable.",
+            "public.orders (no USAGE on its schema)",
+            'GRANT USAGE ON SCHEMA "public" TO "loom_reader";',
+        ),
+        (
+            {
+                "tables": [
+                    _table(n, schema_usage=False, table_select=False) for n in ("orders", "items")
+                ]
+            },
+            13,
+            "A registered table is not readable.",
+            "public.orders (no USAGE on its schema, no SELECT), "
+            "public.items (no USAGE on its schema, no SELECT)",
+            'GRANT USAGE ON SCHEMA "public" TO "loom_reader"; '
+            'GRANT SELECT ON "public"."orders" TO "loom_reader"; '
+            'GRANT SELECT ON "public"."items" TO "loom_reader";',
         ),
     ],
 )
@@ -358,11 +379,15 @@ def test_item_6_lists_every_role_the_login_can_switch_to(version: int, switch: s
 
 
 def test_a_registered_table_read_through_a_column_grant_is_readable() -> None:
-    """Item 13 takes a grant on some columns as a read, as item 8 does; only the columns
-    the role reads are described."""
-    assert "has_any_column_privilege(current_user, c.oid, 'SELECT') AS readable" in (
+    """Item 13 takes a grant on some columns as a read, as item 8 does, with USAGE on the
+    table's schema, which every read needs; only the columns the role reads are
+    described."""
+    usage = "has_schema_privilege(current_user, n.oid, 'USAGE')"
+    assert f"{usage} AS schema_usage" in pgcheck.OBJECTS_SQL
+    assert "has_any_column_privilege(current_user, c.oid, 'SELECT') AS table_select" in (
         pgcheck.OBJECTS_SQL
     )
+    assert f"AND {usage} " in pgcheck.COLUMNS_SQL
     assert "has_column_privilege(current_user, c.oid, a.attnum, 'SELECT')" in pgcheck.COLUMNS_SQL
 
 
