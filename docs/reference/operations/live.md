@@ -104,7 +104,7 @@ Register a ClickHouse database for live reads, or re-add one to change it.
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
 | `breaker` | `Literal['closed', 'open', 'half_open'] \| None` | The source's live legs across the deployment, filled only in `live.source.list` for a namespace admin: open when any live process's breaker is open, half_open when any is probing; null elsewhere and when unread. |
 | `opened_at` | `datetime \| None` | When the earliest open breaker opened, filled only in `live.source.list` for a namespace admin; null elsewhere and unless one is open. |
-| `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "<state>" or "<state>:<reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
+| `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "&lt;state>" or "&lt;state>:&lt;reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
 | `org_cap` | `int \| None` | Live legs the org may run at once across the deployment (live_legs_in_flight_per_org), filled only in `live.source.list` for a namespace admin; null elsewhere. |
 | `rate` | `KnowledgeSourceRate \| None` | The upstream budget the source's legs draw on, filled only in `live.source.list` for a namespace admin; null elsewhere and when the budget store did not answer. |
 
@@ -156,7 +156,7 @@ Approve a live source's pending spec by its digest.
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
 | `breaker` | `Literal['closed', 'open', 'half_open'] \| None` | The source's live legs across the deployment, filled only in `live.source.list` for a namespace admin: open when any live process's breaker is open, half_open when any is probing; null elsewhere and when unread. |
 | `opened_at` | `datetime \| None` | When the earliest open breaker opened, filled only in `live.source.list` for a namespace admin; null elsewhere and unless one is open. |
-| `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "<state>" or "<state>:<reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
+| `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "&lt;state>" or "&lt;state>:&lt;reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
 | `org_cap` | `int \| None` | Live legs the org may run at once across the deployment (live_legs_in_flight_per_org), filled only in `live.source.list` for a namespace admin; null elsewhere. |
 | `rate` | `KnowledgeSourceRate \| None` | The upstream budget the source's legs draw on, filled only in `live.source.list` for a namespace admin; null elsewhere and when the budget store did not answer. |
 
@@ -207,7 +207,7 @@ Run a live source's checklist again with its stored credential, and store what i
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
 | `breaker` | `Literal['closed', 'open', 'half_open'] \| None` | The source's live legs across the deployment, filled only in `live.source.list` for a namespace admin: open when any live process's breaker is open, half_open when any is probing; null elsewhere and when unread. |
 | `opened_at` | `datetime \| None` | When the earliest open breaker opened, filled only in `live.source.list` for a namespace admin; null elsewhere and unless one is open. |
-| `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "<state>" or "<state>:<reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
+| `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "&lt;state>" or "&lt;state>:&lt;reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
 | `org_cap` | `int \| None` | Live legs the org may run at once across the deployment (live_legs_in_flight_per_org), filled only in `live.source.list` for a namespace admin; null elsewhere. |
 | `rate` | `KnowledgeSourceRate \| None` | The upstream budget the source's legs draw on, filled only in `live.source.list` for a namespace admin; null elsewhere and when the budget store did not answer. |
 
@@ -305,7 +305,7 @@ Replace a live source's credential.
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
 | `breaker` | `Literal['closed', 'open', 'half_open'] \| None` | The source's live legs across the deployment, filled only in `live.source.list` for a namespace admin: open when any live process's breaker is open, half_open when any is probing; null elsewhere and when unread. |
 | `opened_at` | `datetime \| None` | When the earliest open breaker opened, filled only in `live.source.list` for a namespace admin; null elsewhere and unless one is open. |
-| `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "<state>" or "<state>:<reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
+| `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "&lt;state>" or "&lt;state>:&lt;reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
 | `org_cap` | `int \| None` | Live legs the org may run at once across the deployment (live_legs_in_flight_per_org), filled only in `live.source.list` for a namespace admin; null elsewhere. |
 | `rate` | `KnowledgeSourceRate \| None` | The upstream budget the source's legs draw on, filled only in `live.source.list` for a namespace admin; null elsewhere and when the budget store did not answer. |
 

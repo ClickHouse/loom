@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from types import SimpleNamespace
@@ -13,6 +13,8 @@ import pytest
 
 from server.auth import account_lifecycle
 from server.auth.context import current_auth_var
+from server.core import ch as ch_core
+from server.core import governance_journal
 from server.core.errors import (
     BackendUnavailableError,
     GovernanceOutboxUnavailable,
@@ -32,6 +34,9 @@ from tests.unit.test_connected_account_callbacks import (
 from tests.unit.test_connected_account_callbacks import (
     world as world,
 )
+
+# The registry erasure the fixture `_no_worker_source_rows` stands in for.
+_ERASE_WORKER_SOURCES = accounts.erase_worker_sources
 
 
 @pytest.fixture(autouse=True)
@@ -778,3 +783,250 @@ async def test_an_owner_whose_worker_confirms_is_erased_in_a_window_shorter_than
     assert len(left) == 1 and 0 < left[0] <= 0.25
     assert deleted == [account.connection_id]
     assert order == [("postgres", "person"), ("registry", "person")]
+
+
+@pytest.mark.parametrize(
+    ("postgres", "cutoff"),
+    [(True, None), (True, 300), (False, None)],
+    ids=["postgres outright", "postgres cutoff", "clickhouse outright"],
+)
+async def test_an_owners_deletion_records_its_removal_before_its_worker_rows_go(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool, cutoff: int | None
+) -> None:
+    """Fails when the directory's delete of an owner asks a worker or deletes a worker
+    row before its governance record, or when the record names anything but the owner and
+    the cutoff the deletes run with: a refused record must leave the owner's rows."""
+    import json
+
+    from server.core.store import governance_outbox
+    from server.knowledge.app import mcp_worker_credentials as credentials
+
+    order = _one_worker_owner(monkeypatch)
+    records: list[dict[str, Any]] = []
+
+    async def owner(*args: object, **kwargs: object) -> list[tuple[str, str]]:
+        return [("team", "person")]
+
+    async def revoked(spellings: list[str], **kwargs: object) -> dict[str, int | None]:
+        return dict.fromkeys(spellings, cutoff)
+
+    async def revoke_for_owner(org: str, subject: str, *, before: int | None, until: float) -> int:
+        order.append(("workers", subject))
+        return 1
+
+    async def refused(rows: list[dict[str, Any]], **_: Any) -> None:
+        raise OSError("down")
+
+    async def written(rows: list[dict[str, Any]], **_: Any) -> None:
+        records.extend(rows)
+        order.extend(("record", r["kind"]) for r in rows)
+
+    monkeypatch.setattr(accounts.settings, "document_object_store", "s3")  # a journal store
+    monkeypatch.setattr(accounts.pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(accounts.source_store, "worker_history_owners", owner)
+    monkeypatch.setattr(accounts.revocation, "cutoffs", revoked)
+    monkeypatch.setattr(credentials, "revoke_for_owner", revoke_for_owner)
+    monkeypatch.setattr(governance_outbox, "insert_pg", refused)
+    monkeypatch.setattr(governance_outbox, "insert_ch", refused)
+    with pytest.raises(GovernanceOutboxUnavailable):
+        await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)
+    assert order == []
+
+    monkeypatch.setattr(governance_outbox, "insert_pg", written)
+    monkeypatch.setattr(governance_outbox, "insert_ch", written)
+    await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)
+    assert order == [
+        ("record", "source_worker.owner_delete"),
+        *([("workers", "person"), ("postgres", "person")] if postgres else []),
+        ("registry", "person"),
+    ]
+    (record,) = records
+    assert (record["effect"], record["org"], record["namespace"], record["filed_on"]) == (
+        "restrictive",
+        "team",
+        "",
+        "org",
+    )
+    assert json.loads(record["body"]) == {"owner": "person", "before": cutoff}
+
+
+class _OwnerDeletes:
+    """The stores of an owner's deletion: pooled Postgres, and under `clickhouse` the
+    ClickHouse client. Each delete is kept with the journal scope it ran in, and whether
+    it ran as a quorum write."""
+
+    def __init__(self) -> None:
+        self.deletes: list[tuple[str, str, frozenset[str]]] = []
+        self.quorum: list[bool] = []
+        self.clickhouse = SimpleNamespace(execute=self._in_clickhouse)
+
+    def _deleted(self, store: str, sql: str) -> None:
+        table = sql.split("DELETE FROM ")[1].split()[0]
+        self.deletes.append((store, table, governance_journal.scope_tables()))
+        self.quorum.append(ch_core.quorum_writes_var.get())
+
+    def _postgres(self, sql: str) -> None:
+        if "DELETE FROM " in sql:
+            self._deleted("postgres", sql)
+
+    async def fetch(self, sql: str, *args: object) -> list[dict[str, str]]:
+        self._postgres(sql)
+        return [{"namespace": "A"}]
+
+    async def execute(self, sql: str, *args: object) -> str:
+        self._postgres(sql)
+        return ""
+
+    async def fetchval(self, sql: str, *args: object) -> int:
+        self._postgres(sql)
+        return 1
+
+    async def _in_clickhouse(self, sql: str, *args: object, **kwargs: object) -> str:
+        self._deleted("clickhouse", sql)
+        return ""
+
+
+def _owner_with_worker_rows(
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    pooled_guard: Callable[[Any], Any],
+    *,
+    postgres: bool,
+) -> _OwnerDeletes:
+    """`person` of `team`, revoked outright, holding one source worker account and one
+    worker source in namespace A. Every function of the owner's deletion runs real, down
+    to its statements, each of which the guard is shown; the worker confirms it deleted
+    the account's token."""
+    from uuid import uuid4
+
+    from server.erasure.app import connected_accounts as erasure_accounts
+    from server.knowledge.app import mcp_worker_credentials as credentials
+    from server.knowledge.app import sources as source_ops
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
+
+    erase_subject = worker_accounts.erase_subject
+    _one_worker_owner(monkeypatch)
+    monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
+    monkeypatch.setattr(accounts, "erase_worker_sources", _ERASE_WORKER_SOURCES)
+    monkeypatch.setattr(accounts.pg, "enabled", lambda: postgres)
+    stores = pooled_guard(_OwnerDeletes())
+    census_guard(stores.clickhouse)
+    account = worker_accounts.AccountKey("team", "A", "person", uuid4(), "a" * 64, uuid4())
+    source = KnowledgeSource(
+        org="team",
+        namespace="A",
+        name="handbook",
+        kind="mcp",
+        source_id=str(uuid4()),
+        credential_mode="worker",
+        owner_subject="person",
+        active=False,
+    )
+
+    @asynccontextmanager
+    async def held(*args: object) -> AsyncIterator[_OwnerDeletes]:
+        yield stores
+
+    async def owner(*args: object, **kwargs: object) -> list[tuple[str, str]]:
+        return [("team", "person")]
+
+    async def accounts_of_owner(
+        org: str, subject: str, *, before: int | None, after: object
+    ) -> list[tuple[worker_accounts.AccountKey, int]]:
+        return [(account, 1)] if after is None else []
+
+    async def confirming(*args: object, **kwargs: object) -> str:
+        return "deleted"
+
+    async def namespaces(org: str, subject: str, *, before: int | None) -> list[str]:
+        return ["A"]
+
+    async def sources(
+        org: str, namespace: str, subject: str, *, before: int | None
+    ) -> list[KnowledgeSource]:
+        return [source]
+
+    async def queued(src: KnowledgeSource) -> bool:
+        return True
+
+    async def no_residue(*args: object, **kwargs: object) -> int:
+        return 0
+
+    profile = SimpleNamespace(person_authorization=True)
+    monkeypatch.setattr(
+        credentials, "current_routes", lambda: SimpleNamespace(profile=lambda *a: profile)
+    )
+    monkeypatch.setattr(credentials, "revoke_at_worker", confirming)
+    monkeypatch.setattr(worker_accounts, "accounts_of_owner", accounts_of_owner)
+    monkeypatch.setattr(accounts.pg, "transaction", held)
+    monkeypatch.setattr(accounts.pg, "execute", stores.execute)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: stores.clickhouse)
+    monkeypatch.setattr(accounts.source_store, "worker_history_owners", owner)
+    monkeypatch.setattr(accounts.source_store, "worker_owner_namespaces", namespaces)
+    monkeypatch.setattr(accounts.source_store, "worker_owner_sources", sources)
+    monkeypatch.setattr(source_ops, "sources_lease", held)
+    monkeypatch.setattr(source_ops, "_queue_retirement", queued)
+    monkeypatch.setattr(erasure_accounts, "worker_source_residue", no_residue)
+    return stores
+
+
+@pytest.mark.parametrize(
+    ("postgres", "watched"),
+    [
+        (False, None),
+        (True, None),
+        (True, "pg:loom.mcp_worker_accounts"),
+        (True, "pg:loom.mcp_worker_enrollment_challenges"),
+        (True, "pg:loom.mcp_worker_source_readers"),
+        (True, "loom.knowledge_sources"),
+    ],
+    ids=["clickhouse", "postgres", "accounts", "challenges", "reader links", "worker sources"],
+)
+async def test_an_owners_deletion_deletes_its_worker_rows_inside_its_journal_path(
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    pooled_guard: Callable[[Any], Any],
+    postgres: bool,
+    watched: str | None,
+) -> None:
+    """The directory's delete of an owner deletes the owner's source worker accounts,
+    enrollment challenges, reader links and worker source rows inside one removal, whose
+    path's tables are those, as quorum writes: the accounts a worker confirmed, then the
+    rest of the owner's Postgres rows, then the registry's. With one table watched, the
+    delete from it is held to the path on its own."""
+    import asyncio
+
+    from server.knowledge.app import mcp_worker_credentials as credentials
+    from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
+
+    stores = _owner_with_worker_rows(monkeypatch, census_guard, pooled_guard, postgres=postgres)
+    if watched:
+        monkeypatch.setattr(governance_journal, "_census", frozenset({watched}))
+    await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)
+    assert governance_journal.bypasses() == []
+    path = governance_journal.REMOVAL_PATHS["source_worker.owner_delete"]
+    in_postgres = [
+        "loom.mcp_worker_accounts",  # the account its worker confirmed
+        "loom.mcp_worker_enrollment_challenges",
+        "loom.mcp_worker_accounts",
+        "loom.mcp_worker_source_readers",
+        "loom.knowledge_sources",
+    ]
+    assert stores.deletes == [
+        *(("postgres", table, path.tables) for table in in_postgres if postgres),
+        ("clickhouse", "loom.knowledge_sources", path.tables),
+    ]
+    assert path.tables == {"loom.knowledge_sources", *(f"pg:{t}" for t in in_postgres[:4])}
+    assert path.cls == "removal" and all(stores.quorum)
+    if watched:
+        return
+    # Outside the owner's deletion the guard refuses the same deletes.
+    with pytest.raises(governance_journal.GovernanceBypass):
+        await accounts.erase_worker_sources("team", "person", None)
+    if postgres:
+        with pytest.raises(governance_journal.GovernanceBypass):
+            await worker_accounts.erase_subject("team", "person")
+        until = asyncio.get_running_loop().time() + 5
+        with pytest.raises(governance_journal.GovernanceBypass):
+            await credentials.revoke_for_owner("team", "person", before=None, until=until)

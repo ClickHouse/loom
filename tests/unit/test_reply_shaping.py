@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -37,7 +38,7 @@ from server.memory.domain import prompt_fence
 from server.operations import read_projection
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import lean_results
-from server.transport.reply_budget import HTTP_MEASURE, fit_reply
+from server.transport.reply_budget import HTTP_MEASURE, Measure, fit_reply
 from server.transport.reply_shaping import (
     HIT_LISTS,
     PROJECTION_ALWAYS,
@@ -468,6 +469,42 @@ async def test_a_table_is_fitted_as_it_is_sent():
     assert HTTP_MEASURE.whole(shaped(cut.payload, "knowledge.search", asked)) <= half
 
 
+async def test_a_fenced_table_is_measured_and_fitted_as_it_is_sent():
+    """Fails when a table of copied hits sent to a client whose model reads the structured
+    content is measured with its rows unfenced: each row is fenced as the hit it stands
+    for, by the columns and constants beside it, and a cut table fits its budget fenced."""
+    from server.code.domain.units import reply_chars
+
+    op, asked = "knowledge.search", _knowledge(format="table")
+    hits = [_doc(i, source_class="imported", content="x" * 80) for i in range(6)]
+
+    def sent(payload: dict[str, Any]) -> int:
+        fenced, _ = prompt_fence.fence_untrusted(shaped(payload, op, asked), "0a1b2c3d")
+        return reply_chars(fenced)
+
+    measure = Measure(whole=sent, ascii=True, form=list_form(op, asked), fenced=True)
+    table, _ = prompt_fence.fence_untrusted(
+        tabulate_items({"results": hits}, ["results"]), prompt_fence.new_nonce()
+    )
+    rows = [len(json.dumps(row)) + 2 for row in table["rows"]]
+    rows[0] += len(json.dumps({"columns": table["columns"], "constants": table["constants"]}))
+    assert measure.entries("results", hits) == [rows[0] + 2, *rows[1:]]
+    plain = dataclasses.replace(measure, fenced=False).entries("results", hits)
+    assert all(a > b for a, b in zip(measure.entries("results", hits), plain, strict=True))
+    budget = sent({"results": hits}) // 2
+    shape = OPERATIONS_BY_NAME[op].reply_shape
+    assert shape is not None
+    cut = await fit_reply(
+        {"results": hits},
+        ReplyBudget(budget, "call", None),
+        op=op,
+        args={},
+        shape=shape,
+        measure=measure,
+    )
+    assert cut.dropped and cut.kept and sent(cut.payload) <= budget
+
+
 def _sections(n: int) -> dict[str, Any]:
     """A search.query reply of three sections of `n` short hits each, whose tables' heads
     are a large part of what they send."""
@@ -653,6 +690,14 @@ def test_several_unknown_fields_are_named_together_and_the_first_sent_is_the_fie
     assert caught.value.message.startswith("fields: unknown fields alpha, zeta;")
     assert caught.value.extra["field"] == "zeta"
     assert caught.value.extra["unknown_fields"] == ["alpha", "zeta"]
+
+
+def test_a_field_only_the_live_sections_op_results_carry_is_unknown():
+    """Fails when `fields` takes a name only the rows of the live sources' search
+    operations carry, which it leaves whole and so never projects."""
+    with pytest.raises(ValidationError) as caught:
+        read_projection.resolve_names(SEARCH_HIT_FIELDS, ["op"])
+    assert caught.value.extra["unknown_fields"] == ["op"]
 
 
 def test_every_hit_field_of_every_section_is_a_known_name():

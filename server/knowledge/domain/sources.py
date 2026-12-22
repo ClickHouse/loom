@@ -20,12 +20,13 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any, Literal, NamedTuple
 
 from server.core.errors import BadConfigError, ValidationError
+from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
 from server.knowledge.domain import failures, recording_scope
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.refusal_text import shown, unknown_keys
@@ -141,6 +142,10 @@ SLACK_PRIVATE_MIGRATION = 320
 # purges the versions below them, only once every live process runs it, since an older
 # build reads neither option and cannot answer the removal cause `rolling_expired`.
 GDRIVE_ROLLING_MIGRATION = 328
+# The migration whose build first takes a worker commit's error code `upstream_disabled`:
+# a claim lists the word only once every live process runs it, since an older build
+# refuses the commit, and the turn's ending is lost until its claim lapses.
+UPSTREAM_DISABLED_MIGRATION = 343
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -335,6 +340,14 @@ class KnowledgeSource:
     # namespace administrator; stored under DISCOVER_ORG_WIDE in the row's options only
     # when on, by every kind and mode.
     discover_org_wide: bool = False
+    # A namespace administrator's mapping, on a mirrored source, of bot identity labels to
+    # principals its lists name (`parse_reads_as`): a bot reading on its own token reads a
+    # copy whose list names a principal mapped to one of its labels. Stored under READS_AS
+    # in the row's options only when it maps a label, a worker row's in its history bytes.
+    reads_as: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # Whether the row's stored mapping does not read, so `reads_as` maps nothing; never
+    # stored. A mapping written over it replaces it, `{}` included.
+    reads_as_unread: bool = False
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -905,11 +918,22 @@ ASSIGNED_SOURCE_MIGRATION = 124
 
 
 def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
-    """The inactive row a retired source leaves. It holds no credential, and a crawl's
-    selected addresses, approval and registrant go with it: retirement needs none."""
+    """The inactive row a retired source leaves. It holds no credential and no `reads_as`
+    mapping, whose principals name people, and a crawl's selected addresses, approval and
+    registrant go with it: retirement needs none."""
     row = replace(
-        src, active=False, credential_enc="", secret_enc="", pending_delete=pending_delete
+        src,
+        active=False,
+        credential_enc="",
+        secret_enc="",
+        pending_delete=pending_delete,
+        reads_as={},
+        reads_as_unread=False,
     )
+    history = src.worker_history
+    if history is not None and READS_AS in json_object(history.options_json):
+        options = with_option(history.options_json, READS_AS, {})
+        row = replace(row, worker_history=replace(history, options_json=options))
     if src.credential_mode == "crawl":
         row = replace(row, crawl_options={}, approval_enc="", registrant_subject="")
     return row
@@ -1215,10 +1239,89 @@ def removal_mark(detail: str, source_id: str) -> RemovalMark | None:
 DISCOVER_ORG_WIDE = "discover_org_wide"
 
 
-def discovers_org_wide(options_json: str) -> bool:
-    """Whether a row's stored options turn `discover_org_wide` on: true alone does, so a
-    row an older build rewrote, or one that does not read, hides what it would hide."""
-    return json_object(options_json).get(DISCOVER_ORG_WIDE) is True
+def discovers_org_wide(options: Mapping[str, Any]) -> bool:
+    """Whether a row's stored options (`json_object` of the column) turn
+    `discover_org_wide` on: true alone does, so a row an older build rewrote, or one that
+    does not read, hides what it would hide."""
+    return options.get(DISCOVER_ORG_WIDE) is True
+
+
+def with_option(options_json: str, key: str, value: Any) -> str:
+    """Stored options with `key` set to `value`, or left out when `value` is empty or
+    false, every other key kept as stored, as canonical JSON."""
+    options = json_object(options_json)
+    if value:
+        options[key] = value
+    else:
+        options.pop(key, None)
+    return json.dumps(options, sort_keys=True, separators=(",", ":"))
+
+
+# The key of a source's stored options that holds its `reads_as` mapping, written only
+# when it maps a label. A build that does not know it reads the source as mapping nothing,
+# and its rewrite of a native row drops it: either way no bot reads more.
+READS_AS = "reads_as"
+READS_AS_MAX_PRINCIPALS = 32  # not a setting: the update op's wire contract, per label
+READS_AS_MAX_CHARS = 256  # not a setting: the update op's wire contract, per principal
+# What a mapping names: a user by the email a source's lists name, or one of its groups.
+_USER, _GROUP = "user:", "group:"
+
+
+def parse_reads_as(value: Mapping[str, Sequence[str]]) -> dict[str, tuple[str, ...]]:
+    """`{label: (principal, ...)}`: each label a bot identity label
+    (`principals.READS_AS_LABEL`), mapped to 1 to READS_AS_MAX_PRINCIPALS principals, each
+    `user:<email>` or `group:<name>` of at most READS_AS_MAX_CHARS characters, lower-cased
+    and trimmed as `access_list._names` keeps a list's entries. Labels and principals come
+    back distinct and sorted; {} maps nothing. BadConfigError names the first label or
+    principal it refuses."""
+    if not isinstance(value, Mapping):
+        raise BadConfigError("reads_as: an object of identity labels, each to its principals")
+    if len(value) > READS_AS_MAX_LABELS:
+        raise BadConfigError(f"reads_as: at most {READS_AS_MAX_LABELS} labels")
+    mapping: dict[str, tuple[str, ...]] = {}
+    for label, named in value.items():
+        if not isinstance(label, str) or not READS_AS_LABEL.fullmatch(label):
+            raise BadConfigError(f"reads_as: label {shown(label)}: {READS_AS_LABEL_RULE}")
+        if (
+            isinstance(named, str)
+            or not isinstance(named, Sequence)
+            or not 1 <= len(named) <= READS_AS_MAX_PRINCIPALS
+        ):
+            raise BadConfigError(
+                f"reads_as: label {label!r} maps 1 to {READS_AS_MAX_PRINCIPALS} principals"
+            )
+        mapping[label] = tuple(sorted({_reads_as_principal(label, p) for p in named}))
+    return dict(sorted(mapping.items()))
+
+
+def _reads_as_principal(label: str, value: object) -> str:
+    principal = value.strip().lower() if isinstance(value, str) else ""
+    name = principal.partition(":")[2]
+    if (
+        len(principal) > READS_AS_MAX_CHARS
+        or not principal.startswith((_USER, _GROUP))
+        or not name
+        or (principal.startswith(_USER) and "@" not in name)
+        or any(c.isspace() or not c.isprintable() for c in name)
+    ):
+        raise BadConfigError(
+            f"reads_as: label {label!r}: principal {shown(value)} is user:<email> or "
+            f"group:<name>, at most {READS_AS_MAX_CHARS} characters"
+        )
+    return principal
+
+
+def stored_reads_as(options: Mapping[str, Any]) -> dict[str, tuple[str, ...]] | None:
+    """The `reads_as` mapping a row's stored options hold (`json_object` of the column),
+    {} for none; None when the stored value does not parse, which a reader takes as
+    mapping nothing."""
+    stored = options.get(READS_AS)
+    if stored is None:
+        return {}
+    try:
+        return parse_reads_as(stored)
+    except BadConfigError:
+        return None
 
 
 # Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
@@ -1243,6 +1346,20 @@ BUDGET_UNAVAILABLE = "upstream_budget_unavailable"
 # answer, which the next pass tries again; `dependency_hold` a turn a dependency outage
 # stopped, which charged no item and tries again once the hold ends.
 PASSED_STATUSES = ("", "ok", "provider_removed", BUDGET_UNAVAILABLE, "dependency_hold")
+# A turn's status when the upstream answered that its admin turned the API off: no turn
+# runs until an admin updates the source or asks for a sync, or a check or probe of the
+# API the turns call passes (`clear_disabled`). The state's `disabled` names the reason
+# and what an admin does.
+UPSTREAM_DISABLED = "upstream_disabled"
+# What an admin does about it, when the upstream's mapping names nothing else. A sync
+# request releases a source of every credential mode; a check releases only one whose
+# probe reads the API the turns call.
+DISABLED_ACTION = (
+    "Ask an admin of the upstream account to turn the API back on, then sync the source now."
+)
+# The sync-state key holding when a turn last ended ok, which dates a source's freshness:
+# every turn stamps `last_synced_at`, a failed one too.
+LAST_OK_AT = "last_ok_at"
 
 # The files of one source whose write a required regression suite holds are recorded
 # in its sync state up to this many; past it a held file is counted and not recorded.
@@ -1252,10 +1369,12 @@ CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely 
 
 # The parts of a stored sync state a reader sees, with their types. The rest (`full`,
 # `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
-# `retry_classes`, `retry_for`, `request_idle_at`, `push_delivered_at`, `cut_at`, and a
-# page store's `child_pages`) is the worker's own bookkeeping, a removed source's
-# `removal` the governance pass's (`REMOVAL_MARK`), and an assigned source's
-# `rate_budget` its admin's declared rate, which inspect answers to an admin.
+# `retry_classes`, `retry_for`, `request_idle_at`, `push_delivered_at`, `cut_at`,
+# `LAST_OK_AT`, and a page store's `child_pages`) is the worker's own bookkeeping, a
+# removed source's `removal` the governance pass's (`REMOVAL_MARK`), the `probe` record
+# of a passing check that released a source from `UPSTREAM_DISABLED` the check's, and an
+# assigned source's `rate_budget` its admin's declared rate, which inspect answers to an
+# admin.
 # `checks_held` and `checks_held_total` are derived from the stored record of held files
 # (`sync_of`).
 SYNC_FIELDS: dict[str, type] = {
@@ -1324,7 +1443,27 @@ SYNC_FIELDS: dict[str, type] = {
     "window_advanced_at": str,
     "page_token_expired": int,
     "users_not_found": int,
+    # With `UPSTREAM_DISABLED`: {reason, action, at}.
+    "disabled": dict,
 }
+
+
+def disabled_error(reason: str) -> str:
+    """The error a sync state records, and every answer repeats, for an upstream that
+    answered with the reason code `reason` that its API is turned off."""
+    return f"the upstream API is turned off ({reason})"
+
+
+def clear_disabled(detail: dict[str, Any]) -> bool:
+    """Leave `UPSTREAM_DISABLED` in the sync state `detail`: `disabled` popped and
+    `status` and `error` set to '', so no surface keeps the disabled words and the next
+    turn writes the real status. True when the status was `UPSTREAM_DISABLED`; False,
+    changing nothing, for any other."""
+    if detail.get("status") != UPSTREAM_DISABLED:
+        return False
+    detail.pop("disabled", None)
+    detail["status"] = detail["error"] = ""
+    return True
 
 
 def meeting_id_of(metadata: Mapping[str, Any], title: str) -> str:
@@ -1369,6 +1508,9 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
     blocked = state.get("blocked")
     if isinstance(blocked, list) and (reasons := [r for r in blocked if isinstance(r, str)]):
         shown["status"], shown["reason"] = "blocked", reasons[0]
+    shown.pop("disabled", None)
+    if shown.get("status") == UPSTREAM_DISABLED and (off := disabled_record(state)) is not None:
+        shown["disabled"] = off
     return shown
 
 
@@ -1381,6 +1523,19 @@ def dependency_hold_of(state: Mapping[str, Any]) -> dict[str, Any] | None:
     if not isinstance(held, dict) or state.get("status") != "dependency_hold":
         return None
     return held
+
+
+def disabled_record(state: Mapping[str, Any]) -> dict[str, str] | None:
+    """A sync state's `disabled` record as every surface shows it: its reason, action and
+    time as text within their bounds; None when it holds none."""
+    off = state.get("disabled")
+    if not isinstance(off, dict):
+        return None
+    return {
+        "reason": str(off.get("reason") or "")[:64],
+        "action": str(off.get("action") or "")[:200],
+        "at": str(off.get("at") or ""),
+    }
 
 
 def checks_held_shown(state: dict[str, Any]) -> dict[str, Any]:
@@ -1529,6 +1684,7 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DISABLED_ACTION",
     "DISCOVER_ORG_WIDE",
     "DOCUMENTS_BEFORE_GATE",
     "DOCUMENT_MAPS",
@@ -1540,6 +1696,7 @@ __all__ = [
     "ITEM_FIELDS",
     "KINDS",
     "KIND_OPTIONS_MIGRATION",
+    "LAST_OK_AT",
     "LISTING_TITLE_RE",
     "LIMIT_GROUPS_NOT_EXPANDED",
     "LIMIT_LINK_SHARES_NOT_READ",
@@ -1563,6 +1720,9 @@ __all__ = [
     "POLICY_SOURCE_PERMISSION_CHECKED",
     "POLICY_UNAVAILABLE",
     "PRIVATE_CHANNEL_ID_RE",
+    "READS_AS",
+    "READS_AS_MAX_CHARS",
+    "READS_AS_MAX_PRINCIPALS",
     "REASON_AUTH_OFF",
     "REASON_MIRRORED_SOURCES_OFF",
     "REASON_WORKER_COPIES_OFF",
@@ -1579,6 +1739,8 @@ __all__ = [
     "SYNC_STATE_CONSUMER",
     "SYNC_STATE_COPY",
     "SYNC_WORKER_ACTOR",
+    "UPSTREAM_DISABLED",
+    "UPSTREAM_DISABLED_MIGRATION",
     "AccessRefused",
     "AccessRule",
     "KnowledgeSource",
@@ -1587,8 +1749,11 @@ __all__ = [
     "backfill_state_at",
     "channel_ids",
     "check_filters",
+    "clear_disabled",
     "config_from_items",
     "dependency_hold_of",
+    "disabled_error",
+    "disabled_record",
     "discovers_org_wide",
     "fits_id_list",
     "full_request_waits",
@@ -1616,6 +1781,7 @@ __all__ = [
     "parse_config",
     "parse_include",
     "parse_items",
+    "parse_reads_as",
     "private_access",
     "private_slack",
     "prompt_not_before",
@@ -1632,6 +1798,7 @@ __all__ = [
     "stale_walk_keys",
     "state_key",
     "stored_config",
+    "stored_reads_as",
     "stored_uri",
     "sync_of",
     "sync_of_state",
@@ -1643,6 +1810,7 @@ __all__ = [
     "unread_file_note",
     "valid_name",
     "wire_kind",
+    "with_option",
     "worker_source_marker",
     "write_home",
 ]

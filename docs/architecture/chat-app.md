@@ -172,7 +172,7 @@ asks:
 - `409 ANSWER_ALREADY_STARTED` with reason `completed`: the answer ended. When an answer
   post of the turn exists, the turn settles `posted`. Otherwise the app posts the
   `lost_answer` entry at the answer target, "I lost this answer while posting it; please
-  ask again. Request <id>.", and settles `failed` with the outcome `duplicate` and the
+  ask again. Request `<id>`.", and settles `failed` with the outcome `duplicate` and the
   reason `completed`.
 
 A cancelled turn closes its Loom stream, and Loom releases the turn key. A server that
@@ -239,7 +239,7 @@ identifiers.
 | an error with a next step                             | posts `loom_failure` with the next step and the request id; `failed` with Loom's outcome and reason (the code when Loom sent no reason) |
 | an error with no next step                            | posts `unavailable`; `failed`, outcome `error`, reason the code                                                                         |
 
-`loom_failure` adds "For help: <pointer>." from `ui.help_pointer` when the outcome is
+`loom_failure` adds "For help: `<pointer>`." from `ui.help_pointer` when the outcome is
 `refused`, `disabled` or `misconfigured`: asking again cannot change those. A turn that
 ends `misconfigured` counts `loom.chat_app.misconfigured_turns`: the asker's note says
 the team has been told, and this counter is how the team is told. No other part of the
@@ -318,7 +318,7 @@ posted. A `Rendered` keeps its entry's visibility as its place: no call site nam
 another.
 
 An adapter shows no node whose text is empty. `{help}` is
-`inventory.help_text(ui.help_pointer)` where an entry names it: " For help: <pointer>."
+`inventory.help_text(ui.help_pointer)` where an entry names it: " For help: `<pointer>`."
 or nothing.
 
 | Entry          | Visibility | Posted when                                                         |

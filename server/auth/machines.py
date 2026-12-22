@@ -357,6 +357,19 @@ async def forget_namespace(org: str, namespace: str, *, ch: Any = None) -> list[
     return changed
 
 
+async def declared_labels(org: str) -> set[str]:
+    """The identity labels (`reads_as`) the active bots of `org` declare."""
+    if pg.enabled():
+        return await pg_machines.declared_labels(org)
+    with own_write_reads():  # a bot another replica saved a moment ago counts
+        rows = await get_client().query_all(
+            f"SELECT DISTINCT arrayJoin(reads_as) AS label FROM {TABLE} FINAL "
+            "WHERE org = {org:String} AND active = 1",
+            params={"org": org},
+        )
+    return {str(r["label"]) for r in rows}
+
+
 async def listed() -> list[dict[str, Any]]:
     if pg.enabled():
         return await pg_machines.listed()

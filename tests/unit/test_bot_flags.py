@@ -581,7 +581,7 @@ def test_a_replace_names_each_flag_it_would_drop_as_it_is_passed() -> None:
         "--delegation consented",
         "--redirect-uri https://a.example/cb",
         "--redirect-uri https://b.example/cb",
-        f"--reads-as support {_LATER}",
+        "--reads-as support",
         f"--audience-groups group:eng {_LATER}",
     )
     assert bot_flags.dropped(old, old) == ()

@@ -17,6 +17,7 @@ from server.core.invisible_chars import json_literal
 from server.core.naming import present
 from server.core.read_envelope import lists_at, value_at, with_values
 from server.memory.app import read_receipts
+from server.memory.domain import prompt_fence
 from server.observability import degradations, genai
 from server.transport import mcp_tools, reply_budget
 from server.transport._common import ledger_identity
@@ -170,8 +171,9 @@ class _SentText:
     content a payload is sent as (`shape`, `reply_shaping.shaped`) and its text (`render`,
     from the payload and that content). The reply sent reuses what the last measure
     rendered, which is the fitted payload's. `lead` is the length of the text blocks the
-    reply sends before the text, and `seed` a payload and the text already rendered of it,
-    shaped only when it is measured or sent."""
+    reply sends before the text, `seed` a payload and the text already rendered of it,
+    shaped only when it is measured or sent, and `fenced` says the structured content is
+    sent fenced (`_AdmittedCall.fenced_structured`)."""
 
     def __init__(
         self,
@@ -180,8 +182,10 @@ class _SentText:
         *,
         lead: int = 0,
         seed: tuple[Any, str] | None = None,
+        fenced: bool = False,
     ) -> None:
         self._render, self._shape, self._lead = render, shape, lead
+        self.fenced = fenced
         self._payload: Any = _UNRENDERED
         self._text: str = ""
         self._sent: Any = _UNRENDERED
@@ -199,8 +203,12 @@ class _SentText:
 
     def measure(self, payload: Any) -> int:
         """What the reply of `payload` sends: the longer of its text blocks and its
-        structured content as the client counts it (`reply_chars`)."""
+        structured content as the client counts it (`reply_chars`): as it is shaped, then
+        fenced as `lean_results.fence_structured` sends it when `fenced`. A fence lengthens
+        each string it wraps, by as much under any nonce."""
         text, sent = self.blocks(payload)
+        if self.fenced:
+            sent, _ = prompt_fence.fence_untrusted(sent, prompt_fence.new_nonce())
         return max(self._lead + len(text), reply_chars(sent))
 
 
@@ -254,6 +262,7 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
         lambda payload: shaped(payload, call.op.name, asked),
         lead=sum(len(block["text"]) for block in flag),
         seed=(structured, text),
+        fenced=call.fenced_structured,
     )
     # The text summary prints each hit from the hit whole, whatever `fields` and `format`
     # ask of the structured content: each hit is measured whole (`list_form`).
@@ -267,6 +276,7 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
             whole=sent.measure,
             ascii=True,
             form=list_form(call.op.name, asked, whole_hits=True),
+            fenced=sent.fenced,
         ),
         render=lambda next_call: render_next(next_call, call.listing()),
         shape=shape,
@@ -454,6 +464,7 @@ async def _success_response(
     sent = _SentText(
         lambda _, structured: tool_text(op.output_model, structured),
         lambda payload: shaped(payload, op.name, input_obj),
+        fenced=call.fenced_structured,
     )
     fitted = await fit_answer(
         op,
@@ -461,7 +472,12 @@ async def _success_response(
         lean_dict,
         input_obj=input_obj,
         auth=auth,
-        measure=Measure(whole=sent.measure, ascii=True, form=list_form(op.name, input_obj)),
+        measure=Measure(
+            whole=sent.measure,
+            ascii=True,
+            form=list_form(op.name, input_obj),
+            fenced=sent.fenced,
+        ),
         render=lambda next_call: render_next(next_call, call.listing()),
     )
     # The receipts follow each kept hit whole, never the form it is sent as.

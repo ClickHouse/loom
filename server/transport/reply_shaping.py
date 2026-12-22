@@ -9,15 +9,15 @@ budget bounds what is sent.
 A projection keeps the named fields of each hit, the ones that address it, per section,
 and the class the prompt fence reads (`PROJECTION_ALWAYS`). A table puts, beside each
 list of hits, `columns` (the hits' fields in first-seen order, an object of scalars split
-into one `<field>.<key>` column per key), `rows` (one array per hit, null where the hit
-lacks the field) and `constants` (the columns present and equal on every hit of a list of
-several, left out of `rows`), and drops the list itself, so no empty list beside `rows`
-reads as no hits. An empty list stays `[]`. Every other field of the reply, coverage and
-the cut among them, stays as it is. It is `live.query`'s table form
-(`server.live.domain.formats`), with a value equal only to another of its own type, so
-`1`, `1.0` and `true` stay apart; its `columns` are names alone, since a hit's fields
-declare no type. The prompt fence reads a table's rows as the hits they stand for
-(`prompt_fence.fence_untrusted`).
+into one `<field>.<key>` column per key unless its writer chose its keys), `rows` (one
+array per hit, null where the hit lacks the field) and `constants` (the columns present
+and equal on every hit of a list of several, left out of `rows`), and drops the list
+itself, so no empty list beside `rows` reads as no hits. An empty list stays `[]`.
+Every other field of the reply, coverage and the cut among them, stays as it is. It is
+`live.query`'s table form (`server.live.domain.formats`), with a value equal only to
+another of its own type, so `1`, `1.0` and `true` stay apart; its `columns` are names
+alone, since a hit's fields declare no type. The prompt fence reads a table's rows as the
+hits they stand for (`prompt_fence.fence_untrusted`).
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from server.core.read_envelope import lists_at, with_values
+from server.memory.domain import prompt_fence
 from server.operations.read_projection import project
 from server.transport.reply_budget import Measure, without
 
@@ -193,11 +194,13 @@ def _table(items: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _split_fields(items: list[dict[str, Any]]) -> frozenset[str]:
     """The fields split into one column per key: those whose every value but a null or an
-    empty object is an object of scalars, and at least one is."""
+    empty object is an object of scalars, and at least one is. Never a field whose keys
+    its writer chose (`prompt_fence.UNTRUSTED_KEYED_FIELDS`): `columns` hold only names
+    Loom gives, and the fence reads such keys in the field's cell."""
     split: dict[str, bool] = {}
     for item in items:
         for key, value in item.items():
-            if value is None or value == {}:
+            if value is None or value == {} or key in prompt_fence.UNTRUSTED_KEYED_FIELDS:
                 continue
             scalars = isinstance(value, dict) and all(_scalar(v) for v in value.values())
             split[key] = split.get(key, True) and scalars

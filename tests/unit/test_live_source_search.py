@@ -485,6 +485,7 @@ async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
         request_id="req-live",
         listing=lambda: mcp_listing(None, None),
         reads_by_address=lambda: True,
+        fenced_structured=False,
     )
     family = SessionProtection.create(base=tmp_path / "protection")
     assert not family.protected
