@@ -103,12 +103,12 @@ class Expired:
     retirement, `silent` when their last turn ended ok, importing or failed (the worker
     stopped asking) and `waiting` when they wait for a person (`schedule.NEEDS_PERSON`:
     needs_reconnect, blocked, revoked, upstream_disabled) or are paused; and
-    `silent_over_day`, the sources `schedule.silent` holds
-    for: inside the bound and not paused, their last turn ended ok or importing, and
-    nobody has verified them for more than a day; and `stale_lists`, the mirrored sources,
-    not paused, holding a copy whose access list is past the source's bound, which no
-    reader is shown. Each is one page of the scan, so on a deployment with more assigned
-    sources than a page it is not a total."""
+    `silent_over_day`, the sources `schedule.silent` holds for: inside the bound and not
+    paused, their last turn ended ok or importing, and nobody has verified them for more
+    than a day; and `stale_lists`, the mirrored sources, not paused, holding a copy
+    whose access list is past the source's bound, which no reader is shown. Each is one
+    page of the scan, so on a deployment with more assigned sources than a page it is
+    not a total."""
 
     silent: int = 0
     waiting: int = 0
