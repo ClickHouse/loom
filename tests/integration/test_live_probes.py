@@ -118,8 +118,8 @@ async def _failures(org: str, digest: str) -> dict[str, int]:
     from server.live.store import specs
 
     with own_write_reads():
-        found = await specs.active_ops(org, NS, NAME, digest)
-    return {a.operation.id: a.consecutive_failures for a in found}
+        rows = {op: await specs.op_row(org, NS, NAME, digest, op) for op in _OPS}
+    return {op: int(r["consecutive_failures"]) for op, r in rows.items() if r is not None}
 
 
 async def _audit(
@@ -181,7 +181,7 @@ async def test_a_failing_probe_shows_in_the_catalogue_and_notifies_the_owner(
         served,
         viewer,
         "knowledge.get",
-        {"org": org, "namespace": NS, "source_uri": f"catalog://{NS}/{NAME}"},
+        {"org": org, "namespace": NS, "source_uri": f"catalog://{NS}/registration/{NAME}"},
     )
     assert card.status_code == 200, card.text[:800]
     assert "(upstream_error:unknown_identifier)" in str(card.json()["content"])
