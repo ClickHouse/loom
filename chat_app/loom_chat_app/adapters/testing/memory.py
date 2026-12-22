@@ -1,5 +1,5 @@
-"""A chat platform held in memory: messages, posts with their metadata, acks and an
-event queue. Tests drive it through `emit`, `messages` and `posts`."""
+"""A chat platform held in memory: messages, posts with their payload and metadata, acks
+and an event queue. Tests drive it through `emit`, `messages` and `posts`."""
 
 from __future__ import annotations
 
@@ -15,14 +15,19 @@ from loom_chat_app.adapters.base import (
     Target,
     ThreadMessage,
 )
+from loom_chat_app.renderer import ir
 
 
 @dataclass(frozen=True)
 class MemoryPost:
     target: Target
-    text: str
+    payload: ir.Rendered
     metadata: Mapping[str, str]
     posted: Posted
+
+    @property
+    def text(self) -> str:
+        return self.payload.text
 
 
 @dataclass
@@ -49,9 +54,17 @@ class MemoryPlatform:
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         return self.messages.get(ref)
 
-    async def post(self, target: Target, text: str, *, metadata: Mapping[str, str]) -> Posted:
+    def render(self, doc: ir.Document) -> ir.Payload:
+        text = "\n".join(node.text for node in doc.nodes)
+        return ir.Payload({"text": text}, text)
+
+    async def post(
+        self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]
+    ) -> Posted:
+        if not isinstance(payload, ir.Rendered):
+            raise TypeError("post only inventory payloads")
         posted = Posted(target.conversation, f"post-{len(self.posts) + 1}")
-        self.posts.append(MemoryPost(target, text, dict(metadata), posted))
+        self.posts.append(MemoryPost(target, payload, dict(metadata), posted))
         return posted
 
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:

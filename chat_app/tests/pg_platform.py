@@ -22,6 +22,7 @@ from loom_chat_app.adapters.base import (
     ThreadMessage,
 )
 from loom_chat_app.config import ChatAppConfig
+from loom_chat_app.renderer import ir
 
 NAME = "pg"
 SCHEMA = """
@@ -67,7 +68,13 @@ class PgPlatform:
         text = await pool.fetchval("SELECT text FROM fake_messages WHERE message_key = $1", ref.key)
         return None if text is None else ThreadMessage(ref, "", text, False)
 
-    async def post(self, target: Target, text: str, *, metadata: Mapping[str, str]) -> Posted:
+    def render(self, doc: ir.Document) -> ir.Payload:
+        text = "\n".join(node.text for node in doc.nodes)
+        return ir.Payload({"text": text}, text)
+
+    async def post(
+        self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]
+    ) -> Posted:
         pool = await self._conn()
         row = await pool.fetchrow(
             "WITH next AS (SELECT nextval('fake_posts_id_seq') AS id) "
@@ -79,7 +86,7 @@ class PgPlatform:
             target.conversation,
             target.thread_key,
             metadata["part"],
-            text,
+            payload.text,
         )
         if row["held"]:
             await asyncio.Future()  # committed, and the call never returns

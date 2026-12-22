@@ -1,15 +1,18 @@
-"""`chat-app replay` and `chat-app forget`, in text and under `--json`."""
+"""`chat-app serve`, `chat-app replay` and `chat-app forget`, in text and under `--json`."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import signal
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
-from conftest import T0, Backend
+from conftest import T0, Backend, eventually
 from loom_chat_app import cli
 from loom_chat_app.store.base import NewTurn, Store, turn_id
 
@@ -68,6 +71,16 @@ class Command:
         out, err = self.capsys.readouterr()
         return code, out, err
 
+    def start(self, *argv: str) -> subprocess.Popen[str]:
+        """The command in a process of its own, as a service manager runs it."""
+        self.path.write_text(yaml.safe_dump(self.config))
+        return subprocess.Popen(
+            [sys.executable, "-m", "loom_chat_app.cli", "--config", str(self.path), *argv],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
 
 @pytest.fixture
 def command(backend: Backend, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Command:
@@ -123,10 +136,53 @@ async def test_forget_deletes_a_persons_turns(store: Store, command: Command) ->
 
 
 @pytest.mark.parametrize("backend", ["embedded"], indirect=True)
-async def test_an_unreachable_store_exits_3(command: Command, tmp_path: Path) -> None:
+async def test_serve_runs_on_the_embedded_store_until_sigterm(
+    store: Store, command: Command
+) -> None:
+    # The question of this turn is not on the platform, so a serving replica settles the
+    # turn without asking Loom.
+    q = new("m1")
+    assert await store.put(q)
+    serving = command.start("serve")
+    try:
+
+        async def settled() -> bool:
+            turn = await store.turn(q.turn_id)
+            return turn is not None and (turn.state, turn.reason) == ("failed", "question_gone")
+
+        await eventually(settled, 30)
+        serving.send_signal(signal.SIGTERM)
+        out, err = serving.communicate(timeout=30)
+    finally:
+        if serving.poll() is None:
+            serving.kill()
+            serving.communicate()
+    assert (serving.returncode, out) == (0, "")
+    lines = [json.loads(line) for line in err.splitlines()]
+    assert "turn_settled" in [line["event"] for line in lines]
+    assert [line for line in lines if line["level"] != "info"] == []
+
+
+@pytest.mark.parametrize("backend", ["embedded"], indirect=True)
+async def test_serve_refuses_a_bad_config_without_its_value(command: Command) -> None:
+    command.config["loom"]["url"] = "not-a-url-7f3a"
+    code, out, err = await command("serve")
+    assert (code, out) == (2, "")
+    assert err.startswith("config refused: invalid_value at loom.url")
+    assert "not-a-url-7f3a" not in err
+    code, out, err = await command("--json", "serve")
+    assert (code, out) == (2, "")
+    assert json.loads(err) == {"refused": "invalid_value", "key": "loom.url"}
+
+
+@pytest.mark.parametrize("backend", ["embedded"], indirect=True)
+@pytest.mark.parametrize("argv", [("replay", "--list"), ("serve",)])
+async def test_an_unreachable_store_exits_3(
+    command: Command, tmp_path: Path, argv: tuple[str, ...]
+) -> None:
     dsn = tmp_path / "unreachable"
     dsn.write_text("postgresql://chat:chat@127.0.0.1:1/chat")
     command.config["store"] = {"dsn_file": str(dsn)}
-    code, out, err = await command("--json", "replay", "--list")
+    code, out, err = await command("--json", *argv)
     assert (code, out) == (3, "")
     assert json.loads(err)["error"] == "store_unavailable"

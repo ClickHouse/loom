@@ -3,7 +3,8 @@
 Text for a person by default; under `--json`, one JSON object per line on stdout. The
 exit codes do not depend on it: 1 for a command that found nothing to do, 2 for a
 config refusal, 3 when the store cannot be reached. A refusal never prints a value from
-the config file.
+the config file. `serve` runs one replica until a stop signal; its log lines are JSON
+either way, so `--json` changes only how a refusal at start prints.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import sys
 from collections.abc import Sequence
 from typing import Any
 
-from loom_chat_app import config, store
+from loom_chat_app import app, config, store
 from loom_chat_app.store.base import Store, StoreUnavailable
 
 
@@ -24,6 +25,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", help="the config file (default: LOOM_CHAT_APP_CONFIG)")
     parser.add_argument("--json", action="store_true", help="one JSON object per line")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("serve", help="answer chat events until SIGTERM or SIGINT, then drain")
     replay = commands.add_parser("replay", help="send a dead turn back to be answered")
     which = replay.add_mutually_exclusive_group(required=True)
     which.add_argument("turn_id", nargs="?", help="the dead turn to replay")
@@ -115,6 +117,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         out.fail(str(e), {"refused": e.code, "key": e.path})
         return 2
     try:
+        if args.command == "serve":
+            asyncio.run(app.main(cfg))
+            return 0
         return asyncio.run(_run(cfg, args, out))
     except StoreUnavailable as e:
         out.fail(f"store unavailable: {e}", {"error": "store_unavailable", "class": str(e)})
