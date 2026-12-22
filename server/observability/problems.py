@@ -255,6 +255,10 @@ class HealthState:
     # None where the environment's settings serve, and where the doctor's LOOM_JWT_SECRET
     # does not open the envelope.
     saved_embedder: SavedEmbedder | None = None
+    # Why the server refuses to start on a search rerank default, read from the values the
+    # process started with (`settings_overrides.as_started`), as the boot reads them
+    # before any runtime override applies; None reads `settings`.
+    rerank_refusal_at_boot: str | None = None
 
 
 def _keyless() -> bool:
@@ -383,8 +387,8 @@ def _local_embedder_extra_missing(model: str, settings: Any, state: HealthState)
     """The boot refuses the local embedder without its package as it refuses a missing
     key (`boot.embedder_refusal`), so it is graded the same (`_why_boot_may_start`), with the
     fix the refusal prints. Except where a search rerank default runs on the same package:
-    the server refuses that before it reads any saved configuration
-    (`boot.require_local_rerank_package`), so it stays an error."""
+    the server refuses that before it reads any saved configuration or applies a runtime
+    override (`boot.require_local_rerank_package`), so it stays an error."""
     from server.embedding.embedder import LOCAL_EXTRA_FIX, local_extra_missing_reason
 
     lacks = local_extra_missing_reason(model)
@@ -396,7 +400,10 @@ def _local_embedder_extra_missing(model: str, settings: Any, state: HealthState)
             "embeds nothing.",
             LOCAL_EXTRA_FIX,
         )
-    if rerank := settings.rerank_default_refusal():
+    rerank = state.rerank_refusal_at_boot
+    if rerank is None:
+        rerank = settings.rerank_default_refusal()
+    if rerank:
         return Problem(
             "local_embedder_extra_missing",
             "error",

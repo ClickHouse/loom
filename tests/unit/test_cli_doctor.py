@@ -1510,6 +1510,44 @@ def test_an_unread_count_is_a_warning_naming_why(
     assert doctor._doctor_sources_capped_check() == ("sources_capped", doctor.WARN, detail)
 
 
+@pytest.mark.parametrize(
+    "line", ["signing_keyring", "trusted_proxies", "code_mirrors", "sql_surface"]
+)
+def test_a_read_that_fails_with_a_driver_error_names_its_type_alone(
+    monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    """A malformed LOOM_PG_DSN raises a ValueError that quotes part of its password: each
+    of these lines names its type alone, as `_read_failure` words it. Fails with the
+    error's text on the line."""
+    from types import SimpleNamespace
+
+    from server.cli import doctor
+    from server.core import ch as ch_module
+    from server.core import pg
+
+    def refuse(*_a: Any, **_k: Any) -> Any:
+        raise ValueError("invalid literal for int() with base 10: 'se'")
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(doctor, "_doctor_pg_read", refuse)
+    monkeypatch.setattr(doctor, "_read_code_registry", refuse)
+    monkeypatch.setattr(doctor, "connect_declared", refuse)
+    monkeypatch.setattr(doctor, "disconnect", nothing)
+    monkeypatch.setattr(ch_module, "get_client", lambda: object())
+    checks: dict[str, Callable[[], list[tuple[str, str, str]]]] = {
+        "signing_keyring": lambda: [doctor._doctor_keyring_check(SimpleNamespace())],
+        "trusted_proxies": lambda: [doctor._doctor_pg_trusted_proxies_check()],
+        "code_mirrors": doctor._code_mirror_checks,
+        "sql_surface": doctor._sql_surface_checks,
+    }
+    [(name, grade, detail)] = checks[line]()
+    assert (name, grade) == (line, doctor.WARN)
+    assert detail.endswith(": ValueError") and "'se'" not in detail
+
+
 REQUIRED = "audit_reads_required"
 
 

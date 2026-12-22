@@ -429,6 +429,31 @@ def test_the_local_embedder_without_fastembed_is_a_warn_where_the_boot_may_start
     assert "a reset to the environment's settings is refused" in p.message
 
 
+@pytest.mark.parametrize("at_boot", ["", "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT=builtin:local: x"])
+def test_the_rerank_default_is_graded_as_the_boot_reads_it(
+    monkeypatch: pytest.MonkeyPatch, fastembed_installed: Callable[[bool], None], at_boot: str
+) -> None:
+    """The boot refuses on a search rerank default before any runtime override applies
+    (`boot.require_local_rerank_package`), so where the state carries the refusal read from
+    the values the process started with, the problem grades that one, not the overridden
+    default `settings` holds. Fails when `settings.rerank_default_refusal()` decides
+    whatever the state says."""
+    s = _settings(
+        monkeypatch,
+        LOOM_EMBEDDING_MODEL="local",
+        LOOM_EMBEDDING_DIM="384",
+        LOOM_LLM_PROVIDER="fake",
+        LOOM_LOCAL_RERANKERS="jina-v1-tiny",
+        # the override in force; the boot read the environment's value
+        LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT="" if at_boot else "builtin:local",
+    )
+    fastembed_installed(False)
+    state = HealthState(env={}, models_served=False, rerank_refusal_at_boot=at_boot)
+    p = _by_code(collect_problems(s, state), "local_embedder_extra_missing")
+    assert p.severity == ("error" if at_boot else "warn")
+    assert (f"rerank default ({at_boot})." in p.message) is bool(at_boot)
+
+
 @pytest.mark.parametrize(
     "setting", ["LOOM_CODE_SEARCH_RERANK_DEFAULT", "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT"]
 )

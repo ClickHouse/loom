@@ -275,7 +275,8 @@ def _doctor_keyring_check(settings: Any) -> tuple[str, str, str]:
         try:
             rows = _doctor_pg_read(pg_keyring.rows)
         except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-            return ("signing_keyring", WARN, f"could not read loom.signing_keys in Postgres: {e}")
+            why = _read_failure(e, _DOCTOR_PG_READ_S)
+            return ("signing_keyring", WARN, f"could not read loom.signing_keys in Postgres: {why}")
     else:
         try:
             rows = _doctor_ch_query(settings, keyring.READ_SQL + " FORMAT JSONEachRow", {})
@@ -543,6 +544,9 @@ def _doctor_ch_trusted_proxies_check(settings: Any) -> tuple[str, str, str]:
     )
 
 
+_DOCTOR_PG_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
 def _doctor_pg_read[T](read: Callable[[Any], Awaitable[T]]) -> T:
     """`read(conn)` on a session of this deployment's Postgres, each statement bounded."""
     import asyncio
@@ -561,7 +565,7 @@ def _doctor_pg_read[T](read: Callable[[Any], Awaitable[T]]) -> T:
         finally:
             await disconnect(ch)
 
-    return asyncio.run(asyncio.wait_for(go(), timeout=10))
+    return asyncio.run(asyncio.wait_for(go(), timeout=_DOCTOR_PG_READ_S))
 
 
 def _doctor_pg_trusted_proxies_check() -> tuple[str, str, str]:
@@ -575,7 +579,8 @@ def _doctor_pg_trusted_proxies_check() -> tuple[str, str, str]:
             lambda conn: pg_attempts.address_spread(conn, _ADDRESS_KINDS, _PROXY_COUNT_ROWS)
         )
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        return ("trusted_proxies", WARN, f"could not read loom.auth_attempts in Postgres: {e}")
+        why = _read_failure(e, _DOCTOR_PG_READ_S)
+        return ("trusted_proxies", WARN, f"could not read loom.auth_attempts in Postgres: {why}")
     if n < _PROXY_MIN_ATTEMPTS or other or top in {_digest(a) for a in _LOOPBACK}:
         return ("trusted_proxies", PASS, f"default; {n} address-keyed attempt(s) in the last hour")
     return (
@@ -998,7 +1003,8 @@ def _doctor_overrides_read[T](
 
 def _not_checked(name: str, e: Exception, timeout_s: float) -> tuple[str, str, str]:
     """The WARN line `name` answers when its read raised `e` or ran past `timeout_s`, its
-    reason as `_read_failure` writes it, so no setting's value reaches the line."""
+    reason as `_read_failure` writes it, so no Postgres driver text, which can quote
+    LOOM_PG_DSN, reaches the line."""
     return (name, WARN, f"not checked: {_read_failure(e, timeout_s)}")
 
 
@@ -1283,6 +1289,9 @@ def _doctor_tier_failures() -> tuple[Any, ...] | None:
         return None
 
 
+_CODE_REGISTRY_READ_S = 5.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
 def _read_code_registry() -> None:
     """Read the self-service registry, bounded; a failure leaves it unread."""
     import asyncio
@@ -1308,7 +1317,7 @@ def _read_code_registry() -> None:
                     raise
 
     try:
-        asyncio.run(asyncio.wait_for(read(), timeout=5))
+        asyncio.run(asyncio.wait_for(read(), timeout=_CODE_REGISTRY_READ_S))
     except Exception:  # noqa: BLE001 — a doctor line must never crash the doctor
         return
 
@@ -1520,6 +1529,8 @@ def _doctor_problems() -> list[Any]:
                 models_unread=served.unread,
                 saved_embedder=served.saved_embedder,
                 refused_configuration=served.refused,
+                # graded as a restart reads it: the boot refuses before the overrides apply
+                rerank_refusal_at_boot=settings_overrides.as_started().rerank_default_refusal(),
             ),
         )
         if status == "not_probed" and detail:
@@ -1564,7 +1575,7 @@ def _code_mirror_checks() -> list[tuple[str, str, str]]:
         _read_code_registry()  # the entries the checks list refuse until it is read
         return doctor_checks()
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        return [("code_mirrors", WARN, f"not checked: {type(e).__name__}: {e}")]
+        return [("code_mirrors", WARN, f"not checked: {_read_failure(e, _CODE_REGISTRY_READ_S)}")]
 
 
 def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str, str]]:
@@ -1677,6 +1688,9 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
     return checks
 
 
+_SQL_SURFACE_READ_S = 60.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
 def _sql_surface_checks() -> list[tuple[str, str, str]]:
     """Under the Postgres authority, the SQL surface as each replica reads it
     (`sql_surface_pg.doctor_checks`); nothing under ClickHouse-only."""
@@ -1700,9 +1714,9 @@ def _sql_surface_checks() -> list[tuple[str, str, str]]:
     try:
         # Each request of the probe's login and read, in a thread, times out within
         # LOGIN_WITHIN_S (30 s), so the thread ends soon after this gives up.
-        return asyncio.run(asyncio.wait_for(go(), timeout=60))
+        return asyncio.run(asyncio.wait_for(go(), timeout=_SQL_SURFACE_READ_S))
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        return [("sql_surface", WARN, f"not checked: {type(e).__name__}: {e}")]
+        return [("sql_surface", WARN, f"not checked: {_read_failure(e, _SQL_SURFACE_READ_S)}")]
 
 
 def _stray_org_checks(budget_s: float) -> list[tuple[str, str, str]]:
