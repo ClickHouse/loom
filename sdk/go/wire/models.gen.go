@@ -1024,6 +1024,7 @@ type CatalogCard struct {
 	Capabilities  *map[string]WordView          `json:"capabilities,omitempty"`
 	Clocks        Optional[ClocksView]          `json:"clocks,omitempty"`
 	DataSets      *[]DataSetView                `json:"data_sets,omitempty"`
+	Contract      Optional[ContractView]        `json:"contract,omitempty"`
 	Items         *[]CatalogItem                `json:"items,omitempty"`
 	PendingNotice *[]PendingItem                `json:"pending_notice,omitempty"`
 	TagsPending   Optional[bool]                `json:"tags_pending,omitempty"`
@@ -5223,6 +5224,19 @@ type ContextUseGuidance struct {
 	UpstreamChanged Optional[bool]           `json:"upstream_changed,omitempty"`
 }
 
+// ContractView is a model used by Loom operations.
+type ContractView struct {
+	Version        *int64                      `json:"version,omitempty"`
+	Engine         string                      `json:"engine"`
+	SpecDigest     *string                     `json:"spec_digest,omitempty"`
+	Words          *map[string]WordView        `json:"words,omitempty"`
+	LagBounds      LagBoundsView               `json:"lag_bounds"`
+	Terms          TermsView                   `json:"terms"`
+	CredentialMode string                      `json:"credential_mode"`
+	DataSets       *[]DataSetView              `json:"data_sets,omitempty"`
+	Qualification  Optional[QualificationView] `json:"qualification,omitempty"`
+}
+
 // ConversationAppendInput is the request to conversation.append.
 type ConversationAppendInput struct {
 	Org       string                      `json:"org"`
@@ -7010,6 +7024,20 @@ type DecisionWarningOut struct {
 type DecisionsNotRestored struct {
 	Replaced *int64 `json:"replaced,omitempty"`
 	Expired  *int64 `json:"expired,omitempty"`
+}
+
+// DeclaredContract is a model used by Loom operations.
+type DeclaredContract struct {
+	DataSets       *[]DeclaredDataSet   `json:"data_sets,omitempty"`
+	LagBounds      *LagBoundsInput      `json:"lag_bounds,omitempty"`
+	Terms          Optional[TermsInput] `json:"terms,omitempty"`
+	CredentialMode *string              `json:"credential_mode,omitempty"`
+}
+
+// DeclaredDataSet is a model used by Loom operations.
+type DeclaredDataSet struct {
+	Name  string    `json:"name"`
+	Words *[]string `json:"words,omitempty"`
 }
 
 // DedupCluster is a model used by Loom operations.
@@ -11367,6 +11395,7 @@ type KnowledgeSourceEntry struct {
 	Rules                   Optional[[]RuleOut]                  `json:"rules,omitempty"`
 	Cascade                 Optional[CascadeCounts]              `json:"cascade,omitempty"`
 	Card                    Optional[SourceCardSummary]          `json:"card,omitempty"`
+	Contract                Optional[ContractView]               `json:"contract,omitempty"`
 	Rate                    Optional[KnowledgeSourceRate]        `json:"rate,omitempty"`
 	AccessMissing           Optional[int64]                      `json:"access_missing,omitempty"`
 	AccessStale             Optional[int64]                      `json:"access_stale,omitempty"`
@@ -11544,6 +11573,7 @@ type KnowledgeSourceInspectOutput struct {
 	Cascade                 *CascadeCounts                       `json:"cascade,omitempty"`
 	Decisions               *SourceDecisions                     `json:"decisions,omitempty"`
 	Card                    Optional[SourceCardSummary]          `json:"card,omitempty"`
+	Contract                Optional[ContractView]               `json:"contract,omitempty"`
 	RateBudget              Optional[KnowledgeSourceRateBudget]  `json:"rate_budget,omitempty"`
 	Rate                    Optional[KnowledgeSourceRate]        `json:"rate,omitempty"`
 	ArchiveImports          *[]KnowledgeSourceArchiveImport      `json:"archive_imports,omitempty"`
@@ -11925,6 +11955,9 @@ type KnowledgeSourceUpdateInput struct {
 	Examples             Optional[[]CardExample]               `json:"examples,omitempty"`
 	ArchivedOn           json.RawMessage                       `json:"archived_on,omitempty"`
 	PreferredSources     Optional[[]string]                    `json:"preferred_sources,omitempty"`
+	Modes                Optional[map[string]*RungChoice]      `json:"modes,omitempty"`
+	LagBounds            Optional[LagBoundsInput]              `json:"lag_bounds,omitempty"`
+	Terms                Optional[TermsInput]                  `json:"terms,omitempty"`
 	RateBudget           Optional[KnowledgeSourceRateBudget]   `json:"rate_budget,omitempty"`
 	SecretPolicy         Optional[string]                      `json:"secret_policy,omitempty"`
 	SecretAllowPatterns  Optional[[]string]                    `json:"secret_allow_patterns,omitempty"`
@@ -11960,6 +11993,7 @@ type KnowledgeSourceUpdateOutput struct {
 	OptoutReaction   Optional[string]                     `json:"optout_reaction,omitempty"`
 	RecordingLinks   *bool                                `json:"recording_links,omitempty"`
 	Card             Optional[SourceCardSummary]          `json:"card,omitempty"`
+	Contract         Optional[ContractView]               `json:"contract,omitempty"`
 }
 
 // KnowledgeSourceWorker is a model used by Loom operations.
@@ -11994,57 +12028,64 @@ type KnowledgeSourceWorkerApproveOutput = WorkerApproveOutput
 
 // KnowledgeSourceWorkerAssignInput is the request to knowledge.source.worker_assign.
 type KnowledgeSourceWorkerAssignInput struct {
-	Org                 string                        `json:"org"`
-	Namespace           string                        `json:"namespace"`
-	Name                string                        `json:"name"`
-	WorkerSubject       string                        `json:"worker_subject"`
-	Reader              string                        `json:"reader"`
-	Ref                 string                        `json:"ref"`
-	Generation          int64                         `json:"generation"`
-	ProfileDigest       string                        `json:"profile_digest"`
-	Selection           string                        `json:"selection"`
-	ChangedSince        *bool                         `json:"changed_since,omitempty"`
-	Items               []KnowledgeSourceAssignedItem `json:"items"`
-	MaxDocuments        *int64                        `json:"max_documents,omitempty"`
-	Paused              *bool                         `json:"paused,omitempty"`
-	Access              Optional[string]              `json:"access,omitempty"`
-	PermissionLagBoundS Optional[int64]               `json:"permission_lag_bound_s,omitempty"`
-	DiscoverOrgWide     Optional[bool]                `json:"discover_org_wide,omitempty"`
-	PreviewSHA256       *string                       `json:"preview_sha256,omitempty"`
+	Org                 string                           `json:"org"`
+	Namespace           string                           `json:"namespace"`
+	Name                string                           `json:"name"`
+	WorkerSubject       string                           `json:"worker_subject"`
+	Reader              string                           `json:"reader"`
+	Ref                 string                           `json:"ref"`
+	Generation          int64                            `json:"generation"`
+	ProfileDigest       string                           `json:"profile_digest"`
+	Selection           string                           `json:"selection"`
+	ChangedSince        *bool                            `json:"changed_since,omitempty"`
+	Items               []KnowledgeSourceAssignedItem    `json:"items"`
+	MaxDocuments        *int64                           `json:"max_documents,omitempty"`
+	Paused              *bool                            `json:"paused,omitempty"`
+	Access              Optional[string]                 `json:"access,omitempty"`
+	PermissionLagBoundS Optional[int64]                  `json:"permission_lag_bound_s,omitempty"`
+	DiscoverOrgWide     Optional[bool]                   `json:"discover_org_wide,omitempty"`
+	PreviewSHA256       *string                          `json:"preview_sha256,omitempty"`
+	Modes               Optional[map[string]*RungChoice] `json:"modes,omitempty"`
+	LagBounds           Optional[LagBoundsInput]         `json:"lag_bounds,omitempty"`
+	Terms               Optional[TermsInput]             `json:"terms,omitempty"`
 }
 
 // KnowledgeSourceWorkerAssignOutput is the response from knowledge.source.worker_assign.
 type KnowledgeSourceWorkerAssignOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Name        string             `json:"name"`
-	SourceID    string             `json:"source_id"`
-	Created     *bool              `json:"created,omitempty"`
-	Changed     *bool              `json:"changed,omitempty"`
-	Switch      *string            `json:"switch,omitempty"`
+	IgnoredArgs *[]string              `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string     `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                  `json:"mirrored,omitempty"`
+	Degraded    *[]string              `json:"degraded,omitempty"`
+	Name        string                 `json:"name"`
+	SourceID    string                 `json:"source_id"`
+	Created     *bool                  `json:"created,omitempty"`
+	Changed     *bool                  `json:"changed,omitempty"`
+	Switch      *string                `json:"switch,omitempty"`
+	Contract    Optional[ContractView] `json:"contract,omitempty"`
 }
 
 // KnowledgeSourceWorkerAssignPreviewInput is the request to knowledge.source.worker_assign_preview.
 type KnowledgeSourceWorkerAssignPreviewInput struct {
-	Org                 string                        `json:"org"`
-	Namespace           string                        `json:"namespace"`
-	Name                string                        `json:"name"`
-	WorkerSubject       string                        `json:"worker_subject"`
-	Reader              string                        `json:"reader"`
-	Ref                 string                        `json:"ref"`
-	Generation          int64                         `json:"generation"`
-	ProfileDigest       string                        `json:"profile_digest"`
-	Selection           string                        `json:"selection"`
-	ChangedSince        *bool                         `json:"changed_since,omitempty"`
-	Items               []KnowledgeSourceAssignedItem `json:"items"`
-	MaxDocuments        *int64                        `json:"max_documents,omitempty"`
-	Paused              *bool                         `json:"paused,omitempty"`
-	Access              Optional[string]              `json:"access,omitempty"`
-	PermissionLagBoundS Optional[int64]               `json:"permission_lag_bound_s,omitempty"`
-	DiscoverOrgWide     Optional[bool]                `json:"discover_org_wide,omitempty"`
-	PreviewSHA256       *string                       `json:"preview_sha256,omitempty"`
+	Org                 string                           `json:"org"`
+	Namespace           string                           `json:"namespace"`
+	Name                string                           `json:"name"`
+	WorkerSubject       string                           `json:"worker_subject"`
+	Reader              string                           `json:"reader"`
+	Ref                 string                           `json:"ref"`
+	Generation          int64                            `json:"generation"`
+	ProfileDigest       string                           `json:"profile_digest"`
+	Selection           string                           `json:"selection"`
+	ChangedSince        *bool                            `json:"changed_since,omitempty"`
+	Items               []KnowledgeSourceAssignedItem    `json:"items"`
+	MaxDocuments        *int64                           `json:"max_documents,omitempty"`
+	Paused              *bool                            `json:"paused,omitempty"`
+	Access              Optional[string]                 `json:"access,omitempty"`
+	PermissionLagBoundS Optional[int64]                  `json:"permission_lag_bound_s,omitempty"`
+	DiscoverOrgWide     Optional[bool]                   `json:"discover_org_wide,omitempty"`
+	PreviewSHA256       *string                          `json:"preview_sha256,omitempty"`
+	Modes               Optional[map[string]*RungChoice] `json:"modes,omitempty"`
+	LagBounds           Optional[LagBoundsInput]         `json:"lag_bounds,omitempty"`
+	Terms               Optional[TermsInput]             `json:"terms,omitempty"`
 }
 
 // KnowledgeSourceWorkerAssignPreviewOutput is the response from knowledge.source.worker_assign_preview.
@@ -12143,6 +12184,7 @@ type KnowledgeSourceWorkerCommitInput struct {
 	ReaderOptions    Optional[map[string]json.RawMessage]         `json:"reader_options,omitempty"`
 	ReaderStats      Optional[map[string]int64]                   `json:"reader_stats,omitempty"`
 	Qualification    Optional[KnowledgeSourceWorkerQualification] `json:"qualification,omitempty"`
+	Contract         Optional[DeclaredContract]                   `json:"contract,omitempty"`
 	BudgetWantRps    Optional[float64]                            `json:"budget_want_rps,omitempty"`
 	RateLimitAnswers *[]KnowledgeSourceWorkerRateLimitAnswer      `json:"rate_limit_answers,omitempty"`
 }
@@ -12700,6 +12742,22 @@ type KnowledgeVectorSearchStatusInput = VectorSearchStatusInput
 
 // KnowledgeVectorSearchStatusOutput is the response from knowledge.vector_search_status.
 type KnowledgeVectorSearchStatusOutput = VectorSearchStatusOutput
+
+// LagBoundsInput is a model used by Loom operations.
+type LagBoundsInput struct {
+	ContentS         Optional[int64] `json:"content_s,omitempty"`
+	PermissionsS     Optional[int64] `json:"permissions_s,omitempty"`
+	DiscoverabilityS Optional[int64] `json:"discoverability_s,omitempty"`
+	DeletionS        Optional[int64] `json:"deletion_s,omitempty"`
+}
+
+// LagBoundsView is a model used by Loom operations.
+type LagBoundsView struct {
+	ContentS         int64 `json:"content_s"`
+	PermissionsS     int64 `json:"permissions_s"`
+	DiscoverabilityS int64 `json:"discoverability_s"`
+	DeletionS        int64 `json:"deletion_s"`
+}
 
 // LastDecisionOut is a model used by Loom operations.
 type LastDecisionOut struct {
@@ -20428,6 +20486,13 @@ type PushedSet struct {
 	NewestAt  string `json:"newest_at"`
 }
 
+// QualificationView is a model used by Loom operations.
+type QualificationView struct {
+	Stage      string  `json:"stage"`
+	APIVersion *string `json:"api_version,omitempty"`
+	RanAt      string  `json:"ran_at"`
+}
+
 // QueryAggregate is a model used by Loom operations.
 type QueryAggregate struct {
 	Fn     string                `json:"fn"`
@@ -21970,6 +22035,13 @@ type RunStateView struct {
 type RunSummary struct {
 	Done    *string   `json:"done,omitempty"`
 	Dropped *[]string `json:"dropped,omitempty"`
+}
+
+// RungChoice is a model used by Loom operations.
+type RungChoice struct {
+	Name string          `json:"name"`
+	Days Optional[int64] `json:"days,omitempty"`
+	TTLS Optional[int64] `json:"ttl_s,omitempty"`
 }
 
 // RungView is a model used by Loom operations.
@@ -24307,6 +24379,20 @@ type TemplateReadiness struct {
 	PartsNotProvided *map[string][]string `json:"parts_not_provided,omitempty"`
 	WhenNotProvided  *map[string][]string `json:"when_not_provided,omitempty"`
 	Inputs           *[]string            `json:"inputs,omitempty"`
+}
+
+// TermsInput is a model used by Loom operations.
+type TermsInput struct {
+	Storage     string          `json:"storage"`
+	BoundedDays Optional[int64] `json:"bounded_days,omitempty"`
+	Note        *string         `json:"note,omitempty"`
+}
+
+// TermsView is a model used by Loom operations.
+type TermsView struct {
+	Storage     string          `json:"storage"`
+	BoundedDays Optional[int64] `json:"bounded_days,omitempty"`
+	Note        *string         `json:"note,omitempty"`
 }
 
 // TestedHypothesis is a model used by Loom operations.

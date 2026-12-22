@@ -30,6 +30,7 @@ from pydantic import (
 from server.core import gcra
 from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_access import AccessListIn
+from server.knowledge.api.models_contract import DeclaredContractField
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
 from server.knowledge.domain.source_contract import WORDS, Word
 from server.knowledge.domain.source_exclusions import MAX_ENTRIES
@@ -273,7 +274,8 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # `access` and stores it, and a mirrored source's turn is offered. `discoverability`:
     # a put's `access` takes `discoverability` and stores it. `contract_v2`: a turn may
     # name `qualify`, and the last commit's `qualification` is stored. `put_dates`: a put
-    # takes `created_at` and `source_author` and stores them.
+    # takes `created_at` and `source_author` and stores them. `contract_declared`: a done
+    # commit's `contract` is stored.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()
@@ -544,6 +546,7 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         "report of the spec the turn ran, stored when its `spec_digest` is the assigned "
         "profile's digest.",
     )
+    contract: DeclaredContractField = None
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
 

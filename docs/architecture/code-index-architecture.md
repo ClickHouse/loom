@@ -1658,7 +1658,8 @@ saturation. Per-symbol deduplication still removes repeated chunks of one defini
 and continuation pages retain the final served order.
 
 A reranker (`rerank` in the request, or `LOOM_CODE_SEARCH_RERANK_DEFAULT`) orders the
-units it reads and leaves their scores as they were, so the scores of a reranked page
+units through the last one its reply scores, or all of them when a reply with no scores
+changes the order, and leaves their scores as they were, so the scores of a reranked page
 do not descend. The reply serves those units in the reranker's order, apart from the
 named definitions:
 

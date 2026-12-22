@@ -59,6 +59,10 @@ CARD_DEFAULTS: dict[str, Any] = {
     "examples": "[]",
     "archived_on": None,
     "preferred_sources": [],
+    # The contract an admin set, each canonical JSON (`contract_choice.columns_of`).
+    "mode_choices": "{}",
+    "lag_bounds": "{}",
+    "terms_override": "",
 }
 ROW_COLUMNS = (
     "org",
@@ -115,6 +119,9 @@ class CardRow(TypedDict):
     examples: str
     archived_on: date | None
     preferred_sources: list[str]
+    mode_choices: str
+    lag_bounds: str
+    terms_override: str
 
 
 def card_row(

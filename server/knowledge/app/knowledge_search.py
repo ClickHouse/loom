@@ -1203,8 +1203,8 @@ def _rerank_endpoint(input: KnowledgeSearchInput) -> str:
 
 def _rerank_pool(endpoint: str) -> int:
     """The fused hits handed to the reranker `endpoint`, which the legs fetch at least;
-    builtin:local scores the first 30 of them (`LOCAL_RERANK_TOP`), the rest following in
-    fused order. 0 with no reranker."""
+    builtin:local scores at most the first 30 of them (`LOCAL_RERANK_TOP`), the rest
+    following in fused order. 0 with no reranker."""
     return settings.knowledge_search_rerank_top if endpoint else 0
 
 
@@ -1217,15 +1217,13 @@ async def _rerank(
     org: str,
 ) -> tuple[list[_SearchHit], int]:
     """The first `top` fused hits in the reranker's order, each with the score it gave
-    (`rerank_score`), the rest after it, and how many leading hits the reranker ordered:
-    through the last one it scored, else as many as it orders (`scored_top`); 0 when it
-    produced no order. Each candidate shows the chunk's context (title, description,
-    breadcrumb) before its text. A held or refused model call fails the search, except
-    one held for its endpoint's posture (`ModelEndpointInsecure`), which keeps the fused
-    order like a timeout or any other failure (the rerank service hands back its
-    input)."""
-    from server.memory.app.rerank import RerankCandidate, rerank
-    from server.memory.domain.rerank_names import scored_top
+    (`rerank_score`), the rest after it, and how many leading hits the reranker ordered
+    (`ordered_count`), 0 when it produced no order. Each candidate shows the chunk's
+    context (title, description, breadcrumb) before its text. A held or refused model call
+    fails the search, except one held for its endpoint's posture (`ModelEndpointInsecure`),
+    which keeps the fused order like a timeout or any other failure (the rerank service
+    hands back its input)."""
+    from server.memory.app.rerank import RerankCandidate, ordered_count, rerank
 
     chars = settings.knowledge_search_rerank_excerpt_chars
     head, tail = hits[:top], hits[top:]
@@ -1267,19 +1265,15 @@ async def _rerank(
         degradations.partial("rerank", "input_order_kept", e)
         log.info("knowledge.search rerank cut at %ss", settings.knowledge_search_rerank_timeout_s)
         return hits, 0
-    # A reply puts the candidates it scored first and the ones it left out after them,
-    # unscored and in input order. On a failure, or an order it could not read, the
-    # service hands back its input unscored: then no reranker ordered the page. A scored
-    # reply that keeps the fused order still ordered it.
-    through = 1 + max((i for i, c in enumerate(ordered) if c.rank_score is not None), default=-1)
-    if not through and [c.memory_key for c in ordered] == [c.memory_key for c in candidates]:
+    through = ordered_count(candidates, ordered)
+    if not through:
         return hits, 0
     reranked = []
     for c in ordered:
         hit = head[int(c.memory_key)]
         hit.rerank_score = c.rank_score
         reranked.append(hit)
-    return reranked + tail, through or scored_top(endpoint, len(head))
+    return reranked + tail, through
 
 
 @dataclasses.dataclass

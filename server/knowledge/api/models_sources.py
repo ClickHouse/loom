@@ -25,6 +25,7 @@ from server.knowledge.api.models_catalog import (
     AuthorityField,
     CardDescriptionField,
     CardTagsField,
+    ContractView,
     ExamplesField,
     ItemDescriptionsField,
     ItemTagsField,
@@ -32,6 +33,7 @@ from server.knowledge.api.models_catalog import (
     PreferredSourcesField,
     SourceCardSummary,
 )
+from server.knowledge.api.models_contract import LagBoundsField, ModesField, TermsField
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
@@ -1186,6 +1188,11 @@ _CARD_INSPECTED = (
     "its item descriptions, item tags and the lint findings on it; null when it could not "
     "be read."
 )
+_CONTRACT = (
+    "The source's contract: each data set's mode, the words it is proven to keep, its lag "
+    "bounds, terms and credential mode, and to a namespace admin its qualification and why a "
+    "word is unproven; null when its card could not be read."
+)
 # `copies` on an answer that changes a worker source, a closed set: `kept` (the action
 # removes no stored copy and starts no expiry), `retiring` (the stored copies are being
 # removed), `expiring` (the copies stay until two times pass, which the answer carries),
@@ -1473,6 +1480,7 @@ class KnowledgeSourceEntry(BaseModel):
         "be read.",
     )
     card: SourceCardSummary | None = Field(default=None, description=_CARD)
+    contract: ContractView | None = Field(default=None, description=_CONTRACT)
     rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
     access_missing: int | None = Field(default=None, description=_ACCESS_MISSING)
     access_stale: int | None = Field(default=None, description=_ACCESS_STALE)
@@ -1818,7 +1826,11 @@ class KnowledgeSourceUpdateInput(PerItemInput):
     `examples`) set the source's card, of any kind, for a namespace admin, sent with no
     other change; a text that instructs agents or links to another origin, or a tag Loom
     sets itself, is refused and nothing is written. Changed `examples` are run at once,
-    as a plain reader of the namespace, and the catalogue card shows the outcome.
+    as a plain reader of the namespace, and the catalogue card shows the outcome. `modes`,
+    `lag_bounds` and `terms` set the source's contract the same way, as card fields: a
+    rung whose words the source has not proven, or above what its terms allow, is refused
+    naming why (BAD_CONFIG `rung_unproven`, `terms_ceiling`), `delegated` is refused as not
+    built (`mode_not_built`), and a bound or terms looser than the spec's are refused.
     `rate_budget` sets the source's declared upstream rate, for a namespace admin, and
     for a connected source its owner, sent with no other change but `paused` on a source
     assigned to a worker subject."""
@@ -1964,6 +1976,9 @@ class KnowledgeSourceUpdateInput(PerItemInput):
     examples: ExamplesField = None
     archived_on: ArchivedOnField = None
     preferred_sources: PreferredSourcesField = None
+    modes: ModesField = None
+    lag_bounds: LagBoundsField = None
+    terms: TermsField = None
     rate_budget: KnowledgeSourceRateBudget | None = Field(
         None,
         description="Namespace admins only, and for a connected source its owner, sent with "
@@ -2055,6 +2070,11 @@ class KnowledgeSourceUpdateOutput(BaseModel):
         "other kinds.",
     )
     card: SourceCardSummary | None = Field(default=None, description=_CARD_WRITTEN)
+    contract: ContractView | None = Field(
+        default=None,
+        description="The source's contract after the call; null when the call set no "
+        "contract field.",
+    )
 
 
 class KnowledgeSourceParseLinksInput(ReplyChars):
@@ -2380,6 +2400,7 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # person edited counts as unfrozen here; knowledge.inspect `decisions_of` is exact.
     decisions: SourceDecisions = Field(default_factory=SourceDecisions)
     card: SourceCardSummary | None = Field(default=None, description=_CARD_INSPECTED)
+    contract: ContractView | None = Field(default=None, description=_CONTRACT)
     rate_budget: KnowledgeSourceRateBudget | None = Field(
         default=None,
         description="The source's declared upstream rate as stored, with nulls for none, "
@@ -2678,7 +2699,9 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
     remove and a new assignment (SOURCE_REPLACED), under another name or, once the
     removed source's copies are retired, the same one: until then the name answers
     SOURCE_RETIRING. Refused while the agent has lent its namespace to another agent
-    (SOURCE_WORKER_NAMESPACE_SHARED)."""
+    (SOURCE_WORKER_NAMESPACE_SHARED). `modes`, `lag_bounds` and `terms` set the source's
+    contract as knowledge.source.update does; a new profile digest has no qualification
+    report yet, so any rung but `none` waits for one (BAD_CONFIG `rung_unproven`)."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(
@@ -2758,6 +2781,9 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
         "switch, which holds while the source's version, the access and the live grants made "
         "on the namespace itself are unchanged. Ignored by the preview and by any other call.",
     )
+    modes: ModesField = None
+    lag_bounds: LagBoundsField = None
+    terms: TermsField = None
 
 
 # How an assignment switches a held source's access: `narrow`, namespace to mirrored;
@@ -2772,7 +2798,8 @@ class KnowledgeSourceWorkerAssignOutput(BaseModel):
     source_id: str
     # Whether this call made the source.
     created: bool = False
-    # Whether this call wrote a row; false when the assignment was already as sent.
+    # Whether this call wrote the source's registry row, false when the assignment was
+    # already as sent; a contract change shows in `contract`.
     changed: bool = False
     switch: AccessSwitch = Field(
         "",
@@ -2780,6 +2807,11 @@ class KnowledgeSourceWorkerAssignOutput(BaseModel):
         "(namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. The "
         "copies at the previous home are being retired, and the next turn, once they are "
         "gone, sends every document again.",
+    )
+    contract: ContractView | None = Field(
+        default=None,
+        description="The source's contract after the call; null when the call set no "
+        "contract field.",
     )
 
 

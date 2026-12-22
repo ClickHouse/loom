@@ -146,10 +146,10 @@ async def _rank_units(
 
     # ---- rerank seam: optional cross-encoder pass over the fused head (the
     # request's endpoint: the top 50; the deployment's kind-gated default: its own top;
-    # either at most 30 for builtin:local) via the rerank service (builtin:openai /
-    # builtin:cohere / builtin:local / operator endpoint). Fail-open: any error keeps the
-    # fused order. Under a request budget it is skipped or cut at what is left
-    # (rerank.py). The named definitions take their place with it.
+    # builtin:local scores at most the first 30 of what it is handed) via the rerank
+    # service (builtin:openai / builtin:cohere / builtin:local / operator endpoint).
+    # Fail-open: any error keeps the fused order. Under a request budget it is skipped or
+    # cut at what is left (rerank.py). The named definitions take their place with it.
     ranked = await _rerank_and_place(rerank_plan, rerank_query, ranked, held, st, org=org)
 
     st.fan_in_explain, st.fusion_signals = fan_in_explain, fusion_signals

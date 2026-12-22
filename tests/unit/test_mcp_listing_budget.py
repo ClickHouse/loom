@@ -234,7 +234,6 @@ _CATALOGUE_READERS = (
     ("server.knowledge.store.catalog", "live_lines"),
     ("server.knowledge.store.catalog", "search_index"),
     ("server.knowledge.app.catalog", "cards_for"),
-    ("server.knowledge.app.catalog", "provided_cards"),
     ("server.knowledge.app.catalog", "index_lines"),
 )
 

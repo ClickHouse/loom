@@ -45,6 +45,10 @@ a lost claim) ends it once the report is made, and no live check after it calls 
 upstream. The turn's last commit carries the report as `qualification`. A harness that
 fails costs the turn nothing: the report says so.
 
+Every last commit to a server that lists `contract_declared` carries the contract the
+bound spec declares (`conformance.contract`) as `contract`, so a commit an older server
+dropped is repaired by the next one. An older server is never sent it.
+
 A reader with a field profile (`sync_types.Profiled`) reads each record through it. A
 document it built through another profile, or none, is not uploaded, and neither is one
 whose record the profile could not be applied to: each counts `profile_refused`. Every
@@ -114,6 +118,8 @@ ACCESS_LISTS = "access_lists"
 CONTRACT_V2 = "contract_v2"
 # The word that says a put takes `created_at` and `source_author` and stores them.
 PUT_DATES = "put_dates"
+# The word that says the server stores the contract a last commit declares.
+CONTRACT_DECLARED = "contract_declared"
 
 _COUNTS = (
     "listed",
@@ -513,6 +519,9 @@ class _Turn:
         self._qualify = isinstance(source.get("qualify"), dict) and CONTRACT_V2 in features
         # The report the turn's last commit carries.
         self._qualification: dict[str, Any] | None = None
+        # Whether the server stores a declared contract, and the one the last commit sends.
+        self._declares = CONTRACT_DECLARED in features
+        self._contract: dict[str, Any] | None = None
         self._mirrored = _read(source, "access", str) == "mirrored"
         # A mirrored copy's list is read again once it is older than half the bound the
         # server trusts it for; an older server names no bound.
@@ -567,6 +576,8 @@ class _Turn:
             self._fields_digest = self._profiled.fields_digest if self._profiled else ""
             if isinstance(reader, FollowsMoves) and reader.follows_moves():
                 self._mover = reader
+            if self._declares:
+                self._contract = self._backend.declared_contract(self._binding)
             if self._qualify:
                 await self._qualify_spec()
             listing = await self._sync(reader)
@@ -723,6 +734,8 @@ class _Turn:
             arguments["absence_checked"] = True
         if done and self._qualification is not None:
             arguments["qualification"] = self._qualification
+        if done and self._contract is not None:
+            arguments["contract"] = self._contract
         if self._fields_digest is not None:
             arguments["fields_digest"] = self._fields_digest
         # The last commit releases the share: it asks for none.

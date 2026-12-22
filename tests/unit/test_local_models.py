@@ -13,6 +13,7 @@ import sys
 import tempfile
 import types
 import urllib.error
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,7 @@ from server.embedding.local_models import (
 )
 from server.settings import settings
 from server.settings.catalog import (
+    DEFAULT_LOCAL_RERANK_MODEL,
     LOCAL_EMBEDDING_MODELS,
     LOCAL_RERANK_MODELS,
     fastembed_installed,
@@ -388,6 +390,46 @@ async def test_a_model_built_from_its_directory_leaves_no_cache_directory(
     assert list(temporary.iterdir()) == [] and list(where.iterdir()) == []
 
 
+@pytest.mark.local_model
+def test_the_library_runs_a_batch_as_its_first_score_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An inference stops between batches (`local_rerank.score`), which saves time only when
+    the library reads a batch's passages and runs it as its first score is read. With the
+    library's own cross-encoder, its ONNX run stood in for at 1 s a pair, an inference of
+    six pairs in batches of two whose third batch would end past its deadline runs two
+    batches and keeps their scores; a library that ran every batch first would run three."""
+    if not fastembed_installed():
+        why = "the local embedder's libraries are not installed (the local-embedder extra)"
+        if os.environ.get("LOOM_TEST_REQUIRE_LOCAL_MODEL") == "1":
+            pytest.fail(why)
+        pytest.skip(why)
+    import numpy as np
+    from fastembed.common.onnx_model import OnnxOutputContext
+    from fastembed.rerank.cross_encoder import TextCrossEncoder
+    from fastembed.rerank.cross_encoder.onnx_text_cross_encoder import OnnxTextCrossEncoder
+
+    from server.embedding import local_rerank
+
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
+    runs: list[list[str]] = []
+
+    def _run(query: str, documents: list[str], **kwargs: object) -> OnnxOutputContext:
+        runs.append(list(documents))
+        clock.advance(len(documents))
+        return OnnxOutputContext(model_output=np.ones(len(documents)))
+
+    onnx = OnnxTextCrossEncoder.__new__(OnnxTextCrossEncoder)
+    onnx.model = object()  # loaded
+    monkeypatch.setattr(onnx, "onnx_embed", _run, raising=False)
+    model = TextCrossEncoder.__new__(TextCrossEncoder)
+    model.model = onnx
+    passages = ["a", "b", "c", "d", "e", "f"]
+    assert local_rerank.score(model, "q", passages, 2, until=4.5) == [1.0] * 4
+    assert runs == [["a", "b"], ["c", "d"]]
+
+
 class _CrossEncoder:
     """Stands in for fastembed's TextCrossEncoder: records how it is built and the batch
     size of each call, and scores a passage 1 when it names the model file."""
@@ -407,9 +449,55 @@ class _CrossEncoder:
             }
         )
 
-    def rerank(self, query: str, documents: list[str], batch_size: int = 64) -> list[float]:
+    def rerank(self, query: str, documents: Iterable[str], batch_size: int = 64) -> list[float]:
         _CrossEncoder.batch_sizes.append(batch_size)
         return [float("model file" in d) for d in documents]
+
+
+class _OneScore:
+    """A cross-encoder that answers one score however many passages it reads."""
+
+    def rerank(self, query: str, documents: Iterable[str], batch_size: int = 64) -> Iterator[float]:
+        list(documents)
+        yield 1.0
+
+
+def test_fetch_reranker_refuses_a_model_that_answers_another_count_of_scores(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A model that answers one score for the check's two passages fails the image check
+    as a model file that is not the pinned one, as one that ranks them wrongly does, not
+    with the `ScoreCount` `local_rerank.score` raises for the count."""
+    from server.embedding import local_rerank
+
+    monkeypatch.setattr(local_rerank, "load_model", lambda alias, path, threads: _OneScore())
+    monkeypatch.setattr("server.embedding.local.onnx_threads", lambda: 4)
+    with pytest.raises(ModelFileMismatch, match="does not answer one score per pair") as caught:
+        local_models._reranks(DEFAULT_LOCAL_RERANK_MODEL, tmp_path)
+    assert isinstance(caught.value.__cause__, local_rerank.ScoreCount)
+    assert str(caught.value.__cause__) == "1 scores for 2 passages"
+
+
+class _RefusesInput:
+    """A cross-encoder whose libraries refuse the input with their own ValueError."""
+
+    def rerank(self, query: str, documents: Iterable[str], batch_size: int = 64) -> Iterator[float]:
+        raise ValueError("the input ids are out of range")
+        yield 0.0  # a generator, as the library's call is
+
+
+def test_fetch_reranker_leaves_another_error_of_the_model_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only the count of scores reads as a model file that is not the pinned one: another
+    ValueError the model's libraries raise reaches the image build unchanged."""
+    from server.embedding import local_rerank
+
+    monkeypatch.setattr(local_rerank, "load_model", lambda alias, path, threads: _RefusesInput())
+    monkeypatch.setattr("server.embedding.local.onnx_threads", lambda: 4)
+    with pytest.raises(ValueError, match="the input ids are out of range") as raised:
+        local_models._reranks(DEFAULT_LOCAL_RERANK_MODEL, tmp_path)
+    assert raised.type is ValueError
 
 
 @pytest.mark.parametrize(("threads", "batch"), [(4, 1), (8, 4)])
