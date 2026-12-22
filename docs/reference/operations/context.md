@@ -123,8 +123,8 @@ Retrieve task context by passing the task as `query`.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rendered` | `str` | The pack as one text: each non-empty section in a `<name>` tag, in block order, cut to `token_budget` plus the `skills`, `other_namespaces` and `taken_up_memories` sections (at most 200, 400 plus 500 its guides share, and 300 tokens). |
-| `sections` | `dict[str, str]` | Each section's body by name, in block order; sections that rendered nothing are absent. |
-| `blocks` | `list[ContextBlock]` | One entry per non-empty section: label, body, token estimate, citations, source count, and `priority` (its position in block order). |
+| `sections` | `dict[str, str]` | Each section's body by name, in block order, unfenced; sections that rendered nothing are absent. |
+| `blocks` | `list[ContextBlock]` | One entry per non-empty section: label, body (unfenced), token estimate, citations, source count, and `priority` (its position in block order). |
 | `use_guidance` | `list[ContextUseGuidance]` | Guidance for the cited items retained in the rendered pack. |
 | `discussion` | `list[ContextDiscussion]` | Who said each retained item cited from a meeting or chat, and when. |
 | `section_meta` | `dict[str, dict[str, Any]]` | Per-section details by name: source count, citations, whether it was cut, its size, its token budget and fill ratio (above 1.0 means it was cut). |

@@ -1844,18 +1844,22 @@ class BackendUnavailableError(LoomServerError):
 
     A change that holds a claim of `server.auth.grant_claims` (operation `grant_change`)
     answers it when it outruns the claim's bound, with `outcome_unknown: true` when the
-    bound cut a Postgres commit's wait: the change may be in force, and is read before it
-    is sent again.
+    bound cut a Postgres commit's wait or a ClickHouse write or DDL statement whose
+    attempt had started (the client cannot tell whether it reached the server): the
+    change may be in force, and is read before it is sent again. After a cut statement
+    `retry_after_s` is the statement's bound, the longest the server runs a statement it
+    waits on; a mutation the statement queued is applied after that.
 
     A block that holds a claim of `server.core.leases` (`holding`, `holding_all`) answers
     it when it outruns the claim's bound (`ClaimExpired`), with `outcome_unknown: true`
     when the bound cut a write that may be in force: a Postgres commit that was sent, a
-    document's publication, or under a claim that settles its writes an insert ClickHouse
-    has not answered. A block of such a claim that returns with an insert unanswered
-    answers it the same way (`LeaseUnavailable`). With an insert unanswered the claim's
-    keys are left to expire, and `retry_after_s` is the claim's TTL. The write is read
-    before the call is sent again. An op that answers a claim's expiry with an error of
-    its own carries that error's fields instead.
+    document's publication, a ClickHouse write or DDL statement whose attempt had started,
+    or under a claim that settles its writes an insert ClickHouse has not answered. A
+    block of such a claim that returns with an insert unanswered answers it the same way
+    (`LeaseUnavailable`). With an insert unanswered the claim's keys are left to expire,
+    and `retry_after_s` is the claim's TTL; after a cut statement it is the statement's
+    bound. The write is read before the call is sent again. An op that answers a claim's
+    expiry with an error of its own carries that error's fields instead.
 
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record

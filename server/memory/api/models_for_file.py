@@ -154,6 +154,10 @@ class _MemoryForFileHit(DecisionTrustOptional, KindStateOptional):
     matched_files: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Where the row was cited from (a document section, a file, a URL); '' when unset.
     source_resource_id: str = ""
+    # How the row's content entered memory: asserted | extracted | observed | derived |
+    # imported | external; '' when unrecorded. Over MCP the value, tags and matched files of
+    # an `imported` or `external` row are fenced as data.
+    source_class: str = ""
     # The row's attestation (`memory.verify`), as on memory.get; an attested row whose value
     # was cut and has no stored hash reads stale.
     verification: VerificationState = "none"

@@ -36,16 +36,20 @@ bounds its replies:
   not such a number is refused `INVALID_PARAMS`.
 - `?schema_profile=` picks the listing's shape: `standard` (the curated
   description and the input schema; the default, `LOOM_MCP_SCHEMA_PROFILE`),
-  `full` (adds `outputSchema`) or `compact` (the first paragraph and the
-  argument tree). A URL may also name `plugin`, the profile of a coding-agent
-  plugin whose hooks carry the routing: the compact shapes, the same listing
-  with the repository header or without it, and, on a toolset with a `coding`
-  part, startup instructions of one paragraph, no `resources` capability, no
-  `loom_activate` (those instructions carry the profile it returns) and the
-  `coding` roster without the tools the plugin's hooks run: `loom_context_pack` and
-  `loom_working_memory_set`. A roster joined to `coding` that names one of those two
-  lists it and each runs through `loom_op`; all three stay callable by name.
-  `LOOM_MCP_SCHEMA_PROFILE` does not take it.
+  `full` (adds `outputSchema`, which an answer's `structuredContent` validates
+  against: an op's output schema requires no field, since a lean answer leaves out
+  empty values, keeps every null its model allows and refuses no extra key at its
+  top level, where the transport adds notes; a continuation takes only `tool`,
+  `op` and `arguments`; `loom_op` and `loom_activate` declare their own) or
+  `compact` (the first paragraph and the argument tree). A URL may also name
+  `plugin`, the profile of a coding-agent plugin whose hooks carry the routing:
+  the compact shapes, the same listing with the repository header or without it,
+  and, on a toolset with a `coding` part, startup instructions of one paragraph,
+  no `resources` capability, no `loom_activate` (those instructions carry the
+  profile it returns) and the `coding` roster without the tools the plugin's hooks
+  run: `loom_context_pack` and `loom_working_memory_set`. A roster joined to
+  `coding` that names one of those two lists it and each runs through `loom_op`;
+  all three stay callable by name. `LOOM_MCP_SCHEMA_PROFILE` does not take it.
 - `?mode=` narrows a `plugin` connection on a toolset with a `coding` part to one
   plane, for a plugin installed in that mode. `memory` lists that listing without
   its `code.*` tools and loads none up front. `code` lists the `code.*` tools
@@ -793,6 +797,7 @@ does.
 | `formats`            | hidden | Only documents in these formats.                                                                  |
 | `block_types`        | hidden | Only document passages of these block types.                                                      |
 | `brute_force`        | hidden | Rank documents by brute force where an index is on.                                               |
+| `body_budget_tokens` | hidden | Tokens of whole memory values under `bodies: unit`.                                               |
 | `include_per_item`   | hidden | Per-item content: `false` serves none, `own` the rows you wrote, `true` all your access admits.   |
 
 #### `loom_fetch` on `context`
@@ -804,6 +809,7 @@ does.
 | `items`              | yes    | Several documents in one call.                                                                  |
 | `chars`              | yes    | A span of the text in characters.                                                               |
 | `lines`              | yes    | A range of the text's lines.                                                                    |
+| `fresh`              | yes    | Also each document as its source holds it now, stored nowhere.                                  |
 | `revision`           | yes    | The document at this published revision.                                                        |
 | `fields`             | yes    | Only these answer fields.                                                                       |
 | `reply_chars`        | hidden | At most this many characters in the reply.                                                      |
@@ -820,6 +826,59 @@ does.
 | `draft`              | hidden | `mine` also serves your open draft.                                                             |
 | `draft_id`           | hidden | Read this draft of the document.                                                                |
 | `include_per_item`   | hidden | Per-item content: `false` serves none, `own` the rows you wrote, `true` all your access admits. |
+
+#### Descriptions on `context`
+
+On a listing with a `context` part, its unions included, `loom_search` and `loom_fetch`
+each carry one text in six lines: `WHAT` (the purpose and the empty-result sentence),
+`WHEN`, `WHEN NOT` (the other tool, or the op `loom_op` routes), `RETURNS`, `LIMITS` and
+`EXAMPLE` (`CONTEXT_TOOL_DESCRIPTIONS` in `server/transport/mcp_descriptions.py`).
+`loom_search`'s `RETURNS` line says that a document hit without `next` is read whole by
+`loom_fetch` of its `source_uri` and `namespace`, as every `loom_search` text does past its
+first paragraph ([results](#results)). The `WHAT` and `WHEN` lines fit in the 280
+characters the `compact` and `plugin` profiles keep, so the sentence that an empty result
+is not evidence of absence is there on every profile. `loom_search` sends the reader to
+`coverage.summary`; `loom_fetch` says that `found: false` means missing or not readable by
+the caller, since a document read's `coverage` is its extraction report. The `LIMITS` line
+names the live values of `search_top_k_max` and `knowledge_fetch_max_items` as numbers,
+never the settings' names. The other tools of a union keep their own roster's texts.
+
+`loom_op` there names the help call, routes a count of documents matching text to
+`insights.query` with `doc_sets`, says issues and releases are read with `loom_search`
+and `loom_fetch`, and gives a `knowledge.catalog` call as its example, all within its
+first 280 characters, then the empty-result sentence. It names no write op.
+
+`tests/unit/test_docs_tool_examples.py` checks every example call marked
+`<!-- example: tool=<tool> toolset=<toolset> -->` on this page, in
+[unified search](../features/unified-search.md) and in
+[the read envelope](read-envelope.md) against the listing: each argument is a listed
+option of the tool, or a hidden one the marker names in `hidden=`, and the call is one
+the tool's op takes, hidden option values included.
+
+A search of the documents alone, each hit holding the exact text `ERR_QUOTA`:
+
+<!-- example: tool=loom_search toolset=context -->
+
+```json
+{ "query": "why did the export fail", "contains": "ERR_QUOTA", "sections": ["knowledge"] }
+```
+
+Lines 1 to 40 of one document:
+
+<!-- example: tool=loom_fetch toolset=context -->
+
+```json
+{ "source_uri": "docs/runbook.md", "lines": { "start": 1, "end": 40 } }
+```
+
+On a union an option that neither roster's `loom_search` lists stays hidden, and is
+served when sent. Here `search_mode` ranks by words alone:
+
+<!-- example: tool=loom_search toolset=core+context hidden=search_mode -->
+
+```json
+{ "query": "release checklist", "search_mode": "lexical" }
+```
 
 ### Tool-schema footprint
 
@@ -851,7 +910,7 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 | ---------------------------------------------- | ----: | ------: | ----: | -----: |
 | Default: `core`, `standard`                    |     9 |  20,569 |  20.6 |  5,142 |
 | `core`, `compact`                              |     9 |  12,355 |  12.4 |  3,088 |
-| `core`, `full`                                 |     9 |  91,219 |  91.2 | 22,804 |
+| `core`, `full`                                 |     9 |  96,134 |  96.1 | 24,033 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` |    17 |  34,434 |  34.4 |  8,608 |
 | `coding`, `standard`                           |    24 |  41,896 |  41.9 | 10,474 |
 | `coding`, `compact`                            |    24 |  29,342 |  29.3 |  7,335 |
@@ -865,15 +924,15 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 | `readonly`, `standard`                         |    47 |  53,172 |  53.2 | 13,293 |
 | `assistant`, `standard`                        |    35 |  53,385 |  53.4 | 13,346 |
 | `all`, `standard`                              |    80 | 113,757 | 113.8 | 28,439 |
-| `context`, `standard`                          |     3 |   8,783 |   8.8 |  2,195 |
-| `core+context`, `standard`                     |    10 |  25,138 |  25.1 |  6,284 |
-| `coding+context`, `standard`                   |    25 |  47,029 |  47.0 | 11,757 |
+| `context`, `standard`                          |     3 |   8,380 |   8.4 |  2,095 |
+| `core+context`, `standard`                     |    10 |  24,735 |  24.7 |  6,183 |
+| `coding+context`, `standard`                   |    25 |  46,669 |  46.7 | 11,667 |
 
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
 without a `compact` row, `compact` is `atomic` 17,423 bytes, `tasks` 14,165,
-`tracker` 13,866, `readonly` 40,736, `assistant` 42,306, `all` 83,746, `context` 6,934,
-`core+context` 16,776 and `coding+context` 35,202. `full` on `all` is 459,588 bytes
-(114,897 tokens).
+`tracker` 13,866, `readonly` 40,736, `assistant` 42,306, `all` 83,746, `context` 7,091,
+`core+context` 16,933 and `coding+context` 35,350. `full` on `all` is 483,630 bytes
+(120,907 tokens).
 
 What selects the array:
 
@@ -893,7 +952,7 @@ What selects the array:
   `loom_code_symbol`, `loom_code_callers`, `loom_code_grep`, `loom_code_enclosing`,
   `loom_code_outline` and `loom_code_context_pack` to `core`. `all` becomes 98 tools,
   138,107 bytes, 34,526 tokens, `readonly` 64 tools, 75,957 bytes, 18,989 tokens, and
-  `core+context` 18 tools, 39,003 bytes, 9,750 tokens. `coding` and `tracker` already
+  `core+context` 18 tools, 38,600 bytes, 9,650 tokens. `coding` and `tracker` already
   list their code tools, and `context` alone lists none.
 - `LOOM_MCP_CODE_UPLOAD_TOOLS=true` adds `loom_code_scip_ingest` and
   `loom_code_scip_status` to `all` when code tools are listed (100 tools, 139,142
