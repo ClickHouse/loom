@@ -226,6 +226,20 @@ test("the server's decision wins over the local match, an empty one included", a
   assert.equal(asked, 0);
 });
 
+test("a recall pack refused for the token tells no local term and asks nothing: the files go", async () => {
+  let asked = 0;
+  const ask = async () => (asked += 1) && null;
+  for (const local of [LOCAL, { ...LOCAL, ask: true }, null]) {
+    assert.deepEqual(await promptVocabulary({ local, res: null, refused: true, ask }), {
+      block: null,
+      seenIds: [],
+      asked: false,
+      forget: true,
+    });
+  }
+  assert.equal(asked, 0);
+});
+
 test("a shadowed term is withheld when the session holds its definition, and its line told when it does not", async () => {
   const by = "memory:n/definition/customer";
   const shadowed = [{ id: "entity_type/customer", by, line: "customer — A paying account." }];
