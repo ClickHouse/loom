@@ -552,7 +552,8 @@ describe("Add repository — a checkout on a single-user server", () => {
   });
 
   it("a host without the sandbox refuses a path in the server's words, with no token step", async () => {
-    // What a single-user server answers: there the add never runs without the sandbox.
+    // The sentence `_require_sandbox` (server/code/app/repo_admin.py) gives where the
+    // deployment cannot run the sandbox.
     const sentence =
       "adding repositories or branches from the page needs the repository-job sandbox, which this deployment cannot run (`loom doctor` says why); ask the operator, who can list the repository in LOOM_CODE_REPOS_JSON instead";
     vi.mocked(remoteBranches).mockRejectedValueOnce(refused("SANDBOX_UNAVAILABLE", sentence));

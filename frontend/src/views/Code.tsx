@@ -1373,7 +1373,7 @@ const PRODUCERS: ReadonlyArray<{ value: Producer; label: string }> = [
  *  the remote refuses — the server probes it before writing anything
  *  (`REMOTE_REFUSED`) — or when the person says up front that the repository is private.
  *  The one user of a single-user server may name a checkout on the server's disk
- *  instead (`isPath`): it takes no token, and the server's refusal says what to fix.
+ *  instead (`isPath`): it takes no token, and a refusal is shown in the server's words.
  *  Exported for its test. */
 export function AddRepositoryDialog({
   open,
