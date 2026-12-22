@@ -21,7 +21,16 @@ class _StubRepo:
     def __init__(self) -> None:
         self.inserts: list[tuple[str, list[dict[str, Any]]]] = []
 
-    async def live_chunks_for_path(self, *_: Any) -> list[dict[str, Any]]:
+    async def live_chunks_for_path(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def live_contracts_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def live_files_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def live_facets_for_path(self, *_: Any) -> list[dict[str, Any]]:
         return []
 
     async def live_chunk_index_for_path(self, *_: Any) -> list[dict[str, Any]]:
@@ -190,7 +199,7 @@ async def test_oversize_file_is_recorded_not_chunked(monkeypatch: pytest.MonkeyP
         embedder=None,
     )
     assert stats.error.startswith("skipped: 502 bytes > code_ingest_max_file_bytes")
-    assert [t for t, _ in repo.inserts] == ["code_files"]
+    assert [t for t, rows in repo.inserts if rows] == ["code_files"]
     (row,) = repo.file_rows()
     assert row["index_error"] == stats.error and row["chunk_count"] == 0
 

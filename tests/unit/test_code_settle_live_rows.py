@@ -4,6 +4,8 @@ settle, over the repository in memory (`code_paths_kit.MemoryStore`)."""
 
 from __future__ import annotations
 
+import argparse
+import asyncio
 import json
 import subprocess
 from pathlib import Path
@@ -12,8 +14,9 @@ from typing import Any
 
 import pytest
 
+from server.cli import code_backfill
 from server.code.app.index import gitrepo, ingest_pass, pass_commit, pass_stream
-from server.code.app.index.ingest import ingest_file, tombstone_file
+from server.code.app.index.ingest import ingest_file, read_capped, tombstone_file
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.settings import settings
 from tests.unit import code_paths_kit as kit
@@ -139,7 +142,19 @@ def _entry(work: Path) -> Any:
 
 async def _index(store: _Store, work: Path, sha: str, *paths: str) -> None:
     for path in paths:
-        source = await gitrepo.show_file(str(work / ".git"), sha, path)
+        source, recorded = await read_capped(
+            gitrepo.show_file,
+            store,
+            ORG,
+            NS,
+            git_dir=str(work / ".git"),
+            path=path,
+            commit_sha=sha,
+            embedding_model=kit.MODEL,
+            denylist=None,
+        )
+        if recorded:
+            continue
         assert source is not None
         await ingest_file(
             store,
@@ -363,3 +378,115 @@ async def test_a_path_no_build_reads_does_not_hold_the_row(tmp_path: Path) -> No
     result = await _settle(store, work, a)
     assert result.errors == []
     assert await _row(store) == ""
+
+
+def _long(text: str, comment: str = "#") -> str:
+    """`text` padded past `_CAP`, to a file no ingest reads."""
+    return text + f"{comment} {'pad ' * 250}\n"
+
+
+_CAP = 200
+_LIBS = {p: A[p] for p in ("a_lib.py", "b_lib.py")}
+_LONG = {"x.py": _long(A["x.py"]), SQL_TEST: _long(A[SQL_TEST], "--")}
+_SHORT = {"x.py": B["x.py"], SQL_TEST: B[SQL_TEST]}
+
+
+async def _backfill_read(store: _Store, work: Path, head: str, *paths: str) -> dict[str, int]:
+    run = code_backfill._Run(
+        repo=store,
+        cfg=_entry(work),
+        args=argparse.Namespace(),
+        org=ORG,
+        ns=NS,
+        head=head,
+        model_name=kit.MODEL,
+        embedder=_Embedder(),
+        denylist=None,
+        sem=asyncio.Semaphore(1),
+    )
+    for path in paths:
+        await run.source(path)
+    return run.counters
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("writer", ["commit", "backfill", "in-memory"])
+async def test_an_oversize_file_keeps_no_row_of_the_short_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writer: str
+) -> None:
+    """A file grows past the byte cap. Whoever records that leaves only its file row."""
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", _CAP)
+    work = tmp_path / "work"
+    a = _commit(work, {**_LIBS, **_SHORT})
+    b = _commit(work, _LONG)
+    store = _Store()
+    await _index(store, work, a, *sorted({**_LIBS, **_SHORT}))
+    if writer == "commit":
+        await _round_of(store, work, a, b)
+    elif writer == "backfill":
+        await _backfill_read(store, work, b, *sorted(_LONG))
+    else:
+        for path, text in _LONG.items():
+            await ingest_file(
+                store,
+                ORG,
+                NS,
+                path=path,
+                source=text.encode(),
+                commit_sha=b,
+                embedding_model=kit.MODEL,
+                embedder=_Embedder(),
+            )
+    fresh = _Store()
+    await _index(fresh, work, a, *sorted(_LIBS))
+    if writer == "in-memory":
+        for path, text in _LONG.items():
+            await ingest_file(
+                fresh,
+                ORG,
+                NS,
+                path=path,
+                source=text.encode(),
+                commit_sha=b,
+                embedding_model=kit.MODEL,
+            )
+    else:
+        await _index(fresh, work, b, *sorted(_LONG))
+    assert _live(store) == _live(fresh)
+
+
+@pytest.mark.asyncio
+async def test_a_rewind_to_an_oversize_file_keeps_no_row_of_the_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """a's file is past the byte cap and the abandoned commit made it short, so the settle
+    records the size again and retires the commit's rows."""
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", _CAP)
+    work = tmp_path / "work"
+    a = _commit(work, {**_LIBS, **_LONG})
+    b = _commit(work, _SHORT)
+    git(work, "reset", "-q", "--hard", a)
+    store = _Store()
+    await _index(store, work, a, *sorted({**_LIBS, **_LONG}))
+    await _round_of(store, work, a, b)
+    await _abandon(store, a, f"{a}..{b}:1")
+    result = await _settle(store, work, a)
+    assert result.errors == []
+    assert _live(store) == await _fresh(work, a, {**_LIBS, **_LONG})
+    assert await _row(store) == ""
+
+
+@pytest.mark.asyncio
+async def test_a_failed_retire_of_an_oversize_file_keeps_its_file_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", _CAP)
+    work = tmp_path / "work"
+    a = _commit(work, _SHORT)
+    b = _commit(work, _LONG)
+    store = _Store()
+    await _index(store, work, a, "x.py")
+    before = store.live("code_files", ORG, NS)
+    store.fail_inserts_into = "code_chunks"
+    counters = await _backfill_read(store, work, b, "x.py")
+    assert (counters["errors"], store.live("code_files", ORG, NS)) == (1, before)

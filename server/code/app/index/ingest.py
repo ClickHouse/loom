@@ -355,7 +355,7 @@ async def _refused(
     stats: FileIngestStats,
 ) -> tuple[bool, bool]:
     """(refused, declared_only) before the parse: the denylist's refusal tombstones the
-    path; an oversized file records its reason in the file row and indexes nothing else
+    path; an oversized file records its reason in the file row and keeps no other row
     (a dependents re-extraction just skips it). A generated file indexed for its
     declarations only is not refused."""
     from server.settings import settings as _settings
@@ -379,6 +379,16 @@ async def _refused(
         # recovery worker. Record the file with the reason instead, so
         # code.coverage / code.index_errors show it, and index nothing else.
         stats.error = f"{SKIPPED}: {len(source)} bytes > code_ingest_max_file_bytes ({cap})"
+        retired = await retire_file(
+            repo,
+            org,
+            ns,
+            path=path,
+            embedding_model=embedding_model,
+            commit_sha=commit_sha,
+            keep_file_row=True,
+        )
+        _count_retired(stats, retired)
         await _write_error_row(
             repo,
             org,
@@ -408,8 +418,8 @@ async def record_oversize(
     `code_ingest_max_file_bytes`, from its size and its first bytes: the repository
     chose the size, so the rest is not read. A file the denylist refuses, by its path
     or by those bytes (binary, generated), is tombstoned as `ingest_file` does; any
-    other file row records the reason and its blob id, so the reconcile does not ask
-    again until the bytes change."""
+    other keeps no row but its file row, which records the reason and its blob id, so
+    the reconcile does not ask again until the bytes change."""
     from server.settings import settings as _settings
 
     stats = FileIngestStats(path=path)
@@ -422,6 +432,16 @@ async def record_oversize(
         return stats
     cap = int(_settings.code_ingest_max_file_bytes)
     stats.error = f"{SKIPPED}: {too_large.size} bytes > code_ingest_max_file_bytes ({cap})"
+    retired = await retire_file(
+        repo,
+        org,
+        ns,
+        path=path,
+        embedding_model=embedding_model,
+        commit_sha=commit_sha,
+        keep_file_row=True,
+    )
+    _count_retired(stats, retired)
     row = _file_row(
         org,
         ns,
@@ -921,4 +941,42 @@ async def tombstone_file(
         await repo.insert_rows("code_files", gone)
     else:
         file_tombstones.extend(gone)
+    return stats
+
+
+# What a retire counts, taken into the stats of the call that asked for it
+_RETIRED_STATS = (
+    "chunks_tombstoned",
+    "symbols_tombstoned",
+    "symbol_names_removed",
+    "symbols_tombstoned_ids",
+    "edges_tombstoned",
+    "misses_tombstoned",
+    "guards_tombstoned",
+    "contracts_tombstoned",
+)
+
+
+def _count_retired(stats: FileIngestStats, retired: FileIngestStats) -> None:
+    for name in _RETIRED_STATS:
+        setattr(stats, name, getattr(retired, name))
+
+
+async def retire_file(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    *,
+    path: str,
+    embedding_model: str,
+    commit_sha: str,
+    keep_file_row: bool = False,
+) -> FileIngestStats:
+    """Every live row of `path`, retired: `tombstone_file`'s and the test facets it leaves.
+    `keep_file_row` leaves the file row, which then says why nothing else is there."""
+    kept: dict[str, Any] = {"file_tombstones": []} if keep_file_row else {}
+    stats = await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model, **kept)
+    await _reconcile_facets(
+        repo, org, ns, path, [], commit_sha, table="code_test_facets", snapshot=True
+    )
     return stats
