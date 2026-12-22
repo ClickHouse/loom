@@ -11,10 +11,9 @@ The worker's state namespace (`memory_links.MEMORY_CURSOR_NS`, org '') holds:
   `loom.memory` still to rescan, with the identity its rescan has read to (`after`);
 - `revisions`: the first pass has run. The pass then drops the view that fills the queue,
   as a later boot or migrate run does (`server.core.schema.link_queue_view`).
-A key writes its org as `state_keys.key_part` writes it and its namespace as it is, so
-it names one scope. A `seq/` or `rescan/` key whose first part is no org's names none
-(`state_keys.scope_of`): the worker reads none, and deletes one only when that part names
-no live org (`drop_deleted_orgs`).
+A key names one scope (`state_keys.scope_key`). A `seq/` or `rescan/` key whose first
+part is no org's names none (`state_keys.scope_of`): the worker reads none, and deletes
+one only when that part names no live org (`drop_deleted_orgs`).
 Only the worker writes them, under its `code_links/queue` lease, which the erasure steps
 of the link tables also take.
 """
@@ -40,7 +39,12 @@ from server.core.schema import link_queue_view
 from server.core.state_keys import scope_of
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app import code_links
-from server.memory.domain.code_link_keys import RESCAN_PREFIX, SEQ_PREFIX, rescan_key, seq_key
+from server.memory.domain.code_link_keys import (
+    RESCAN_PREFIX,
+    SEQ_PREFIX,
+    rescan_key,
+    seq_key,
+)
 from server.memory.store import code_links as store
 from server.memory.store import pg_memory
 from server.memory.store.pg_memory import LinkShare, LinkWatermark
@@ -156,20 +160,13 @@ class _State:
         await code.write_worker_cursors(values, namespace=NS)
         self.cursors.update(cursors)
 
-    async def delete(
-        self,
-        *,
-        cursors: Collection[Scope] = (),
-        entries: Collection[Scope] = (),
-        unscoped: Collection[str] = (),
-    ) -> None:
-        """Delete these scopes' cursors and entries, and the keys of `unscoped`."""
-        keys = [seq_key(*s) for s in cursors] + [rescan_key(*s) for s in entries]
-        await code.delete_worker_cursors(sorted([*keys, *unscoped]), namespace=NS)
-        for s in cursors:
-            self.cursors.pop(s, None)
-        for s in entries:
-            self.entries.pop(s, None)
+    async def delete(self, keys: Collection[str]) -> None:
+        await code.delete_worker_cursors(sorted(keys), namespace=NS)
+        for k in keys:
+            if (entry := scope_of(k, RESCAN_PREFIX)) is not None:
+                self.entries.pop(entry, None)
+            if (cursor := scope_of(k, SEQ_PREFIX)) is not None:
+                self.cursors.pop(cursor, None)
 
 
 def _scoped(keys: Mapping[str, str], prefix: str) -> dict[Scope, str]:
@@ -360,11 +357,11 @@ class _RevisionPass:
         its first `/` names no org of the read: nothing else deletes a deleted org's, and
         the worker reads none of them."""
         live = {org for org, _ in self.generations}
-        cursors = [s for s in self.state.cursors if s[0] not in live]
-        entries = [s for s in self.state.entries if s[0] not in live]
-        unscoped = [k for k, org in _unscoped(self.state.keys).items() if org not in live]
-        if cursors or entries or unscoped:
-            await self.state.delete(cursors=cursors, entries=entries, unscoped=unscoped)
+        keys = [seq_key(*s) for s in self.state.cursors if s[0] not in live]
+        keys += [rescan_key(*s) for s in self.state.entries if s[0] not in live]
+        keys += [k for k, org in _unscoped(self.state.keys).items() if org not in live]
+        if keys:
+            await self.state.delete(keys)
 
     async def new_repositories(
         self, configured: Sequence[Sequence[str]], seen: Sequence[Sequence[str]]
@@ -536,7 +533,7 @@ class _RevisionPass:
                 reached[scope] = rescan_value(last)
         await self.state.write_entries(reached)
         if done:
-            await self.state.delete(entries=done)
+            await self.state.delete([rescan_key(*scope) for scope in done])
         return [scope for scope in ranges if scope not in done]
 
     def report(self) -> None:
