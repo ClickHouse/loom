@@ -1189,8 +1189,7 @@ def _memory_section_lines(
         head = "\nMemory hits"
         if memory.get("cut"):
             head += f" ({len(mem_hits)} of {total}; memory.cut.next reads the rest)"
-        out.append(head + ":")
-        out.append(block)
+        out.extend((head + ":", block))
         if explain:
             # Under explain=true the block is followed by one
             # `why` line per hit, in block order, so the reader keeps the
