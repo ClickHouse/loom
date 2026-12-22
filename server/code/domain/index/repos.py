@@ -652,10 +652,8 @@ def repository_trunk(cfg: RepoConfig, entries: Iterable[RepoConfig]) -> RepoConf
 def under_access(entry: RepoConfig, access: RepoConfig) -> RepoConfig:
     """Operator entry `entry` under its maintainer's access row: the row's classification
     and join rule win, and the entry keeps every other field, its token included."""
-    import dataclasses
-
     restricted = access.classification == "restricted"
-    return dataclasses.replace(
+    return replace(
         entry,
         classification=access.classification,
         public=access.public and not restricted,

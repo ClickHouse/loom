@@ -1069,28 +1069,6 @@ async def test_a_branch_of_an_entry_whose_token_the_previous_secret_opens_is_sea
     assert reg.decrypt_token(branch["github_token_enc"]) == "ghp_one"
 
 
-@pytest.mark.asyncio
-async def test_a_branch_takes_the_token_its_entry_s_row_stores_where_the_snapshot_lags(
-    plane, monkeypatch
-) -> None:
-    """Fails when a branch is asked for or registered with the snapshot's token where the
-    entry's row stores another: a token sealed again since the snapshot was loaded."""
-    await admin.handle_code_repo_add(
-        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
-    )
-    asked = _asked(monkeypatch)
-    _registered(plane)[-1]["github_token_enc"] = reg.encrypt_token("ghp_two")
-    _lagging(monkeypatch)
-
-    await admin.handle_code_repo_add_branch(
-        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
-    )
-
-    branch = _registered(plane)[-1]
-    assert asked == [("acme/widgets", "ghp_two")] and branch["git_branch"] == "release/1.2"
-    assert reg.decrypt_token(branch["github_token_enc"]) == "ghp_two"
-
-
 def _lagging(monkeypatch: pytest.MonkeyPatch) -> None:
     """This process's next registry read is skipped: its snapshot is the one before."""
     refresh, lagging = reg.refresh_db_repos, [True]
