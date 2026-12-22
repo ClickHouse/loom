@@ -203,10 +203,10 @@ async def _refresh_leases(
     repos: list[Any], result: CodeIngestResult
 ) -> AsyncIterator[dict[tuple[str, str], leases.Lease]]:
     """The refresh lease of each entry, taken without waiting and kept renewed until the
-    block ends or gives it up (`_give_up`): the lease `code.refresh`, `loom code backfill`
-    and `loom code reconcile --heal` take, so this pass never indexes an entry beside them
-    or another process. An entry another process holds waits for the next pass; one whose
-    lease cannot be taken is an error of this pass and waits too."""
+    block ends or gives it up (`_give_up`), so this pass never indexes an entry beside
+    another holder of that lease (`refresh_lease_name`). An entry another process holds
+    waits for the next pass; one whose lease cannot be taken is an error of this pass and
+    waits too."""
     from server.code.app.ingest import refresh_lease_name
 
     leased: dict[tuple[str, str], leases.Lease] = {}

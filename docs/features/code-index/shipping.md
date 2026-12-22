@@ -42,11 +42,11 @@ serving deployment applied, which a delta follows on from.
    `include_contrib_paths`, `exclude_generated` and `ignore_file`.
 2. Finishes its own batch first when one waits in the spool: it uploads only the parts the
    serving deployment lacks and follows the batch.
-3. Takes the entry's refresh lease, which a refresh, `loom code backfill`,
-   `loom code reconcile --heal` and, in Postgres mode, the ingest pass hold while they write
-   the entry's rows, reads the rows of each path the shipment holds in rounds of 100 paths
-   from the eight index tables, and writes the shipment to the spool. When this instance's
-   head moved while the rows were read, it reads them once more, then exits 75.
+3. Takes the entry's refresh lease, the one a refresh holds while it indexes the entry
+   ([who else holds it](../../operations/code-index-operations.md#steady-state)), reads the
+   rows of each path the shipment holds in rounds of 100 paths from the eight index tables,
+   and writes the shipment to the spool. When this instance's head moved while the rows
+   were read, it reads them once more, then exits 75.
 4. Cuts the shipment into parts of up to 4 MiB, outside the lease, uploads them part 0
    first with `code.paths_ingest`, and reads the batch's status every 15 seconds until it
    is applied or failed, for up to an hour. Once it is applied, the spool records its batch
@@ -84,9 +84,11 @@ the read takes that lease. In Postgres mode only a path written within five minu
 the read, a margin for clock skew, is sent again. Under ClickHouse alone the pass takes no
 lease, nor does a backfill or a heal whose lease store does not answer, and a read can fall
 between the two, so a path written within twice that cap (30 minutes by default) before a
-read is sent again by the next delta. A path this instance no longer holds is sent as
-deleted. With the serving entry at this instance's head and nothing written or listed since,
-nothing is sent and the run exits 0.
+read is sent again by the next delta. Nothing caps a backfill or heal round, so this covers
+such a run only while each round is shorter than twice the cap; a longer round can insert
+rows that the next deltas skip, and a run with `--complete` sends them. A path this instance
+no longer holds is sent as deleted. With the serving entry at this instance's head and
+nothing written or listed since, nothing is sent and the run exits 0.
 
 ## Exit codes and output
 

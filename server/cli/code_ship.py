@@ -88,7 +88,8 @@ def default_read_slack_s() -> float:
     Under ClickHouse alone the pass takes no refresh lease, nor does a backfill or a heal
     whose lease store did not answer, and a read can fall between the two: two pass caps, as
     the supervisor cancels a pass at `code_ingest_max_pass_seconds` and the round it cancels
-    still inserts its rows."""
+    still inserts its rows. Nothing caps a backfill or heal round, so for one of those the
+    slack covers only a round shorter than two caps."""
     if pg.enabled():
         return _CLOCK_SLACK_S
     return 2.0 * settings.code_ingest_max_pass_seconds
@@ -535,9 +536,8 @@ class _Read:
 async def _build(run: Run, serving: dict[str, Any], forced: bool) -> Pending | None:
     """The next shipment cut into the spool; None when the serving entry is at this
     instance's head and nothing is listed. Its rows are read under the entry's refresh
-    lease, which `code.refresh`, `loom code backfill`, `loom code reconcile --heal` and, in
-    Postgres mode, the ingest pass hold while they write them, and a head that moved while
-    they were read reads them once more."""
+    lease, which their writers hold while they write them (`refresh_lease_name`), and a
+    head that moved while they were read reads them once more."""
     from server.code.app.index.entry_lock import entry_lease_ttl_s
     from server.code.app.ingest import refresh_lease_name
     from server.core import leases
@@ -555,9 +555,7 @@ async def _build(run: Run, serving: dict[str, Any], forced: bool) -> Pending | N
             else:
                 raise Stop(RETRY, "this instance's head moved twice while the shipment was read")
     except leases.LeaseBusy:
-        raise Stop(
-            RETRY, "a refresh, an ingest pass, a backfill or a heal is writing the entry's rows"
-        ) from None
+        raise Stop(RETRY, f"the entry's refresh lease {name} is held") from None
     except leases.LeaseUnavailable as e:
         raise Stop(RETRY, f"the entry's refresh lease cannot be taken: {e}") from None
     except leases.LeaseLost:

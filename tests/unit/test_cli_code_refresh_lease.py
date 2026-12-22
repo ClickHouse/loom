@@ -1,10 +1,10 @@
 """`loom code backfill` and `loom code reconcile --heal` hold the entry's refresh lease in
 both modes: the one code.refresh and the Postgres-mode ingest pass hold while they write an
 entry's rows and `loom code ship` takes to read them. The backfill holds it from before it
-resolves the head until its `--workers` processes have closed; the heal, once it has work,
-from before it reads its record of owed dependents to its end. Under ClickHouse alone a
-lease store that does not answer leaves the run to go on without it, as code.refresh does;
-in Postgres mode the run stops."""
+resolves the head until its `--workers` processes have closed; the heal from before it
+fetches and resolves the head to its end. Under ClickHouse alone a lease store that does not
+answer leaves the run to go on without it, as code.refresh does; in Postgres mode the run
+stops."""
 
 from __future__ import annotations
 
@@ -187,7 +187,9 @@ def _reconcile_harness(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, stale: list[str], owed: dict[str, Any]
 ) -> list[str]:
     """`loom code reconcile --heal` on stubbed stores: the record of owed dependents is
-    `owed`, and each take of the lease, read of the record and heal is seen in order."""
+    `owed`, and each take of the lease, fetch, read of the head and of the record, and heal
+    is seen in order. The head is `e…` before the lease is held and `f…` once it is, as when
+    the holder the run waited for indexed a newer commit."""
     seen: list[str] = []
     lease = _held_lease(monkeypatch, seen)
     cfg = repo_config(org="acme", namespace="code-x", git_dir=str(tmp_path))
@@ -195,8 +197,12 @@ def _reconcile_harness(
     async def nothing(*_a: Any, **_k: Any) -> None:
         return None
 
+    async def fetch(*_a: Any, **_k: Any) -> None:
+        seen.append(f"fetch:{lease['held']}")
+
     async def head(*_a: Any) -> str:
-        return "f" * 40
+        seen.append(f"head:{lease['held']}")
+        return "f" * 40 if lease["held"] else "e" * 40
 
     async def found(*_a: Any, **_k: Any) -> reconcile.ReconcileResult:
         return reconcile.ReconcileResult(head="f" * 40, paths_total=9, stale=list(stale))
@@ -205,14 +211,15 @@ def _reconcile_harness(
         seen.append(f"read_owed:{lease['held']}")
         return owed
 
-    async def heal(_repo: Any, _cfg: Any, _head: str, todo: list[str], *_a: Any) -> int:
-        seen.append(f"heal {todo}:{lease['held']}")
+    async def heal(_repo: Any, _cfg: Any, at: str, todo: list[str], *_a: Any) -> int:
+        seen.append(f"heal {todo} @{at[0]}:{lease['held']}")
         return 0
 
     monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda _a: cfg)
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
     monkeypatch.setattr(code_maintenance, "connect_declared", nothing)
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: object())
+    monkeypatch.setattr(gitrepo, "fetch", fetch)
     monkeypatch.setattr(gitrepo, "head_sha", head)
     monkeypatch.setattr(reconcile, "find_stale_paths", found)
     monkeypatch.setattr(dependents, "read_owed", read_owed)
@@ -225,29 +232,38 @@ def _reconcile_harness(
 
 def _reconcile(heal: bool = True) -> int:
     args = argparse.Namespace(
-        org="acme", namespace="code-x", heal=heal, no_fetch=True, max_commits=10, show=0, limit=0
+        org="acme", namespace="code-x", heal=heal, no_fetch=False, max_commits=10, show=0, limit=0
     )
     return asyncio.run(code_maintenance._reconcile(args))
 
 
 @_MODES
-def test_a_heal_reads_what_it_owes_and_writes_under_the_entrys_refresh_lease(
+def test_a_heal_resolves_the_head_and_writes_under_the_entrys_refresh_lease(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, postgres: bool
 ) -> None:
+    """The fetch, the head, the record and the heal all run once the lease is held, so the
+    heal writes at the head the holder it waited for left, not at an older one."""
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     seen = _reconcile_harness(monkeypatch, tmp_path, ["a.py"], {})
     assert _reconcile() == 0
-    assert seen == [f"take {_NAME}", "read_owed:True", "heal ['a.py']:True"]
+    assert seen == [
+        f"take {_NAME}",
+        "fetch:True",
+        "head:True",
+        "read_owed:True",
+        "heal ['a.py'] @f:True",
+    ]
 
 
-def test_a_heal_with_nothing_stale_or_owed_takes_no_lease(
+def test_a_heal_with_nothing_stale_or_owed_writes_nothing_and_a_read_takes_no_lease(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     seen = _reconcile_harness(monkeypatch, tmp_path, [], {})
     assert _reconcile() == 0
-    assert seen == ["read_owed:False"]
+    assert seen == [f"take {_NAME}", "fetch:True", "head:True", "read_owed:True"]
+    seen.clear()
     assert _reconcile(heal=False) == 0
-    assert seen == ["read_owed:False"]
+    assert seen == ["fetch:False", "head:False"]
 
 
 def test_a_heal_runs_what_an_earlier_heal_owes_under_the_lease(
@@ -255,7 +271,7 @@ def test_a_heal_runs_what_an_earlier_heal_owes_under_the_lease(
 ) -> None:
     seen = _reconcile_harness(monkeypatch, tmp_path, [], {"b.py": []})
     assert _reconcile() == 0
-    assert seen == ["read_owed:False", f"take {_NAME}", "read_owed:True", "heal []:True"]
+    assert seen == [f"take {_NAME}", "fetch:True", "head:True", "read_owed:True", "heal [] @f:True"]
 
 
 def test_a_heal_whose_lease_stays_held_writes_nothing(

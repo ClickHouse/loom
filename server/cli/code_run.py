@@ -133,13 +133,12 @@ def _local_entry(cfg: Any) -> Any:
 
 async def _held_refresh_lease(stack: contextlib.AsyncExitStack, org: str, ns: str) -> bool:
     """The entry's refresh lease, held on `stack` until it closes, for a command that writes
-    the entry's rows. code.refresh, and in Postgres mode the ingest pass, hold it while they
-    write them, so neither indexes the entry beside the command, and `loom code ship` reads
-    none of them between a round's build and its insert. The command waits for it as long as
-    an ingest pass may hold it. False, said on stderr, when it stayed held, or in Postgres
-    mode when the store did not answer; under ClickHouse alone the command then goes on
-    without it, as code.refresh does. Once the lease is lost the stack's block is cancelled
-    and LeaseLost raised (`_refresh_lease_lost`)."""
+    the entry's rows, so no other holder (`refresh_lease_name`) indexes the entry beside it
+    and `loom code ship` reads none of them between a round's build and its insert. The
+    command waits for it as long as an ingest pass may hold it. False, said on stderr, when
+    it stayed held, or in Postgres mode when the store did not answer; under ClickHouse
+    alone the command then goes on without it, as code.refresh does. Once the lease is lost
+    the stack's block is cancelled and LeaseLost raised (`_refresh_lease_lost`)."""
     from server.code.app.index.entry_lock import entry_lease_ttl_s
     from server.code.app.ingest import refresh_lease_name
     from server.core import leases, pg

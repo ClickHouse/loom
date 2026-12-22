@@ -115,9 +115,6 @@ async def _export_pairs(args: argparse.Namespace) -> int:
 
 
 async def _reconcile(args: argparse.Namespace) -> int:
-    from server.code.app.index import gitrepo
-    from server.code.app.index.dependents import read_owed
-    from server.code.app.index.reconcile import find_stale_paths
     from server.code.store.index import CodeRepo
     from server.core import leases
     from server.core.ch import get_client
@@ -129,6 +126,26 @@ async def _reconcile(args: argparse.Namespace) -> int:
     else:
         await connect_declared(get_client(), org_free=reads("reads"))
     repo = CodeRepo()
+    if not args.heal:
+        await _stale_at_head(repo, cfg, args)
+        return 0
+    try:
+        async with contextlib.AsyncExitStack() as stack:
+            # Before the head is resolved, as in a backfill: the heal writes at the head it
+            # finds once it holds the entry, not at one the holder it waited for moved past.
+            if not await _held_refresh_lease(stack, cfg.org, cfg.namespace):
+                return 1
+            return await _heal_stale(repo, cfg, args)
+    except leases.LeaseLost as e:
+        return _refresh_lease_lost(e)
+
+
+async def _stale_at_head(repo: Any, cfg: Any, args: argparse.Namespace) -> tuple[str, list[str]]:
+    """The entry's head, fetched first unless `--no-fetch`, and its indexed paths whose
+    chunks predate their content there, printed."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index.reconcile import find_stale_paths
+
     if not args.no_fetch:
         await gitrepo.fetch(
             cfg.git_dir,
@@ -157,28 +174,27 @@ async def _reconcile(args: argparse.Namespace) -> int:
         print(f"  {path}")
     if found.stale_count > args.show:
         print(f"  … {found.stale_count - args.show} more")
-    if not args.heal:
-        return 0
-    todo = found.stale[: args.limit] if args.limit else found.stale
-    # A record a killed or failed heal left is run even when nothing is stale: once
-    # healed, its files no longer are.
-    if not todo and not await read_owed(repo, cfg.org, cfg.namespace):
-        return 0
+    return head, found.stale
+
+
+async def _heal_stale(repo: Any, cfg: Any, args: argparse.Namespace) -> int:
+    """`reconcile --heal`, under the entry's refresh lease: the stale paths at the head and
+    the dependents an earlier heal owes."""
+    from server.code.app.index.dependents import read_owed
     from server.embedding.embedder import get_embedder
 
+    head, stale = await _stale_at_head(repo, cfg, args)
+    todo = stale[: args.limit] if args.limit else stale
+    # A record a killed or failed heal left is run even when nothing is stale: once
+    # healed, its files no longer are.
+    owed = await read_owed(repo, cfg.org, cfg.namespace)
+    if not todo and not owed:
+        return 0
     embedder = get_embedder()
     if "fake" in embedder.model_name:
         print("refusing to heal with the fallback embedder; set OPENAI_API_KEY", file=sys.stderr)
         return 2
-    try:
-        async with contextlib.AsyncExitStack() as stack:
-            if not await _held_refresh_lease(stack, cfg.org, cfg.namespace):
-                return 1
-            # again under the lease: a refresh, or in Postgres mode a pass, may have run it
-            owed = await read_owed(repo, cfg.org, cfg.namespace)
-            return await _heal_owing(repo, cfg, head, todo, owed, embedder)
-    except leases.LeaseLost as e:
-        return _refresh_lease_lost(e)
+    return await _heal_owing(repo, cfg, head, todo, owed, embedder)
 
 
 async def _heal_owing(
