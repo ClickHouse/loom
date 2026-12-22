@@ -11,7 +11,8 @@ other failure; and the pre-upgrade sealing-check Job, on every upgrade and ahead
 publish Job, refuses the upgrade whenever `loom secrets reseal --check-open` fails, naming
 the release `install.sh` names when a stored value does not open and pointing at the check's
 output when it could not run, and Argo CD, which would run it before a first sync too, skips
-it. The commands run under `sh` with a stub `loom` on PATH.
+it; its deadline is `sealingCheck.activeDeadlineSeconds`, and every other hook Job keeps
+600 seconds. The commands run under `sh` with a stub `loom` on PATH.
 
     python -m scripts.gates.helm_sealing
 
@@ -223,6 +224,15 @@ def sealing_release() -> str:
     return chart.group(1)
 
 
+def _deadlines(docs: list[dict[str, Any]]) -> dict[str, int]:
+    """Each hook Job's activeDeadlineSeconds, by name."""
+    return {
+        d["metadata"]["name"]: int(d["spec"]["activeDeadlineSeconds"])
+        for d in docs
+        if d["kind"] == "Job" and "helm.sh/hook" in (d["metadata"].get("annotations") or {})
+    }
+
+
 def _hook(docs: list[dict[str, Any]], job: str) -> tuple[str, int, int]:
     meta = _objects(docs)[f"Job/{job}"]
     annotations = meta["metadata"]["annotations"]
@@ -263,9 +273,15 @@ def check_the_sealing_check_hook() -> None:
             if (d["metadata"].get("annotations") or {}).get(ARGO_HOOK) == "Skip"
         }
         assert skipped == {f"Job/{name}", f"Secret/{name}", f"ConfigMap/{name}"}, skipped
+    # It reads every stored value, so its deadline is its own; the other hook Jobs keep theirs.
+    deadline = "sealingCheck.activeDeadlineSeconds=3600"
+    longer = _deadlines(render(*upgrade, *sets("mustMatchChange.publish=t1", deadline)))
+    for docs in (publishing, plain):
+        assert _deadlines(docs)[name] == 600, _deadlines(docs)
+    assert longer.pop(name) == 3600 and set(longer.values()) == {600}, longer
     print(
-        "sealing roots: the sealing-check Job runs before publish, refuses a failed check "
-        "and is skipped by Argo CD"
+        "sealing roots: the sealing-check Job runs before publish, refuses a failed check, "
+        "is skipped by Argo CD and has a deadline of its own"
     )
 
 

@@ -951,11 +951,18 @@ def test_a_new_env_holds_a_sealing_root_apart_from_the_signing_root(install) -> 
     assert env["LOOM_SEALING_SECRET"] != env["LOOM_JWT_SECRET"]
 
 
-SEALING_REFUSAL = (
-    "Loom installer: Run install.sh for Loom 1.5.0 first (LOOM_VERSION=1.5.0): it sets "
-    "LOOM_SEALING_SECRET and reseals stored credentials. This release cannot open values "
-    "sealed under LOOM_JWT_SECRET. Then run this installer again."
-)
+def _sealing_refusal(target: Path) -> str:
+    """The refusal that sends an install older than the release that moves values to the
+    sealing root to that release's own installer, which this one is not."""
+    return (
+        "Loom installer: Install Loom 1.5.0 with its own installer first: curl -fsSL "
+        "https://github.com/ClickHouse/loom/releases/download/v1.5.0/install.sh -o "
+        "loom-install-1.5.0.sh && LOOM_VERSION=1.5.0 "
+        f"LOOM_INSTALL_DIR={target} sh loom-install-1.5.0.sh. It sets LOOM_SEALING_SECRET "
+        "and reseals stored credentials under it, which this installer does not, and the "
+        "releases after 1.5.0 open them only under that root. Then run this installer "
+        "again. Nothing was changed."
+    )
 
 
 def _installed(target: Path) -> dict[str, bytes]:
@@ -984,7 +991,7 @@ def test_an_upgrade_without_a_sealing_root_is_refused_before_any_file_changes(
         "LOOM_SEALING_KMS_KEY) back in .env, then run this installer again. Nothing was "
         "changed."
     )
-    refusals = {"release": SEALING_REFUSAL, "removed": removed}
+    refusals = {"release": _sealing_refusal(target), "removed": removed}
     assert [name for name, text in refusals.items() if text in result.stderr] == [refusal]
     assert _installed(target) == before
 
@@ -1036,21 +1043,14 @@ def test_a_new_install_runs_no_check(install, installer_env: dict[str, str]) -> 
     assert "--check-open" not in docker_log.read_text()
 
 
-def _entered_again(target: Path, grants: str = "") -> str:
+def _entered_again(target: Path) -> str:
     return (
         "Loom installer: This release opens stored credentials only under the sealing root, "
         "and the values above do not open under it. Run `docker compose --project-directory "
         f"{target} run --rm loom loom secrets reseal`, which moves those the installed Loom "
-        f"opens, or enter again each value named above.{grants} Then run this installer "
-        "again. Nothing was changed."
+        "opens, or enter again each value named above. Then run this installer again. "
+        "Nothing was changed."
     )
-
-
-GRANTS_LAPSE = (
-    " Under the Postgres authority no reseal rewrites the loom.oauth_state.upstream_refresh "
-    "values, SSO sessions' refresh grants: each lapses 30 days after it was issued, with "
-    "nothing to enter again."
-)
 
 
 CHECK_NOT_RUN = (
@@ -1067,22 +1067,18 @@ UNHEALTHY = "dependency failed to start: container loom-clickhouse is unhealthy"
 
 
 # 1 with the check's line: a value opens under no sealing root; 1 without it: Compose did not
-# run the check; 2: a release without the check refuses its flag, and one with it refuses to
-# run (no root the key manager has unwrapped).
+# run the check; 2: the check refuses to run (no root the key manager has unwrapped).
 @pytest.mark.parametrize(
-    ("installed", "status", "output", "refusal"),
+    ("status", "output", "refusal"),
     [
-        ("9.9.8", 1, REMAIN, "entered"),
-        ("9.9.8", 1, UNHEALTHY, "not_run"),
-        ("9.9.8", 2, "set LOOM_SEALING_SECRET or LOOM_SEALING_KMS_KEY first", "not_run"),
-        ("1.4.2", 1, REMAIN, "release"),
-        ("1.4.2", 2, "unrecognized arguments: --check-open", "release"),
+        (1, REMAIN, "entered"),
+        (1, UNHEALTHY, "not_run"),
+        (2, "set LOOM_SEALING_SECRET or LOOM_SEALING_KMS_KEY first", "not_run"),
     ],
 )
 def test_a_check_that_fails_refuses_the_upgrade_and_shows_its_output(
     install,
     installer_env: dict[str, str],
-    installed: str,
     status: int,
     output: str,
     refusal: str,
@@ -1093,7 +1089,7 @@ def test_a_check_that_fails_refuses_the_upgrade_and_shows_its_output(
     did not run."""
     run, target = install
     assert run().returncode == 0
-    (target / "VERSION").write_text(f"{installed}\n")
+    (target / "VERSION").write_text("9.9.8\n")
     before = _installed(target)
     _start_stubs(
         installer_env,
@@ -1105,7 +1101,7 @@ def test_a_check_that_fails_refuses_the_upgrade_and_shows_its_output(
     assert result.returncode == 1
     assert output in result.stderr
     refusals = {
-        "release": SEALING_REFUSAL,
+        "release": _sealing_refusal(target),
         "entered": _entered_again(target),
         "not_run": CHECK_NOT_RUN,
     }
@@ -1113,25 +1109,81 @@ def test_a_check_that_fails_refuses_the_upgrade_and_shows_its_output(
     assert _installed(target) == before
 
 
-def test_a_check_that_names_the_sessions_grants_says_they_lapse(
+def test_the_checks_own_lines_come_before_the_refusal(
     install, installer_env: dict[str, str]
 ) -> None:
-    """Fails when the refusal sends the sessions' refresh grants the check names to a reseal
-    or a new entry, neither of which clears them."""
+    """Fails when what the check prints on its standard output is not shown: its line on
+    the sessions' refresh grants, which no reseal or new entry clears under the Postgres
+    authority, is the only one the refusal has."""
     run, target = install
     assert run().returncode == 0
     (target / "VERSION").write_text("9.9.8\n")
     named = "! loom.oauth_state.upstream_refresh: does not open under the sealing root: s/a"
+    lapse = "  under the Postgres authority no reseal rewrites these values"
     _start_stubs(
         installer_env,
         docker_body=(
-            f'case "$*" in *"--check-open") echo "{named}"; echo "{REMAIN}" >&2; exit 1 ;; '
-            "esac\nexit 0"
+            f'case "$*" in *"--check-open") echo "{named}"; echo "{lapse}"; echo "{REMAIN}" >&2; '
+            "exit 1 ;; esac\nexit 0"
         ),
     )
     result = run(LOOM_SKIP_START="0")
     assert result.returncode == 1
-    assert _entered_again(target, GRANTS_LAPSE) in result.stderr
+    assert f"{named}\n{lapse}\n{REMAIN}\n{_entered_again(target)}" in result.stderr
+
+
+@pytest.mark.parametrize("bundle", ["1.5.0", "9.9.9"])
+@pytest.mark.parametrize("root", [True, False])
+def test_an_older_install_goes_through_the_sealing_releases_own_installer(
+    install, installer_env: dict[str, str], tmp_path: Path, bundle: str, root: bool
+) -> None:
+    """Fails when this installer installs the release that moves values to the sealing
+    root, or a later one, over an older install: it neither gives `.env` that root nor
+    reseals, so the values would stay under the signing root. The check is not run: an
+    older release has none."""
+    run, target = install
+    assert run().returncode == 0
+    (target / "VERSION").write_text("1.4.2\n")
+    if not root:
+        env_path = target / ".env"
+        lines = [x for x in env_path.read_text().splitlines() if not x.startswith("LOOM_SEALING_")]
+        env_path.write_text("\n".join(lines) + "\n")
+    before = _installed(target)
+    _, docker_log = _start_stubs(installer_env)
+    archive, checksum = _build(tmp_path / "named", bundle)
+    result = run(
+        LOOM_SKIP_START="0",
+        LOOM_VERSION=bundle,
+        LOOM_INSTALL_BUNDLE=str(archive),
+        LOOM_INSTALL_CHECKSUM=str(checksum),
+    )
+    assert result.returncode == 1
+    assert _sealing_refusal(target) in result.stderr
+    assert _installed(target) == before
+    assert not docker_log.exists() or "--check-open" not in docker_log.read_text()
+
+
+@pytest.mark.parametrize(("installed", "bundle"), [("1.4.2", "1.4.3"), ("9.9.9", "1.5.0")])
+def test_a_release_up_to_the_sealing_release_installs_without_the_check(
+    install, installer_env: dict[str, str], tmp_path: Path, installed: str, bundle: str
+) -> None:
+    """Fails when an upgrade between releases before the one that moves values, or a
+    rollback to that release, which opens every value sealed under either root, is refused
+    or waits on the check."""
+    run, target = install
+    assert run().returncode == 0
+    (target / "VERSION").write_text(f"{installed}\n")
+    _, docker_log = _start_stubs(installer_env)
+    archive, checksum = _build(tmp_path / "named", bundle)
+    result = run(
+        LOOM_SKIP_START="0",
+        LOOM_VERSION=bundle,
+        LOOM_INSTALL_BUNDLE=str(archive),
+        LOOM_INSTALL_CHECKSUM=str(checksum),
+    )
+    assert result.returncode == 0, result.stderr
+    assert (target / "VERSION").read_text().strip() == bundle
+    assert "--check-open" not in docker_log.read_text()
 
 
 def _stub_curl(bin_dir: Path, *, fail: bool = False) -> Path:

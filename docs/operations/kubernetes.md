@@ -380,11 +380,17 @@ upgrade to 1.5.0 first: its `post-upgrade` reseal moves the values sealed under
 `secrets.sealingSecretPrevious`, run `loom secrets reseal` in a pod of the running release,
 which moves those it opens, or enter each value again. When the check cannot run (no
 sealing root set, a key manager or a store that does not answer), the upgrade stops the
-same way and the log says why. Argo CD would run that Job before every sync, the first one
-too, while the release's ClickHouse may not exist yet, so the Job carries
-`argocd.argoproj.io/hook: Skip` and Argo CD never runs it. There, before the sync that moves
-to this release, see `kubectl exec deploy/loom -- loom secrets reseal --check-open` exit 0
-on the running release, Loom 1.5.0 or later ([upgrades](./upgrades.md#the-sealing-root)).
+same way and the log says why. The check reads every stored value, a row per span a
+document's screening holds included, and verifies each in turn, tens of thousands a second
+on the Job's one CPU. Past `sealingCheck.activeDeadlineSeconds` (600 by default) Kubernetes
+stops the Job and the upgrade fails with nothing changed: for a deployment that holds tens
+of millions, raise it, and the upgrade's `--timeout` above it. After the upgrade from 1.5.0,
+run the check once more in a pod of this release. Argo CD would run that Job before every
+sync, the first one too, while the release's ClickHouse may not exist yet, so the Job
+carries `argocd.argoproj.io/hook: Skip` and Argo CD never runs it. There, before the sync
+that moves to this release, see
+`kubectl exec deploy/loom -- loom secrets reseal --check-open` exit 0 on the running
+release, Loom 1.5.0 or later ([upgrades](./upgrades.md#the-sealing-root)).
 
 Every `helm rollback` first runs `loom deployment publish --check` with the target
 revision's env, and refuses a rollback whose root secret or embedding settings are not the

@@ -817,6 +817,21 @@ def test_check_open_counts_past_the_keys_it_names_and_says_the_sessions_lapse(
     ) in out
 
 
+def test_check_open_says_the_sessions_lapse_only_under_the_postgres_authority(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the check says no reseal rewrites the sessions' refresh grants on a
+    ClickHouse-only deployment, whose reseal rewrites them as any other value."""
+    store = _seeded()
+    entry = cli._GRANTS
+    row = next(iter(store.rows[entry.table].values()))
+    store.put(entry.table, row | {entry.column: _value(entry, SIGNING), "version": 9})
+    assert _run(store, monkeypatch, check_open=True) == 1
+    out = capsys.readouterr().out
+    assert f"! {entry.table}.{entry.column}: does not open under the sealing root" in out
+    assert cli.GRANTS_LAPSE not in out
+
+
 def test_check_counts_the_sessions_under_the_previous_root(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

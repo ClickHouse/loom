@@ -14727,12 +14727,12 @@ in ClickHouse as before.
      with the root set fleet-wide, seals under it too, so a mixed fleet reads every value
      either build writes but one: an N-1 replica whose fleet read fails or finds no live
      replica seals under `LOOM_JWT_SECRET` until its next refresh
-     (`LOOM_JWT_KEYRING_REFRESH_SECONDS`), and N opens no value it saves meanwhile. After
-     the roll `loom secrets reseal --check` on N names each such value and fails until it
-     is entered again, but for a session's refresh grant under the Postgres authority:
-     `--check-open` names it and `--check` does not, and its next refresh issues no new
-     grant, so the session signs in again. N-1 may still hold values under
-     `LOOM_JWT_SECRET` that N does not open, so the upgrade is refused until
+     (`LOOM_JWT_KEYRING_REFRESH_SECONDS`), and N opens no value it saves meanwhile. The
+     upgrade steps run `loom secrets reseal --check-open` on N after the roll, which names
+     each such value. Each is entered again, but for a session's refresh grant under the
+     Postgres authority, whose next refresh issues no new grant, so the session signs in
+     again. N-1 may still hold values under `LOOM_JWT_SECRET` that N does not open, so
+     the upgrade is refused until
      `loom secrets reseal --check-open` exits 0 against N-1's stores: the installer runs
      N-1's before it changes a file, the chart runs N's in a `pre-upgrade` Job ahead of
      every other hook Job, which Argo CD skips. N's check reads N-1's schema: it skips an

@@ -49,7 +49,8 @@ LOST_FIX: Final = (
     "enter each one again, or set LOOM_SEALING_SECRET_PREVIOUS to the root that sealed it "
     "and reseal; keep the previous root until then"
 )
-# What `--check-open` says of the sessions' refresh grants it names: nothing is entered again.
+# What `--check-open` says of the sessions' refresh grants it names under the Postgres
+# authority, where no reseal rewrites them: nothing is entered again.
 GRANTS_LAPSE: Final = (
     "  under the Postgres authority no reseal rewrites the loom.oauth_state.upstream_refresh "
     "values, SSO sessions' refresh grants: each lapses 30 days after it was issued, with "
@@ -844,7 +845,7 @@ def _cmd_check_open(args: argparse.Namespace) -> int:
     override or saved model configuration is read or written, and a saved configuration
     that does not open is named with the other values."""
     from server.auth import sealing
-    from server.core import secrets_at_rest
+    from server.core import pg, secrets_at_rest
 
     if not secrets_at_rest.configured():
         print(f"✗ {SET_ROOT_FIRST}", file=sys.stderr)
@@ -863,7 +864,8 @@ def _cmd_check_open(args: argparse.Namespace) -> int:
             more = counts[where] - len(keys)
             rest = f", and {more} more" if more else ""
             print(f"! {where}: does not open under the sealing root: {', '.join(keys)}{rest}")
-        if f"{_GRANTS.table}.{_GRANTS.column}" in named:
+        # ClickHouse-only, the reseal rewrites them as any other value.
+        if pg.enabled() and f"{_GRANTS.table}.{_GRANTS.column}" in named:
             print(GRANTS_LAPSE)
         if named:
             print("✗ stored values remain that do not open under the sealing root", file=sys.stderr)

@@ -770,13 +770,22 @@ upgrade through it. On 1.5.0, before upgrading to this release:
 
 This release's installer runs that check on the installed 1.5.0 before it changes a file,
 and refuses the upgrade while it fails, with `.env`, `compose.yaml` and `VERSION` as they
-were. It refuses too while `.env` names no sealing root: below 1.5.0 it names 1.5.0 as the
-release to install first, and from 1.5.0 on it asks for the deployment's
-`LOOM_SEALING_SECRET` (or `LOOM_SEALING_KMS_KEY`) back in `.env`. The chart runs it with
-this release's build in a `pre-upgrade` Job ahead of every other hook Job, and the upgrade
-fails while it does; Argo CD skips that Job, so there step 4 is the only check
-([Kubernetes](./kubernetes.md)). Under the Postgres authority that can take up to 30 days
-after the reseal, while the grants step 4 names lapse.
+were. It refuses too while `.env` names no sealing root, asking for the deployment's
+`LOOM_SEALING_SECRET` (or `LOOM_SEALING_KMS_KEY`) back in `.env`. Below 1.5.0 it installs
+neither 1.5.0 nor a later release, since it does not set the root or reseal: it names
+1.5.0's own installer, which does both,
+`https://github.com/ClickHouse/loom/releases/download/v1.5.0/install.sh`. The chart runs
+the check with this release's build in a `pre-upgrade` Job ahead of every other hook Job,
+and the upgrade fails while it does; Argo CD skips that Job, so there step 4 is the only
+check ([Kubernetes](./kubernetes.md)). Under the Postgres authority that can take up to 30
+days after the reseal, while the grants step 4 names lapse.
+
+Once every replica runs this release, run `loom secrets reseal --check-open` on it again.
+During the roll, a 1.5.0 replica whose read of the fleet fails, or finds no live replica,
+seals what it saves under `LOOM_JWT_SECRET` until its next keyring refresh, and this
+release opens none of it. The check names each such value: enter it again. Under the
+Postgres authority a session's refresh grant it names is not entered again: that session
+signs in again at its next refresh.
 
 A rollback to 1.5.0 needs no step: it opens values under the sealing root. Below 1.5.0,
 first roll back to 1.5.0 with the sealing root still set, then, on its build, set
