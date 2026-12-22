@@ -18,7 +18,7 @@ worker copy turns at once and each native one alone; the namespace sources then 
 rest of the pass. Each workers pod (the leader alone without Postgres) runs up to
 `knowledge_source_sync_concurrency` namespace source turns at once: those a namespace's
 admin asked to sync (`sync_now`) first, then the rest, on a workers pod the sources it
-ranks highest first (`_rank`) and elsewhere in the registry's order, from where its
+ranks highest first (`shards.rank`) and elsewhere in the registry's order, from where its
 previous pass stopped. Each turn takes its source's lease without waiting, so no source
 runs two turns at once, and on a workers pod a source turned within half the sync
 interval is left to the pod that turned it: the pass leaves it out of its order
@@ -319,9 +319,11 @@ _MIN_MINE_S = 60.0  # not a setting: a small document's read and support check
 # read time.
 _FULL_READ_SHARE = 0.75  # not a setting: a bound on how much of a pass one document may need
 # Seconds a concurrent turn's start and its state write wait for the namespace's sources
-# lease: up to knowledge_source_sync_concurrency turns of one namespace start together,
-# and their state writes queue on it.
-TURN_STATE_LEASE_WAIT_S = 30.0  # not a setting: sized to the turns queueing on one lease
+# lease, which every process that syncs takes: up to knowledge_source_sync_concurrency
+# turns of one namespace on each of them start together, and their state writes queue on
+# it too. A start still waiting then leaves its source to a later pass (`StartBusy`); a
+# state write fails its turn.
+TURN_STATE_LEASE_WAIT_S = 30.0  # not a setting: each holder reads or writes a few rows
 # On a workers pod, a source turned less than this share of the sync interval ago is
 # skipped: another pod (or a leader of the previous build) ran it.
 _DUE_SHARE = 0.5  # not a setting: the pods' passes interleave within one interval
@@ -353,6 +355,11 @@ class SourceGone(Exception):
 class NotDue(Exception):
     """The source's last turn is younger than half the sync interval, or held its upstream
     past now: no turn starts."""
+
+
+class StartBusy(Exception):
+    """The namespace's sources lease stayed busy past the turn's wait at its start: no turn
+    starts, nothing is written, and a later pass turns the source."""
 
 
 class NoPromptTurn(Exception):
@@ -747,10 +754,11 @@ class PassResult:
     # the documents it stored before, say).
     refused_orgs: set[str] = field(default_factory=set)
     # Sources this process left to another copy: one held the source's turn lease, turned
-    # it within half the sync interval on a workers pod (`_turned_lately`), or held its
+    # it within half the sync interval on a workers pod (`_turned_lately`), held its
     # upstream after the pass read the source (`_upstream_held` on `_turn_start`'s fresh
-    # read). Each counts neither way: the sync leg serves its org only through another
-    # source (`run_sync`).
+    # read), or held the namespace's sources lease past the turn's wait at its start
+    # (`StartBusy`). Each counts neither way: the sync leg serves its org only through
+    # another source (`run_sync`).
     left_to_others: set[str] = field(default_factory=set)
     # The pass bound stopped the pass before every source, or every file of one, was
     # handled; `cut_reason` is which of its two bounds did first (CUT_DOCUMENTS or
@@ -903,7 +911,7 @@ async def run_sync(
     # next pass, which then takes the work, comes an interval later, not an idle interval.
     # Asked last, since the delete requests cost a read.
     busy = order or mirrored or result.retired or held_back or lately
-    if not busy and (deployment_wide or not await _holder_work(ready)):
+    if not busy and (deployment_wide or not await _holder_work(ready, details)):
         pass_context.mark_idle()
     return result
 
@@ -914,9 +922,9 @@ def _queue(
     """The namespace sources' turn order, the ranking it rotates through, and the sources
     left to another copy, by each one's sync detail in `details`. The sources asked for go
     first, the oldest request first, then the rest from the pass's resume cursor: a workers
-    pod starts the sources it ranks highest (`_rank`), and one process keeps the registry's
-    order, which a change of leader leaves as it was. On a workers pod a source another
-    copy turned lately is left out before its leases are taken (`_turned_lately`);
+    pod starts the sources it ranks highest (`shards.rank`), and one process keeps the
+    registry's order, which a change of leader leaves as it was. On a workers pod a source
+    another copy turned lately is left out before its leases are taken (`_turned_lately`);
     `_turn_start` judges the rest again on the state it reads fresh. The rotation runs over
     the whole ranking, so the cursor keeps its place."""
 
@@ -926,17 +934,22 @@ def _queue(
     asked = sorted(filter(requested, usable), key=requested)
     rest = list(itertools.filterfalse(requested, usable))
     if leader.runs_shards():
-        rest.sort(key=functools.partial(_rank, shards.host()), reverse=True)
+        # The rendezvous hash of this pod's member name and the source id: each pod starts
+        # the sources it ranks highest, so pods rarely reach for the same source's lease.
+        member = shards.host()
+        rest.sort(key=lambda s: shards.rank(member, s.source_id), reverse=True)
     lately = {_cursor_of(s) for s in rest if _turned_lately(_detail_of(details, s))}
     rotated = rotate_to(rest, pass_context.resume_cursor(), key=_cursor_of)
     return asked + [s for s in rotated if _cursor_of(s) not in lately], rest, lately
 
 
-async def _holder_work(usable: list[KnowledgeSource]) -> bool:
+async def _holder_work(ready: list[KnowledgeSource], details: dict[str, dict[str, Any]]) -> bool:
     """Whether a deployment-wide leg has work this process leaves to the deployment lease's
-    holder: a mirrored source among `usable`, or a removed source whose documents an admin
-    asked to retire and which this build retires (`_retire_removed_sources`)."""
-    if any(_mirrored(s) for s in usable):
+    holder: a mirrored source among `ready` that does not wait for an admin (`_released`,
+    which leaves the holder's pass idle too), or a removed source whose documents an admin
+    asked to retire and which this build retires (`_retire_removed_sources`). A mirrored
+    source whose upstream is held counts: the holder's pass does not idle on it either."""
+    if any(_mirrored(s) and _released(details, s) for s in ready):
         return True
     return any(served(s) for s in await store.pending_delete_sources())
 
@@ -1027,13 +1040,6 @@ def _turn_pass(run: Pass) -> Pass:
     pass id and unwatched workers: `replace` is shallow, so those are the same objects,
     and a number on `Pass` is the turn's own."""
     return dataclasses.replace(run, left=int(settings.knowledge_source_sync_documents_per_turn))
-
-
-def _rank(member: str, src: KnowledgeSource) -> bytes:
-    """The source's rendezvous rank on the pod named `member` (`shards.rank` of the member
-    name, which `_queue` reads once a pass, and the source id). Each pod starts the sources
-    it ranks highest first, so pods rarely reach for the same source's lease."""
-    return shards.rank(member, src.source_id)
 
 
 def _after(order: list[KnowledgeSource], i: int, rest: list[KnowledgeSource]) -> KnowledgeSource:
@@ -1307,10 +1313,16 @@ async def _turn_start(
     back over them. SourceGone when the source was removed or replaced since the pass
     read it; NotDue when a namespace source was turned within half the interval
     (`_turned_lately`) or its upstream is held (`_upstream_held`), each judged on this
-    fresh read; OverloadedError when the sources lease stays busy past its wait. A pass's
+    fresh read; StartBusy when the sources lease stays busy past its wait. A pass's
     turn of a source the request worker serves clears the source's pending marker: the
     turn serves the request, which then starts no second one."""
-    async with source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s):
+    async with contextlib.AsyncExitStack() as held:
+        try:
+            await held.enter_async_context(
+                source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s)
+            )
+        except OverloadedError as e:
+            raise StartBusy(_cursor_of(src)) from e
         with sequential_reads():
             if prompt:
                 return await _prompt_start(src)
@@ -1428,8 +1440,8 @@ async def _sync_turn(
     worker = REQUEST_WORKER if prompt else WORKER
     try:
         async with _source_turn(src, worker):
-            # A start that fails (a busy sources lease) ends the turn here: no turn
-            # runs on the pass's older copy, and nothing is written.
+            # A start that fails ends the turn here: no turn runs on the pass's older
+            # copy, and nothing is written.
             src, state = await _turn_start(src, prompt=prompt, wait_s=lease_wait_s)
             started_at = _now_iso()
             with _turn_row(src, worker) as outcome:
@@ -1475,6 +1487,14 @@ async def _sync_turn(
         log.debug(
             "knowledge_source_sync: %s is not due (turned within half the interval, "
             "or its upstream is held)",
+            _cursor_of(src),
+        )
+        result.left_to_others.add(_cursor_of(src))
+        return None
+    except StartBusy:
+        log.info(
+            "knowledge_source_sync: %s waited out its namespace's sources lease; a later "
+            "pass turns it",
             _cursor_of(src),
         )
         result.left_to_others.add(_cursor_of(src))
@@ -4068,9 +4088,10 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
 def _date_first_full(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
     """When the source's first full listing started (`changes_from`) and when the first
     one that completed ended (`first_full_at`), each set once in the sync state `detail`,
-    before the turn's kind state joins it. A kind that lists in full over many turns
-    (Slack, recording discovery) begins with a walk and records the listing's end in its
-    own state: a new `full_listed_at` there completes a full listing too."""
+    before the turn's kind state joins it. A kind that lists in full over many turns starts
+    the listing at the turn that begins its walk, which a Slack walk marks `walk_began` and
+    recording discovery makes a full turn, and records the listing's end in its own state:
+    a new `full_listed_at` there completes a full listing too."""
     if (turn.full or turn.walk_began) and turn.started_at:
         detail.setdefault("changes_from", turn.started_at)
     walked = turn.kind_state.get("full_listed_at")

@@ -407,9 +407,9 @@ Causes and remedies:
   the first that did not start, so `last_synced_at` of the Slack sources falls further
   behind than one pass plus the sync interval. Raise `knowledge_source_sync_concurrency`,
   add a workers pod, or raise `knowledge_source_sync_max_pass_seconds`: each 600 s more
-  turns about 5 more sources for each turn that runs at once. When one token's turns end
-  `rate_limited`, split its sources over more Slack apps, each with its own Slack
-  limits.
+  holds about 5 more Slack turns one after another, about 20 more sources a pass on each
+  pod at the default concurrency. When one token's turns end `rate_limited`, split its
+  sources over more Slack apps, each with its own Slack limits.
 - **A walk that grows with the source's age.** The walk lists every message since each
   channel was added, so an old, busy source's walk needs more turns each month
   ([sizing](../guides/slack-channels.md#sizing)).

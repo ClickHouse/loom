@@ -3775,9 +3775,10 @@ the worker's failure streak only as part of an outage of most orgs:
   `ops.incidents` for the other orgs, and neither does an outage of a provider no more
   than half the orgs use.
 - A source another copy holds counts neither way, and so does one a workers pod leaves
-  because another turned it within half the sync interval, or one whose upstream another
-  copy's turn held after the pass read the source: each pod judges the turns it ran, so
-  an outage that fails every turn fails the pass on each pod that ran one.
+  because another turned it within half the sync interval, one whose upstream another
+  copy's turn held after the pass read the source, or one whose turn found the
+  namespace's sources lease busy past its wait at its start: each pod judges the turns it
+  ran, so an outage that fails every turn fails the pass on each pod that ran one.
 - A credential the provider refuses (`credential_invalid`) on a namespace's source is
   its org's to rotate, so the turn is left out. An org whose every turn was refused
   counts only in a leg that ran for it, such as mining the documents it stored before,

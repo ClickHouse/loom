@@ -90,7 +90,7 @@ lease, reads the registration and the namespace's state row again; it lists, wai
 records from that read, so a file's wait, a child page or a request written since the
 pass began is kept. A source removed or replaced since the pass listed it gets no turn.
 A sources lease busy past its wait ends the turn before it starts: nothing is written,
-the pass counts the source as failed, and the next pass tries again. A mirrored source's
+the pass counts the source neither way, and a later pass tries again. A mirrored source's
 own state row is read where its turn reads it, under the mirror.
 
 **Where turns run, and how many at once.** The `knowledge_source_sync` worker runs on
@@ -121,8 +121,9 @@ so a pod the lease moves to, whose sync loop runs on, takes it within one sync i
 A process mines only the sources it turned, and judges its sync leg without the sources
 it left to another process
 ([source failures](../features/knowledge.md#source-failures-and-the-workers-health)).
-Turns of one namespace that start together queue on its sources lease at their start and
-at their state write, and wait up to 30 seconds for it.
+Turns of one namespace that start together, up to the concurrency on each process that
+syncs, queue on its sources lease at their start and at their state write, and wait up to
+30 seconds for it. A state write still waiting then fails its turn.
 
 Each turn has its own document budget, `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`
 (500 by default): the files it fetches and writes and the documents it retires, an

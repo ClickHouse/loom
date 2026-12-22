@@ -798,7 +798,8 @@ is a turn's own:
   `knowledge_source_sync_concurrency` with every other kind, and the upstream budget
   paces each token. A deployment whose Slack sources turned in up to 16 lanes side by side
   now runs 4 turns at once on each workers pod;
-  `loom settings set knowledge_source_sync_concurrency 16` restores 16.
+  `loom settings set knowledge_source_sync_concurrency 16` restores 16 on each, and 16
+  divided by the number of workers pods gives the earlier total.
 - `knowledge_source_sync_documents_per_turn` (500 by default) replaces
   `knowledge_source_sync_documents_per_pass` (40 by default). It bounds each turn's own
   fetches, writes and retirements, where the old setting bounded the whole pass; the

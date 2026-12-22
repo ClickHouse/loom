@@ -46,7 +46,7 @@ from tests.unit.test_knowledge_source_sync import (
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 
 # The rank the world fixture replaces with the registry's order.
-_RANK = source_sync._rank
+_RANK = shards.rank
 # The pod a pass runs on, and whether it runs the sync sharded (a workers pod).
 _POD: contextvars.ContextVar[tuple[str, bool]] = contextvars.ContextVar("pod")
 
@@ -88,7 +88,7 @@ def _as_pods(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(shards, "host", lambda: _POD.get()[0])
     monkeypatch.setattr(leader, "runs_shards", lambda: _POD.get()[1])
     _leading(monkeypatch, False)
-    monkeypatch.setattr(source_sync, "_rank", _RANK)
+    monkeypatch.setattr(shards, "rank", _RANK)
 
 
 async def _pass_on(pod: str, *, sharded: bool = True) -> source_sync.PassResult:
@@ -129,7 +129,7 @@ def test_each_pod_starts_the_sources_it_ranks_highest(
     """A pod reads its host name once a pass, not once a source. A process that syncs alone
     keeps the registry's order whatever its host, so a new leader resumes the rotation
     where the last one stopped."""
-    monkeypatch.setattr(source_sync, "_rank", _RANK)
+    monkeypatch.setattr(shards, "rank", _RANK)
     _on_a_workers_pod(monkeypatch)
     world.sources = [_source(f"src{i}") for i in range(8)]
     ran = _turns(monkeypatch)
@@ -488,17 +488,24 @@ def test_only_the_lease_holder_retires_and_syncs_the_mirrored_sources(
     assert ran == ["decks"] and result.sources == (2 if deployment_wide else 1)
 
 
-@pytest.mark.parametrize("work", ["none", "mirrored", "delete"])
+@pytest.mark.parametrize("work", ["none", "mirrored", "mirrored-held", "mirrored-off", "delete"])
 def test_a_pod_without_the_deployment_lease_idles_only_while_its_holder_has_no_work(
     world: _World, monkeypatch: pytest.MonkeyPatch, work: str
 ) -> None:
     """A pod with no namespace source of its own leaves the mirrored sources and the delete
     requests to the lease's holder. While there are any its pass is not idle, so should the
-    lease move to it, its loop takes them an interval later, not an idle interval."""
+    lease move to it, its loop takes them an interval later, not an idle interval. A
+    mirrored source whose upstream is held counts, as it keeps the holder's pass from
+    idling; one whose upstream API is off and waits for an admin does not."""
     _on_a_workers_pod(monkeypatch)
     gone = dataclasses.replace(_source("gone"), active=False, pending_delete=True)
-    world.sources = {"none": [], "mirrored": [_source("mirror")], "delete": [gone]}[work]
+    world.sources = [gone] if work == "delete" else [_source("mirror")] if work != "none" else []
     monkeypatch.setattr(source_sync, "_mirrored", lambda s: s.name == "mirror")
+    hold = {"dependency": "upstream", "since": _ago(5), "until": _ago(-300), "backoff_s": 300}
+    off = {"status": "upstream_disabled", "disabled": {"reason": "off", "at": _ago(60)}}
+    detail = {"mirrored-held": _held_by({**hold, "request_read": ""}), "mirrored-off": off}
+    if work in detail:
+        world.states["mirror"] = {"state_value": "", "detail": json.dumps(detail[work])}
 
     async def _all(found: list[KnowledgeSource]) -> list[KnowledgeSource]:
         return found
@@ -509,7 +516,7 @@ def test_a_pod_without_the_deployment_lease_idles_only_while_its_holder_has_no_w
     ran = _turns(monkeypatch)
     result = asyncio.run(source_sync.run_sync())
     assert ran == [] and result.retired == 0
-    assert idle == ([True] if work == "none" else [])
+    assert idle == ([True] if work in ("none", "mirrored-off") else [])
 
 
 def test_a_pod_whose_pass_turned_a_source_reads_no_delete_requests(

@@ -24,7 +24,7 @@ import httpx
 import pytest
 
 from server.clients import gdrive
-from server.code.app.index import repo_registry
+from server.code.app.index import repo_registry, shards
 from server.code.app.index.pass_budget import PassBudget
 from server.core import leases
 from server.core.ch import current_query_tag, sequential_reads_active
@@ -291,7 +291,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     # One turn at a time, in the registry's order on a workers pod too: the concurrent order
     # and the pods' ranking have their own tests (test_knowledge_source_sync_order.py).
     monkeypatch.setattr(settings, "knowledge_source_sync_concurrency", 1)
-    monkeypatch.setattr(source_sync, "_rank", lambda member, src: b"")
+    monkeypatch.setattr(shards, "rank", lambda member, key: b"")
     for name in (
         "all_active_sources",
         "pending_delete_sources",
@@ -1351,10 +1351,9 @@ def test_a_poll_turn_keeps_a_wait_and_a_request_written_after_the_pass_read(
 def test_a_busy_sources_lease_ends_the_turn_before_it_starts(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a turn runs, or its state row is written, after the wait for the
-    namespace's sources lease failed at the turn's start."""
-    from server.core.errors import OverloadedError
-
+    """Fails when a turn runs, its state row is written or its source counts as failed
+    after the wait for the namespace's sources lease failed at the turn's start: other
+    turns held the lease, and a later pass turns the source."""
     world.sources = [_source("aaa"), _source("bbb")]
     world.files = [_file("doc1", DOCS, REV1)]
     asked = json.dumps({"requested_at": "2026-11-01T00:00:00.000001+00:00"})
@@ -1377,7 +1376,23 @@ def test_a_busy_sources_lease_ends_the_turn_before_it_starts(
     assert _detail(world, "bbb")["status"] == "ok" and len(_listings(world)) == 1
     assert [_source_tag(inp.tags) for inp, _ in world.upserts] == ["source:bbb"]
     assert world.states["aaa"] == {"state_value": "", "detail": asked}
-    assert (result.synced, result.failed) == (1, 1)
+    assert (result.synced, result.failed, result.errors) == (1, 0, [])
+    assert result.left_to_others == {f"{ORG}/{NS}/aaa"}
+
+
+def test_an_overloaded_read_under_the_sources_lease_fails_the_turn(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the wait for the lease leaves a source to a later pass: a store that answers
+    OVERLOADED once the lease is held fails the turn as any other error does."""
+    world.sources = [_source("aaa")]
+
+    async def _overloaded(src: KnowledgeSource) -> None:
+        raise OverloadedError("ClickHouse is short of memory; retry shortly")
+
+    monkeypatch.setattr(source_sync, "_registered", _overloaded)
+    result = asyncio.run(source_sync.run_sync())
+    assert (result.failed, result.left_to_others) == (1, set())
     assert result.errors == [f"{ORG}/{NS}/aaa: OverloadedError"]
 
 
@@ -5069,7 +5084,8 @@ def test_turns_of_one_namespace_start_and_write_their_states_within_the_lease_wa
 ) -> None:
     """Every turn of a pass takes the namespace's sources lease at its start and again at
     the window's end, where every turn's budget ends: 30 s holds sixteen at once, the 5 s
-    every other caller keeps does not."""
+    every other caller keeps does not. A start that waits it out writes nothing and leaves
+    its source to a later pass, with no failure counted."""
     order = [KnowledgeSource(ORG, NS, f"chat-{i:02d}", "slack", f"id-chat-{i}") for i in range(16)]
     world.sources = list(order)
     lease = _QueuedLease(len(order))
@@ -5100,7 +5116,8 @@ def test_turns_of_one_namespace_start_and_write_their_states_within_the_lease_wa
     else:
         # Queued past 5 s at the pass's start: the 12th to the 16th lose their turn.
         assert lease.refused == 5 and written == {s.name for s in order[:11]}
-        assert result.failed == 5
+        assert result.failed == 0 and result.errors == []
+        assert result.left_to_others == {source_sync._cursor_of(s) for s in order[11:]}
 
 
 @pytest.mark.usefixtures("mined")

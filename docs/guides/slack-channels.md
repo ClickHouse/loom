@@ -690,17 +690,19 @@ A Slack turn's calls take at most a quarter of a sync pass's 450-second start wi
 Each workers pod runs up to `knowledge_source_sync_concurrency` sync turns at once (4 by
 default), Slack sources and every other kind alike, and the upstream budget paces each
 token's requests across them ([upstream budgets](../architecture/upstream-budgets.md)).
-At the default settings a pod turns about 5 typical sources (20 channels, about 500
-messages a day) one after another in each of its turns at once, about 20 a pass. Past
-that, each source turns less often than once a pass, its follow times fall behind, and
-the alert `LoomSlackFollowBehind` fires:
+At the default settings a pass's start window holds about 5 typical Slack turns (a source
+of 20 channels and about 500 messages a day) one after another. A pod runs 4 turns at
+once, so it turns about 20 of those sources a pass. Past that, each source turns less
+often than once a pass, its follow times fall behind, and the alert
+`LoomSlackFollowBehind` fires:
 
 - raise `knowledge_source_sync_concurrency`, or add a workers pod: under the Postgres
   authority every workers pod runs sync turns;
 - split the sources over more Slack apps when one token's turns end `rate_limited`: each
   app has its own token and its own Slack limits;
-- raise `knowledge_source_sync_max_pass_seconds`: each 600 seconds more turns about 5
-  more sources for each turn that runs at once;
+- raise `knowledge_source_sync_max_pass_seconds`: each 600 seconds more holds about 5
+  more Slack turns one after another, about 20 more sources a pass on a pod at the
+  default concurrency;
 - lower `knowledge_source_sync_full_interval_seconds`, so each channel's daily read
   starts sooner;
 - set a retention period: a channel's daily read lists no day before its cut-off,
