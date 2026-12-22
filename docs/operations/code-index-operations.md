@@ -731,10 +731,14 @@ worker's per-repository lease, with no model call, so link state does not wait f
 `memory_code_links` interval; a busy lease or a failed recheck is logged and left to
 that worker.
 
-In Postgres mode `loom code backfill` takes the same lease, except with `--phase embed`,
-from before it resolves the head to the end of the run, and waits for it up to the
-`code_ingest` deadline, so neither the pass nor a refresh indexes the entry beside it. A run
-that loses the lease stops; run it again to resume.
+`loom code backfill`, except with `--phase embed`, and `loom code reconcile --heal` take the
+namespace's refresh lease (`code_refresh:<org>/<namespace>`) too: the backfill from before
+it resolves the head, the heal once it has paths to heal, each to the end of the run. Each
+waits for it up to the `code_ingest` deadline, so neither a refresh nor, in Postgres mode,
+the pass indexes the entry beside it, and `loom code ship` exits 75 while it writes. When
+the lease store does not answer, the run stops in Postgres mode and goes on without the
+lease under ClickHouse alone, as a refresh does. A run that loses the lease stops; run it
+again to resume.
 
 Open pull requests are not indexed; the working tree stays the client's own.
 

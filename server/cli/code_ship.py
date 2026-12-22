@@ -81,14 +81,14 @@ _CLOCK_SLACK_S = 300.0  # not a setting: far above the skew of synchronized cloc
 def default_read_slack_s() -> float:
     """How long before a shipment's read the row version it records sits, so the next delta
     sends the paths written this long before the read again. A row's version is taken by the
-    process that builds it, the ingest pass or `loom code backfill`, and both insert a
-    round's rows when the round ends (`RoundReads`). In Postgres mode both hold the entry's
-    refresh lease, which the read takes, from the build to the insert, so the slack covers
-    clock skew alone. Under ClickHouse alone neither takes it and a read can fall between
-    the two: two pass caps, as the supervisor cancels a pass at
-    `code_ingest_max_pass_seconds` and the round it cancels still inserts its rows. Nothing
-    bounds a backfill's round there: stop ship while a backfill runs, or send a complete
-    snapshot after one."""
+    process that builds it, and the ingest pass, `loom code backfill` and `loom code
+    reconcile --heal` insert a round's rows when the round ends (`RoundReads`). The backfill
+    and the heal hold the entry's refresh lease, which the read takes, from the build to the
+    insert, and so does the pass in Postgres mode, where the slack covers clock skew alone.
+    Under ClickHouse alone the pass takes no refresh lease, nor does a backfill or a heal
+    whose lease store did not answer, and a read can fall between the two: two pass caps, as
+    the supervisor cancels a pass at `code_ingest_max_pass_seconds` and the round it cancels
+    still inserts its rows."""
     if pg.enabled():
         return _CLOCK_SLACK_S
     return 2.0 * settings.code_ingest_max_pass_seconds
@@ -535,9 +535,9 @@ class _Read:
 async def _build(run: Run, serving: dict[str, Any], forced: bool) -> Pending | None:
     """The next shipment cut into the spool; None when the serving entry is at this
     instance's head and nothing is listed. Its rows are read under the entry's refresh
-    lease, which `code.refresh`, and in Postgres mode the ingest pass and `loom code
-    backfill`, hold while they write them, and a head that moved while they were read reads
-    them once more."""
+    lease, which `code.refresh`, `loom code backfill`, `loom code reconcile --heal` and, in
+    Postgres mode, the ingest pass hold while they write them, and a head that moved while
+    they were read reads them once more."""
     from server.code.app.index.entry_lock import entry_lease_ttl_s
     from server.code.app.ingest import refresh_lease_name
     from server.core import leases
@@ -556,7 +556,7 @@ async def _build(run: Run, serving: dict[str, Any], forced: bool) -> Pending | N
                 raise Stop(RETRY, "this instance's head moved twice while the shipment was read")
     except leases.LeaseBusy:
         raise Stop(
-            RETRY, "a refresh, an ingest pass or a backfill is writing the entry's rows"
+            RETRY, "a refresh, an ingest pass, a backfill or a heal is writing the entry's rows"
         ) from None
     except leases.LeaseUnavailable as e:
         raise Stop(RETRY, f"the entry's refresh lease cannot be taken: {e}") from None

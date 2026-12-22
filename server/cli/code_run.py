@@ -1,10 +1,12 @@
-"""How a `loom code` subcommand runs: the namespace it addresses, and the
-root span, stderr logging and client disconnect around it."""
+"""How a `loom code` subcommand runs: the namespace it addresses, the refresh lease a
+command that writes the entry holds, and the root span, stderr logging and client disconnect
+around it."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import sys
 import time
@@ -127,6 +129,56 @@ def _local_entry(cfg: Any) -> Any:
     if externally_indexed(cfg):
         raise SystemExit(f"{cfg.label} {INDEXED_ELSEWHERE}: run this command on that instance")
     return cfg
+
+
+async def _held_refresh_lease(stack: contextlib.AsyncExitStack, org: str, ns: str) -> bool:
+    """The entry's refresh lease, held on `stack` until it closes, for a command that writes
+    the entry's rows. code.refresh, and in Postgres mode the ingest pass, hold it while they
+    write them, so neither indexes the entry beside the command, and `loom code ship` reads
+    none of them between a round's build and its insert. The command waits for it as long as
+    an ingest pass may hold it. False, said on stderr, when it stayed held, or in Postgres
+    mode when the store did not answer; under ClickHouse alone the command then goes on
+    without it, as code.refresh does. Once the lease is lost the stack's block is cancelled
+    and LeaseLost raised (`_refresh_lease_lost`)."""
+    from server.code.app.index.entry_lock import entry_lease_ttl_s
+    from server.code.app.ingest import refresh_lease_name
+    from server.core import leases, pg
+    from server.workers.registry import pass_deadline_seconds
+
+    name = refresh_lease_name(org, ns)
+
+    def waiting(holder: str) -> None:
+        print(f"waiting for the refresh lease {name}, held by {holder}")
+
+    lease = leases.cluster_lease(
+        name,
+        ttl_s=entry_lease_ttl_s(),
+        wait_s=pass_deadline_seconds("code_ingest"),
+        on_wait=waiting,
+    )
+    try:
+        await stack.enter_async_context(lease)
+    except leases.LeaseBusy:
+        print(f"the refresh lease {name} stayed held: run the command again", file=sys.stderr)
+        return False
+    except leases.LeaseUnavailable as e:
+        if pg.enabled():
+            print(f"the refresh lease {name} cannot be taken: {e}", file=sys.stderr)
+            return False
+        print(
+            f"the refresh lease {name} cannot be taken, going on without it: {e}", file=sys.stderr
+        )
+    return True
+
+
+def _refresh_lease_lost(e: Exception) -> int:
+    """The exit of a command that lost the refresh lease `_held_refresh_lease` took."""
+    print(
+        f"the lease {e} was lost, so another process may index the entry now: the run "
+        "stopped; run it again to resume",
+        file=sys.stderr,
+    )
+    return 1
 
 
 async def _then_disconnect(coro: asyncio.Future[int] | Coroutine[Any, Any, int]) -> int:

@@ -21,9 +21,17 @@ from server.cli import code_backfill_workers
 from server.cli._ch import connect_code_plane
 from server.cli._client import typed_command
 from server.cli.code_maintenance import _compact_after_bulk
-from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg, code_command
+from server.cli.code_run import (
+    _held_refresh_lease,
+    _identity,
+    _local_entry,
+    _note,
+    _refresh_lease_lost,
+    _repo_cfg,
+    code_command,
+)
 from server.code.store.index.repair_evidence import capture_repair
-from server.core import leases, pg
+from server.core import leases
 from server.core.background import gather_or_cancel
 from server.llm import customer
 
@@ -434,51 +442,13 @@ async def _index_phase(
 
 async def _backfill(args: argparse.Namespace) -> int:
     # The run's `--workers` processes close on this stack once the run returns, its records
-    # written, as one process retires after its command returns; the refresh lease a run
-    # takes in Postgres mode is released after them.
+    # written, as one process retires after its command returns; the refresh lease the run
+    # takes is released after them.
     try:
         async with contextlib.AsyncExitStack() as stack:
             return await _backfill_run(args, stack)
     except leases.LeaseLost as e:
-        print(
-            f"the lease {e} was lost, so another process may index the entry now: the run "
-            "stopped; run it again to resume",
-            file=sys.stderr,
-        )
-        return 1
-
-
-async def _held_refresh_lease(stack: contextlib.AsyncExitStack, org: str, ns: str) -> bool:
-    """In Postgres mode, the entry's refresh lease, held on `stack` until the run's
-    `--workers` processes have closed. code.refresh and the ingest pass hold it while they
-    write the entry's rows, so neither indexes the entry beside this run, and `loom code
-    ship` reads no row of it between a round's build and its insert. The run waits for it as
-    long as an ingest pass may hold it; False, said on stderr, when it stayed held or the
-    store did not answer."""
-    from server.code.app.index.entry_lock import entry_lease_ttl_s
-    from server.code.app.ingest import refresh_lease_name
-    from server.workers.registry import pass_deadline_seconds
-
-    name = refresh_lease_name(org, ns)
-
-    def waiting(holder: str) -> None:
-        print(f"waiting for the refresh lease {name}, held by {holder}")
-
-    lease = leases.cluster_lease(
-        name,
-        ttl_s=entry_lease_ttl_s(),
-        wait_s=pass_deadline_seconds("code_ingest"),
-        on_wait=waiting,
-    )
-    try:
-        await stack.enter_async_context(lease)
-    except leases.LeaseBusy:
-        print(f"the refresh lease {name} stayed held: run the backfill again", file=sys.stderr)
-        return False
-    except leases.LeaseUnavailable as e:
-        print(f"the refresh lease {name} cannot be taken: {e}", file=sys.stderr)
-        return False
-    return True
+        return _refresh_lease_lost(e)
 
 
 async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitStack) -> int:
@@ -509,7 +479,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         print(f"git dir {git_dir} missing — {init_hint(args)}", file=sys.stderr)
         return 2
     # Before the head is resolved: the run indexes the head it finds once it holds the entry.
-    if pg.enabled() and not await _held_refresh_lease(stack, org, ns):
+    if not await _held_refresh_lease(stack, org, ns):
         return 1
 
     head = await _backfill_head(git_dir, cfg, args)

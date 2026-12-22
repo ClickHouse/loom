@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import os
 import pathlib
@@ -15,7 +16,15 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from server.cli._ch import OrgFree, connect_code_plane, connect_declared, reads, writes
-from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg, code_command
+from server.cli.code_run import (
+    _held_refresh_lease,
+    _identity,
+    _local_entry,
+    _note,
+    _refresh_lease_lost,
+    _repo_cfg,
+    code_command,
+)
 
 if TYPE_CHECKING:
     from server.observability.cost_accumulator import _Accumulator
@@ -110,6 +119,7 @@ async def _reconcile(args: argparse.Namespace) -> int:
     from server.code.app.index.dependents import read_owed
     from server.code.app.index.reconcile import find_stale_paths
     from server.code.store.index import CodeRepo
+    from server.core import leases
     from server.core.ch import get_client
 
     cfg = _local_entry(_repo_cfg(args))
@@ -149,10 +159,10 @@ async def _reconcile(args: argparse.Namespace) -> int:
         print(f"  … {found.stale_count - args.show} more")
     if not args.heal:
         return 0
+    todo = found.stale[: args.limit] if args.limit else found.stale
     # A record a killed or failed heal left is run even when nothing is stale: once
     # healed, its files no longer are.
-    owed = await read_owed(repo, cfg.org, cfg.namespace)
-    if not found.stale and not owed:
+    if not todo and not await read_owed(repo, cfg.org, cfg.namespace):
         return 0
     from server.embedding.embedder import get_embedder
 
@@ -160,8 +170,15 @@ async def _reconcile(args: argparse.Namespace) -> int:
     if "fake" in embedder.model_name:
         print("refusing to heal with the fallback embedder; set OPENAI_API_KEY", file=sys.stderr)
         return 2
-    todo = found.stale[: args.limit] if args.limit else found.stale
-    return await _heal_owing(repo, cfg, head, todo, owed, embedder)
+    try:
+        async with contextlib.AsyncExitStack() as stack:
+            if not await _held_refresh_lease(stack, cfg.org, cfg.namespace):
+                return 1
+            # again under the lease: a refresh, or in Postgres mode a pass, may have run it
+            owed = await read_owed(repo, cfg.org, cfg.namespace)
+            return await _heal_owing(repo, cfg, head, todo, owed, embedder)
+    except leases.LeaseLost as e:
+        return _refresh_lease_lost(e)
 
 
 async def _heal_owing(
