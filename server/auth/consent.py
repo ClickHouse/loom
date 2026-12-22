@@ -187,6 +187,19 @@ class Consent:
         return tuple(ns for ns, _ in self.roles)
 
 
+@dataclass
+class Seen:
+    """How far a consent write got, which its caller reads even when a claim's bound cuts
+    the change off: `sent` once its insert was sent, `landed` once the row and its journal
+    records are written. `record` names the `consent` it writes, and whether it `renewed`
+    one."""
+
+    sent: bool = False
+    landed: bool = False
+    consent: Consent | None = None
+    renewed: bool = False
+
+
 @dataclass(frozen=True)
 class LinkState:
     org: str
@@ -268,17 +281,15 @@ async def _by_key(org: str, key: ConsentKey) -> Consent | None:
     return None if row is None else _consent(org, row)
 
 
-async def _write(
-    row: dict[str, Any], stored: Consent | None, *, landed: Callable[[], None] | None = None
-) -> None:
+async def _write(row: dict[str, Any], stored: Consent | None, *, seen: Seen | None = None) -> None:
     """One version of a consent, past the newest of its key on ClickHouse's clock, through
     the governance journal, compared with `stored`, the version a sequential read just
     returned (None: the key has none): a widening is recorded after the row commits, a
     restriction before it, and a restriction that cannot be recorded writes nothing.
-    `landed` hears that the row and its records are written.
+    `seen` hears that the insert was sent, then that the row and its records are written.
 
     The whole write runs to its end within the claims it is written under: cut off at the
-    change's bound, it still lands with its records before they are let go, and `landed`
+    change's bound, it still lands with its records before they are let go, and `seen`
     hears it; one still running at the claims' end leaves them to expire, so no disable or
     revoke reads the consents before it lands."""
     client = ch.get_client()
@@ -286,12 +297,14 @@ async def _write(
 
     async def write() -> None:
         version = await next_version(client, TABLE, key)
+        if seen is not None:
+            seen.sent = True
         await client.insert(TABLE, [{**row, "version": version}])
 
     async def governed() -> None:
         await governance_journal.governed_write(TABLE, [row], write, stored=held)
-        if landed is not None:
-            landed()
+        if seen is not None:
+            seen.landed = True
 
     held = [] if stored is None else [_row(stored)]
     with _unavailable("record the consent"):
@@ -331,15 +344,15 @@ async def record(
     *,
     roles: list[tuple[str, str]],
     days: int,
-    landed: Callable[[Consent, bool], None] | None = None,
+    seen: Seen | None = None,
 ) -> tuple[Consent, bool]:
     """Record the person's consent for the bot on `roles`, each namespace at the role shown
     on it, lasting `days`, and say whether it renews one: a new version of the person's
     live consent, which keeps its id, or else a new consent. The person approves it, so the
     row names no approver of its own. The row, then its widening record; `announce` writes
     the audit row. The read and the write hold the pair's claim, so two approvals at once
-    write versions of one consent. `landed` hears the consent once it is written, even
-    when a claim's bound cuts the change off after it (`_write`)."""
+    write versions of one consent. `seen` hears the consent and how far its write got,
+    even when a claim's bound cuts the change off (`_write`)."""
     async with consent_change(org, bot, person):
         current = await live(org, bot, person)
         now = as_aware_utc(naive_utc_now_ms())  # what the DateTime64(3) column keeps
@@ -354,8 +367,9 @@ async def record(
             revoked=False,
         )
         renewed = current is not None
-        heard = None if landed is None else lambda: landed(consent, renewed)
-        await _write(_row(consent), current, landed=heard)
+        if seen is not None:
+            seen.consent, seen.renewed = consent, renewed
+        await _write(_row(consent), current, seen=seen)
     return consent, renewed
 
 
@@ -378,12 +392,7 @@ async def revoke(org: str, key: ConsentKey, *, by: str, reason: str) -> None:
     before it), then the audit row. A consent revoked already, or none, writes nothing. A
     tombstone that landed is the revoke done, and audited, even when the claim's bound cut
     the change off after it."""
-    landed = False
-
-    def tombstoned() -> None:
-        nonlocal landed
-        landed = True
-
+    seen = Seen()
     try:
         async with consent_change(org, key.bot, key.person):
             current = await _by_key(org, key)
@@ -400,9 +409,9 @@ async def revoke(org: str, key: ConsentKey, *, by: str, reason: str) -> None:
                 "revoked_by": by,
                 "revoked_at": naive_utc_now_ms(),
             }
-            await _write(tombstone, current, landed=tombstoned)
+            await _write(tombstone, current, seen=seen)
     except LoomServerError as e:
-        if not landed:
+        if not seen.landed:
             raise
         log.warning("delegation consent: the revoke was cut off once it landed: %s", e.code)
     assert current is not None  # a revoke that writes nothing returned above
@@ -419,7 +428,10 @@ async def revoke_each(org: str, keys: Iterable[ConsentKey], *, by: str, reason: 
     """`revoke` each of the consents `keys` of `org`, a few people at a time. One person's
     consents to one bot go one after another: each revoke holds the pair's claim, and a
     person can hold two unended consents to a bot, an expired one a token may outlive and
-    the one they approved since."""
+    the one they approved since. Every revoke runs to its end, the others' failures
+    notwithstanding: a revoke cancelled with its tombstone in flight would land it without
+    its audit row, which no rerun writes, since the rerun finds the consent revoked. The
+    first failure is raised once all have ended."""
     by_pair: dict[tuple[str, str], list[ConsentKey]] = {}
     for key in keys:
         by_pair.setdefault((key.bot, key.person), []).append(key)
@@ -428,7 +440,14 @@ async def revoke_each(org: str, keys: Iterable[ConsentKey], *, by: str, reason: 
         for key in pair:
             await revoke(org, key, by=by, reason=reason)
 
-    await bounded_gather(_REVOKE_CONCURRENCY, [in_turn(pair) for pair in by_pair.values()])
+    ended = await bounded_gather(
+        _REVOKE_CONCURRENCY, [in_turn(pair) for pair in by_pair.values()], return_exceptions=True
+    )
+    failed = [e for e in ended if isinstance(e, BaseException)]
+    if failed:
+        if len(failed) > 1:
+            log.warning("delegation consent: %d revokes failed; the first is raised", len(failed))
+        raise failed[0]
 
 
 async def unended(org: str, bot: str, *, limit: int = 0) -> list[ConsentKey]:
@@ -734,12 +753,7 @@ async def approve(
     )
     roles = await shown(m)
     spent = False
-    recorded: tuple[Consent, bool] | None = None
-
-    def landed(consent: Consent, renewed: bool) -> None:  # heard even when cut off after it
-        nonlocal recorded
-        recorded = (consent, renewed)
-
+    seen = Seen()  # how far the consent's write got, a cut-off included
     try:
         async with bot_change(state.bot):
             m = await returning_bot(state)
@@ -754,17 +768,17 @@ async def approve(
             if not await _spend(state):
                 raise LinkSpent("this approval link was used already")
             spent = True
-            recorded = await record(
+            await record(
                 org,
                 state.bot,
                 person,
                 roles=roles,
                 days=settings.auth_delegation_max_days,
-                landed=landed,
+                seen=seen,
             )
     # The claim's bound raises at its block's end, past any handler inside it.
     except LoomServerError as e:
-        if recorded is not None:  # it landed: a cut-off after changes nothing the bot gets
+        if seen.landed:  # a cut-off after it landed changes nothing the bot gets
             log.warning("delegation consent: the approval was cut off once it landed: %s", e.code)
         elif not spent or e.status_code < 500:
             raise
@@ -773,14 +787,14 @@ async def approve(
             raise LinkSpentUnrecorded(
                 "Loom may not have recorded your approval, and this link is used up; ask the "
                 "bot for a new link",
-                outcome_unknown=True,  # a write cut off may still land
+                outcome_unknown=seen.sent,  # a write sent and cut off may still land
                 reason="not_recorded",
                 retryable=False,
                 retry_after_s=None,
             ) from e
-    assert recorded is not None  # the block records the consent or raises
-    consent, renewed = recorded
-    await announce(consent, renewed=renewed)
+    consent = seen.consent
+    assert seen.landed and consent is not None  # the block records the consent or raises
+    await announce(consent, renewed=seen.renewed)
     try:
         code = _code(consent, state, now)
     except Exception as e:  # the consent is recorded: any failure answers BotNotTold

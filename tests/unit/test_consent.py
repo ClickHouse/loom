@@ -639,6 +639,36 @@ async def test_one_persons_consents_to_a_bot_are_revoked_one_after_another(
     assert done.index("expired") < done.index("renewed")
 
 
+async def test_a_failed_revoke_lets_the_others_end_with_their_audit_rows(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when one revoke's failure cancels the others: one cancelled with its
+    tombstone in flight lands it without its audit row, which no rerun writes, since the
+    rerun finds the consent revoked."""
+    ada = await _grant("acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90)
+    bob = await _grant("acme", "helpdesk", "bob", roles=[("support", "viewer")], days=90)
+    insert = store.insert
+
+    async def slow_insert(table: str, rows: list[dict[str, Any]], *a: Any, **k: Any) -> None:
+        await asyncio.sleep(0.2)  # ada's tombstone, in flight when bob's revoke fails
+        await insert(table, rows, *a, **k)
+
+    async def revoke_tokens(token_id: str, **kw: Any) -> dict[str, Any]:
+        if token_id == bob.consent_id:
+            raise RuntimeError("the revocation list is away")
+        return {}
+
+    monkeypatch.setattr(store, "insert", slow_insert)
+    monkeypatch.setattr(consent.revocation, "revoke", revoke_tokens)
+    del store.log[:]
+    with pytest.raises(consent.ConsentUnavailable):
+        await consent.revoke_each("acme", [_key(ada), _key(bob)], by="ops", reason="test")
+    audited = [kw["subject"] for step, kw in store.log if step == "auth.delegation_revoked"]
+    assert [a["consent_id"] for a in audited] == [ada.consent_id]
+    ended = await consent._by_key("acme", _key(ada))
+    assert ended is not None and ended.revoked
+
+
 async def test_a_bot_s_consents_are_revoked_while_a_token_minted_under_one_may_live(
     store: Store,
 ) -> None:
@@ -921,7 +951,7 @@ async def test_an_approval_not_recorded_after_its_link_is_spent_is_not_retryable
     detail = raised.value.to_detail()
     assert raised.value.status_code == 503 and "new link" in str(raised.value)
     assert detail["reason"] == "not_recorded" and detail["retryable"] is False
-    assert detail["outcome_unknown"] is True
+    assert detail["outcome_unknown"] is False  # no write was sent
     assert "retry_after_s" not in detail and raised.value.headers() is None
     assert store.rows == []
     store.fail_reads = False
@@ -971,6 +1001,13 @@ async def test_an_approval_cut_off_once_its_consent_landed_sends_the_code(
     monkeypatch.setattr(grant_claims, "CHANGE_S", 0.1)
     slow, held_while_landing = _slow_insert(store, claims)
     monkeypatch.setattr(store, "insert", slow)
+    journal, held_while_recording = governance_journal.record, []
+
+    async def record(changes: Any, *, pg_conn: Any = None) -> list[str]:
+        held_while_recording.append(set(claims.held))
+        return await journal(changes, pg_conn=pg_conn)
+
+    monkeypatch.setattr(governance_journal, "record", record)
     link = consent.read_link(_link(), now=_now())
     shown = AsyncMock(return_value=[("support", "viewer")])
     approval = {"person": "ada", "org": "acme", "verified_email": "", "shown": shown}
@@ -978,8 +1015,10 @@ async def test_an_approval_cut_off_once_its_consent_landed_sends_the_code(
     assert "code=" in url and [r["consent_id"] for r in store.rows] == [c.consent_id]
     steps = [step for step, _ in store.log]
     assert steps == ["write", "widening", "auth.delegation_granted"]
-    # The write ran to its end under both claims, which were let go only after it landed.
-    assert held_while_landing == [_HELD] and claims.held == set()
+    # The write and its widening record ran to their end under both claims, which were
+    # let go only after both.
+    assert held_while_landing == [_HELD] and held_while_recording == [_HELD]
+    assert claims.held == set()
     with pytest.raises(consent.LinkSpent):
         await consent.approve(link, signed_in_at=_iat(), **approval)
 

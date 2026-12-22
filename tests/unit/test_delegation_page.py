@@ -283,15 +283,6 @@ async def test_a_namespace_the_person_cannot_read_is_never_shown_nor_recorded(
     assert row["ns_roles"] == [("support", "writer"), ("faq", "viewer")]
 
 
-def test_a_read_of_what_the_person_reads_that_fails_saves_no_ticket(
-    site: dict[str, Any],
-) -> None:
-    site["unreadable"] = True
-    page = _sign_in(_client(), _link())
-    assert page.status_code == 503 and "req-1" in page.text
-    assert 'name="ticket"' not in page.text
-
-
 def test_a_ceiling_the_person_reads_none_of_has_nothing_to_approve(
     site: dict[str, Any], store: Store
 ) -> None:
@@ -435,15 +426,17 @@ def test_an_approval_whose_consent_another_change_holds_answers_the_page_not_jso
     assert store.rows == []
 
 
-@pytest.mark.parametrize("failing", ["link_read", "scim_check", "page", "ticket_save"])
+@pytest.mark.parametrize(
+    "failing", ["link_read", "scim_check", "page", "unreadable", "ticket_save"]
+)
 def test_a_store_that_fails_before_the_person_answers_says_to_open_the_link_again(
     site: dict[str, Any], monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
     """Fails when a failure before anything was shown to approve escapes as the error's
     JSON, answers "Not recorded" and asks the person to approve again, or gives advice of
     its own: the link's read, the SCIM check at the password form, a read past its
-    deadline while the page is built, and the save of the page's ticket. The link is not
-    spent, so it opens again."""
+    deadline while the page is built, a grant read of what the person reads themself, and
+    the save of the page's ticket. The link is not spent, so it opens again."""
     if failing == "link_read":
         unread = Mock(side_effect=consent.ConsentUnavailable("the keyring is not loaded"))
         monkeypatch.setattr(consent, "read_link", unread)
@@ -452,6 +445,8 @@ def test_a_store_that_fails_before_the_person_answers_says_to_open_the_link_agai
     elif failing == "page":
         timed_out = AsyncMock(side_effect=BackendTimeoutError("read ran past 30 s"))
         monkeypatch.setattr(machines, "live_roles", timed_out)
+    elif failing == "unreadable":
+        site["unreadable"] = True
     else:
         busy = AsyncMock(side_effect=claims.Busy("the ticket store is away"))
         monkeypatch.setattr(oauth.store, "save_pending", busy)
