@@ -1,0 +1,106 @@
+"""`Agent.live.query` posts the calls, or a handle's page, to `live.query` under the agent's
+org and returns the answer as the server sent it: the same rows and receipt digest
+`loom_query`, HTTP, `loom call` and `loom live query` read."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+from loom import Agent, SyncAgent
+
+ADDRESS = "team/events/count_by_service"
+CALL = {"op": ADDRESS, "params": {"service": "api", "since": "2026-01-01T00:00:00Z"}}
+ANSWER = {
+    "request_id": "req_1",
+    "calls": [
+        {
+            "id": "c0",
+            "op": ADDRESS,
+            "status": "ok",
+            "columns": [["service", "String"], ["n", "UInt64"]],
+            "rows": [["api", 3]],
+            "row_count": 1,
+            "receipt": {"digest": "sha256:" + "a" * 64},
+        }
+    ],
+}
+
+
+def _sent(*args: Any, **kwargs: Any) -> tuple[list[tuple[str, dict[str, Any]]], Any]:
+    agent = Agent(org="o", namespace="n", agent="a", api_key="k", base_url="http://x")
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_post(op_path, payload, idempotency_key=None, *, timeout_s=None):
+        sent.append((op_path, payload))
+        return ANSWER
+
+    agent.transport.post = fake_post  # type: ignore[method-assign]
+    try:
+        out = asyncio.run(agent.live.query(*args, **kwargs))
+    finally:
+        asyncio.run(agent.close())
+    return sent, out
+
+
+def test_calls_are_sent_under_the_agents_org_and_the_answer_is_returned_unchanged() -> None:
+    """Fails when the client reshapes the answer, drops a call field or sends a field the
+    caller did not set."""
+    sent, out = _sent([CALL], deadline_ms=5_000, max_age_s=0, reply_chars=8_000)
+    assert sent == [
+        (
+            "/v1/live.query",
+            {
+                "org": "o",
+                "calls": [CALL],
+                "deadline_ms": 5_000,
+                "max_age_s": 0,
+                "reply_chars": 8_000,
+            },
+        )
+    ]
+    assert out is ANSWER
+
+
+def test_format_fills_each_call_that_sets_none() -> None:
+    """Fails when `format` overrides a call's own, or misses a call that sets none."""
+    own = {**CALL, "id": "csv", "format": "csv"}
+    sent, _ = _sent([CALL, own], format="table", handle_ttl_s=600)
+    assert sent[0][1] == {
+        "org": "o",
+        "calls": [{**CALL, "format": "table"}, own],
+        "handle_ttl_s": 600,
+    }
+    assert "format" not in CALL
+
+
+def test_a_handle_is_paged_with_the_page_fields_alone() -> None:
+    """Fails when a page read sends calls, or leaves out its offset, limit or format."""
+    sent, _ = _sent(handle="h_1", offset=100, limit=50, format="objects")
+    assert sent[0][1] == {
+        "org": "o",
+        "handle": "h_1",
+        "offset": 100,
+        "limit": 50,
+        "format": "objects",
+    }
+    reduce = {"group_by": ["service"], "aggregates": [{"fn": "count"}]}
+    sent, _ = _sent(handle="h_1", reduce=reduce)
+    assert sent[0][1] == {"org": "o", "handle": "h_1", "reduce": reduce}
+
+
+@pytest.mark.parametrize(
+    ("args", "kwargs"), [((), {}), (([CALL],), {"handle": "h_1"})], ids=["neither", "both"]
+)
+def test_calls_and_handle_go_one_at_a_time(args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="pass calls or handle"):
+        _sent(*args, **kwargs)
+
+
+def test_the_blocking_agent_has_the_client() -> None:
+    sync = SyncAgent(org="o", namespace="n", agent="a", api_key="k", base_url="http://x")
+    try:
+        assert callable(sync.live.query)
+    finally:
+        sync.close()

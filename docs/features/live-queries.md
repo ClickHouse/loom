@@ -697,11 +697,15 @@ loom live query analytics/events/errors_by_service start=now-1h service=checkout
 loom live query analytics/events/errors_by_service start=now-1d limit:=100 --estimate-only
 ```
 
-It prints the call's estimate when the source gave one, then its rows under their column
-names, one row a line. `--estimate-only` asks for the estimate alone and reads no rows,
-`--max-rows` sends the call's `max_rows`, and `--max-age-s` sends `max_age_s`. A call that
-answers no rows prints its `status`, its `reason` and the `rewrite` (its `text`, else the
-whole rewrite as JSON) on standard error, and the command exits 1. The command sends no
+It sends one request, whose answer carries the call's estimate beside its rows: the command
+prints the estimate when the source estimates or withheld the counts, then the rows under
+their column names, one row a line. `--estimate-only` asks for the estimate alone, prints
+only it and reads no rows, `--max-rows` sends the call's `max_rows`, and `--max-age-s`
+sends `max_age_s`. A call that answers no rows prints its `status`, its `reason` and the
+`rewrite` (its `text`, else the whole rewrite as JSON) on standard error, and the command
+exits 1. Where the rewrite suggests operations, as for an address that names none, each
+one's example call follows as a `try:` line holding the `loom live query` command that
+runs it, with the run's `--org`, `--server` and `--profile`. The command sends no
 `reply_chars`, so each call answers whole and stores no handle. A call whose reading
 stopped short, at `max_rows` or `live_result_max_bytes`, prints its rows, then on standard
 error how many it read, the least there are in all and why.
@@ -713,9 +717,34 @@ call's text as it came. A call sets its own `estimate_only` and `max_rows`, so
 `--estimate-only` and `--max-rows` do not go with `--calls-json` and exit 2. It exits 1
 when any call answers no rows. `--json` prints the answer.
 
+## Every surface answers alike
+
+`live.query` answers the same on every surface: MCP `loom_query`, `POST /v1/live.query`,
+`agent.live.query` and `agent.call("live.query", ...)` in the Python SDK, and
+`loom live query` and `loom call live.query`. Every surface returns the same rows, the
+same receipt digest and, for a refused call, the same `reason` and `rewrite`. A reader
+of another namespace or another org reads no operation on any of them: its call answers
+as one whose address names nothing. Against a server that does not serve the op,
+`agent.live.query` raises the SDK's error for a 404, and `loom live query` says the server
+does not support the op and exits 1, with nothing read.
+
+Registering operations never changes the tool listing; agents find operations through
+search. The MCP `initialize` answer and the `tools/list` of every toolset and schema
+profile are the same bytes before a live source exists and once its operations serve:
+an operation is a catalogue hit of `loom_search`, whose `next` runs it on `loom_query`,
+never a tool of its own.
+
+A fresh read of a stored document answers alike too. `loom_fetch` with `fresh` on a
+`context` connection, `knowledge.get` with `fresh` over HTTP and
+`agent.knowledge.get(uri, fresh=True)` read the document from its source at the time of
+the call and answer the same `fresh` state, `changed` flag and status, and the same live
+text once it changed
+([reading a document from its source now](knowledge.md#reading-a-document-from-its-source-now)).
+
 ## Where to use it
 
 - `live.query` ([reference](../reference/operations/live.md#livequery)): call approved
-  live operations with `loom live query`, or over MCP as `loom_query` on a `context`
+  live operations with `loom live query` or `loom call live.query`, with
+  `agent.live.query` in the Python SDK, or over MCP as `loom_query` on a `context`
   connection (`?toolset=context`, `core+context` or `coding+context`) and through
   `loom_op` elsewhere.

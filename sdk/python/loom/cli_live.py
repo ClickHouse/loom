@@ -646,16 +646,40 @@ def estimate_line(call: Mapping[str, Any]) -> str:
     return f"estimate: {read}; refused above {est.get('ceiling', '-')} estimated rows"
 
 
-def refusal_lines(command: str, call: Mapping[str, Any]) -> list[str]:
+def suggested_command(example: Mapping[str, Any], session: Sequence[str] = ()) -> str | None:
+    """The `loom live query` that runs a suggested operation's example call as printed: a
+    string parameter as `name=text`, any other value as `name:=json`; None for an example
+    that names no operation."""
+    op, params = example.get("op"), example.get("params") or {}
+    if not isinstance(op, str) or not isinstance(params, Mapping):
+        return None
+    tokens = [
+        f"{name}={value}"
+        if isinstance(value, str)
+        else f"{name}:={json.dumps(value, separators=(',', ':'), ensure_ascii=False)}"
+        for name, value in params.items()
+    ]
+    return cli_output.printed_command(["loom", "live", "query", op, *tokens], session)
+
+
+def refusal_lines(command: str, call: Mapping[str, Any], session: Sequence[str] = ()) -> list[str]:
     """A call that answered no rows: its status and reason, the server's fix (its `text`,
-    else the whole rewrite as JSON) and when to retry."""
+    else the whole rewrite as JSON), the command that runs each operation the fix
+    suggests, with the run's `session` options, and when to retry."""
     status, reason = _line(call.get("status")), call.get("reason")
     lines = [f"{command}: {status}" + (f" ({_line(reason)})" if reason else "")]
-    if rewrite := call.get("rewrite"):
+    rewrite = call.get("rewrite")
+    if rewrite:
         text = rewrite.get("text") if isinstance(rewrite, Mapping) else None
         if not isinstance(text, str):
             text = json.dumps(rewrite, separators=(",", ":"), ensure_ascii=False, default=str)
         lines.append(_line(text))
+    suggested = rewrite.get("operations") if isinstance(rewrite, Mapping) else None
+    for entry in suggested if isinstance(suggested, list) else []:
+        example = entry.get("example") if isinstance(entry, Mapping) else None
+        command_line = suggested_command(example, session) if isinstance(example, Mapping) else None
+        if command_line is not None:
+            lines.append(f"  try: {command_line}")
     if (after := call.get("retry_after_s")) is not None:
         lines.append(f"retry after {_line(after)} s")
     return lines
@@ -785,22 +809,31 @@ async def _source(args: argparse.Namespace, base_url: str | None, body: dict[str
     return _settled(code, answer, list(body), stands=stands)
 
 
-def _print_call(command: str, call: Mapping[str, Any], *, titled: bool, text: bool) -> int:
+def _print_call(
+    command: str,
+    call: Mapping[str, Any],
+    *,
+    titled: bool,
+    text: bool,
+    estimate_only: bool,
+    session: Sequence[str],
+) -> int:
     """One call's answer: its estimate when it has one to show, and its rows on standard
     output (with --json, none: the answer holds them); the refusal or the cut on standard
-    error. Exit 1 for a call that answered no rows."""
+    error. Exit 1 for a call that answered no rows. Every answered run carries its
+    estimate: a call sent `estimate_only` prints it alone, and another prints it before
+    its rows only where the source estimates or withheld the counts, so a source that
+    never estimates prints no line on a run."""
     served = call.get("status") in SERVED
     estimate = call.get("estimate")
     if text:
         lines = [f"{_line(call.get('id', ''))}:"] if titled else []
         shown = isinstance(estimate, Mapping) and (
-            estimate.get("estimable")
-            or estimate.get("counts_withheld")
-            or call.get("columns") is None
+            estimate_only or estimate.get("estimable") or estimate.get("counts_withheld")
         )
         if shown:
             lines.append(estimate_line(call))
-        if served and call.get("columns") is not None:
+        if served and not estimate_only and call.get("columns") is not None:
             lines += table_lines(call)
         if call.get("hint"):
             lines.append(_line(call["hint"]))
@@ -808,7 +841,7 @@ def _print_call(command: str, call: Mapping[str, Any], *, titled: bool, text: bo
     if not served:
         sys.stdout.flush()
         named = f"{command}: {_line(call.get('id', ''))}" if titled else command
-        _say(sys.stderr, refusal_lines(named, call))
+        _say(sys.stderr, refusal_lines(named, call, session))
         return EXIT_REFUSED
     if cut := cut_line(call):
         sys.stdout.flush()
@@ -829,9 +862,19 @@ async def _query(
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
     code, titled = EXIT_OK, args.calls_json is not None
-    for call in answer.get(CALLS_FIELD) or []:
+    session = cli_output.session_words(args)
+    # The calls are answered in the request's order.
+    for at, call in enumerate(answer.get(CALLS_FIELD) or []):
         if isinstance(call, Mapping):
-            code |= _print_call(args.command, call, titled=titled, text=not args.json)
+            sent = calls[at] if at < len(calls) else {}
+            code |= _print_call(
+                args.command,
+                call,
+                titled=titled,
+                text=not args.json,
+                estimate_only=bool(sent.get("estimate_only")),
+                session=session,
+            )
     return _settled(code, answer, list(top), stands=False)
 
 

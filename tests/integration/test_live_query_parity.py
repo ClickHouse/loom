@@ -1,0 +1,285 @@
+# ruff: noqa: F811 — the fixtures are imported and named in signatures
+"""One live operation with two typed parameters answers alike on every surface, through
+the real HTTP router and MCP endpoint in this process, against a registered source on the
+test's own ClickHouse: `POST /v1/live.query`, `agent.call`, `agent.live.query`,
+`loom call live.query`, `loom live query` and MCP `loom_query` give the same rows, the same
+receipt digest and, for a missing parameter, the same fix, which `loom live query` prints
+as its text. A reader of another namespace or another org is answered as for an address
+that names nothing, on every surface, and an older server that does not serve the op
+leaves `agent.live.query` and `loom live query` refused."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from tests.integration._cli_in_process import run_cli
+from tests.integration._live_targets import LiveTargets, live_targets, post, token  # noqa: F401
+from tests.integration._resources import unique_org
+from tests.integration.fixtures_live import (  # noqa: F401 — fixture reuse
+    API_ERRORS,
+    PARAMS,
+    Registered,
+    answered_here,
+    in_thread,
+    live_app,
+    registered,
+    tool,
+)
+
+pytestmark = pytest.mark.lite_differs(
+    "creates ClickHouse users; chDB runs every statement as its one user"
+)
+
+SURFACES = ("http", "python_call", "python_live", "loom_call", "loom_live_query", "mcp_loom_query")
+# The fields of a call's answer every surface carries alike.
+COMPARED = ("id", "op", "status", "reason", "rows", "columns", "constants", "rewrite")
+
+
+async def _surfaces(
+    app: httpx.AsyncClient,
+    reg: Registered,
+    bearer: str,
+    calls: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> dict[str, tuple[dict[str, Any], str]]:
+    """Each surface's answer to `calls` as `bearer`, and what it printed on standard
+    error; `loom live query` sends the calls as written with `--calls-json`."""
+    from loom import Agent
+
+    body = {"org": reg.org, "calls": calls}
+    out: dict[str, tuple[dict[str, Any], str]] = {}
+    r = await post(app, bearer, "live.query", body)
+    assert r.status_code == 200, r.text[:800]
+    out["http"] = (r.json(), "")
+
+    answered_here(app, monkeypatch, tmp_path, bearer)
+
+    def agent() -> Agent:
+        return Agent(
+            org=reg.org,
+            namespace=reg.namespace,
+            agent="parity",
+            api_key=bearer,
+            base_url="http://loom.invalid",
+        )
+
+    async def call() -> dict[str, Any]:
+        async with agent() as a:
+            answered: dict[str, Any] = await a.call("live.query", body)
+            return answered
+
+    async def live() -> dict[str, Any]:
+        async with agent() as a:
+            return await a.live.query(calls=calls)
+
+    out["python_call"] = (await in_thread(call), "")
+    out["python_live"] = (await in_thread(live), "")
+    argv = ["call", "live.query", "--data", json.dumps(body), "--org", reg.org]
+    code, printed, err = await run_cli(argv, capsys)
+    assert code == 0, err[:800]
+    out["loom_call"] = (json.loads(printed), err)
+    sent = tmp_path / "calls.json"
+    sent.write_text(json.dumps(calls), encoding="utf-8")
+    argv = ["live", "query", "--calls-json", str(sent), "--json", "--org", reg.org]
+    code, printed, err = await run_cli(argv, capsys)
+    assert code in (0, 1), err[:800]
+    out["loom_live_query"] = (json.loads(printed), err)
+    shown = await tool(app, bearer, "loom_query", {"calls": calls})
+    assert shown["isError"] is False, shown
+    out["mcp_loom_query"] = (shown["structuredContent"], "")
+    assert set(out) == set(SURFACES)
+    return out
+
+
+def _kept(value: Any) -> Any:
+    """`value` without the members MCP's lean answer leaves out: a null, an empty list
+    and an empty object, at any depth."""
+    if isinstance(value, dict):
+        kept = {k: _kept(v) for k, v in value.items()}
+        return {k: v for k, v in kept.items() if v not in (None, [], {})}
+    if isinstance(value, list | tuple):
+        return [_kept(v) for v in value]
+    return value
+
+
+def _calls(out: dict[str, tuple[dict[str, Any], str]]) -> dict[str, list[dict[str, Any]]]:
+    """Each surface's calls, by the fields every surface carries alike, as `_kept`."""
+    return {
+        surface: [
+            _kept(
+                {
+                    **{k: call.get(k) for k in COMPARED},
+                    "digest": (call.get("receipt") or {}).get("digest"),
+                }
+            )
+            for call in answer["calls"]
+        ]
+        for surface, (answer, _) in out.items()
+    }
+
+
+async def test_every_surface_answers_the_same_rows_and_digest(
+    live_app: httpx.AsyncClient,
+    live_targets: LiveTargets,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a surface answers other rows, columns or receipt digest than HTTP, or
+    the digest is not the one the rows the reply carries recompute."""
+    from server.live.domain.receipts import result_digest
+
+    reg = await registered(live_app, mint_test_token, live_targets)
+    calls = [{"id": "c0", "op": reg.address(), "params": PARAMS}]
+    out = await _surfaces(live_app, reg, reg.viewer, calls, monkeypatch, tmp_path, capsys)
+
+    [http] = out["http"][0]["calls"]
+    assert http["status"] == "ok", http
+    columns = [tuple(c) for c in http["columns"]]
+    assert columns == [("service", "String"), ("n", "UInt64")]
+    [row] = http["rows"]
+    assert row["service"] == "api" and int(row["n"]) == API_ERRORS
+    receipt = http["receipt"]
+    ordered = [[r[name] for name, _ in columns] for r in http["rows"]]
+    assert receipt["digest"] == result_digest(
+        receipt["op"], receipt["params_digest"], columns, ordered
+    )
+    seen = _calls(out)
+    assert seen == dict.fromkeys(SURFACES, seen["http"])
+
+
+async def test_a_missing_parameter_gets_the_same_fix_on_every_surface(
+    live_app: httpx.AsyncClient,
+    live_targets: LiveTargets,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a surface answers a call without `since` otherwise than HTTP's
+    `param_invalid` and its rewrite, or `loom live query` leaves the rewrite's text off
+    standard error, or the answer off standard output, or exits 0."""
+    reg = await registered(live_app, mint_test_token, live_targets)
+    calls = [{"id": "c0", "op": reg.address(), "params": {"service": "api"}}]
+    out = await _surfaces(live_app, reg, reg.viewer, calls, monkeypatch, tmp_path, capsys)
+
+    [http] = out["http"][0]["calls"]
+    assert (http["status"], http["reason"]) == ("refused", "param_invalid"), http
+    assert http["rewrite"]["param"] == "since" and http["rewrite"]["text"]
+    seen = _calls(out)
+    assert seen == dict.fromkeys(SURFACES, seen["http"])
+    assert http["rewrite"]["text"] in out["loom_live_query"][1]
+
+    # The address form prints the answer on standard output and the fix on standard
+    # error, then exits 1, from one run.
+    argv = ["live", "query", reg.address(), "service=api", "--json", "--org", reg.org]
+    code, printed, err = await run_cli(argv, capsys)
+    assert code == 1
+    [call] = json.loads(printed)["calls"]
+    assert call["rewrite"] == http["rewrite"]
+    assert http["rewrite"]["text"] in err
+
+
+async def test_a_reader_of_another_namespace_or_org_reads_no_operation(
+    live_app: httpx.AsyncClient,
+    live_targets: LiveTargets,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a token of another namespace of the org, or of another org, gets
+    anything but the answer of an address that names nothing, on any surface, or a close
+    match from the namespace it cannot read."""
+    reg = await registered(live_app, mint_test_token, live_targets)
+    calls = [{"id": "c0", "op": reg.address(), "params": PARAMS}]
+    missing = [{"id": "c0", "op": f"{reg.namespace}/{reg.name}/no_such_op", "params": PARAMS}]
+    other = unique_org("live-other")
+    shapes = {}
+    for label, stranger in (
+        # A viewer of another namespace of the org, and one of the source's namespace
+        # name in another org, each asking in its own org.
+        (
+            "namespace",
+            Registered(
+                reg.org,
+                "elsewhere",
+                reg.name,
+                reg.admin,
+                token(mint_test_token, reg.org, "elsewhere", "viewer"),
+            ),
+        ),
+        (
+            "org",
+            Registered(
+                other,
+                reg.namespace,
+                reg.name,
+                reg.admin,
+                token(mint_test_token, other, "team", "viewer"),
+            ),
+        ),
+    ):
+        bearer = stranger.viewer
+        out = await _surfaces(live_app, stranger, bearer, calls, monkeypatch, tmp_path, capsys)
+        for surface, [call] in _calls(out).items():
+            assert (call["status"], call["reason"]) == ("not_found", "unknown_operation"), (
+                label,
+                surface,
+                call,
+            )
+            assert not call["rewrite"].get("operations"), (label, surface)
+            assert "rows" not in call and "digest" not in call, (label, surface)
+        shapes[label] = sorted(out["http"][0]["calls"][0])
+    # A missing name of a namespace the reader reads answers the same shape.
+    answered = await post(live_app, reg.viewer, "live.query", {"org": reg.org, "calls": missing})
+    assert answered.status_code == 200, answered.text[:800]
+    [call] = answered.json()["calls"]
+    assert (call["status"], call["reason"]) == ("not_found", "unknown_operation")
+    assert shapes == dict.fromkeys(shapes, sorted(call))
+
+
+async def test_an_older_server_answers_the_op_as_one_it_does_not_serve(
+    live_app: httpx.AsyncClient,
+    live_targets: LiveTargets,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when `agent.live.query` against a server without the op returns instead of
+    raising the SDK's error, or `loom live query` exits otherwise than 1 with its line
+    saying the server does not support the op."""
+    from loom import Agent
+    from loom.errors import LoomError
+
+    reg = await registered(live_app, mint_test_token, live_targets)
+    answered_here(
+        live_app, monkeypatch, tmp_path, reg.viewer, unserved=frozenset({"/v1/live.query"})
+    )
+
+    async def live() -> dict[str, Any]:
+        async with Agent(
+            org=reg.org,
+            namespace=reg.namespace,
+            agent="parity",
+            api_key=reg.viewer,
+            base_url="http://loom.invalid",
+        ) as a:
+            return await a.live.query(calls=[{"op": reg.address(), "params": PARAMS}])
+
+    with pytest.raises(LoomError) as refused:
+        await in_thread(live)
+    assert refused.value.status == 404
+    argv = ["live", "query", reg.address(), "service=api", f"since={PARAMS['since']}"]
+    code, printed, err = await run_cli([*argv, "--org", reg.org], capsys)
+    assert (code, printed) == (1, "")
+    assert "this server does not support live.query; nothing was read" in err
