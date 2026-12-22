@@ -18,7 +18,7 @@ import json
 import logging
 import shlex
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -424,12 +424,20 @@ def _check_names(
         return
     names: dict[str, Mapping[str, Any]] = {}
     aliases: dict[str, tuple[str, Mapping[str, Any]]] = {}
+    # The words of other terms that fold to each key, an alias that folds as its term's name
+    # counted with the name: retiring a term frees both, removing an alias frees that alias.
+    holders: Counter[str] = Counter()
     for r in rows:
         if r["status"] != "accepted" or (r["kind"], r["name"]) == (input.kind, input.name):
             continue
-        names.setdefault(key_text(r["name"]), r)
+        name = key_text(r["name"])
+        names.setdefault(name, r)
+        holders[name] += 1
         for alias in _row_aliases(r):
-            aliases.setdefault(key_text(alias), (alias, r))
+            folded = key_text(alias)
+            aliases.setdefault(folded, (alias, r))
+            if folded != name:
+                holders[folded] += 1
     # The term holding each word, by its name (None, row) before its alias (alias, row).
     held: dict[str, tuple[str | None, Mapping[str, Any]]] = {
         **aliases,
@@ -449,7 +457,7 @@ def _check_names(
         if alias in (input.aliases or ()):
             text = _TEXT["alias_taken"].format(**words)
         else:
-            template, extra = _unsent_alias(input, stored, relation, alias, own, held)
+            template, extra = _unsent_alias(input, stored, relation, alias, own, held, holders)
             text = _TEXT[template].format(**words, **extra)
         raise ValidationError(
             text, reason="alias_taken", field=f"aliases[{i}]", alias=alias, **_who(other)
@@ -480,6 +488,7 @@ def _unsent_alias(
     alias: str,
     own: tuple[str, ...],
     held: Mapping[str, tuple[str | None, Mapping[str, Any]]],
+    holders: Mapping[str, int],
 ) -> tuple[str, dict[str, str]]:
     """The refusal of `alias`, which the write did not send and `other` holds as its name,
     or as its alias `theirs` (`held` maps the folded form of each word another term holds
@@ -492,16 +501,19 @@ def _unsent_alias(
     another relation field or alias set, and one that leaves it serving only aliases
     other terms hold removes them and sets another. The `loom ontology set` flags that
     send `rest` are named only for a write that command can make. Its second fix has
-    `other` give the word up, named only when no other alias of `own` is held."""
+    `other` give the word up, named only when that alone lets the write register: no other
+    alias of `own` is held, and no other word of another term folds as `alias` (`holders`
+    counts them)."""
     key = key_text(alias)
     # `rest` leaves out every alias another term holds, so the same write sending it is not
     # refused for the next one.
     rest = [a for a in own if key_text(a) not in held]
-    # With another alias of `own` held, the write as sent is still refused for it once
-    # `other` gives `alias` up, so that fix is named only without one.
+    # With another alias of `own` held, or another word folding as `alias`, the write as
+    # sent is still refused once `other` gives `alias` up, so that fix is named only
+    # without either.
     others = [a for a in own if a not in rest and key_text(a) != key]
     or_fix = ""
-    if not others:
+    if not others and holders[key] == 1:
         theirs, other = held[key]
         commands = _commands(other, input.namespace)
         if theirs is None:
