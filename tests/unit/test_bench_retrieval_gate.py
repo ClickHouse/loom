@@ -238,7 +238,9 @@ RERANK_NOTHING = "they rerank nothing.*: run each arm with --param rerank=NAME$"
 OPERATOR_ENDPOINT = (
     "'partner-rerank' is an operator endpoint.*: run each arm with a builtin reranker$"
 )
-BUILTIN = "they rerank nothing.*: run each arm with --param rerank naming a builtin reranker$"
+RERANK_NOTHING_TIMEOUT = (
+    "they rerank nothing.*: run each arm with --param rerank naming a builtin reranker$"
+)
 FIELD_ARM = "measure the leg as a field arm, --arm-field rewrite, on a deployment that turns it on$"
 NO_RUN = "so the leg is served off and the run fails: no harness run measures it$"
 
@@ -285,7 +287,13 @@ NO_RUN = "so the leg is served off and the run fails: no harness run measures it
             OPERATOR_ENDPOINT,
         ),
         ("knowledge_search_rerank_timeout_s", (8.0, 2.0), {"rerank": "builtin:cohere"}, {}, None),
-        ("knowledge_search_rerank_timeout_s", (8.0, 2.0), {"rerank": "none"}, {}, BUILTIN),
+        (
+            "knowledge_search_rerank_timeout_s",
+            (8.0, 2.0),
+            {"rerank": "none"},
+            {},
+            RERANK_NOTHING_TIMEOUT,
+        ),
         ("search_rewrite_enabled", (False, True), {"rerank": "none"}, {}, FIELD_ARM),
         ("search_rewrite_enabled", (False, True), {"rewrite": "on"}, {}, FIELD_ARM),
         ("memory_search_hyde_timeout_s", (5.0, 1.0), {"rerank": "none"}, {}, NO_RUN),

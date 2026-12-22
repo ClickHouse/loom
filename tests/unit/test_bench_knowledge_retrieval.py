@@ -33,6 +33,7 @@ from bench.knowledge_retrieval import (
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app.writes import chunk_text
 from server.memory.api.models_loom_search import SearchInput
+from tests.unit._bench_answers import under
 
 
 def _ingest_chunks(docs: list[dict]) -> dict[str, list]:
@@ -322,9 +323,13 @@ def test_a_search_query_run_records_the_default_reranker_and_is_held_to_it(
     import httpx
 
     docs, queries = load_fixture(FIXTURE)
-    hit = {"source_uri": docs[0]["source_uri"], "content": "x", "lexical_score": 1.0}
-    hit["similarity"] = 0.5
-    section, coverage = _under(reranked_by)
+    hit = {
+        "source_uri": docs[0]["source_uri"],
+        "content": "x",
+        "similarity": 0.5,
+        "lexical_score": 1.0,
+    }
+    section, coverage = under(reranked_by)
 
     def answer(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -391,18 +396,6 @@ def test_the_corpus_check_returns_the_chunk_count_the_run_measured() -> None:
     docs = [{"source_uri": "a.md", "content": "x"}]
     row = {"source_uri": "a.md", "tags": [fixture_tag(docs)], "chunk_count": 3}
     assert check_corpus(lambda path, body: {"rows": [row]}, "o", "n", docs) == 3
-
-
-def _under(reranker: str, state: str = "applied") -> tuple[dict, dict]:
-    """The section fields and the coverage of an answer under the reranker `reranker` in
-    force ("" for none), as the server serves them: the knowledge leg names it in `rerank`,
-    whether it was applied (`state` `applied`) or skipped, and the section names it in
-    `reranked_by` when it was applied."""
-    leg: dict = {"leg": "knowledge", "state": "searched"}
-    if reranker:
-        leg["rerank"] = {"endpoint": reranker, "state": state}
-    named = reranker if state == "applied" else ""
-    return {"reranked_by": named}, {"legs": [leg]}
 
 
 @pytest.mark.parametrize(
@@ -485,7 +478,7 @@ def test_an_arm_that_leaves_rerank_out_pins_none() -> None:
     )
     assert sent[0]["rerank"] == "none" and report["params"] == {"rerank": "none"}
     # a deployment default that reranks anyway fails the baseline
-    section, coverage = _under("builtin:openai")
+    section, coverage = under("builtin:openai")
     answer = {"results": [hit], **section, "coverage": coverage}
     with pytest.raises(SystemExit, match="names none"):
         search(lambda path, body: answer, "o", "n", queries, {})
@@ -558,7 +551,7 @@ def test_a_search_query_arm_scores_the_knowledge_section_it_asks_for_alone() -> 
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
     ]
     hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
-    section, coverage = _under("builtin:openai")
+    section, coverage = under("builtin:openai")
     answer = {"knowledge": {"results": [hit], **section}, "coverage": coverage, "memory": {}}
     sent: list[tuple[str, dict]] = []
     report = search(
@@ -601,7 +594,7 @@ def test_a_search_query_arm_that_names_a_reranker_is_held_to_it(
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
     ]
     hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
-    section, coverage = _under(reranked_by)
+    section, coverage = under(reranked_by)
     answer = {"knowledge": {"results": [hit], **section}, "coverage": coverage, "memory": {}}
     sent: list[dict] = []
 
@@ -671,7 +664,7 @@ def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_defau
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
     ]
     hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
-    section, coverage = _under(reranked_by)
+    section, coverage = under(reranked_by)
     answer = {"knowledge": {"results": [hit], **section}, "coverage": coverage, "memory": {}}
 
     def run() -> dict:
@@ -709,7 +702,7 @@ def test_a_search_query_run_is_held_to_the_recorded_default_on_every_answer(
         for i in ("a", "b")
     ]
     hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
-    by_query = {"a": _under("builtin:openai"), "b": _under(second, state)}
+    by_query = {"a": under("builtin:openai"), "b": under(second, state)}
 
     def run() -> dict:
         def post(path: str, body: dict) -> dict:
@@ -776,7 +769,7 @@ def test_a_knowledge_search_arm_is_held_to_the_rerank_it_sent_whatever_the_defau
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
     ]
     hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
-    section, coverage = _under(reranked_by)
+    section, coverage = under(reranked_by)
     answer = {"results": [hit], **section, "coverage": coverage}
 
     def run() -> dict:

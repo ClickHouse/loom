@@ -616,6 +616,7 @@ PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/b
   --namespace beir-scifact --phase search --setting search_fusion_weights \
   --out /tmp/beir_baseline.json
 loom settings set search_fusion_weights '{"lexical": 1.2}'
+sleep 10  # LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS, its default: every replica reads the change
 PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
   --namespace beir-scifact --phase search --setting search_fusion_weights \
   --out /tmp/beir_weights.json

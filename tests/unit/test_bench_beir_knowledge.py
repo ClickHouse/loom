@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from bench import beir_knowledge as bk
+from tests.unit._bench_answers import answer_under
 
 
 def _dataset(root: Path) -> Path:
@@ -138,9 +139,7 @@ def test_the_search_scores_each_query_and_counts_what_ran() -> None:
     def post(path: str, body: dict) -> Any:
         sent.append(body)
         hits = [{"source_uri": "beir:d1", "lexical_score": 1.0}, {"source_uri": "beir:d1"}]
-        rerank = {"endpoint": "builtin:openai", "state": "applied"}
-        legs = [{"leg": "knowledge", "state": "searched", "rerank": rerank}]
-        return {"results": hits, "reranked_by": "builtin:openai", "coverage": {"legs": legs}}
+        return answer_under(hits, "builtin:openai")
 
     params = {"rerank": "builtin:openai"}
     report = bk.search(post, "o", "beir-x", {"q1": "refund"}, {"q1": {"d1": 1}}, params)
@@ -173,23 +172,7 @@ _HIT = [{"source_uri": "beir:d1"}]
     [
         ({}, {"results": _HIT}, "lexical leg never fired"),  # hybrid, lexical leg silent
         ({"search_mode": "semantic", "rerank": "builtin:openai"}, {"results": _HIT}, "did not run"),
-        (
-            {"search_mode": "semantic"},
-            {
-                "results": _HIT,
-                "reranked_by": "x",
-                "coverage": {
-                    "legs": [
-                        {
-                            "leg": "knowledge",
-                            "state": "searched",
-                            "rerank": {"endpoint": "x", "state": "applied"},
-                        }
-                    ]
-                },
-            },
-            "names none",
-        ),
+        ({"search_mode": "semantic"}, answer_under(_HIT, "x"), "names none"),
     ],
     ids=["lexical-never-fired", "no-answer-reranked", "baseline-reranked"],
 )
@@ -306,16 +289,14 @@ def test_a_search_query_arm_is_held_to_its_named_reranker() -> None:
     section names the reranker, and whose knowledge leg has it in force, is counted in
     `reranked`, and a reranked answer fails an arm that names `none`."""
     hits = [{"source_uri": "beir:d1", "lexical_score": 1.0}]
-    leg = {"leg": "knowledge", "state": "searched", "literal": "none"}
-    answer = {"knowledge": {"results": hits}, "coverage": {"legs": [leg]}}
+    answer = answer_under(hits, query=True, literal="none")
     queries, qrels, params = {"q1": "x"}, {"q1": {"d1": 1}}, {"rerank": "builtin:openai"}
     with pytest.raises(
         SystemExit,
         match="the arm names 'builtin:openai', which was applied to no answer: it did not run",
     ):
         bk.search(lambda p, b: answer, "o", "beir-x", queries, qrels, params, "search.query")
-    answer["knowledge"]["reranked_by"] = "builtin:openai"
-    leg["rerank"] = {"endpoint": "builtin:openai", "state": "applied"}
+    answer = answer_under(hits, "builtin:openai", query=True, literal="none")
     sent: list[dict] = []
 
     def post(path: str, body: dict) -> dict:
@@ -336,8 +317,7 @@ def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_defau
     the default did not run. An unset default names none, which an answer with no reranker
     meets."""
     hits = [{"source_uri": "beir:d1", "lexical_score": 1.0}]
-    leg = {"leg": "knowledge", "state": "searched", "literal": "none"}
-    answer = {"knowledge": {"results": hits}, "coverage": {"legs": [leg]}}
+    answer = answer_under(hits, query=True, literal="none")
     queries, qrels = {"q1": "x"}, {"q1": {"d1": 1}}
     with pytest.raises(
         SystemExit,
@@ -354,11 +334,7 @@ def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_defau
             "search.query",
             rerank_default="builtin:openai",
         )
-    rerank = {"endpoint": "builtin:cohere", "state": "applied"}
-    other = {
-        "knowledge": {"results": hits, "reranked_by": "builtin:cohere"},
-        "coverage": {"legs": [{**leg, "rerank": rerank}]},
-    }
+    other = answer_under(hits, "builtin:cohere", query=True, literal="none")
     with pytest.raises(
         SystemExit,
         match=r"^answers ran under \{'builtin:cohere': 1\}, though knowledge_search_rerank_default"
@@ -395,10 +371,9 @@ def test_a_search_query_run_records_the_default_reranker_and_is_held_to_it(
 
     data = _dataset(tmp_path / "set")
     docs, queries, _ = bk.load(data)
-    leg: dict[str, Any] = {"leg": "knowledge", "state": "searched"}
-    if reranked_by:
-        leg["rerank"] = {"endpoint": reranked_by, "state": "applied"}
-    hits = [{"source_uri": "beir:d1", "lexical_score": 1.0}]
+    served = answer_under(
+        [{"source_uri": "beir:d1", "lexical_score": 1.0}], reranked_by, query=True
+    )
 
     def answer(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -412,8 +387,7 @@ def test_a_search_query_run_records_the_default_reranker_and_is_held_to_it(
             row = {"name": "knowledge_search_rerank_default", "value": "builtin:openai"}
             return httpx.Response(200, json={"settings": [row]})
         assert path == "/v1/search.query", path
-        knowledge = {"results": hits, "reranked_by": reranked_by}
-        return httpx.Response(200, json={"knowledge": knowledge, "coverage": {"legs": [leg]}})
+        return httpx.Response(200, json=served)
 
     real = httpx.Client
     monkeypatch.setattr(
