@@ -176,9 +176,53 @@ def _judge(bounds: KeyBounds | None, head: Head | None, **kw: Any) -> past_time.
         kw.pop("instants", INSTANTS),
         window=kw.pop("window", None),
         fence=kw.pop("fence", past_time.Fence()),
+        label=kw.pop("label", LabelScope(targets=("ns",))),
         stated_dates_only=False,
         now=NOW,
     )
+
+
+# A removal entry that lapsed for the reader: the scope leaves out the versions that carry it.
+_ENTRY = "finance#0:default_label"
+_HIDING = LabelScope(targets=("ns",), unheld={"ns": (_ENTRY,)})
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_a_version_the_scope_leaves_out_hides_the_key_where_it_decides(deleted: bool) -> None:
+    """Three versions of a key, the middle one carrying an entry the reader does not hold:
+    where the middle one decides, the key answers as one that never existed, or as the
+    delete it is, and never with the version below it. Below it the older version answers,
+    above it the newer one, and a read of its exact version answers as one never written.
+    A reader who holds the entry reads the middle version. Fails when a hidden version
+    gives its place to the one below it."""
+    v1, v2, v3 = (_ns(NOW - timedelta(hours=h)) for h in (5, 4, 3))
+    middle: dict[str, Any] = {"value": "B", "reach_removed": [_ENTRY]}
+    if deleted:
+        middle["tombstoned_at"] = (NOW - timedelta(hours=4)).replace(tzinfo=None)
+    rows = [_row(v3, value="C"), _row(v2, **middle), _row(v1, value="A")]
+    bounds = _bounds(v3, last_delete=v2 if deleted else None)
+
+    def at(hours: float, label: LabelScope = _HIDING, **kw: Any) -> past_time.KeyAnswer:
+        instants = Instants(clock="record", record_ns=_ns(NOW - timedelta(hours=hours)), **kw)
+        return _judge(bounds, _head(v3), rows=rows, instants=instants, label=label)
+
+    def never(hours: float, **kw: Any) -> past_time.KeyAnswer:
+        instants = Instants(clock="record", record_ns=_ns(NOW - timedelta(hours=hours)), **kw)
+        return _judge(None, None, instants=instants)
+
+    assert at(4.5).serves_value and at(4.5).row is not None and at(4.5).row.value == "A"
+    assert at(2).serves_value and at(2).row is not None and at(2).row.value == "C"
+    hidden = at(3.5)
+    assert hidden.row is None and not hidden.serves_value
+    if deleted:
+        assert hidden == at(3.5, LabelScope(targets=("ns",)))
+    else:
+        assert hidden == never(3.5)
+        held = at(3.5, LabelScope(targets=("ns",)))
+        assert held.row is not None and held.row.value == "B"
+    exact = at(4, version=v2)
+    assert not exact.found and exact.decision == never(4, version=v2).decision
+    assert at(4, LabelScope(targets=("ns",)), version=v2).found is not deleted
 
 
 def test_coverage_is_the_same_for_an_absent_and_a_dropped_key() -> None:

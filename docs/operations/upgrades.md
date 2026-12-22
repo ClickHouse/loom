@@ -2565,11 +2565,29 @@ analytics and exports among them) takes its namespace condition from `label_scop
 row carries a `reach_removed` entry: an older build reads some of those tables with the plain
 namespace filter and serves a row whose removal lapsed to a reader who does not hold the
 removed namespace ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
-This release writes no removal: `SELECT count() FROM loom.memory WHERE notEmpty(reach_removed)`
-answers 0 while no version of a memory row carries one, and so does the same statement over
-each table `label_scope.LABELLED_TABLES`, `label_scope.DEPENDENT_TABLES` and
-`label_scope.LABELLED_HISTORY` name. Under the Postgres memory authority, check the Postgres
-heads as well; each statement answers 0 while no head carries one:
+This release writes no removal; each statement answers 0 while no row of its table carries
+one:
+
+```sql
+SELECT count() FROM loom.documents WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory_versions WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory_records WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory_record_versions WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory_record_fields WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.conversations WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.conversation_embeddings WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.session_briefs WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.skills WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.knowledge_reports WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.working_memory WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.chunks WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory_embeddings WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.memory_chunks WHERE notEmpty(reach_removed);
+```
+
+Under the Postgres memory authority, check the Postgres heads as well; each statement
+answers 0 while no head carries one:
 
 ```sql
 SELECT count(*) FROM loom.memory_current

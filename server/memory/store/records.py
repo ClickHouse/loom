@@ -1105,7 +1105,7 @@ async def held_decision_record_history(
     """`decision_record_history` of every record of the namespace, whatever the request
     may see: the extraction reads it to keep from writing a decision again over a
     person's delete, which a hidden record must not reopen."""
-    return await _record_history(org, label_scope.LabelScope(targets=(namespace,)), keys, ch)
+    return await _record_history(org, label_scope.plain([namespace]), keys, ch)
 
 
 async def _record_history(

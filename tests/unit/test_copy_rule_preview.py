@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
+from server.core import label_scope
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.identity.app import restricted_access
 from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput
@@ -360,7 +361,9 @@ async def test_the_destination_read_answers_two_rows_a_key_and_the_same_outcome(
         *_others("s/free", True, True, True),
     )
     keys = ["p/copied", "q/removed", "r/taken", "s/free"]
-    held = await copy_rules.memory_repo.rows_at_keys(ORG, TEAM, keys, ch=LocalCH(*setup))
+    held = await copy_rules.memory_repo.rows_at_keys(
+        ORG, TEAM, keys, label=label_scope.plain([TEAM]), ch=LocalCH(*setup)
+    )
     at_key: dict[str, list[dict[str, Any]]] = {key: [] for key in keys}
     for row in held:
         at_key[row["memory_key"]].append(row)

@@ -13,8 +13,10 @@ namespace, and an org whose removal entries cannot all be read hides every row t
 carries one, from every reader (docs/architecture/labels.md). A document set of
 `insights.query` holds the document for the reader who holds the removed namespace alone.
 The reads of a conversation turn, a record, a session brief, a skill, a report, a
-working-memory block and a namespace snapshot leave such a row out too, and their
-statements over the labelled table test `reach_removed`.
+working-memory block, a namespace snapshot, the evidence export and the run manifest
+leave such a row out too, and their statements over the labelled table test
+`reach_removed`. A hidden version of a memory reads as absent where it decides: a read at
+a past record time, the history and the change feed never serve the version before it.
 
 Seeds the label columns and the removal entries straight to the store: no op writes them
 yet. A server process adopts the entries within one grant cache TTL. Skips without
@@ -27,12 +29,14 @@ authority.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import re
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import asyncpg
@@ -842,7 +846,114 @@ async def _pg(dsn: str, *statements: tuple[str, tuple[Any, ...]]) -> None:
         await conn.close()
 
 
+def _version(ch_client: Any, org: str, ns: str, text: str, at: datetime, entry: str) -> int:
+    """One version of the key stamped `at`, carrying `entry` when it is set: the head, and
+    through the history view its version row. Returns the version."""
+    delta = at - datetime(1970, 1, 1, tzinfo=UTC)
+    version = (delta.days * 86_400 + delta.seconds) * 1_000_000_000
+    row = {
+        "org": org,
+        "namespace": ns,
+        "agent": "bot",
+        "user_id": "u1",
+        "session_id": "-",
+        "memory_key": _KEY,
+        "memory_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{org}/{ns}/{_KEY}")),
+        "memory_type": "semantic",
+        "value": text,
+        "content_sha256": hashlib.sha256(text.encode()).hexdigest(),
+        "version": version,
+        "created_at": at,
+        "updated_at": at,
+        "actor": "human:first-writer",
+        "source_class": "asserted",
+        "reach_removed": [entry] if entry else [],
+    }
+    ch_client.insert("loom.memory", [list(row.values())], column_names=list(row))
+    return version
+
+
+@pytest.mark.slow
+def test_a_lapsed_removal_hides_a_middle_version_where_it_decides(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Three versions of a key, the middle one carrying the entry. To a reader who does not
+    hold the removed namespace, a read at a record time the middle version decides answers
+    as for a missing key, never with the version before it; the history leaves the middle
+    version out; and the change feed over its window lists no change. The history and the
+    change feed test the removals; the read at a time judges the version at the bound by
+    its own label columns. A reader who holds the removed namespace reads the middle
+    version under the plain filter."""
+    _skip_under_postgres(control_plane_url)
+    org, tag = unique_org("label-lapse-past"), uuid.uuid4().hex[:6]
+    target, removed = f"t-{tag}", f"r-{tag}"
+    now = datetime.now(UTC).replace(microsecond=0)
+    times = [now - timedelta(hours=h) for h in (3, 2, 1)]
+    texts = ["Ship on Tuesday.", "Ship on Wednesday.", "Ship on Thursday."]
+    entry = _ENTRY.format(removed=removed)
+    versions = [
+        _version(ch_client, org, target, text, at, entry if i == 1 else "")
+        for i, (text, at) in enumerate(zip(texts, times, strict=True))
+    ]
+    _removals(ch_client, org, target, removed)
+    lacking = mint_test_token(org=org, namespaces=[target], roles=["viewer"])
+    holding = mint_test_token(org=org, namespaces=[target, removed], roles=["viewer"])
+    at = {"org": org, "namespace": target, "agent": "bot", "user_id": "u1", "memory_key": _KEY}
+    half = timedelta(minutes=30)
+
+    def calls(token: str) -> dict[str, httpx.Response]:
+        window = {"since": (times[0] + half).isoformat(), "until": (times[1] + half).isoformat()}
+        return {
+            "memory.get": post(
+                control_plane_url,
+                token,
+                "memory.get",
+                {**at, "known_as_of": (times[1] + half).isoformat()},
+            ),
+            "memory.history": post(control_plane_url, token, "memory.history", at),
+            "memory.changes": post(
+                control_plane_url,
+                token,
+                "memory.changes",
+                {"org": org, "namespace": target, **window},
+            ),
+        }
+
+    def listed(r: httpx.Response) -> list[int]:
+        assert r.status_code == 200, r.text[:300]
+        return sorted(int(row["version"]) for row in r.json()["rows"])
+
+    def hidden() -> bool:
+        return versions[1] not in listed(post(control_plane_url, lacking, "memory.history", at))
+
+    wait_until(hidden, max_wait=_ADOPTED_S, description="the lapsed version hidden")
+    read = calls(lacking)
+    assert not _found(read["memory.get"]), read["memory.get"].json()
+    assert listed(read["memory.history"]) == [versions[0], versions[2]]
+    assert read["memory.changes"].json()["changes"] == []
+    for when, text in ((times[0], texts[0]), (times[2], texts[2])):
+        r = post(
+            control_plane_url,
+            lacking,
+            "memory.get",
+            {**at, "known_as_of": (when + half).isoformat()},
+        )
+        assert _found(r) and r.json()["value"] == text, r.json()
+    carried = _carried(ch_client, read, frozenset({"loom.memory", "loom.memory_versions"}))
+    assert any(carried["memory.history"]) and any(carried["memory.changes"]), carried
+
+    read = calls(holding)
+    assert _found(read["memory.get"]) and read["memory.get"].json()["value"] == texts[1]
+    assert listed(read["memory.history"]) == versions
+    assert [c["kind"] for c in read["memory.changes"].json()["changes"]] == ["revised"]
+    for op, carried_by in _carried(
+        ch_client, read, frozenset({"loom.memory", "loom.memory_versions"})
+    ).items():
+        assert not any(carried_by), op
+
+
 _THREAD = "plan-review"
+_SESSION = "plan-session"
 _BRIEF = "work/plan"
 _SKILL = "plan-goals"
 _SCHEMA = {
@@ -975,8 +1086,9 @@ _PLANES = {
         "skill.list",
         {"namespace_scope": "this", "kind": "team", "state": "all"},
         lambda out: any(s["name"] == _SKILL for s in out["skills"]),
-        # The acts are read by the names alone: a skill one act of which is hidden is
-        # left out whole.
+        # The acts are read by the names alone, and a skill one act of which the condition
+        # hides is left out whole before the fold: a statement that left out only that act
+        # would serve the skill's older version.
         tested=False,
     ),
     "report": _Plane(
@@ -1020,6 +1132,45 @@ _PLANES = {
         lambda out: any(m["memory_key"] == _KEY for m in out["memories"]),
         role="admin",
     ),
+    "evidence_export": _Plane(
+        "loom.memory_chunks",
+        lambda base, token, org, ns: ok(
+            base,
+            token,
+            "memory.import_evidence",
+            {
+                "org": org,
+                "namespace": ns,
+                "agent": "bot",
+                "chunks": [{"session_id": _SESSION, "content": _TEXT, "agent": "bot"}],
+            },
+        ),
+        _rewritten("loom.memory_chunks"),
+        "memory.export_evidence",
+        {"kind": "chunks"},
+        lambda out: any(c["content"] == _TEXT for c in out["chunks"]),
+    ),
+    "run_manifest": _Plane(
+        "loom.memory",
+        lambda base, token, org, ns: ok(
+            base,
+            token,
+            "observe.record",
+            {
+                "org": org,
+                "namespace": ns,
+                "agent": "bot",
+                "session_id": _SESSION,
+                "tool_name": "Bash",
+                "tool_input": {"command": "make plan"},
+                "tool_output": _TEXT,
+            },
+        ),
+        _versioned("loom.memory"),
+        "context.pack",
+        {"agent": "bot", "include_runs": True, "only_sections": ["runs"]},
+        lambda out: _SESSION in out["sections"].get("runs", ""),
+    ),
 }
 
 
@@ -1042,10 +1193,12 @@ def test_a_lapsed_removal_hides_the_row_of_each_labelled_table(
 ) -> None:
     """The read leaves the row out for a reader who does not hold the removed namespace, and
     one of its statements over the table tests the removals (`tested`); a reader who holds
-    it reads the row under the plain filter."""
+    it, and a reader of another org with the same names and no removal entry, read the row
+    under the plain filter."""
     _skip_under_postgres(control_plane_url)
     p = _PLANES[plane]
-    org, tag = unique_org(f"label-lapse-{plane}"), uuid.uuid4().hex[:6]
+    label = plane.replace("_", "-")
+    org, tag = unique_org(f"label-lapse-{label}"), uuid.uuid4().hex[:6]
     target, removed = f"t-{tag}", f"r-{tag}"
     p.write(
         control_plane_url,
@@ -1056,13 +1209,13 @@ def test_a_lapsed_removal_hides_the_row_of_each_labelled_table(
     lacking = mint_test_token(org=org, namespaces=[target], roles=[p.role])
     holding = mint_test_token(org=org, namespaces=[target, removed], roles=[p.role])
 
-    def read(token: str) -> dict[str, httpx.Response]:
-        r = post(control_plane_url, token, p.op, {"org": org, "namespace": target, **p.body})
+    def read(token: str, at: str = org) -> dict[str, httpx.Response]:
+        r = post(control_plane_url, token, p.op, {"org": at, "namespace": target, **p.body})
         assert r.status_code == 200, r.text[:300]
         return {p.op: r}
 
-    def served(token: str) -> bool:
-        return p.served(read(token)[p.op].json())
+    def served(token: str, at: str = org) -> bool:
+        return p.served(read(token, at)[p.op].json())
 
     wait_until(lambda: served(lacking), max_wait=30.0, description=f"the {plane} row served")
     p.seed(ch_client, org, target, _ENTRY.format(removed=removed))
@@ -1077,6 +1230,20 @@ def test_a_lapsed_removal_hides_the_row_of_each_labelled_table(
     assert p.served(calls[p.op].json()), plane
     carried = _carried(ch_client, calls, frozenset({p.table}))[p.op]
     assert not any(carried), (plane, carried)
+
+    other = unique_org(f"label-plain-{label}")
+    p.write(
+        control_plane_url,
+        mint_test_token(org=other, namespaces=[target], roles=["admin"]),
+        other,
+        target,
+    )
+    plain = mint_test_token(org=other, namespaces=[target], roles=[p.role])
+    wait_until(
+        lambda: served(plain, other), max_wait=30.0, description=f"the other org's {plane} row"
+    )
+    carried = _carried(ch_client, read(plain, other), frozenset({p.table}))[p.op]
+    assert carried and not any(carried), (plane, carried)
 
 
 def _postgres_dsn(base: str) -> str:

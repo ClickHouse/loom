@@ -323,7 +323,8 @@ condition, reads the names alone, and so does a guard that withholds: the `high`
 redaction checks and an edge's support check read every version of the rows a read names,
 a hidden one too, since a guard that skipped a hidden version would serve what it
 withholds. `reads.rows_at_keys` takes its scope as an argument: a read that serves passes
-the request's, and a write passes the plain filter of the namespace it rewrites.
+the request's, and a write passes the plain filter of the namespace it rewrites
+(`label_scope.plain`).
 
 The other labelled tables follow the same placement:
 
@@ -355,11 +356,17 @@ The other labelled tables follow the same placement:
   a render and the scratchpad reads take the condition after `FINAL`. The Postgres blocks
   hold the label columns as columns, and their reads apply `admits` after the fetch: a
   hidden block reads as missing and takes a place of the read's limit.
-- A read at a past record time, the change feed and the upstream reads judge each version
-  by its own label columns, as a history does, and drop a key whose head the condition
-  hides before its history is served. A statement that only names keys, or reads a fact of
-  a key's whole history (its newest version, whether any version is `high`), reads the
-  names alone, and the versions it names are read again under the whole condition.
+- A read at a past record time, the change feed and the upstream reads judge the version
+  that decides by its own label columns, so a hidden version reads as absent where it
+  decides: a hidden tombstone hides the key rather than bringing back the version before
+  it. A read at a bound reads a key's versions by the names alone, with their label
+  columns, and judges the version at the bound (`app.past_time.judge`); a holder's version
+  at the bound is judged where it is resolved, so another identity's version answers. The
+  change feed judges the two versions a change compares and counts only the versions the
+  condition admits. The upstream ladder ends a key's list above its first hidden version,
+  which then reads as cut. A statement that only names keys or versions, or reads a fact
+  of a key's whole history (its newest version, whether any version is `high`), reads the
+  names alone, and the text of a version is read again under the whole condition.
 - A Postgres document head (`knowledge_heads`) serves text only through a keyed read that
   applies `admits` to the head it fetched (`section_slice`) or that pairs it with the
   `documents` rows the caller then filters. The head lists, revisions, hashes and serving
@@ -371,7 +378,9 @@ The other labelled tables follow the same placement:
 
 `tests/unit/test_label_scope_reads.py` fails for a function that reads a labelled or
 dependent table without the condition and is not listed in its `LABEL_SCOPE_EXEMPT` with a
-reason, and for a converted read that keeps a namespace term of its own.
+reason, for a converted read that keeps a namespace term of its own, and for a function
+that takes `label_scope.plain` without its reason in `PLAIN_SCOPE` or builds a `LabelScope`
+by hand.
 
 ## Erasure
 

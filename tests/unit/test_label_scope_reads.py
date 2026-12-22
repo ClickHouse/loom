@@ -781,6 +781,28 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
 }
 
+# The functions that read under the plain filter of a namespace (`label_scope.plain`), which
+# leaves out no row of it, each with its reason.
+PLAIN_SCOPE: dict[str, str] = {
+    "server.memory.app.copy_rules:_evaluate": _WRITE,
+    "server.memory.app.user_corrections_ops:_write_team": _WRITE,
+    "server.memory.app.move:_keeps_chain": _WRITE,
+    "server.memory.store.records:held_decision_record_history": (
+        "the decision extraction reads every record of a key it may write over, so a hidden "
+        "record never reopens a decision a person deleted"
+    ),
+    "server.memory.domain.search_sql:label_of": (
+        "a query whose search loaded no scope (`retrieval.label.labelled` loads it once a "
+        "search): what `label_scope.scope` gives with no loader installed"
+    ),
+    "server.knowledge.store.session_lexical:_label": (
+        "only with no loader installed (unit tests, the CLI), where `label_scope.scope` gives "
+        "the same; a read whose scope was never loaded is refused otherwise"
+    ),
+}
+# The modules that build a `LabelScope`: the helper and the request's loader.
+_SCOPE_BUILDERS = frozenset({"server.core.label_scope", "server.auth.namespace_labels"})
+
 
 def _in_category(path: str) -> bool:
     parts = path.split("/")
@@ -882,6 +904,24 @@ def test_a_count_kept_for_every_reader_counts_no_row_that_carries_a_removal(
     assert sorted(shared - counting) == []
 
 
+def test_every_plain_filter_names_its_reason(server: dict[str, Module]) -> None:
+    """Fails when a function takes the plain filter (`label_scope.plain`) and is not listed
+    in PLAIN_SCOPE, when an entry names a function that no longer takes it, or when a
+    function outside the helper and its loader builds a `LabelScope` by hand: either reads
+    every row of a namespace, one a reader may not see too, without its reason."""
+    plain = {fn.key for m in server.values() for fn in m.functions if fn.plain}
+    assert sorted(plain ^ set(PLAIN_SCOPE)) == []
+    assert all(PLAIN_SCOPE.values())
+    built = sorted(
+        fn.key
+        for m in server.values()
+        if m.name not in _SCOPE_BUILDERS
+        for fn in m.functions
+        if fn.builds_scope
+    )
+    assert built == [], "take label_scope.plain and list the function in PLAIN_SCOPE"
+
+
 def test_every_category_names_its_reason() -> None:
     """Fails when a category exemption holds no reason, or the test's category check
     leaves one out."""
@@ -944,6 +984,16 @@ async def converted_beside_a_directory_read(ch, org, ns):
     )
 
 
+async def converted_joining_a_directory_read(ch, org, ns):
+    params = {"org": org, "ns": ns}
+    names = await label_scope.where(params, org=org, targets=[ns])
+    return await ch.query_all(
+        "SELECT 1 FROM loom.memory FINAL JOIN loom.namespaces USING (org, namespace) "
+        f"WHERE {names} AND namespace = {{ns:String}}",
+        params,
+    )
+
+
 async def _condition(params, org, ns):
     return await label_scope.where(params, org=org, targets=[ns])
 
@@ -999,7 +1049,24 @@ class Reads:
 
 async def calls_its_parameter(ch, narrowing):
     return await ch.query_all(f"SELECT 1 FROM loom.documents WHERE {await narrowing()}", {})
+
+
+def plain_filter(ns):
+    return label_scope.plain([ns])
+
+
+def hand_built(ns):
+    return label_scope.LabelScope(targets=(ns,))
 """
+
+
+def test_the_check_finds_a_plain_filter_and_a_hand_built_scope() -> None:
+    """Fails when the check misses a function that takes the plain filter or builds a
+    `LabelScope` by hand, or flags one that does neither."""
+    module = label_reads.parse("server.fixture", "server/fixture.py", _FIXTURE)
+    functions = {fn.name: fn for fn in module.functions}
+    assert {name for name, fn in functions.items() if fn.plain} == {"plain_filter"}
+    assert {name for name, fn in functions.items() if fn.builds_scope} == {"hand_built"}
 
 
 def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
@@ -1010,7 +1077,8 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
     converted read that keeps its own namespace term; or fails one that takes the
     condition itself, through a condition builder, a labelled org scope or a nested
     function, or hands it to a statement builder, or keeps a namespace term on a table
-    without labels beside it."""
+    without labels read beside it; or passes a term left in a statement that joins a
+    labelled table to one without labels."""
     module = label_reads.parse("server.fixture", "server/fixture.py", _FIXTURE)
     index = label_reads.analyse([module], {"server.fixture:_statement"})
     reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
@@ -1021,6 +1089,7 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
         "names_alone",
         "converted_keeping_its_term",
         "converted_beside_a_directory_read",
+        "converted_joining_a_directory_read",
         "through_builder",
         "org_wide",
         "org_wide_unlabelled",
@@ -1040,4 +1109,4 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
         "calls_its_parameter",
     }
     kept = {name for name, fn in reads.items() if fn.guarded and label_reads.own_term(fn, module)}
-    assert kept == {"converted_keeping_its_term"}
+    assert kept == {"converted_keeping_its_term", "converted_joining_a_directory_read"}

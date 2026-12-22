@@ -518,6 +518,14 @@ def readiness_check() -> readiness.CheckResult:
     return readiness.result(installed(), "the label scope loader is not installed")
 
 
+def plain(targets: Iterable[str]) -> LabelScope:
+    """The plain filter of `targets`, which leaves out no row of them: what a write reads of
+    the rows it decides on, so one a reader may not see is never skipped or written over
+    blind, and what a read takes where no request scope was loaded. Every function that
+    reads under it is listed with its reason beside the label scope check's exemptions."""
+    return LabelScope(targets=tuple(sorted(set(targets))))
+
+
 async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
     """The current request's scope over `targets` (None: every namespace of `org`); the
     plain namespace filter when no loader is installed."""

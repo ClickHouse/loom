@@ -21,11 +21,13 @@ at: where a moved row went.
 whose rows or records took a version, or whose live rows lapsed, since a cursor: a check
 costs the namespace's change rate, whatever number of its keys a caller watches.
 
-The namespace condition comes from `label_scope`: each version the ladder, the states and
-the change reads judge is judged by its own label columns (the whole condition), as
-`memory.history` judges it, so a version the request may not read is absent; a read that
-only names identities or keys, or says whether the namespace may hold a kind row, reads
-the namespace by its names alone.
+The namespace condition comes from `label_scope`. The statements read the namespace by its
+names alone: the ladder judges each version it reads by its label columns
+(`ladder_versions`), and the states, the change reads and the reads that name identities
+or keys only name what the ladder then judges. The rule reads a key's versions as a run
+in time, so a version the request may not read is not dropped from the run, which would
+give its time to the version below it: the identity's list ends above it and reads as cut
+there, and the rule answers unknown where it would need the versions below.
 """
 
 from __future__ import annotations
@@ -67,7 +69,7 @@ from server.memory.domain.upstream import (
     merge_change_reads,
 )
 from server.memory.store import pg_memory
-from server.memory.store.past_time import LADDER_VERSIONS, KeyId
+from server.memory.store.past_time import LADDER_VERSIONS, KeyId, scope_filled
 from server.memory.store.rows import version_time
 
 _SCOPE = "/*scope*/"
@@ -82,11 +84,13 @@ _HOLDERS = """(agent, user_id, session_id, memory_key) IN (
                 AND memory_key IN {keys:Array(String)}/*scope*/
           )/*scope*/"""
 
-# `past_time._LADDER_SQL` with the columns the rule reads. The move marker is cut out of
-# the trace here, so no trace leaves the server; a `memory.amend` correction is flagged.
+# `past_time._LADDER_SQL` with the columns the rule reads and the label columns
+# `ladder_versions` judges each version by. The move marker is cut out of the trace here,
+# so no trace leaves the server; a `memory.amend` correction is flagged.
 _LADDER_VERSIONS_SQL = (
     """
-        SELECT agent, user_id, session_id, memory_key, toString(memory_id) AS memory_id,
+        SELECT namespace, agent, user_id, session_id, memory_key,
+               toString(memory_id) AS memory_id, reach_removed, label_set_id,
                version, toString(status) AS status,
                toStringCutToZero(content_sha256) AS sha256, actor, memory_type,
                tombstoned_at, invalid_at, expires_at, valid_to, on_expire, superseded_by,
@@ -103,7 +107,6 @@ _LADDER_VERSIONS_SQL = (
           AND """
     + _HOLDERS
     + """
-        WHERE /*names*/
         ORDER BY memory_key, version DESC
         LIMIT {per:UInt32} BY agent, user_id, session_id, memory_key
         """
@@ -113,7 +116,8 @@ _LADDER_VERSIONS_SQL = (
 # The state and cause of each requirement, hypothesis, experiment and decision version of
 # the identities holding a key, newest first as the ladder reads them: kind versions only,
 # so an identity's `per` newest hold every kind version among the `per` the ladder lists.
-# What `Version.state` and `Version.state_cause` hold.
+# What `Version.state` and `Version.state_cause` hold, set only on the versions the
+# ladder lists and judged.
 _VERSION_STATES_SQL = (
     f"""
         SELECT toString(memory_id) AS memory_id, version,
@@ -124,7 +128,6 @@ _VERSION_STATES_SQL = (
           AND """
     + _HOLDERS
     + """
-        WHERE /*names*/
         ORDER BY memory_key, version DESC
         LIMIT {per:UInt32} BY agent, user_id, session_id, memory_key
         """
@@ -171,6 +174,7 @@ async def ladder_versions(
     keys: Sequence[str],
     *,
     scope: ReadFilters,
+    label: LabelScope | None = None,
     states: bool = True,
     ch: _CHClient | None = None,
 ) -> tuple[dict[str, list[Version]], set[KeyId]]:
@@ -178,7 +182,14 @@ async def ladder_versions(
     `LADDER_VERSIONS`, with no value, each kind version with its state unless `states` is
     False; and the identities whose list of a key was cut, so a version older than its
     oldest listed one may be held. A key the history holds no version of maps to an empty
-    list."""
+    list.
+
+    Each version is judged by its label columns under `label`, the request's label scope
+    of the namespace unless a write passes the plain filter of the one it rewrites
+    (`label_scope.plain`). An identity's list ends above the newest version `label`
+    leaves out, and the identity reads as cut there: a hidden head leaves it no version,
+    and a hidden version below a readable one never lets the version below it stand for
+    its time."""
     out: dict[str, list[Version]] = {k: [] for k in keys}
     if not keys:
         return out, set()
@@ -191,7 +202,10 @@ async def ladder_versions(
         "marker": MOVE_MARK,
         "aside": SET_ASIDE_TRACE,
     }
-    sql = await _labelled(_LADDER_VERSIONS_SQL, scope, params, org=org, namespace=namespace)
+    if label is None:
+        label = await label_scope.scope(org, [namespace])
+    sql = _LADDER_VERSIONS_SQL.replace(_SCOPE, scope_and(scope, params))
+    sql = label_scope.fill(sql, label, params)
     listed: dict[KeyId, int] = {}
     cut: set[KeyId] = set()
     # A decision is set aside anew only on a version carrying `memory.set_aside`'s trace
@@ -200,7 +214,9 @@ async def ladder_versions(
     stated: set[str] = set()
     for r in await query_all_sliced(ch, sql, params, "keys"):
         key_id: KeyId = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), r["memory_key"])
-        if listed.get(key_id, 0) >= LADDER_VERSIONS:
+        if key_id in cut:
+            continue
+        if listed.get(key_id, 0) >= LADDER_VERSIONS or not label_scope.admits(r, label):
             cut.add(key_id)
             continue
         listed[key_id] = listed.get(key_id, 0) + 1
@@ -230,7 +246,9 @@ async def version_states(
 ) -> dict[tuple[str, int], VersionState]:
     """The kind state (`record_kinds.state_value`) and cause (`cause_value`) of each
     version of `keys` inside `scope` that holds a state, by (memory_id, version), every
-    identity's newest `LADDER_VERSIONS` kind versions read."""
+    identity's newest `LADDER_VERSIONS` kind versions read. The namespace is read by its
+    names alone: a caller sets a state only on a version its ladder lists, which
+    `ladder_versions` judged by its label columns."""
     if not keys:
         return {}
     params: dict[str, Any] = {
@@ -239,7 +257,7 @@ async def version_states(
         "kinds": sorted(KIND_TYPES),
         "per": LADDER_VERSIONS,
     }
-    sql = await _labelled(_VERSION_STATES_SQL, scope, params, org=org, namespace=namespace)
+    sql = await scope_filled(_VERSION_STATES_SQL, scope, params, org=org, namespace=namespace)
     rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
     return {
         (str(r["memory_id"]), int(r["version"])): VersionState(
@@ -328,7 +346,6 @@ _CLAIM_CHANGES_SQL = (
                   AND """
     + _HOLDERS
     + """
-                WHERE /*names*/
                 ORDER BY memory_key, version DESC
                 LIMIT {per:UInt32} BY agent, user_id, session_id, memory_key
             )
@@ -378,7 +395,6 @@ _STATE_CHANGES_SQL = (
                       AND """
     + _STATE_HOLDERS
     + """
-                    WHERE /*names*/
                     ORDER BY memory_key, version DESC
                     LIMIT {per:UInt32} BY agent, user_id, session_id, memory_key
                 )
@@ -396,15 +412,6 @@ _NEWEST_FIRST = """
         ORDER BY newest DESC, memory_key
         LIMIT {limit:UInt32}
         """
-
-
-async def _labelled(
-    sql: str, scope: ReadFilters, params: dict[str, Any], *, org: str, namespace: str
-) -> str:
-    """`sql` with the caller's read scope at `/*scope*/` and the namespace's label
-    condition at its places (`label_scope.fill`)."""
-    sql = sql.replace(_SCOPE, scope_and(scope, params))
-    return await label_scope.filled(sql, params, org=org, targets=[namespace])
 
 
 def _changed_sql(states: bool, label: LabelScope, params: dict[str, Any]) -> str:
@@ -434,7 +441,7 @@ async def holds_state_rows(
         "ndk": sorted(NON_DECISION_KINDS),
         "aside": list(SET_ASIDE_TAGS),
     }
-    sql = await _labelled(_HOLDS_STATE_ROWS_SQL, scope, params, org=org, namespace=namespace)
+    sql = await scope_filled(_HOLDS_STATE_ROWS_SQL, scope, params, org=org, namespace=namespace)
     return bool(await (ch or _default_client()).query_all(sql, params))
 
 
@@ -510,7 +517,7 @@ async def keys_of_ids(
     if not wanted:
         return {}
     params: dict[str, Any] = {"org": org, "ids": wanted}
-    sql = await _labelled(_ID_KEYS_SQL, scope, params, org=org, namespace=namespace)
+    sql = await scope_filled(_ID_KEYS_SQL, scope, params, org=org, namespace=namespace)
     rows = await query_all_sliced(ch or _default_client(), sql, params, "ids")
     return {str(r["id"]): str(r["memory_key"]) for r in rows}
 
