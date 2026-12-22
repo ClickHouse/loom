@@ -1183,6 +1183,7 @@ export interface OtherClaim {
   term: string;
   applies_to: Record<string, string>;
   body: string | null;
+  source_class?: string;
 }
 
 export interface CodeEdgeWire {
@@ -2668,6 +2669,7 @@ export interface CodePathsStatusOutput {
   extractor_stamp?: string;
   stage_stamps?: Record<string, string>;
   language_stamps?: Record<string, string>;
+  settings?: Record<string, string>;
 }
 
 export interface CodePrCheckInput {
@@ -7697,6 +7699,8 @@ export interface KnowledgeAddInput {
   agent?: string;
   session_id?: string;
   source_class?: string | null;
+  author_kind?: "" | "bot" | "agent";
+  evidence_class?: "" | "firsthand" | "reported" | "inferred" | null;
   expected_revision?: number | null;
   derived_from?: DerivedFromIn[] | null;
   replaces?: string[] | null;
@@ -7790,6 +7794,8 @@ export interface KnowledgeBulkEntry {
   replaces?: string[] | null;
   change_note?: string;
   expected_draft_sha256?: string | null;
+  author_kind?: "" | "bot" | "agent";
+  evidence_class?: "" | "firsthand" | "reported" | "inferred" | null;
   /** An access list, refused with the whole call (422 VALIDATION_FAILED, reason `access_needs_source`): only an upload to a mirrored source stores one. An entry with */
   access?: AccessListIn | null;
 }
@@ -9069,6 +9075,7 @@ export interface KnowledgeGetInput {
   include_hidden?: boolean;
   include_turns?: boolean;
   turns_cursor?: string | null;
+  machine_authored?: "demote" | "include" | "exclude";
   draft?: "mine" | null;
   draft_id?: string | null;
   include_per_item?: boolean | "own" | null;
@@ -9172,6 +9179,9 @@ export interface KnowledgeGetOutput {
   superseded?: boolean | null;
   doc_id?: string | null;
   revision?: number | null;
+  source_class?: string | null;
+  author_kind?: string | null;
+  evidence_class?: string | null;
   format?: string | null;
   parser?: string | null;
   coverage?: Record<string, unknown> | null;
@@ -9208,6 +9218,7 @@ export interface KnowledgeGetOutput {
   hidden_note?: string;
   hidden_passages?: HiddenPassageOut[];
   bidi_controls?: number;
+  machine_omitted?: number;
   discussion?: DiscussionDocument | null;
   truncated?: boolean;
   cut?: Cut | null;
@@ -10599,7 +10610,7 @@ export interface KnowledgeRestoreOutput {
   restored: boolean;
   reason?: "" | "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired" | "purged" | "moved";
   moved_to?: string;
-  purge_cause?: "" | "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure" | "credential_revoked" | "source_removed" | "rolling_expired";
+  purge_cause?: "" | "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure" | "credential_revoked" | "source_removed" | "rolling_expired" | "excluded_author";
   purged_at?: string | null;
   doc_id?: string;
   revision?: number | null;
@@ -10799,6 +10810,7 @@ export interface KnowledgeSearchInput {
   lifecycle?: "include" | "down_rank" | "exclude_archived";
   machine_authored?: "demote" | "include" | "exclude";
   lifecycle?: "include" | "down_rank" | "exclude_archived";
+  machine_authored?: "demote" | "include" | "exclude";
   include_hidden?: boolean;
   include_per_item?: boolean | "own" | null;
 }
@@ -10840,6 +10852,7 @@ export interface SearchHit {
   agent?: string;
   session_id?: string;
   source_class?: string;
+  author_kind?: string;
   revision?: number;
   format?: string;
   block_type?: string;
@@ -11769,6 +11782,8 @@ export interface KnowledgeSourceInspectOutput {
   secret_policy?: string;
   /** How many allow patterns the source keeps: identifiers that look like credentials and are kept as written. The patterns themselves are not answered. */
   secret_allow_pattern_count?: number;
+  /** Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for posts marked `loom_answer`; null for others. */
+  exclude_authors?: string[] | null;
   /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
@@ -11880,6 +11895,8 @@ export interface KnowledgeSourceEntry {
   secret_policy?: string;
   /** How many allow patterns the source keeps: identifiers that look like credentials and are kept as written. The patterns themselves are not answered. */
   secret_allow_pattern_count?: number;
+  /** Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for posts marked `loom_answer`; null for others. */
+  exclude_authors?: string[] | null;
   /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
@@ -12430,6 +12447,8 @@ export interface KnowledgeSourceUpdateInput {
   secret_policy?: "" | "redact" | "hold" | "refuse" | null;
   /** Namespace admins only, sent with no other change but `secret_policy`: RE2 patterns of identifiers that look like credentials and are not; a detected value a pat */
   secret_allow_patterns?: string[] | null;
+  /** Namespace admins only, for a chat source, sent with no other change but the secret policy fields: the member and bot ids whose messages the source leaves out of */
+  exclude_authors?: string[] | null;
   /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search a */
   discover_org_wide?: boolean | null;
   /** Namespace admins only, on a mirrored source shared or assigned to a worker subject: bot identity labels, each mapped to the principals its documents' lists name */
@@ -13674,6 +13693,8 @@ export interface KnowledgeUpsertInput {
   agent?: string;
   session_id?: string;
   source_class?: string | null;
+  author_kind?: "" | "bot" | "agent";
+  evidence_class?: "" | "firsthand" | "reported" | "inferred" | null;
   expected_revision?: number | null;
   derived_from?: DerivedFromIn[] | null;
   replaces?: string[] | null;
@@ -14924,6 +14945,7 @@ export interface MemoryGetOutput {
   pinned?: boolean;
   actor?: string;
   source_class?: string;
+  evidence_class?: string;
   source_trace?: string;
   source_resource_id?: string;
   agent?: string;
@@ -15080,6 +15102,7 @@ export interface BulkSetEntry {
   confidence?: number;
   source_trace?: string;
   source_class?: string | null;
+  evidence_class?: "" | "firsthand" | "reported" | "inferred";
   ttl_seconds?: number | null;
   tags?: string[];
   entities?: string[];
@@ -17179,6 +17202,7 @@ export interface MemorySetInput {
   confidence?: number;
   source_trace?: string;
   source_class?: string | null;
+  evidence_class?: "" | "firsthand" | "reported" | "inferred";
   source_resource_id?: string;
   ttl_seconds?: number | null;
   clear_expiry?: boolean;
@@ -18450,6 +18474,7 @@ export interface MemoryUpdateByIdInput {
   revive?: boolean;
   entities?: string[] | null;
   relations?: Array<[string, string, string]>;
+  evidence_class?: "" | "firsthand" | "reported" | "inferred" | null;
 }
 
 export interface MemoryUpdateByIdOutput {
@@ -19573,6 +19598,7 @@ export interface SnapshotMemoryRow {
   content_sha256?: string;
   actor?: string;
   source_class?: string;
+  evidence_class?: string;
   source_resource_id?: string;
   verified_by?: string;
   verified_at?: string | null;
@@ -22309,6 +22335,7 @@ export interface LiveSearchHit {
   provider: "gdrive" | "notion" | "linear";
   content?: string;
   live?: true;
+  source_class?: "external";
 }
 
 export interface SearchSection {
@@ -25606,7 +25633,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.formats", group: "knowledge", method: "formats", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5500, audit: false, readOnly: true },
   { name: "knowledge.gaps.draft", group: "knowledge", method: "gapsDraft", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.gaps.list", group: "knowledge", method: "gapsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
-  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"chars": "", "draft": "", "draft_id": "", "include_hidden": "", "include_turns": "", "lines": "", "reply_offset": "", "turns_cursor": ""} },
+  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"chars": "", "draft": "", "draft_id": "", "include_hidden": "", "include_turns": "", "lines": "", "machine_authored": "", "reply_offset": "", "turns_cursor": ""} },
   { name: "knowledge.grep", group: "knowledge", method: "grep", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"include_hidden": ""} },
   { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false, appliedFields: {"recheck_hidden": "", "transcription": ""} },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
@@ -25642,6 +25669,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"contains_whole": "", "exclude_tags": "", "include_hidden": "", "include_turns": "", "lifecycle": "", "page": "", "reply_chars": ""} },
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"contains_whole": "", "date": "", "exclude_tags": "", "include_hidden": "", "include_turns": "", "kinds": "", "lifecycle": "", "page": "", "reply_chars": "", "sources": ""} },
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"collapse_documents": "", "contains_whole": "", "date": "", "exclude": "", "exclude_tags": "", "include_hidden": "", "include_turns": "", "kinds": "", "lifecycle": "", "page": "", "reply_chars": "", "sources": ""} },
+  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"collapse_documents": "", "contains_whole": "", "date": "", "exclude": "", "exclude_tags": "", "include_hidden": "", "include_turns": "", "kinds": "", "lifecycle": "", "machine_authored": "", "page": "", "reply_chars": "", "sources": ""} },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "archived_on": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": ""} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
