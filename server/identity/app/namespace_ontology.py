@@ -386,9 +386,10 @@ def _check_names(
     rows: list[dict[str, Any]],
 ) -> None:
     """Sent aliases, and the entry's name where `_name_checked`, against the names and
-    aliases of every other accepted entry of any kind, compared in the vocabulary's one
-    space (`key_text`): two terms that fold alike would match the same words in every
-    prompt and file. A write that stores the entry retired checks nothing."""
+    aliases of every other accepted entry of any kind, the aliases as the list serves them
+    (`_served_aliases`), compared in the vocabulary's one space (`key_text`): two terms that
+    fold alike would match the same words in every prompt and file. A write that stores the
+    entry retired checks nothing."""
     named = _name_checked(input, stored)
     if input.status == "tombstoned" or (not named and input.aliases is None):
         return
@@ -398,7 +399,7 @@ def _check_names(
         if r["status"] != "accepted" or (r["kind"], r["name"]) == (input.kind, input.name):
             continue
         names.setdefault(key_text(r["name"]), r)
-        for alias in r.get("aliases") or ():
+        for alias in _served_aliases(r):
             aliases.setdefault(key_text(alias), (alias, r))
     for i, alias in enumerate(input.aliases or ()):
         key = key_text(alias)
@@ -828,6 +829,17 @@ def _kind_fields(row: Mapping[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def _served_aliases(row: Mapping[str, Any]) -> tuple[str, ...]:
+    """A stored entry's aliases as the list serves them: a relation verb that follows the
+    seed serves the seed's. The `names` filter and a register's name checks both compare
+    these: a client checks a new name with the filter before it saves, and a register
+    refuses a name only for a term the filter finds."""
+    if row["kind"] != "relation_verb":
+        return tuple(row.get("aliases") or ())
+    rel = relations.from_row(row)
+    return relations.inherited(rel).aliases if rel is not None else ()
+
+
 def _folds_to(wanted: set[str], name: str, aliases: Iterable[str]) -> bool:
     """Whether the name or one of the aliases folds to a key of `wanted` (`key_text`). A
     filter: two entries that fold alike are both kept, and the client chooses."""
@@ -884,11 +896,7 @@ async def handle_namespace_list_ontology(
     if input.origin != "seed":
         # Filtered by name before the view, so a lookup of one term checks only the
         # repositories of its own refs.
-        shown = [
-            r
-            for r in rows
-            if not wanted or _folds_to(wanted, r["name"], _kind_fields(r).get("aliases", ()))
-        ]
+        shown = [r for r in rows if not wanted or _folds_to(wanted, r["name"], _served_aliases(r))]
         view = await ref_view(input.org, [ref for r in shown for ref in r.get("code_refs") or ()])
         live = await _listed_rows(input.org, input.namespace, shown)
         if any(r["shown_state"] == "unresolved" for rows in live.values() for r in rows):

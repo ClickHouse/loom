@@ -240,6 +240,33 @@ function takenWords(name: string, other: OntologyEntry): string {
   return heldBy(name, other) === "alias" ? t("ui.structure.taken_alias", words) : t("ui.structure.taken_fold", words);
 }
 
+/** Any of the seven relation fields away from its default: the register reads a relation
+ *  verb with none as a memory verb (`RelationDef.has_relation_fields`). */
+const hasRelationFields = (f: Partial<RelationFields>) =>
+  RELATION_FIELDS.some((k) => !same(f[k] ?? RELATION_DEFAULTS[k], RELATION_DEFAULTS[k]));
+
+/** The form relation spellings are compared in (server/identity/domain/relations.py::fold). */
+const foldSpelling = (s: string) =>
+  s
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+
+/** Whether `relation` spells `name` as its name, its inverse or one of its aliases. */
+function spells(relation: OntologyEntry, name: string): boolean {
+  const key = foldSpelling(name);
+  return [relation.name, relation.inverse ?? "", ...(relation.aliases ?? [])].some(
+    (s) => s !== "" && foldSpelling(s) === key,
+  );
+}
+
+/** The words of a new relation name that `relation` already spells, with its status. */
+function spelledWords(name: string, relation: OntologyEntry): string {
+  if (!relation.inverse || foldSpelling(relation.inverse) !== foldSpelling(name)) return takenWords(name, relation);
+  const words = { name, kind: kindWord(relation.kind), other: relation.name, status: statusWord(relation) };
+  return t("ui.structure.taken_inverse", words);
+}
+
 /** Whether `a` sorts after `b` in the order the server delivers terms in: kind, then name. */
 const after = (a: Pick<OntologyEntry, "kind" | "name">, b: Pick<OntologyEntry, "kind" | "name">) =>
   a.kind === b.kind ? a.name > b.name : a.kind > b.kind;
@@ -357,6 +384,16 @@ export function TermDialog({
   const edit = (patch: Partial<TermForm>) => setForm((f) => ({ ...f, ...patch }));
   const editAttribute = (i: number, patch: Partial<RelationAttribute>) =>
     edit({ attributes: form.attributes.map((a, j) => (j === i ? { ...a, ...patch } : a)) });
+  /** A relation's seven fields as the form holds them, the comma-separated ones parsed. */
+  const relationFields = (): RelationFields => ({
+    inverse: form.inverse.trim(),
+    direction: form.direction,
+    authority_class: form.authority_class,
+    from_types: list(fromTypes),
+    to_types: list(toTypes),
+    attributes: form.attributes.map((a, i) => ({ ...a, enum: a.type === "enum" ? list(values[i] ?? "") : [] })),
+    aliases: list(aliases),
+  });
 
   useEffect(() => {
     let live = true;
@@ -370,7 +407,7 @@ export function TermDialog({
   }, [scope.org]);
 
   // Create mode: the exact name within the kind from the page's list, at once, and the
-  // folded name of any kind, name or alias, from the server after a pause. A failed or
+  // folded name or alias of any stored term, from the server after a pause. A failed or
   // not-applied answer adds no message: the exact check still holds, and the register
   // refuses a folded collision with an accepted term (a server a release behind does not).
   const name = form.name.trim();
@@ -395,6 +432,14 @@ export function TermDialog({
   }, [creating, name, scope]);
   const notOwn = (e: OntologyEntry) => termKey(e) !== ownKey;
   const exact = creating ? entries.find((e) => e.kind === kind && e.name === name && notOwn(e)) : undefined;
+  // A register refuses a new relation with a relation field set when another relation with
+  // fields, a seed relation the namespace never stored included, has its name as a name, an
+  // inverse or an alias (`relations._alias_conflict`); the page's list holds every relation,
+  // the seed ones too. Without a relation field it is a memory verb, which that check skips.
+  const spelledBy =
+    creating && kind === "relation_verb" && hasRelationFields(relationFields())
+      ? entries.find((e) => e.kind === "relation_verb" && e.name !== name && hasRelationFields(e) && spells(e, name))
+      : undefined;
   const foldedOther = folded?.name === name ? (folded.found.find(notOwn) ?? null) : null;
   const taken = !creating
     ? null
@@ -407,7 +452,9 @@ export function TermDialog({
             status: statusWord(exact),
           }),
         }
-      : foldedOther && { other: foldedOther, words: takenWords(name, foldedOther) };
+      : spelledBy
+        ? { other: spelledBy, words: spelledWords(name, spelledBy) }
+        : foldedOther && { other: foldedOther, words: takenWords(name, foldedOther) };
 
   // A stored description longer than the bound (written before it) is sent back unchanged.
   const descriptionLong = form.description.length > DESCRIPTION_MAX && form.description !== loaded.description;
@@ -443,15 +490,7 @@ export function TermDialog({
   const changes = (): TermChanges => {
     const out: TermChanges = { ...lineChanges(), cardinality: form.cardinality };
     if (kind !== "relation_verb") return out;
-    const fields: RelationFields = {
-      inverse: form.inverse.trim(),
-      direction: form.direction,
-      authority_class: form.authority_class,
-      from_types: list(fromTypes),
-      to_types: list(toTypes),
-      attributes: form.attributes.map((a, i) => ({ ...a, enum: a.type === "enum" ? list(values[i] ?? "") : [] })),
-      aliases: list(aliases),
-    };
+    const fields = relationFields();
     for (const k of RELATION_FIELDS) if (!same(fields[k], loaded[k])) Object.assign(out, { [k]: fields[k] });
     return out;
   };

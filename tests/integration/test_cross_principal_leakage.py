@@ -1752,6 +1752,111 @@ def test_search_from_own_namespace_with_the_canary_text_finds_nothing(
             assert not seed.leaked(r.text), f"{who}/{scope}/{op}: {seed.leaked(r.text)}"
 
 
+_ANALYST_DIFFERS = (
+    "insights.query answers 503 ANALYSIS_UNAVAILABLE: SQL access runs as the analyst user, "
+    "which chDB does not have"
+)
+
+
+def _doc_set_answer(base: str, token: str, body: dict[str, Any]) -> dict[str, Any]:
+    """The answer to an `insights.query` with document sets, once the replica's first
+    probe of the form a set takes has answered (OVERLOADED with a retry until then)."""
+    for _ in range(30):
+        r = _past_own_pace(base, token, "insights.query", body)
+        if r.status_code != 503 or r.json()["detail"]["code"] != "OVERLOADED":
+            break
+        time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+    assert r.status_code == 200, r.text[:300]
+    return dict(r.json())
+
+
+@pytest.mark.lite_differs(_ANALYST_DIFFERS)
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer"])
+def test_a_document_set_by_the_canary_text_holds_no_document_of_namespace_a(
+    control_plane_url, seed, tokens, who
+) -> None:
+    """B names a document set of its own namespace by A's verbatim text: the set is
+    resolved under B's reach, so it holds, counts and reports none of A's documents."""
+    sql = "SELECT count() FROM docs_canary"
+    for q in (seed.value_text, seed.nonces[0], seed.nonces[2]):
+        body = {
+            "org": seed.org,
+            "namespace": seed.ns_b,
+            "sql": sql,
+            "doc_sets": {"canary": {"contains": q}},
+        }
+        out = _doc_set_answer(control_plane_url, tokens[who], body)
+        assert out["rows"] == [[0]] and out["doc_sets"][0]["documents"] == 0, out
+        # The statement echoes the set's own text, which the caller sent.
+        shown = json.dumps({k: v for k, v in out.items() if k != "statement"})
+        assert not seed.leaked(shown), f"{who}: {seed.leaked(shown)}"
+
+
+@pytest.mark.lite_differs(_ANALYST_DIFFERS)
+def test_a_document_set_holds_a_mirrored_copy_only_for_a_reader_it_admits(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when a document set holds, counts or reports a mirrored copy for a caller
+    its access list leaves out: the outsider's set by the copies' own text, or by their
+    source alone, holds nothing, and another reader's copy of the same mirror is in no
+    set. The control: the person the list admits holds the one copy it admits, as a
+    mirror-only member under the address readers name, on a server that requires auth."""
+    org, ns = unique_org("leak-doc-set-mirror"), f"team-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    copy = asyncio.run(
+        _two_mirrored_copies(control_plane_url, org, ns, f"{nonce} minutes of the harbour board")
+    )
+    owner = mint_test_token(
+        org=org,
+        namespaces=[ns],
+        roles=["viewer"],
+        subject="source-owner",
+        is_service_account=False,
+        session_id=str(uuid.uuid4()),
+    )
+    outsider = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="outsider")
+    # By the copies' text, and by their source's name alone, which lists its mirror.
+    for spec in ({"contains": nonce}, {"sources": ["mirrored"]}):
+        body = {
+            "org": org,
+            "namespace": ns,
+            "sql": "SELECT groupArray(source_uri) FROM docs_m",
+            "doc_sets": {"m": spec},
+        }
+        mine = _doc_set_answer(control_plane_url, owner, body)
+        assert mine["rows"] == [[[copy.public_uri]]], (spec, mine)
+        (report,) = mine["doc_sets"]
+        assert (report["documents"], report["from_mirrors"]) == (1, 1), (spec, report)
+        assert "other-copy" not in json.dumps(mine)
+        theirs = _doc_set_answer(control_plane_url, outsider, body)
+        assert theirs["rows"] == [[[]]] and theirs["doc_sets"][0]["documents"] == 0, theirs
+        # The statement echoes the set's own text, which the caller sent.
+        shown = json.dumps({k: v for k, v in theirs.items() if k != "statement"})
+        assert nonce not in shown and copy.public_uri not in shown, shown
+        assert "other-copy" not in shown, shown
+
+
+async def _two_mirrored_copies(base: str, org: str, ns: str, text: str) -> Any:
+    """The mirrored source `mirrored` of `ns` with two copies of `text` in its mirror:
+    the one its owner reads, answered, and one only another person reads."""
+    from server.knowledge.domain.access_list import AccessList, to_json
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    async with process_stores(base):
+        copy = await _mirrored_copy.install(org, ns, text, AccessList(owner="source-owner"))
+        await _mirrored_copy.document(
+            org,
+            copy.mirror,
+            f"gdrive:other-copy#{copy.source}",
+            text,
+            title="Other copy",
+            access_json=to_json(AccessList(owner="other-owner")),
+            tags=("source-id:" + copy.source,),
+        )
+    return copy
+
+
 @pytest.mark.parametrize("mode", ["lexical", "hybrid"])
 def test_a_lexical_search_pinned_to_one_user_finds_no_other_users_row(
     control_plane_url, mint_test_token, mode: str

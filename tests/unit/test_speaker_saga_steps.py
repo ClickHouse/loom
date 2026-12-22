@@ -21,7 +21,7 @@ import pytest
 from server.core.datetimes import naive_utc_now
 from server.core.errors import PreconditionFailedError
 from server.core.listed_names import quoted_name
-from server.erasure.app import saga_steps, speaker_entries, speaker_saga
+from server.erasure.app import hold_waits, saga_steps, speaker_entries, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import census, speaker_items
@@ -58,11 +58,12 @@ async def _all_steps(run: speaker_saga.SpeakerRun) -> None:
         await step(run)
 
 
-def test_the_steps_run_suppress_decisions_rewrite_receipts_then_purge() -> None:
+def test_the_steps_run_suppress_decisions_rewrite_code_rows_receipts_then_purge() -> None:
     assert [n for n, _ in speaker_saga.SPEAKER_STEPS] == [
         "speaker.suppress",
         "speaker.decisions",
         "speaker.rewrite",
+        "speaker.code_rows",
         "speaker.receipts",
         "speaker.purge_versions",
     ]
@@ -880,3 +881,316 @@ async def test_the_census_reads_the_recorded_items_a_page_at_a_time(
     assert await speaker_saga.speaker_residue(run) == {"loom.discussion_turns": 2}
     reads = [limit for kind, _ns, limit in world.item_reads if kind == "document"]
     assert len(reads) >= 3 and set(reads) == {2}
+
+
+# ---- what the source removed, the code rows and the mirrors ----
+
+LOGIN = "github:octo-ana"
+MIRROR = "acl-0123456789abcdef0123abcd"
+OTHER_MIRROR = "acl-fedcba9876543210fedcabcd"
+
+
+def _removed_since(world: World, *, held: bool) -> Any:
+    """PLANNING previewed with Ana's passage, then a revision without her; `held`: a
+    revision below the head still holds her words."""
+    d = sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)])
+    world.add(d)
+    world.preview(d)
+    world.add(sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], (BEN,), revision=3))
+    if held:
+        world.copies[(NS, PLANNING)] = [d.text]
+        world.below[(NS, PLANNING)] = 2
+    return d
+
+
+# Fails when a passage a copy still holds is reported already removed, or one no copy holds
+# has its versions purged and counted as erased.
+@pytest.mark.parametrize("held", [False, True], ids=["no-copy", "a-copy-holds-it"])
+async def test_a_passage_the_source_removed_is_erased_from_its_copies_or_already_removed(
+    world: World, held: bool
+) -> None:
+    _removed_since(world, held=held)
+    run = _from_preview(world)
+    await speaker_saga.step_suppress(run)
+    await speaker_saga.step_rewrite(run)
+    assert world.rewritten == []
+    erased, removed = world.recorded("erased", NS), world.recorded("already_removed", NS)
+    assert (set(erased), set(removed)) == (({PLANNING}, set()) if held else (set(), {PLANNING}))
+    if held:
+        assert await speaker_saga.speaker_residue(run) == {"versions:loom.chunks": 2}
+    await speaker_saga.step_purge_versions(run)
+    assert (run.counts["copies_purged"], run.counts["already_removed"]) == (
+        (1, 0) if held else (0, 1)
+    )
+    assert world.copies.get((NS, PLANNING)) is None
+    assert (f"purge_below:{PLANNING}" in world.calls) is held
+    assert await speaker_saga.speaker_residue(run) == {}
+    # A resume records nothing again.
+    await speaker_saga.step_rewrite(run)
+    assert world.recorded("erased", NS) == erased
+    assert world.recorded("already_removed", NS) == removed
+
+
+# Fails when the rewrite loads a listed document again to judge it gone, or a resume judges
+# a document the saga rewrote, whose head no longer holds the person, as erased.
+async def test_the_rewrite_judges_a_removed_passage_from_the_head_it_loaded(
+    world: World,
+) -> None:
+    _removed_since(world, held=True)
+    interview = sw.meeting(INTERVIEW, [("Ben Ode", DEMO), ("Ana Ruiz", SHIP)])
+    world.add(interview)
+    world.preview(interview)
+    run = _from_preview(world)
+    await speaker_saga.step_suppress(run)
+    world.loads.clear()
+    await speaker_saga.step_rewrite(run)
+    assert world.rewritten == [INTERVIEW] and set(world.recorded("erased", NS)) == {PLANNING}
+    assert sorted(world.loads).count(("current", PLANNING)) == 1
+    world.rewritten.clear()
+    await speaker_saga.step_rewrite(run)
+    assert world.rewritten == [] and set(world.recorded("erased", NS)) == {PLANNING}
+    assert world.recorded("already_removed", NS) == {}
+
+
+# Fails when a listed document whose head lost the person's turns but keeps a title naming
+# them is recorded gone as well as retitled or removed: the receipt would count it twice,
+# and only on a first pass.
+@pytest.mark.parametrize("head", ["live", "deleted"])
+async def test_a_retitled_document_the_person_left_is_never_also_recorded_gone(
+    world: World, head: str
+) -> None:
+    title = "Planning with Ana Ruiz"
+    d = sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)], title=title)
+    world.add(d)
+    world.preview(d, names=["Ana Ruiz"])
+    world.add(
+        sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], (BEN,), title=title, revision=3),
+        deleted=head == "deleted",
+    )
+    if head == "deleted":
+        del world.live[(NS, PLANNING)]
+    world.copies[(NS, PLANNING)] = [d.text]
+    run = _from_preview(world, names=["Ana Ruiz"], titles={NS: {PLANNING: "retitle"}})
+    await speaker_saga.step_suppress(run)
+    await speaker_saga.step_rewrite(run)
+    written = "document" if head == "live" else "deleted"
+    assert set(world.recorded(written, NS)) == {PLANNING}
+    assert world.recorded("erased", NS) == world.recorded("already_removed", NS) == {}
+    await speaker_saga.step_purge_versions(run)
+    counted = "documents_rewritten" if head == "live" else "deleted_documents_purged"
+    assert (run.counts[counted], run.counts["copies_purged"], run.counts["already_removed"]) == (
+        1,
+        0,
+        0,
+    )
+    assert world.copies.get((NS, PLANNING)) is None
+
+
+async def test_a_listed_document_with_no_head_left_is_purged_whole(world: World) -> None:
+    d = _removed_since(world, held=True)
+    del world.live[(NS, PLANNING)]
+    run = _from_preview(world)
+    await speaker_saga.step_suppress(run)
+    await speaker_saga.step_rewrite(run)
+    assert world.recorded("erased", NS)[PLANNING] == {"rev": 0, "deleted": False}
+    await speaker_saga.step_purge_versions(run)
+    assert f"purge_headless:{PLANNING}" in world.calls
+    assert world.copies.get((NS, PLANNING)) is None and SHIP in d.text
+    assert run.counts["copies_purged"] == 1
+
+
+# Fails when the release takes an `erased` document by its head's turns: a deleted head or
+# none at all holds none of the person's, so the hold's end would leave every copy below.
+@pytest.mark.parametrize("head", ["deleted", "none"])
+async def test_an_erased_document_held_at_the_purge_goes_once_its_hold_is_released(
+    world: World, monkeypatch: pytest.MonkeyPatch, head: str
+) -> None:
+    d = _removed_since(world, held=True)
+    last = world.live.pop((NS, PLANNING))
+    if head == "deleted":
+        world.add(last, deleted=True)
+    scope = sw.stored(sw.request(preview_id=sw.PREVIEW_ID))
+    run = sw.run_of(scope)
+    await speaker_saga.step_suppress(run)
+    await speaker_saga.step_rewrite(run)
+    assert world.recorded("erased", NS)[PLANNING]["deleted"] is (head == "deleted")
+    world.holds[(NS, PLANNING)] = (7,)
+    await speaker_saga.step_purge_versions(run)
+    [wait] = world.waits
+    assert world.copies[(NS, PLANNING)] == [d.text]
+
+    async def entry(org: str, ns: str, entry_id: str) -> sm.SuppressionEntry | None:
+        return sw.entry_of(scope) if entry_id == wait["suppression_entry"] else None
+
+    monkeypatch.setattr(speaker_entries, "entry", entry)
+    del world.holds[(NS, PLANNING)]
+    rows = world.rows([PLANNING], wait["suppression_entry"])
+    # No ReleaseLeft: the count read after the purge found no row left.
+    await speaker_saga.erase_released(sw.ORG, NS, [PLANNING], erasure_id=sw.ERASURE_ID, rows=rows)
+    assert world.copies.get((NS, PLANNING)) is None and (NS, PLANNING) not in world.gone
+
+
+# Fails when the release purges an `erased` document with no head without reading the
+# holds again: a hold placed after the release leg chose its waits would lose every copy.
+async def test_an_erased_document_with_no_head_held_again_at_its_release_waits(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    d = _removed_since(world, held=True)
+    del world.live[(NS, PLANNING)]
+    scope = sw.stored(sw.request(preview_id=sw.PREVIEW_ID))
+    run = sw.run_of(scope)
+    await speaker_saga.step_suppress(run)
+    await speaker_saga.step_rewrite(run)
+    world.holds[(NS, PLANNING)] = (7,)
+    await speaker_saga.step_purge_versions(run)
+    [wait] = world.waits
+
+    async def entry(org: str, ns: str, entry_id: str) -> sm.SuppressionEntry | None:
+        return sw.entry_of(scope) if entry_id == wait["suppression_entry"] else None
+
+    monkeypatch.setattr(speaker_entries, "entry", entry)
+    world.holds[(NS, PLANNING)] = (8,)  # placed once the first hold's release was read
+    rows = world.rows([PLANNING], wait["suppression_entry"])
+    with pytest.raises(hold_waits.ReleaseLeft):
+        await speaker_saga.erase_released(
+            sw.ORG, NS, [PLANNING], erasure_id=sw.ERASURE_ID, rows=rows
+        )
+    assert world.copies[(NS, PLANNING)] == [d.text]
+    assert f"purge_headless:{PLANNING}" not in world.calls
+
+
+async def test_code_rows_lose_the_text_of_each_login_the_person_matched(world: World) -> None:
+    world.logins = ("octo-ana",)
+    run = _run(world, upstream_ids=[LOGIN], namespaces=[NS, "sales"])
+    assert await speaker_saga.step_code_rows(run) == 2
+    assert world.stripped == [(NS, ("octo-ana",)), ("sales", ("octo-ana",))]
+    assert run.counts["code_rows_stripped"] == 2
+    assert sm.CODE_HOST_KIND in run.detail["upstream_holders"]
+    # Run again, the step strips the rows it finds and counts them.
+    world.stripped.clear()
+    await speaker_saga.step_code_rows(run)
+    assert world.stripped == [(NS, ("octo-ana",)), ("sales", ("octo-ana",))]
+
+
+# Fails when the strip or its census reads every scope namespace: only a history read from
+# the code host names its authors by login, and an author of the same name in another
+# history is another forge's account, which the preview never listed.
+async def test_code_rows_are_stripped_and_counted_only_where_the_history_names_logins(
+    world: World,
+) -> None:
+    world.logins = ("octo-ana",)
+    world.code_hosted = (NS,)
+    run = _run(world, upstream_ids=[LOGIN], namespaces=[NS, "sales"])
+    assert await speaker_saga.step_code_rows(run) == 1
+    assert world.stripped == [(NS, ("octo-ana",))]
+    await speaker_saga.speaker_residue(run)
+    assert world.code_counted == [(NS,)]
+
+
+async def test_a_replay_strips_the_code_rows_again_without_counting_them(
+    world: World,
+) -> None:
+    world.logins = ("octo-ana",)
+    run = _run(world, upstream_ids=[LOGIN])
+    await speaker_saga.step_code_rows(run)
+    replay = _run(world, upstream_ids=[LOGIN])
+    replay.replay = True
+    replay.counts.update(run.counts)
+    await speaker_saga.step_code_rows(replay)
+    assert world.stripped == [(NS, ("octo-ana",))] * 2
+    assert replay.counts["code_rows_stripped"] == run.counts["code_rows_stripped"] == 1
+
+
+async def test_a_person_with_no_login_strips_no_code_row(world: World) -> None:
+    world.logins = ("octo-ana",)
+    run = _run(world)
+    assert await speaker_saga.step_code_rows(run) == 0
+    assert world.stripped == [] and run.counts.get("code_rows_stripped", 0) == 0
+    assert sm.CODE_HOST_KIND not in run.detail.get("upstream_holders", [])
+
+
+# Fails when a late or read-back decision outside a namespace admin's reach is dropped
+# without a count: it stays, quoting the person, and the receipt must say so.
+async def test_late_and_read_back_decisions_outside_the_reach_are_counted_not_purged(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    late_here, late_there = (NS, "extractor", "-", "-", "late"), ("ops", "x", "-", "-", "l2")
+    back_here, back_there = (NS, "extractor", "-", "-", "back"), ("sales", "x", "-", "-", "b2")
+    world.late[NS] = [late_here, late_there]
+    world.logins = ("octo-ana",)
+    cited: list[list[str]] = []
+
+    async def authored_changes(org: str, ns: str, logins: Any, **kw: Any) -> list[int]:
+        return [41] if kw["after"] == 0 else []
+
+    async def read_back(org: str, ns: str, uris: list[str]) -> list[Any]:
+        cited.append(uris)
+        return [back_here, back_there]
+
+    monkeypatch.setattr(speaker_saga.person_rows, "citation_repositories", lambda org: {NS: "a/b"})
+    monkeypatch.setattr(speaker_saga.speaker_code_rows, "authored_changes", authored_changes)
+    monkeypatch.setattr(speaker_saga.speaker_decisions, "read_back", read_back)
+    run = _run(world, upstream_ids=[LOGIN])
+    await _recorded_planning(run)
+    await speaker_saga.step_decisions(run)
+    assert world.decisions() == {late_here, back_here} and len(cited) == 1
+    assert run.counts["decisions_outside_scope"] == 2
+
+
+def test_a_decision_in_an_included_mirror_is_in_a_namespace_admins_reach() -> None:
+    scope = sw.run_of(
+        sw.stored(sw.request(mirrors={MIRROR: "include", OTHER_MIRROR: "leave"}))
+    ).scope
+    keys = {ns: (ns, "-", "-", "-", "d1") for ns in (NS, MIRROR, OTHER_MIRROR, "sales")}
+    assert {ns for ns, k in keys.items() if speaker_saga.in_reach(scope, k)} == {NS, MIRROR}
+
+
+@pytest.mark.parametrize("choice", ["include", "leave"])
+async def test_an_included_mirror_line_is_erased_and_a_left_one_untouched(
+    world: World, choice: str
+) -> None:
+    copy = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], ns=MIRROR)
+    world.add(_planning(), copy)
+    world.preview(_planning())
+    world.live_mirrors = {NS: MIRROR}
+    run = _from_preview(world, mirrors={MIRROR: choice})
+    await _all_steps(run)
+    # The entry is the scope's: the mirror's writes are kept out by their home's.
+    assert {ns for ns, _id in world.entries} == {NS}
+    assert SHIP not in world.head(PLANNING).text
+    assert (SHIP in world.head(PLANNING, ns=MIRROR).text) is (choice == "leave")
+    assert run.counts["documents_rewritten"] == 1
+    assert run.detail.get("mirror_lines") == ({MIRROR: 1} if choice == "include" else None)
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
+# Fails when a held copy in an included mirror waits on an entry of the mirror, which holds
+# none: its release finds no entry and marks the wait done with the person's turns left.
+async def test_a_held_copy_in_an_included_mirror_is_erased_once_its_hold_is_released(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copy = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], ns=MIRROR)
+    world.add(_planning(), copy)
+    world.preview(_planning())
+    world.live_mirrors = {NS: MIRROR}
+    world.holds[(MIRROR, PLANNING)] = (7,)
+    scope = sw.stored(sw.request(preview_id=sw.PREVIEW_ID, mirrors={MIRROR: "include"}))
+    run = sw.run_of(scope)
+    await _all_steps(run)
+    home = speaker_entries.entry_id_of(sw.ERASURE_ID, NS)
+    [wait] = world.waits
+    assert (wait["namespace"], wait["suppression_entry"]) == (MIRROR, home)
+    assert world.entries[(NS, home)]["decision_reach"] == (NS, MIRROR)
+    assert SHIP in world.head(PLANNING, ns=MIRROR).text
+
+    async def entry(org: str, ns: str, entry_id: str) -> sm.SuppressionEntry | None:
+        return sw.entry_of(scope) if (ns, entry_id) == (NS, home) else None
+
+    monkeypatch.setattr(speaker_entries, "entry", entry)
+    del world.holds[(MIRROR, PLANNING)]
+    rows = world.rows([PLANNING], wait["suppression_entry"])
+    await speaker_saga.erase_released(
+        sw.ORG, MIRROR, [PLANNING], erasure_id=sw.ERASURE_ID, rows=rows
+    )
+    assert SHIP not in world.head(PLANNING, ns=MIRROR).text
+    assert DEMO in world.head(PLANNING, ns=MIRROR).text

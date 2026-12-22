@@ -3361,9 +3361,10 @@ token or a reader a row's access list leaves out, or passes an erasure with rows
 live. Such a statement runs inside `ch.decision_reads()`, which adds
 `use_query_condition_cache = 0` over a caller's own value as each statement in the block is
 built, tasks spawned inside it included, or sends `ch.decision_settings()` itself. The
-funnels that do are the erasure residue census, the speaker erasure's census, the org
-deletion's residue count, the residue count of a released hold's documents and the whole
-speaker release runner, the directory read of a person's spellings, the revocation
+funnels that do are the erasure residue census, the speaker erasure's census and its read
+of the copies below the head of a passage gone since the preview, the org deletion's
+residue count, the residue count of a released hold's documents and the whole speaker
+release runner, the directory read of a person's spellings, the revocation
 snapshot and the keyed and outright revocation reads, the grant load, the reads of the
 restricted or closed directory rows of one org and of several, the provisioning decision
 of a cell that requires SCIM provisioning (under the Postgres authority its reads of the

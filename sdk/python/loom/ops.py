@@ -8299,6 +8299,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "decision.record": {"depends_on": "", "supersedes": ""},
     "erasure.list": {"person_email": ""},
     "facts.traverse": {"closure": ""},
+    "insights.query": {"doc_sets": "doc_sets"},
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
@@ -16962,7 +16963,7 @@ class SpeakerNamingDecision(TypedDict, total=False):
 
 
 class SpeakerMatchedId(TypedDict, total=False):
-    "One of the person's upstream ids, answered to the requester only and never stored."
+    "One of the person's upstream ids, answered to the requester only."
 
     kind: Required[str]
     id: Required[str]
@@ -17035,12 +17036,38 @@ class ErasureStatusOutput(TypedDict, total=False):
     found_after_preview: NotRequired[Optional[int]]
     name_only_not_erased: NotRequired[Optional[int]]
     deleted_documents_purged: NotRequired[Optional[int]]
+    copies_purged: NotRequired[Optional[int]]
+    already_removed: NotRequired[Optional[int]]
+    left_out: NotRequired[Optional[int]]
+    code_rows_stripped: NotRequired[Optional[int]]
+    matched_ids: NotRequired[Optional[list["SpeakerReceiptId"]]]
+    mirror_lines: NotRequired[Optional[list["SpeakerReceiptMirror"]]]
+    upstream_holders: NotRequired[Optional[list[str]]]
+    held_outside: NotRequired[Optional[list[str]]]
+    unattributed: NotRequired[Optional[str]]
+    scope_sentence: NotRequired[Optional[str]]
 
 
 class SourceWithoutReader(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     kind: Required[str]
+
+
+class SpeakerReceiptId(TypedDict, total=False):
+    "One upstream id a person erasure's preview matched."
+
+    kind: Required[str]
+    id_sha256: Required[str]
+    step: Required[str]
+
+
+class SpeakerReceiptMirror(TypedDict, total=False):
+    "A mirror line of a person erasure: the mirror's copies are erased when included."
+
+    code: Required[str]
+    choice: Required[Literal["include", "leave"]]
+    count: NotRequired[Optional[int]]
 
 
 class ErasureSuppressionsListInput(TypedDict, total=False):
@@ -18151,7 +18178,25 @@ class InsightsQueryInput(TypedDict, total=False):
     namespace: Required[str]
     sql: Required[str]
     limit: NotRequired[int]
+    doc_sets: NotRequired[Optional[dict[str, "DocSetSpec"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class DocSetSpec(TypedDict, total=False):
+    "The documents of one named set: those of the namespace, and the mirrored copies"
+
+    query: NotRequired[Optional[str]]
+    match: NotRequired[Literal["any", "all"]]
+    contains: NotRequired[Optional[str]]
+    contains_whole: NotRequired[bool]
+    tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
+    uri_prefix: NotRequired[list[str]]
+    sources: NotRequired[list[str]]
+    kinds: NotRequired[list[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    date: NotRequired[Literal["modified", "created"]]
 
 
 class InsightsQueryBody(TypedDict, total=False):
@@ -18160,6 +18205,7 @@ class InsightsQueryBody(TypedDict, total=False):
     namespace: NotRequired[str]
     sql: Required[str]
     limit: NotRequired[int]
+    doc_sets: NotRequired[Optional[dict[str, "DocSetSpec"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -18169,11 +18215,46 @@ class InsightsQueryOutput(TypedDict, total=False):
     row_count: NotRequired[int]
     truncated: NotRequired[bool]
     sql_digest: NotRequired[str]
+    doc_sets: NotRequired[list["DocSetReport"]]
+    statement: NotRequired[str]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class AnalysisColumn(TypedDict, total=False):
     name: Required[str]
     type: Required[str]
+
+
+class DocSetReport(TypedDict, total=False):
+    "What one named set held when the statement read it."
+
+    name: Required[str]
+    documents: NotRequired[int]
+    from_mirrors: NotRequired[int]
+    form: NotRequired[Literal["external", "parameter"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    resolve_ms: NotRequired[int]
+
+
+class Cut(TypedDict, total=False):
+    "Where a reply was cut, what it left out and the call that reads the rest."
+
+    reason: Required[
+        Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
+    ]
+    dropped: NotRequired[Optional[int]]
+    clipped: NotRequired[Optional[int]]
+    remaining: NotRequired[Optional[int]]
+    next: NotRequired[Optional["NextCall"]]
+    next_live: NotRequired[Optional["NextCall"]]
+
+
+class NextCall(TypedDict, total=False):
+    "The one call that continues or completes a read."
+
+    op: Required[str]
+    arguments: NotRequired[dict[str, Any]]
 
 
 class InsightsSqlAccessInput(TypedDict, total=False):
@@ -18774,26 +18855,6 @@ class KnowledgeCatalogOutput(TypedDict, total=False):
     pushed_sets: NotRequired[list["PushedSet"]]
     summary: NotRequired[list[str]]
     next: NotRequired[Optional["NextCall"]]
-
-
-class Cut(TypedDict, total=False):
-    "Where a reply was cut, what it left out and the call that reads the rest."
-
-    reason: Required[
-        Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
-    ]
-    dropped: NotRequired[Optional[int]]
-    clipped: NotRequired[Optional[int]]
-    remaining: NotRequired[Optional[int]]
-    next: NotRequired[Optional["NextCall"]]
-    next_live: NotRequired[Optional["NextCall"]]
-
-
-class NextCall(TypedDict, total=False):
-    "The one call that continues or completes a read."
-
-    op: Required[str]
-    arguments: NotRequired[dict[str, Any]]
 
 
 class CatalogCard(TypedDict, total=False):
