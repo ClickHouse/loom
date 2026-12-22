@@ -502,9 +502,9 @@ def _audience_header_refused(
     call names its audience in its own `audience` argument: the header is refused, never
     read as every turn's audience nor left out of an answer for the caller alone."""
     from server.auth.bearer import audience_unsupported
-    from server.auth.reach import AUDIENCE_HEADER
+    from server.auth.reach import header_names_audience
 
-    if not (request.headers.get(AUDIENCE_HEADER) or "").strip():
+    if not header_names_audience(request.headers):
         return None
     refused = audience_unsupported(
         "MCP takes an audience in a tool call's `audience` argument, not the "

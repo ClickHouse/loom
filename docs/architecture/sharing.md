@@ -263,11 +263,12 @@ cut answers `partial` with reason `audience`, so the answer never reads as compl
 the answer echoes the audience sent (`audience`, left out when none was). An authority
 Loom keeps for an owner, such as a source's registration, is decided for that owner
 alone, never for the audience of the request that reads it. A route that verifies a
-bearer, other than the op endpoint, the download and the chat route, refuses both a token
-bound to an audience and an `X-Loom-Audience` header with `audience_unsupported`, with a
-token or without; `/v1/whoami` reports the audience instead, and `/v1/health` serves its
-anonymous view. Over MCP, a tool call names its audience in its `audience` argument, and a
-request that sends the header is refused: one connection serves many turns. A token bound
+bearer, other than the op endpoint, the download, the chat route and MCP, refuses both a
+token bound to an audience and an `X-Loom-Audience` header with `audience_unsupported`,
+with a token or without, once the token is verified; `/v1/whoami` reports the audience
+instead, and `/v1/health` serves its anonymous view. Over MCP, a tool call names its
+audience in its `audience` argument, and a request that sends the header, a session's
+`DELETE` included, is refused: one connection serves many turns. A token bound
 to an audience gets its `initialize` and
 `server/discover` instructions without the caller's profile, and the primer's other
 surfaces (the `loom` prompt, `resources/read` and the `loom_activate` tool) refuse it with

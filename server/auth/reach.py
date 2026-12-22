@@ -40,7 +40,7 @@ import asyncio
 import dataclasses
 import logging
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -201,6 +201,12 @@ def parse_audience(text: str) -> Audience:
     ):
         return Audience("user", name=name, sent=value)
     raise _unresolved()
+
+
+def header_names_audience(headers: Mapping[str, str]) -> bool:
+    """Whether a request's `X-Loom-Audience` header names an audience: any value but a
+    blank one, so a route that cannot keep its answer to it refuses an unparsable one too."""
+    return bool((headers.get(AUDIENCE_HEADER) or "").strip())
 
 
 def _person(auth: AuthInfo) -> str:
@@ -500,6 +506,7 @@ __all__ = [
     "bound",
     "current",
     "for_token",
+    "header_names_audience",
     "narrowed",
     "note_unlisted",
     "note_withheld",

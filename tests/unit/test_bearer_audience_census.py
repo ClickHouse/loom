@@ -1,8 +1,8 @@
 """An audience, a token's or the `X-Loom-Audience` header's, is served only by a route
-that keeps its answer to it: every `verify_bearer_header` call refuses both
-(`audience="refuse"`, the default, with the request's header passed) unless it is listed
-here with how the route keeps to it, and every other module that verifies a token itself
-is listed with how it treats the token."""
+that keeps its answer to it: a route calls `verify_bearer_header` itself only when it is
+listed here with how it keeps to it, every other route calls `verify_request_bearer`,
+which refuses both, and every other module that verifies a token itself is listed with
+how it treats the token."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ VERIFIES_ITSELF = {
         "answers an audience-bound token, or any token sent with the header, as an anonymous caller"
     ),
     "server/identity/app/scim_groups.py": (
-        "refuses the token and the header 403 `audience_unsupported`"
+        "refuses the token and the header 403 `audience_unsupported` once the token is verified"
     ),
     "server/transport/mcp_auth.py": (
         "MCP binds the token's audience on `tools/call`, refuses the token on "
@@ -40,10 +40,11 @@ VERIFIES_ITSELF = {
 
 @functools.cache
 def _calls() -> dict[str, dict[str, list[ast.Call]]]:
-    """The calls under `server/` of `verify_bearer_header` and `authenticate_token`, by
-    name and then by module."""
+    """The calls under `server/` of `verify_bearer_header`, `verify_request_bearer` and
+    `authenticate_token`, by name and then by module."""
     found: dict[str, dict[str, list[ast.Call]]] = {
         "verify_bearer_header": {},
+        "verify_request_bearer": {},
         "authenticate_token": {},
     }
     for path in sorted((ROOT / "server").rglob("*.py")):
@@ -61,34 +62,20 @@ def _mode(call: ast.Call) -> str:
     return next((ast.literal_eval(k.value) for k in call.keywords if k.arg == "audience"), "refuse")
 
 
-def _modes() -> dict[str, set[str]]:
-    return {
-        path: {_mode(call) for call in calls}
-        for path, calls in _calls()["verify_bearer_header"].items()
+def test_only_a_listed_route_calls_verify_bearer_header() -> None:
+    """`verify_bearer_header` reads no `X-Loom-Audience` header, so only a route that keeps
+    its answer to the audience (`audience="route"`) calls it; every other route calls
+    `verify_request_bearer`, which refuses the token and the header."""
+    calls = {
+        path: held
+        for path, held in _calls()["verify_bearer_header"].items()
+        if path != "server/auth/bearer.py"
     }
-
-
-def test_only_the_listed_routes_serve_an_audience_bound_token() -> None:
-    modes = _modes()
-    routes = {path for path, held in modes.items() if "route" in held}
-    assert routes == set(ROUTE), (
-        "a route that serves an audience-bound token keeps its answer to the audience, and "
-        "is listed in ROUTE with how"
+    assert set(calls) == set(ROUTE), (
+        "a route that keeps its answer to an audience is listed in ROUTE with how"
     )
-    assert len(modes) > len(ROUTE), "the other routes refuse the token"
-
-
-def test_every_route_that_refuses_an_audience_passes_the_header() -> None:
-    unread = sorted(
-        f"{path}:{call.lineno}"
-        for path, calls in _calls()["verify_bearer_header"].items()
-        for call in calls
-        if _mode(call) == "refuse" and not any(k.arg == "audience_header" for k in call.keywords)
-    )
-    assert not unread, (
-        "a route that refuses an audience refuses the X-Loom-Audience header too: pass "
-        f"`audience_header=request.headers.get(AUDIENCE_HEADER)` at {unread}"
-    )
+    assert {_mode(call) for held in calls.values() for call in held} == {"route"}
+    assert _calls()["verify_request_bearer"], "the other routes refuse both"
 
 
 def test_every_module_that_verifies_a_token_itself_is_listed() -> None:

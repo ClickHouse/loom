@@ -867,6 +867,23 @@ def _bound_connection(request: Request, req: dict[str, Any], method: str) -> dic
     return None
 
 
+def _refused_before_dispatch(
+    request: Request, response: Response, payload: Any, auth: Any, mode: str
+) -> dict[str, Any] | None:
+    """A POST's refusal once its bearer is read, before any message is dispatched: 401 for
+    one with no principal that sends a method `mode` gates, 403 for one that sends
+    `X-Loom-Audience` (`_audience_header_refused`); None for one MCP serves."""
+    gated = _first_method_requiring_auth(payload, mode) if auth is None else None
+    if gated is not None:
+        return _reject_unauthenticated(
+            request,
+            response,
+            payload,
+            message=f"missing bearer token ({gated} requires auth in mcp_auth_mode={mode!r})",
+        )
+    return _audience_header_refused(request, response, payload)
+
+
 def attach(app: FastAPI) -> None:
     router = APIRouter()
 
@@ -930,15 +947,9 @@ def attach(app: FastAPI) -> None:
                 e,
             )
             auth = None
-        gated = _first_method_requiring_auth(payload, mode) if auth is None else None
-        if gated is not None:
-            return _reject_unauthenticated(
-                request,
-                response,
-                payload,
-                message=f"missing bearer token ({gated} requires auth in mcp_auth_mode={mode!r})",
-            )
-        if (refused := _audience_header_refused(request, response, payload)) is not None:
+        if (
+            refused := _refused_before_dispatch(request, response, payload, auth, mode)
+        ) is not None:
             return refused
 
         async def _dispatch_one(req: Any) -> dict[str, Any] | None:
@@ -1024,7 +1035,8 @@ def attach(app: FastAPI) -> None:
         closes the ones that go idle. A DELETE costs one indexed read of the run
         by (org, id), plus a close when it finds one, under the caller's
         ClickHouse quota key; it draws the rate limiter like a run.complete call,
-        so a loop of them is answered 429 instead of reaching ClickHouse."""
+        so a loop of them is answered 429 instead of reaching ClickHouse. One that
+        sends `X-Loom-Audience` is refused, as every MCP request that sends it is."""
         from server.auth.jwt import TokenError
 
         mode = _effective_auth_mode()
@@ -1038,6 +1050,8 @@ def attach(app: FastAPI) -> None:
             auth = None
         if mode != "open" and auth is None:
             return _reject_unauthenticated(request, response, None, message="missing bearer token")
+        if (refused := _audience_header_refused(request, response, None)) is not None:
+            return refused
         from server.auth.context import set_current_auth
         from server.identity.domain.read_scope import pinned_user
 

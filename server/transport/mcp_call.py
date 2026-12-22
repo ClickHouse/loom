@@ -1370,8 +1370,8 @@ async def _call_reach(
 ) -> reach.Reach | dict[str, Any]:
     """The call's reach (`gates.audience`): its `audience` argument or the token's claim.
     A connection that sends the header was refused before any call
-    (`mcp_auth._audience_header_refused`). Returns the reach, or the refusal as a tool
-    result: VALIDATION_FAILED (`audience_conflict`, `audience_unresolved`) or
+    (`mcp_auth._audience_header_refused`), so no argument conflicts with one. Returns the
+    reach, or the refusal as a tool result: VALIDATION_FAILED (`audience_unresolved`) or
     AUTH_INSUFFICIENT (`audience_bound`)."""
     try:
         return await gates.audience(op, auth, input_obj, None, transport="mcp")

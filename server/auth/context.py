@@ -162,15 +162,15 @@ def set_current_auth(auth: AuthInfo | None) -> None:
     set_quota_key(quota_key_for(auth))
 
 
-# The fan-outs the current principal resolved (`server.auth.fanout`), by org, cap
-# and kinds, kept for the rest of its request: MCP resolves one to address an
-# unaddressed search, and the search's plan and sections read it again beside the
-# knowledge fan-out.
+# The fan-outs the current principal resolved (`server.auth.fanout`), by org, cap,
+# kinds and the audience that narrows the request (None for the caller alone), kept
+# for the rest of its request: MCP resolves one to address an unaddressed search, and
+# the search's plan and sections read it again beside the knowledge fan-out.
 # Each read sets a new mapping, so a task's reads stay its own. Binding a
 # principal clears it.
-fanout_memo: ContextVar[Mapping[tuple[str, int, str | None], Fanout] | None] = ContextVar(
-    "loom_fanout", default=None
-)
+fanout_memo: ContextVar[
+    Mapping[tuple[str, int, str | None, reach.Audience | None], Fanout] | None
+] = ContextVar("loom_fanout", default=None)
 
 # A delegated token's creator grants, (org, namespace, creator) -> role, read
 # once per request by `authz._check_delegated`. Binding a principal resets it.

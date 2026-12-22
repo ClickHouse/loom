@@ -73,10 +73,10 @@ async def _platform_admin(request: Request) -> AuthInfo | None:
     from server.auth import bot_flags
     from server.auth.bearer import bearer_token
     from server.auth.jwt import TokenError, authenticate_token
-    from server.auth.reach import AUDIENCE_HEADER
+    from server.auth.reach import header_names_audience
     from server.operations.base import Role
 
-    if (request.headers.get(AUDIENCE_HEADER) or "").strip():
+    if header_names_audience(request.headers):
         return None
 
     try:

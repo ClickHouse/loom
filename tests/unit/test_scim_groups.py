@@ -220,10 +220,13 @@ def test_an_audience_pushes_no_group(
     """Fails when an org admin's token bound to an audience, or one sent with an
     `X-Loom-Audience` header, is served here: no answer of this route is kept to the
     audience, so it is refused as every raw route refuses one."""
+    from server.auth import scim_routes
+
     counted: list[str] = []
-    monkeypatch.setattr(
-        scim_groups, "record_auth_refusal", lambda e, **_: counted.append(auth_refusal_reason(e))
-    )
+    for counts in (scim_groups, scim_routes):
+        monkeypatch.setattr(
+            counts, "record_auth_refusal", lambda e, **_: counted.append(auth_refusal_reason(e))
+        )
     c = _client()
     bound = "everyone" if sent == "claim" else ""
     token = mint_token("sa:idp", ORG, ["*"], ["org_admin"], secret=SECRET, aud_principal=bound)
