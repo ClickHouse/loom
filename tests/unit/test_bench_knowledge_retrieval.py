@@ -350,7 +350,8 @@ def test_a_search_query_run_records_the_default_reranker_and_is_held_to_it(
         httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(answer), **kw)
     )
     out = tmp_path / "report.json"
-    argv = ["--phase", "search", "--namespace", "knowledge-retrieval-x", "--op", "search.query"]
+    argv = ["--base-url", "http://loom.test", "--phase", "search"]
+    argv += ["--namespace", "knowledge-retrieval-x", "--op", "search.query"]
     monkeypatch.setattr("sys.argv", ["knowledge_retrieval.py", *argv, "--out", str(out)])
     if why:
         with pytest.raises(SystemExit, match=why):

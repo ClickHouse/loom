@@ -336,12 +336,11 @@ def test_a_setting_arm_the_reports_cannot_measure_is_refused(
         _report(_scores(300, 0.5), params=params, settings={**settings, setting: v}) for v in values
     ]
     if why:
-        with pytest.raises(SystemExit, match=f"^the reports cannot measure {setting}: "):
-            gate(*reports, arm_setting=setting)
-        with pytest.raises(SystemExit, match=why):
+        refusal = f"^the reports cannot measure {setting}: .*{why}"
+        with pytest.raises(SystemExit, match=refusal):
             gate(*reports, arm_setting=setting)
         unrecorded = [_report(_scores(300, 0.5), params=params, settings=settings)] * 2
-        with pytest.raises(SystemExit, match=f"^the reports cannot measure {setting}: "):
+        with pytest.raises(SystemExit, match=refusal):
             gate(*unrecorded, arm_setting=setting)
         return
     (verdict,) = gate(*reports, arm_setting=setting)

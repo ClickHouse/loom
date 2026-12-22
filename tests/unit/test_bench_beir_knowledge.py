@@ -398,7 +398,8 @@ def test_a_search_query_run_records_the_default_reranker_and_is_held_to_it(
         httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(answer), **kw)
     )
     out = tmp_path / "report.json"
-    argv = ["--data", str(data), "--phase", "search", "--namespace", "beir-x"]
+    argv = ["--base-url", "http://loom.test", "--data", str(data), "--phase", "search"]
+    argv += ["--namespace", "beir-x"]
     argv += ["--op", "search.query", "--out", str(out)]
     monkeypatch.setattr("sys.argv", ["beir_knowledge.py", *argv])
     if why:

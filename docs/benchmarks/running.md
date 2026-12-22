@@ -551,13 +551,17 @@ you name, search it once per arm and pass, and compare the reports:
 ```
 
 An arm on `knowledge.search` that leaves `rerank` out sends `rerank: "none"`, whatever the
-deployment default, and an arm whose answers contradict what it sent fails: a reranked
-answer under `none`, a named reranker applied to no answer, or an answer that ran under
-another reranker or under none (the knowledge leg's `rerank` in `coverage`) ends the run,
-as does an answer that names a field the arm sent in `ignored_args`, or in `applied` as
-served otherwise (such as `rewrite` on a deployment that turned the leg off). A search
-reranked with `builtin:openai` calls the server's `llm_model` once. The named namespace is
-kept: the ingest prints the `loom namespaces-gc` command that erases it.
+deployment default. A run ends when its answers contradict what the arm sent:
+
+- a reranked answer under `none`;
+- a named reranker applied to no answer;
+- an answer that ran under another reranker or under none (the knowledge leg's `rerank` in
+  `coverage`);
+- an answer that names a field the arm sent in `ignored_args`, or in `applied` as served
+  otherwise (such as `rewrite` on a deployment that turned the leg off).
+
+A search reranked with `builtin:openai` calls the server's `llm_model` once. The named
+namespace is kept: the ingest prints the `loom namespaces-gc` command that erases it.
 
 `--compare` reads reports and asks no server. The first report is the baseline and each
 other one a pass of the treatment. It prints every report's metrics, overall and by query
@@ -635,15 +639,18 @@ An arm that leaves `rerank` out reranks the section as the deployment does by de
 report counts the reranked answers in `reranked` and records the reranker in force
 (`knowledge_search_rerank_default`) in `settings`, an admin read as with `--setting`, so
 the gate refuses a pair whose reranker changed between the arms. The run fails when the
-answers disagree with that record: a reranker set that was applied to no answer, because
-the server refused the name, a read that may call no model consults no default, or it was
-skipped on every query; none set though an answer was reranked; or an answer that ran
-under another reranker or under none, as one from a replica that has not yet read a change
-of the setting does. An arm that names a reranker, or `none`, fails the run when the
-answers say otherwise, as on `knowledge.search`. A reranker pair on `search.query` names
-`rerank` in both arms (`--param rerank=none` on the baseline, or the reranker in force): a
-baseline that leaves `rerank` out runs at the deployment default, which may be the
-treatment's reranker.
+answers disagree with that record:
+
+- a reranker set that was applied to no answer: the server refused its name, the read may
+  call no model so no default applies, or the reranker was skipped on every query;
+- none set, though an answer was reranked;
+- an answer that ran under another reranker or under none, as one from a replica that has
+  not yet read a change of the setting does.
+
+An arm that names a reranker, or `none`, fails the run when the answers say otherwise, as
+on `knowledge.search`. A reranker pair on `search.query` names `rerank` in both arms
+(`--param rerank=none` on the baseline, or the reranker in force): a baseline that leaves
+`rerank` out runs at the deployment default, which may be the treatment's reranker.
 
 On either op the report counts in `literal_ran` the queries whose literal passes ran
 (the knowledge leg's `literal` in `coverage` reads `first` or `none`), and a query whose
