@@ -910,7 +910,10 @@ async def _set_bot_quota(input: RatelimitSetInput, info: Any, org: str) -> Ratel
     if bot is None or bot["org"] != org:
         raise HTTPException(
             status_code=404,
-            detail={"code": "NOT_FOUND", "message": f"no bot {name!r} in org {org!r}"},
+            detail={
+                "code": "NOT_FOUND",
+                "message": f"no bot {quoted_name(name)} in org {quoted_name(org)}",
+            },
         )
     key = (org, name)
     out: dict[str, Any] = {"ok": True, "scope": "subject", "key": name, "op_class": ""}
