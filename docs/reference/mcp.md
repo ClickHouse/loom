@@ -803,6 +803,7 @@ does.
 | `items`              | yes    | Several documents in one call.                                                                  |
 | `chars`              | yes    | A span of the text in characters.                                                               |
 | `lines`              | yes    | A range of the text's lines.                                                                    |
+| `fresh`              | yes    | Each document served read from its source now, beside its stored copy.                          |
 | `revision`           | yes    | The document at this published revision.                                                        |
 | `fields`             | yes    | Only these answer fields.                                                                       |
 | `reply_chars`        | hidden | At most this many characters in the reply.                                                      |

@@ -197,6 +197,9 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "Only this span of the text in characters, from 0 with end exclusive; not with lines."
     ),
     ("loom_fetch", "lines"): "Only these lines of the text, from 1, both ends included.",
+    ("loom_fetch", "fresh"): (
+        "Also read each document served from its source now, beside its stored copy; default false."
+    ),
     ("loom_fetch", "revision"): "The document as it was at this published revision (1, 2, ...).",
     ("loom_fetch", "fields"): (
         "Only these answer fields; each answer keeps found, its address and the span it holds."
