@@ -225,6 +225,27 @@ def _error_args(error: BaseException | str, *, keep_error_message: bool) -> dict
     return out
 
 
+def _judged_call_read(op_name: str, raw_args: dict[str, Any]) -> dict[str, Any]:
+    """`raw_args` as the row of a call of `op_name` reads them. A `policy.check` call
+    holds under `args` the arguments of the call it judges: they are read as the row of
+    that call reads them (`event_args.read_args`), so without its credential, and left
+    out when `operation` names no op or they cannot be read."""
+    if op_name != "policy.check":
+        return raw_args
+    from server.observability.event_args import read_args
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    rest = {key: value for key, value in raw_args.items() if key != "args"}
+    named, judged = raw_args.get("operation"), raw_args.get("args")
+    op = OPERATIONS_BY_NAME.get(named) if isinstance(named, str) else None
+    if op is None or not isinstance(judged, dict):
+        return rest
+    try:
+        return {**rest, "args": read_args(judged, op.input_model)}
+    except Exception:  # noqa: BLE001 — the row is written, without what could not be read
+        return rest
+
+
 def emit_agent_event(
     *,
     op_name: str,
@@ -284,7 +305,7 @@ def emit_agent_event(
     Absent accumulator → zero cost/token attribution. `raw_args` is the
     request's argument object; only its allow-listed projection reaches the
     row (event_args.project_args). Never the text, and nothing of a field the
-    op marks as carrying a credential.
+    op marks as carrying a credential (`event_args.read_args`).
     """
     from server.observability.consumer import startup_recall
 
@@ -317,7 +338,9 @@ def emit_agent_event(
     args = (
         project_args(
             redact_args(
-                raw_args, str(identity.get("org") or ""), str(identity.get("namespace") or "")
+                _judged_call_read(op_name, raw_args),
+                str(identity.get("org") or ""),
+                str(identity.get("namespace") or ""),
             )
             or {},
             op.input_model if op is not None else None,
