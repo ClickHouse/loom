@@ -42,7 +42,7 @@ from server.code.domain.anchor_state import fingerprint
 # Bump with any rule below and with any change to the prints a row holds (a tree-sitter
 # lane's `Definition.head_hash` included): rows printed under another version are
 # printed again.
-PRINTS_VERSION: Final = 2
+PRINTS_VERSION: Final = 3
 
 
 class Prints(NamedTuple):
@@ -96,9 +96,9 @@ COMMENT_SYNTAX: Final[Mapping[str, CommentSyntax]] = {
 
 
 # The languages whose lexer splits tokens at punctuation, so whitespace beside it is
-# layout: `id : ID!` is `id: ID!`. A space between two operator characters is kept, as
-# adjacent ones can join one operator (`i++ + j` is not `i + ++j`); PHP's `1 . 2`, a
-# concatenation, still prints as the number `1.2`. Ruby and the shell are not among them
+# layout: `id : ID!` is `id: ID!`. A space between two operator characters is kept where
+# they can join one operator (`i++ + j` is not `i + ++j`; `_BEFORE_SIGN`); PHP's `1 . 2`,
+# a concatenation, still prints as the number `1.2`. Ruby and the shell are not among them
 # (a space there separates a call's arguments: `f -1` is not `f - 1`), nor Swift (it
 # decides whether an operator is prefix, postfix or infix), Scala (an identifier can end
 # in operator characters after `_`: `empty_? : Boolean` is not `empty_?: Boolean`), YAML
@@ -144,14 +144,25 @@ def _scanner(syntax: CommentSyntax) -> re.Pattern[str]:
 
 
 _SCANNERS: Final = {language: _scanner(s) for language, s in COMMENT_SYNTAX.items()}
-_OPERATOR = r"[-+*/%=<>!&|^~?.]"
-# over the lines before they are folded, so a string ends at its line: what is kept (a
-# string, whitespace between two operator characters), else whitespace with punctuation
-# on either side of it
+_OPERATORS: Final = frozenset("-+*/%=<>!&|^~?.")
+_SIGNS: Final = frozenset("-+")
+# the operator characters that join no operator with a sign after them, but in the cases
+# below: `x = -1` is `x=-1`, while `- -1` is not `--1` and PostgreSQL reads `%-` and `?-`
+# as one operator each. PostgreSQL joins a sign to any operator that holds one of
+# ~ ! @ # % ^ & | ` ? (`!=`, `@>`, `~=`), into one it has not got, so a statement edited
+# between `!= -1` and `!=-1` reads unchanged, as does HCL's `<<-EOT` heredoc opener
+# edited to `<< -EOT`
+_BEFORE_SIGN: Final = frozenset("=<>*/")
+# over the lines before they are folded, so a string ends at its line: a string, and
+# whitespace with punctuation on either side of it, which `_kept` drops unless it is
+# between two operator characters that can join. Each whitespace alternative matches a
+# run only from its first character (`(?<!` before a possessive `\s++`): one free to
+# start inside a run would read the rest of it again from each of its characters,
+# quadratic in a run between two words, which neither matches
 _LAYOUT: Final = {
     language: re.compile(
-        f"(?P<kept>{_strings(COMMENT_SYNTAX[language])}|(?<={_OPERATOR})\\s+(?={_OPERATOR}))"
-        r"|(?<![\w\s])\s+|\s+(?![\w\s])"
+        f"(?P<string>{_strings(COMMENT_SYNTAX[language])})"
+        r"|(?<![\w\s])\s++|(?<!\s)\s++(?![\w\s])"
     )
     for language in _FREE_SPACING
 }
@@ -188,8 +199,15 @@ def _folded(text: str) -> str:
 
 
 def _kept(m: re.Match[str]) -> str:
-    """What `_LAYOUT` keeps as written; whitespace beside punctuation dropped."""
-    return m.group("kept") or ""
+    """What `_LAYOUT` matched, as a print holds it: a string as written, and whitespace
+    beside punctuation dropped, but kept between two operator characters that can join
+    one operator (`i++ + j` is not `i + ++j`)."""
+    if m.group("string") is not None:
+        return m.group()
+    text, start, end = m.string, m.start(), m.end()
+    before, after = text[start - 1 : start], text[end : end + 1]
+    joins = before in _OPERATORS and after in _OPERATORS
+    return m.group() if joins and not (before in _BEFORE_SIGN and after in _SIGNS) else ""
 
 
 def _printed(text: str, own_name: re.Pattern[str] | None, language: str) -> str:

@@ -2936,6 +2936,9 @@ A token reads as one person, for both the `owner` entry and the emails, or as no
   only the person's own primary first-party sign-in session can mint through
   `POST /v1/me/personal_tokens.create`, for the dashboard's own-agent connection flow;
   delegation never copies it) reads as its creator;
+- a delegation token, which a bot the person consented to exchanges every few minutes
+  (`sub` and `creator` the person, `act` the bot; [bots that read as a person](delegation.md)),
+  reads as the person;
 - the assistant's answer token, delegated from the caller's for that answer alone,
   carries a reads-as claim that the bridge sets at delegation to the person the caller's
   token reads as, or to nobody, and reads as that; the check never infers it from the

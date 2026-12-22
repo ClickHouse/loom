@@ -9,7 +9,6 @@ listing a code answer's lessons and review briefs read, and a single-row read wh
 
 from __future__ import annotations
 
-import asyncio
 import json
 import uuid
 from datetime import UTC, datetime
@@ -484,13 +483,13 @@ def _decision_row() -> MemoryRow:
         (["origin"], False, True),
     ],
 )
-def test_memory_get_reads_the_guidance_only_when_its_fields_want_it(
+async def test_memory_get_reads_the_guidance_only_when_its_fields_want_it(
     monkeypatch: pytest.MonkeyPatch, fields: list[str] | None, guided: bool, reads: bool
 ) -> None:
     """`fields=['value']` reads nothing, `fields=['use_guidance']` reads the trust fields
     its guidance is decided with, and `fields=['origin']` reads them with no guidance."""
     seen = _RowReads(monkeypatch)
-    out = asyncio.run(row_trust("o", _decision_row(), fields, guidance_op="memory.get"))
+    out = await row_trust("o", _decision_row(), fields, guidance_op="memory.get")
     guidance = out.guidance()
     assert (guidance is not None) == guided
     assert ("trust" in seen.calls) == reads

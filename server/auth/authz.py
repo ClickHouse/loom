@@ -365,9 +365,8 @@ async def check_acted_for(auth: AuthorizationClaims | None, org: str | None) -> 
     for email in {s.lower() for s in spellings if "@" in s}:
         if await _scim_deactivated(email, acting_org):
             raise ActedForRefused(_ACTED_FOR_REVOKED)
-    if bot:  # a test of its own: after `bot and`, mypy types the memo's answer as a str
-        if await remembered(("bot", bot), _bot_ended):
-            raise ActedForRefused(_ACTED_FOR_NO_BOT)
+    if bot and await bot_ended(bot):
+        raise ActedForRefused(_ACTED_FOR_NO_BOT)
 
 
 # (kind, key) -> its answer (whether it ended, or a bot's flags), kept
@@ -475,6 +474,14 @@ async def _scim_deactivated(email: str, org: str) -> bool:
         if isinstance(e.__cause__, LoomServerError):
             raise e.__cause__ from None  # its own code and Retry-After, as _bot_ended does
         raise BackendUnavailableError("cannot read whether SCIM deactivated the subject") from e
+
+
+async def bot_ended(name: str) -> bool:
+    """Whether no active bot holds `name` (lower-case), kept `grant_cache_ttl_seconds` and
+    dropped by `forget_ended("bot", name)`. A LoomServerError when its row cannot be read:
+    the read's own (a timeout keeps its code and Retry-After), else BackendUnavailableError.
+    The caller refuses."""
+    return await remembered(("bot", name), _bot_ended)
 
 
 async def _bot_ended(name: str) -> bool:

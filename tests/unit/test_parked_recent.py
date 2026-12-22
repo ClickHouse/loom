@@ -165,6 +165,53 @@ async def test_a_cut_of_a_listing_parks_its_dropped_hits_beside_the_cursor(
     assert (blob["kept"], blob["kept_chars"]) == (1, 900)
 
 
+async def test_a_cut_of_a_listing_that_cannot_be_stored_keeps_the_listing_page(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A cut whose list cannot be stored is served with no `next`, and the reply keeps the
+    knowledge section's page of the next documents and says in `degraded` that the hits
+    it left out were not parked; the listing's own page, which names the rest of the
+    listing, still fails the read. Fails when the store's failure fails the cut reply, or
+    the reply reads as the listing's end apart from `cut.dropped`."""
+    from server.memory.api.ops_loom_search import search
+    from server.transport.reply_budget import CUT_NEXT_DROPPED, HTTP_MEASURE, fit_reply
+
+    async def refused(*_: Any, **__: Any) -> str:
+        raise RuntimeError("insert refused")
+
+    monkeypatch.setattr(search_pages, "store_page", refused)
+    monkeypatch.setattr(parked, "get_client", lambda: object())
+    answer = _listing_answer()
+    payload = answer.model_dump(mode="json")
+    budget = ReplyBudget(HTTP_MEASURE.whole(payload) - 1, "call")
+    call = _call(reply_chars=budget.chars)
+    assert search.reply_shape is not None
+    with (
+        parked.ref_book(),
+        bind_budget(budget),
+        caplog.at_level("WARNING", logger="server.transport.reply_budget"),
+    ):
+        parked.note("knowledge", "r2", parked.chunk_ref(NS, "doc://b", 0, 4, 6, None))
+        fitted = await fit_reply(
+            payload,
+            budget,
+            op="search.query",
+            args=call.model_dump(mode="json", exclude_unset=True),
+            shape=search.reply_shape,
+            measure=HTTP_MEASURE,
+            park=parked.parker("search.query")(answer, _auth(), call),
+            result=answer,
+        )
+    reply = fitted.payload
+    assert [hit["ref"] for hit in reply["knowledge"]["results"]] == ["r1"]
+    assert reply["cut"]["dropped"] == 1 and "next" not in reply["cut"]
+    assert reply["knowledge"]["cut"] == payload["knowledge"]["cut"]
+    assert reply["degraded"] == [f"search.query: {CUT_NEXT_DROPPED} (RuntimeError)"]
+    assert "insert refused" in caplog.text
+    with pytest.raises(RuntimeError, match="insert refused"):
+        await parked.continue_listing(_call(), {"results": []}, _note())
+
+
 def _scoped(namespaces: tuple[str, ...] = (NS,), **fields: Any) -> SearchRequest:
     input = KnowledgeSearchInput(
         org=ORG, namespace=NS, query="", order="recent", kinds=["wiki"], **fields

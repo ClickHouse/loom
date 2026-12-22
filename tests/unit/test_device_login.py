@@ -2499,14 +2499,14 @@ def _the_row_outlasts(token: str, world: dict[str, Any]) -> None:
     its session's revocation row lapses, and the row names its session."""
     claims = pyjwt.decode(token, options={"verify_signature": False})
     (row_end,) = world["expiries"]
-    leeway = oauth._setting_cap("jwt_leeway_seconds")
+    leeway = oauth.setting_cap("jwt_leeway_seconds")
     assert claims["exp"] + leeway + revocation.CLOCK_SKEW_S <= row_end.timestamp()
     assert revocation.is_revoked(claims.get("sid") or claims["parents"][0])
 
 
 def _access_tokens_at_the_ttl_cap(monkeypatch) -> None:
     ttl = "oauth_access_token_ttl_seconds"
-    monkeypatch.setattr(oauth.settings, ttl, oauth._setting_cap(ttl))
+    monkeypatch.setattr(oauth.settings, ttl, oauth.setting_cap(ttl))
 
 
 def _no_idp_refresh_token(sso: dict[str, Any], monkeypatch) -> None:
@@ -2594,7 +2594,7 @@ def test_tokens_minted_just_before_a_logout_are_refused_until_they_expire(
         org="acme",
         namespaces=["alice"],
         roles=["viewer"],
-        ttl_seconds=oauth._setting_cap("assistant_answer_ttl_s"),
+        ttl_seconds=oauth.setting_cap("assistant_answer_ttl_s"),
         parents=[sid],
     )
     data = {"token": tokens["refresh_token"], "client_id": device.DEVICE_CLIENT_ID}

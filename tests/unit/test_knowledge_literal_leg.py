@@ -55,6 +55,12 @@ def test_the_leg_runs_on_a_hybrid_search_by_relevance_that_asks_for_it() -> None
     assert literal_terms_for(_input(literal="auto", contains="x")) == ()
 
 
+def test_knowledge_search_keeps_the_leg_off_by_default() -> None:
+    """Fails when `knowledge.search` takes the `auto` default of `search.query`: every call
+    that sends no `literal` would rank otherwise."""
+    assert _input().literal == "off"
+
+
 async def test_literal_terms_read_every_namespace_in_one_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

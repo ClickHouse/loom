@@ -167,7 +167,8 @@ async def test_a_knowledge_rerank_is_judged_by_the_namespace_storing_each_hit(re
 
     mirrored = [knowledge_hit("open"), knowledge_hit("open", stored_in=ep.naming.new_mirror_name())]
     with customer.for_org(ORG, namespace="open"):
-        assert await _rerank("lab", "q", mirrored, 2, org=ORG) == (mirrored, 0)
+        hits, reranked, leg, called = await _rerank("lab", "q", mirrored, 2, org=ORG)
+        assert (hits, reranked, leg.reason, called) == (mirrored, [], "unavailable", False)
         assert reranker == []
         await _rerank("lab", "q", [knowledge_hit("open"), knowledge_hit("open")], 2, org=ORG)
     assert len(reranker) == 1  # only the request's own namespace's text went

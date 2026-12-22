@@ -1346,7 +1346,7 @@ def test_the_least_room_of_a_copied_hit_counts_the_fence_of_its_clipped_field() 
 
     def least(fenced: bool) -> int:
         fit = SimpleNamespace(shape=shape, measure=Measure(reply_chars, ascii=True, fenced=fenced))
-        return _least(item, fit)
+        return _least(item, "content", fit)  # the clip field, its longest text
 
     clipped = {
         **item,

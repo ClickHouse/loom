@@ -54,7 +54,7 @@ from server.identity.app.restricted_access import note_restricted_access
 from server.identity.app.traffic_class_registry import classify, classify_cached
 from server.observability import cost_accumulator, genai, sli
 from server.observability.budgets import ledger_budget_ms
-from server.observability.ledger import emit_agent_event
+from server.observability.ledger import acting_party, emit_agent_event
 from server.observability.run_context import set_ledger_run
 from server.observability.traffic_class import (
     bind_claimed_class,
@@ -128,7 +128,10 @@ async def _bearer(request: Request) -> AuthInfo:
     """The caller, or its refusal: a refused credential, or none where auth is required."""
     # `op`: the route's rows count as assistant.ask's in the request metrics.
     auth = await verify_bearer_header(
-        request.headers.get("Authorization"), acts_for_end_users=True, surface="op"
+        request.headers.get("Authorization"),
+        acts_for_end_users=True,
+        surface="op",
+        serves_delegation=True,
     )
     if auth is None and settings.auth_actually_required():
         raise missing_bearer(surface="op")  # a 401, so the dashboard signs in again
@@ -212,7 +215,7 @@ class _Row:
                 success=error is None,
                 error_code=code,
                 error=None if code == _CLIENT_CLOSED else error,
-                impersonated_by=self.auth.impersonated_by or "",
+                impersonated_by=acting_party(self.auth),
                 # The caller's own client asked: its tool calls are `loom-assistant`'s.
                 subject=self.auth.subject,
                 transport="http",

@@ -48,7 +48,7 @@ def test_fixture_holds_every_stratum_and_lane() -> None:
     # unrelated one, which the follow cannot tell from a removal beside an addition.
     for lane in ("sql", "proto", "prisma", "graphql", "markdown"):
         assert {"renamed", "unresolved"} <= {
-            c["expect"] for c in FIXTURE.drift if c["lane"] == lane
+            c.get("expect") for c in FIXTURE.drift if c["lane"] == lane
         }
     governed = {g for q in FIXTURE.questions if q.stratum == "governed" for g in q.gold}
     by_id = {arms.entry_id(e): e for e in FIXTURE.entries}

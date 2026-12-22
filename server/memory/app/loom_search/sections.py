@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     from server.core.past_time import Instants
     from server.knowledge.api.models_docset import LiteralOutcome
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+    from server.knowledge.app.knowledge_search import SearchScope
     from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.knowledge.app.source_access import ReadPlan
     from server.knowledge.app.source_filter import SourceSelection
@@ -71,8 +72,6 @@ SEARCH_RESERVE_S = 0.3
 # spent the budget still serves the sections that answer at once.
 # not a setting: the op's latency budget is the knob; this only keeps the sections a window
 SECTION_MIN_WINDOW_S = 0.5
-# not a setting: how often the wait reads the deadline again, which provider waits extend
-_RECHECK_S = 0.25
 # not a setting: how long a cancelled section gets to unwind before the answer leaves
 _CANCEL_WAIT_S = 0.1
 
@@ -110,13 +109,15 @@ def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
 @dataclass(frozen=True)
 class Seen:
     """The refs a request's `exclude` names, by the section that serves them: document
-    hit refs, conversation turn refs, memory keys and catalogue card addresses."""
+    hit refs, conversation turn refs, memory keys, and catalogue card addresses and hit
+    refs."""
 
     documents: tuple[str, ...] = ()
     turns: frozenset[str] = frozenset()
     keys: tuple[str, ...] = ()
-    # The `catalog://` addresses a catalogue hit's `next` reads: a hit whose card the
-    # caller has read is left out.
+    # The `catalog://` addresses a catalogue hit's `next` reads and the refs of catalogue
+    # hits (`card_ref`): a hit whose card the caller has read, or whose ref it names, is
+    # left out.
     cards: frozenset[str] = frozenset()
 
 
@@ -173,11 +174,12 @@ class SearchPlan:
     listing: bool = False
     # `order` as the rule served it otherwise than sent; None when served as sent.
     order_applied: Applied | None = None
-    # The sources `sources` and `kinds` select, resolved once for the sections that
-    # honour them; None when the request sends neither.
-    selection: SourceSelection | None = None
-    # The refs `exclude` names, which the knowledge, conversation and memory sections
-    # leave out.
+    # The knowledge scope under `sources` and `kinds` (`resolve_scope`): the namespaces
+    # that hold the sources they select, and those sources. Resolved once for the
+    # sections that honour them; None when the request sends neither.
+    source_scope: SearchScope | None = None
+    # The refs `exclude` names, which the knowledge, conversation, memory and catalogue
+    # sections leave out.
     exclude: Seen = Seen()
     # The readable names of the request's `namespaces`, which every section reads instead
     # of its fan-out, each up to its own cap (`named_scope`); None when it names none.
@@ -190,6 +192,11 @@ class SearchPlan:
     # The `knowledge.search` input the knowledge section sends at the request's record
     # time, checked before any section starts; None when it does not read then.
     knowledge_at: KnowledgeSearchInput | None = None
+
+    @property
+    def selection(self) -> SourceSelection | None:
+        """The sources `sources` and `kinds` select; None when the request sends neither."""
+        return None if self.source_scope is None else self.source_scope.sources
 
 
 def filter_skip(
@@ -422,14 +429,15 @@ async def finish_section(
 async def _wait_until(
     tasks: Collection[asyncio.Task[SectionResult]], deadline: Deadline
 ) -> set[asyncio.Task[SectionResult]]:
-    """Wait for `tasks` until `deadline`, read again every `_RECHECK_S`, then stop the
-    ones still running and return them. A caller's cancellation stops every task and is
-    raised: `wait` leaves its tasks running."""
+    """Wait for `tasks` until `deadline`, read again every `cut_deadline.RECHECK_S` since
+    provider waits extend it, then stop the ones still running and return them. A
+    caller's cancellation stops every task and is raised: `wait` leaves its tasks
+    running."""
     # A step started eagerly may be done already, deadline or not.
     pending = {task for task in tasks if not task.done()}
     try:
         while pending and (left := deadline.left()) > 0:
-            _, pending = await asyncio.wait(pending, timeout=min(left, _RECHECK_S))
+            _, pending = await asyncio.wait(pending, timeout=min(left, cut_deadline.RECHECK_S))
     except BaseException:
         await _stop(tasks)
         raise

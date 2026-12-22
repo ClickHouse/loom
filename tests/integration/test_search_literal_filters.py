@@ -1,9 +1,10 @@
 """`search.query`'s literal filters against a running server and its ClickHouse: its
 knowledge section serves the hits `knowledge.search` serves under the same filters, in the
 same order, the sections that cannot apply a filter are skipped and the answer stays
-complete, a literal match is served under any similarity floor, `literal: "auto"` ranks
-the document that holds the query's identifier first, its conversations under `contains`
-are the turns `conversation.search` finds by the same phrase, `phrase` is named in
+complete, a literal match is served under any similarity floor, and by default a word
+match too, by default it ranks the document that holds the query's identifier first, as
+`knowledge.search` does under `literal: "auto"`, its conversations under `contains` are
+the turns `conversation.search` finds by the same phrase, `phrase` is named in
 `ignored_args`, and another organization's documents are never returned or counted.
 
 Each test writes its documents fresh, so they sit in a part that still has its text
@@ -114,13 +115,19 @@ async def test_the_knowledge_section_serves_what_knowledge_search_serves(
 @pytest.mark.asyncio
 async def test_a_literal_match_is_served_under_any_floor(control_plane_url: str) -> None:
     """Fails when the similarity floor leaves out a document that holds the request's
-    literal, when `min_similarity` is not the floor applied, or when the hits it leaves
-    out are not counted."""
+    literal, or under the default `literal: "auto"` one that holds the query's words,
+    when `min_similarity` is not the floor applied, or when the hits it leaves out are
+    not counted."""
     org = unique_org("search-literal-floor")
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
         await _corpus(c, org)
-        strict = await _search(c, org, sections=["knowledge"], min_similarity=0.95)
-        loose = await _search(c, org, sections=["knowledge"], min_similarity=0)
+        # Every document holds a word of the query, so only `off` leaves any out.
+        default = await _search(c, org, sections=["knowledge"], min_similarity=0.95)
+        assert set(_uris(default["knowledge"])) == MATCH | DECOY
+        assert "below_floor" not in default["coverage"]["trimmed"]
+        meaning = {"sections": ["knowledge"], "literal": "off"}
+        strict = await _search(c, org, min_similarity=0.95, **meaning)
+        loose = await _search(c, org, min_similarity=0, **meaning)
         assert set(_uris(loose["knowledge"])) == MATCH | DECOY
         assert strict["coverage"]["trimmed"].get("below_floor", 0) == len(
             loose["knowledge"]["results"]
@@ -136,9 +143,10 @@ async def test_a_literal_match_is_served_under_any_floor(control_plane_url: str)
 async def test_auto_ranks_the_document_holding_the_identifier_first(
     control_plane_url: str,
 ) -> None:
-    """Fails when `literal: "auto"` serves a document the query's meaning ranks higher
-    ahead of the one holding the identifier it names, or when the coverage leg does not
-    say a literal match leads."""
+    """Fails when `search.query` by default, or `knowledge.search` under `literal:
+    "auto"`, serves a document the query's meaning ranks higher ahead of the one holding
+    the identifier it names, or when the coverage leg does not say a literal match
+    leads."""
     org = unique_org("search-literal-auto")
     query = "why does the deploy pipeline fail on x-ab-12"
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
@@ -151,22 +159,21 @@ async def test_auto_ranks_the_document_holding_the_identifier_first(
                 "decoy": "ticket x-ab-123 is closed",
             },
         )
+        body = {"query": query, "top_k": 5, "namespace_scope": "this"}
         for op in ("search.query", "knowledge.search"):
-            body = {"query": query, "top_k": 5, "literal": "auto", "namespace_scope": "this"}
             if op == "search.query":
+                # No `literal`: `search.query` runs the passes by default.
                 answer = await _search(c, org, sections=["knowledge"], min_similarity=0, **body)
                 hits, legs = answer["knowledge"]["results"], answer["coverage"]["legs"]
             else:
-                answer = await _post(c, op, org, **body)
+                answer = await _post(c, op, org, literal="auto", **body)
                 hits, legs = answer["results"], answer["coverage"]["legs"]
             assert hits[0]["source_uri"] == "holder", (op, [h["source_uri"] for h in hits])
             assert "literal" in hits[0]["matched_by"], op
             assert all("literal" not in h["matched_by"] for h in hits[1:]), op
             (knowledge,) = [leg for leg in legs if leg["leg"] == "knowledge"]
             assert knowledge["literal"] == "first", op
-        plain = await _post(
-            c, "knowledge.search", org, query=query, top_k=5, namespace_scope="this"
-        )
+        plain = await _post(c, "knowledge.search", org, **body)
         assert all("literal" not in h["matched_by"] for h in plain["results"])
 
 

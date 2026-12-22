@@ -36,7 +36,7 @@ import {
 import { type NewReportSearch, searchReference } from "../api/reports";
 import { NOT_ANSWERED, SINCE } from "../lib/pastTimeWords";
 import { Alert } from "../components/ui/Alert";
-import { AuthorityBadge, CreatedAt } from "../components/ReadEvidence";
+import { AuthorityBadge, CreatedAt, RerankScore } from "../components/ReadEvidence";
 import { BusyButton } from "../components/ui/BusyButton";
 import { CoverageNote } from "../components/ui/CoverageNote";
 import { DegradedNotes } from "../components/ui/DegradedNotes";
@@ -166,9 +166,19 @@ function methodText(found: KnowledgeSearchResult, placeLabel?: (namespace: strin
   return [
     methods.length ? `Vector search method: ${andList(methods)}${why.length ? ` (${why.join(", ")})` : ""}.` : "",
     lexical.length ? `Lexical search method: ${andList(lexical)}.` : "",
+    rerankText(found),
   ]
     .filter(Boolean)
     .join(" ");
+}
+
+/** The reranker of the answer: who ordered its head, else the server's sentence for one it
+ *  skipped, shown as sent; "" when the answer names none. */
+function rerankText(found: KnowledgeSearchResult): string {
+  if (found.reranked_by) return `Reranked by ${found.reranked_by}.`;
+  const legs = found.coverage && "legs" in found.coverage ? found.coverage.legs : undefined;
+  const rerank = legs?.find((leg) => leg.leg === "knowledge")?.rerank;
+  return rerank?.state === "skipped" ? (rerank.words ?? "") : "";
 }
 
 /** A hit's name among the others: its document and its chunk. */
@@ -676,6 +686,7 @@ export function LibraryPassages({
                     )}
                     <CreatedAt time={h.created_at} />
                     <AuthorityBadge authority={h.authority} />
+                    <RerankScore score={h.rerank_score} />
                     {said && <LowConfidenceLine content={h.content} discussion={said} />}
                     {said && (
                       <DiscussionCitationLink

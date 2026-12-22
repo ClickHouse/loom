@@ -171,7 +171,7 @@ class ValidationError(LoomServerError):
     read: the same answer whether the source does not exist or sits where the caller
     cannot read. `search.query` answers it with `reason` `sources_without_section` and
     `field` for `sources` or `kinds` sent with `sections` that hold no section they
-    filter (`knowledge`, or the live sources).
+    filter (`knowledge`, `catalog`, or the live sources).
     `insights.query` answers it with `reason` `limit_exceeded` (`field` `doc_sets`) for
     more document sets than `insights_doc_sets_max`, and with a search's refusals of a
     set's fields (its `limit_exceeded` and `unknown_source` for `sources` and `kinds`
@@ -291,9 +291,10 @@ class DateRangeEmptyError(ValidationError):
 
 
 class PastTimeUnsupportedError(ValidationError):
-    """422 — the request carries a time field (`known_as_of`, `as_of`, `as_of_basis`) the
-    op cannot honour, or combines one with an argument that only today's state answers.
-    The message names the field and the op. Nothing was read at another time."""
+    """422 — a time field (`known_as_of`, `as_of`, `as_of_basis`) the op cannot honour, or
+    one sent with an argument only today's state answers (`lines` or `chars` on a passages
+    answer of `knowledge.get`). The message names the field and the op. Nothing was read
+    at another time."""
 
     code = "PAST_TIME_UNSUPPORTED"
     status_code = 422

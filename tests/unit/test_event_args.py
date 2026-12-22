@@ -48,6 +48,17 @@ def test_identifiers_are_kept_verbatim_and_identity_is_not_duplicated():
     assert "_sha256" in out
 
 
+def test_the_position_a_continued_call_reads_from_is_kept():
+    """A call that continues a cut reply is told from the call it continues by the
+    position it names, its `reply_offset` and `reply_item_offset`, which a count of a
+    read's calls skips; the digest it is sent with is not kept."""
+    sent = {"source_uri": "doc://a", "reply_offset": 0, "reply_item_offset": 7}
+    out = project_args({**sent, "reply_set": "a" * 32})
+    assert (out["reply_offset"], out["reply_item_offset"]) == ("0", "7")
+    assert "reply_set" not in out
+    assert "reply_offset" not in project_args({"source_uri": "doc://a"})
+
+
 def test_free_text_is_digested_never_stored():
     value = "The user prefers vim keybindings and dark mode."
     out = project_args({"memory_key": "k", "value": value, "query": "vim"})
@@ -180,6 +191,27 @@ def test_the_copies_a_search_folded_are_counted_once():
     assert knowledge["out_dedupe_collapsed"] == search["out_dedupe_collapsed"] == "3"
     none = project_result({"knowledge": {"results": []}}, op_name="search.query")
     assert "out_dedupe_collapsed" not in none
+
+
+def test_the_knowledge_leg_s_reranker_reaches_the_ledger():
+    """Fails when a search does not record which reranker ordered its knowledge head or
+    why it was skipped, or records a reranker for a leg that names none."""
+
+    def answer(rerank: dict[str, Any] | None) -> dict[str, Any]:
+        legs = [{"leg": "memory"}, {"leg": "knowledge", "rerank": rerank}]
+        return {"knowledge": {"results": []}, "coverage": {"complete": True, "legs": legs}}
+
+    skipped = {"endpoint": "fixture", "state": "skipped", "reason": "timeout", "words": "x"}
+    for op in ("search.query", "knowledge.search"):
+        out = project_result(answer(skipped), op_name=op)
+        assert (out["out_rerank_endpoint"], out["out_rerank_state"]) == ("fixture", "skipped")
+        assert out["out_rerank_reason"] == "timeout"
+    applied = project_result(
+        answer({"endpoint": "builtin:local", "state": "applied"}), op_name="search.query"
+    )
+    assert applied["out_rerank_state"] == "applied" and "out_rerank_reason" not in applied
+    for result, op in ((answer(None), "search.query"), (answer(skipped), "memory.search")):
+        assert not [k for k in project_result(result, op_name=op) if k.startswith("out_rerank")]
 
 
 def test_bounded_entry_count():
