@@ -1219,40 +1219,23 @@ def _doctor_reader_probe(settings: Any) -> tuple[str, str]:
 @functools.cache  # read once a run: every line that needs them asks
 def _doctor_overrides() -> None:
     """Adopt the deployment's runtime setting overrides, read once from its stores
-    (`settings_overrides.refresh`), as a server's refresh adopts them, so a LIVE setting
+    (`_doctor_overrides_read`), as a server's refresh adopts them, so a LIVE setting
     reads what a running server reads. The deployment check runs first, so overrides are
     read only from the stores of the deployment this configuration names
     (`pg_profile.check_configured`). Bounded at 5 s; where ClickHouse is not configured,
     the check refuses or the read fails, the environment's values stand, as at a server's
     boot before its first refresh."""
-    import asyncio
-
     from server.core import settings_overrides
-    from server.core.ch import get_client
     from server.settings import settings
 
     if not settings.ch_host:
         return
 
-    async def read() -> None:
-        client = get_client()
-        try:
-            await connect_declared(
-                client,
-                org_free=reads("loom doctor reads the runtime setting overrides"),
-                check_authority=True,
-            )
-            await settings_overrides.refresh()
-        finally:
-            first = sys.exception()
-            try:
-                await disconnect(client)
-            except BaseException:  # keep the diagnostic failure when close also fails
-                if first is None:
-                    raise
+    async def adopt(_client: Any, snapshot: Any) -> None:
+        settings_overrides.adopt(snapshot)
 
     try:
-        asyncio.run(asyncio.wait_for(read(), timeout=5))
+        _doctor_overrides_read("loom doctor reads the runtime setting overrides", 5, adopt)
     except Exception:  # noqa: BLE001 — a doctor line must never crash the doctor
         return
 

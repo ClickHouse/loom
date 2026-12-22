@@ -346,10 +346,13 @@ def test_the_doctor_reads_the_failing_tiers_once_and_none_when_clickhouse_is_dow
     monkeypatch.setattr(repo_registry, "registry_read", lambda: read["done"])
     monkeypatch.setattr(recorder, "refresh_failing", refresh)
 
-    async def overrides(**_: Any) -> None:
-        calls.append("overrides")
+    async def overrides(**_: Any) -> dict[str, Any]:
+        return {}
 
-    monkeypatch.setattr("server.core.settings_overrides.refresh", overrides)
+    monkeypatch.setattr("server.core.runtime_overrides.load", overrides)
+    monkeypatch.setattr(
+        "server.core.settings_overrides.adopt", lambda _snapshot: calls.append("overrides")
+    )
     rows = doctor._doctor_tier_failures()
     if down:
         assert rows is None and calls == []
