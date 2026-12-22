@@ -20,8 +20,9 @@ declared:
 - Under a reply budget the transport may cut the reply after the handler returns, so the
   wrapper holds the answer (`deferring`) and the transport commits it once the reply is
   fitted (`flush_deferred`): an item the cut left out has no row, and a refused reply
-  records nothing. So does a call that continues a cut answer (`reply_offset`), whose
-  reply leaves out the items earlier pages served and recorded. The answer's items are
+  records nothing. So does a call that continues a cut answer (it names a position
+  earlier pages served, `read_envelope.continues`), whose reply leaves out the items
+  those pages served and recorded. The answer's items are
   read from it with each list cut as the reply cut it (`_kept_view`), and an item only a
   dropped entry names is left out too. A direct answer and a held one commit through the
   same synchronous step (`_record`), a held one under the private work it was made in.

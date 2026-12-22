@@ -138,7 +138,8 @@ async def test_reads_count_agent_opens_not_the_dashboards(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_a_later_page_of_a_read_is_no_open_of_its_own() -> None:
     """Fails when a `knowledge.get` call that continues a cut reply, recorded with the
-    `reply_offset` its `cut.next` sent, counts as another open of the document."""
+    `reply_offset` its `cut.next` sent, counts as another open of the document, or when a
+    call whose `reply_offset` of 0 names no position does not count as one."""
     from server.knowledge.store import documents
 
     ch = _Ch([])
@@ -157,9 +158,15 @@ async def test_a_later_page_of_a_read_is_no_open_of_its_own() -> None:
             f"'s', 'knowledge.get', 'user', 1, 'r{seconds}', 1, {args})"
         )
 
-    setup = [ddl("agent_events"), ddl("agent_events_private"), opened(0, ""), opened(5, "3")]
+    setup = [
+        ddl("agent_events"),
+        ddl("agent_events_private"),
+        opened(0, ""),
+        opened(5, "3"),
+        opened(9, "0"),
+    ]
     rows = run(setup, sql, params)
-    assert [(r["source_uri"], int(r["reads"])) for r in rows] == [("doc://a", 1)]
+    assert [(r["source_uri"], int(r["reads"])) for r in rows] == [("doc://a", 2)]
 
 
 def test_the_reads_window_is_bounded() -> None:

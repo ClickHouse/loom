@@ -390,10 +390,10 @@ def test_a_paired_list_is_one_of_the_answer_beside_a_list_the_shape_cuts():
     for name, pairs in declared.items():
         op = BY_NAME[name]
         fields = op.output_model.model_fields
-        for path, twin in pairs:
+        for path, paired_list in pairs:
             assert op.reply_shape.kind == "items" and path in op.reply_shape.paths, name
-            assert twin not in op.reply_shape.paths, name
-            assert typing.get_origin(fields[twin].annotation) is list, name
+            assert paired_list not in op.reply_shape.paths, name
+            assert typing.get_origin(fields[paired_list].annotation) is list, name
 
 
 def test_a_span_field_is_one_a_cut_of_the_paged_text_leaves_out():

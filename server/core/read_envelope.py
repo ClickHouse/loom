@@ -1002,9 +1002,11 @@ RESUME_ARGS: Final = ("reply_offset", "reply_item_offset", "reply_set")
 
 
 def continues(call: Any) -> bool:
-    """Whether `call`, an op's validated input, continues a cut answer: it carries the
-    `reply_offset` only a `next` sends, so earlier pages served part of its answer."""
-    return getattr(call, "reply_offset", None) is not None
+    """Whether `call`, an op's validated input, continues a cut answer: it names a position
+    earlier pages served, a `reply_offset` past 0 or characters of the item there
+    (`reply_item_offset`), as every `next` that replays a call does. A `reply_offset` of 0
+    alone names none: its call is served and counted as a first page."""
+    return bool(getattr(call, "reply_offset", None) or getattr(call, "reply_item_offset", None))
 
 
 def value_at(payload: Mapping[str, Any], path: str) -> Any:

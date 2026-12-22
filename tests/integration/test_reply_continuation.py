@@ -10,14 +10,17 @@ walks the ops whose continuation is their own as named cases: `search.query` by
 relevance and by date, `knowledge.search` and `knowledge.get` (a read of today, and at a
 past time by characters or by passages). Of the replays, `knowledge.outline` serves its
 section's text and then its outline, `skill.get` its `SKILL.md` and then its files,
-`memory.history` its versions, each also over MCP. A relevance search continues from the
-hits its cut parked and runs no search (`memory.search`, `conversation.search`), and a
-write between its pages is not served.
+`memory.history` its versions, each also over MCP, and `knowledge.query` its rows with
+each row's ids on the page that holds the row (`ReplyShape.paired`). A relevance search
+continues from the hits its cut parked and runs no search (`memory.search`,
+`conversation.search`), and a write between its pages is not served.
 """
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
+import hashlib
 import json
 import time
 import uuid
@@ -39,13 +42,14 @@ from server.core.read_envelope import (
 )
 from server.memory.app.search_pages import PAGE_EXPIRED_REASON
 from server.operations.base import Operation
-from server.operations.registry import ALL_OPERATIONS
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.reply_shape import OFFSET, ReplyShape
 from server.transport.next_render import Listing, render_next
 from server.transport.reply_budget import CLIP_MARKER, HTTP_MEASURE, resolved_shape, shape_of
 from tests.integration._eventually import wait_until
+from tests.integration._in_process import run
 from tests.integration._payloads import _Seed, _synth_payload
-from tests.integration._resources import past_rate_limit_sync, unique_org
+from tests.integration._resources import ch_target, past_rate_limit_sync, unique_org
 from tests.integration._skills import Space, folder
 
 # The most pages a walk follows before the test gives up.
@@ -348,13 +352,13 @@ def _unpaired(pages: list[dict[str, Any]], full: dict[str, Any], shape: ReplySha
     (`ReplyShape.paired`): the first page whose entries are not those of the items it holds,
     in order; None when every page keeps each entry beside its item. An item clipped across
     pages holds its entry on each of them."""
-    for path, twin in shape.paired:
-        held = value_at(full, twin)
+    for path, paired_list in shape.paired:
+        held = value_at(full, paired_list)
         at = 0
         for n, page in enumerate(pages if isinstance(held, list) else []):
             items = value_at(page, path) or []
-            if value_at(page, twin) != held[at : at + len(items)]:
-                return f"page {n} holds {twin} entries apart from the {path} it holds"
+            if value_at(page, paired_list) != held[at : at + len(items)]:
+                return f"page {n} holds {paired_list} entries apart from the {path} it holds"
             at += len(items) - (1 if items and _clipped_field(items[-1]) else 0)
     return None
 
@@ -708,6 +712,73 @@ def test_a_cut_memory_history_serves_every_version_once(tenant: Tenant) -> None:
         row["version"] for row in full["rows"]
     ]
     assert _items(pages, "rows") == full["rows"]
+
+
+def _shifts_csv(rows: int) -> bytes:
+    """A table of `rows` shifts, one row each. Each note is long beside the answer's
+    receipt, so a budget of a third of the answer holds several rows a page."""
+    lines = ["shift,crew,note"]
+    for n in range(rows):
+        note = f"Shift {n:03d} logs the tide at the north gate and hands the key to the quay."
+        lines.append(f"{n},crew {chr(65 + n % 26)},{note} {note}")
+    return ("\n".join(lines) + "\n").encode()
+
+
+def _published_dataset(t: Tenant, uri: str, data: bytes) -> dict[str, str]:
+    """`data`, a CSV table, uploaded and ingested at `uri`, its job run in this process
+    (the server under test runs no workers): its dataset as a plan names it. Skips without
+    the store the server writes to, or an extractor that reads CSV."""
+    from server.knowledge.app import ingest_run
+    from server.knowledge.app.extractors import available_formats
+    from server.knowledge.store import ingestions
+
+    ch_target()
+    if "csv" not in asyncio.run(available_formats()):
+        pytest.skip("no configured document extractor declares csv")
+    upload = {
+        "org": t.org,
+        "namespace": t.ns,
+        "filename": uri.rsplit("/", 1)[-1],
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+    up = past_rate_limit_sync(
+        lambda: httpx.post(
+            f"{t.base}/v1/knowledge.upload",
+            params=upload,
+            content=data,
+            headers={"Authorization": f"Bearer {t.token}"},
+            timeout=60,
+        )
+    )
+    assert up.status_code == 201, up.text[:400]
+    job = t.post("knowledge.ingest", upload_id=up.json()["upload_id"], source_uri=uri)
+
+    async def ingest() -> None:
+        row = await ingestions.get_ingestion(t.org, t.ns, job["ingestion_id"])
+        assert row is not None and await ingest_run.take_and_run(row) is not None
+
+    run(ingest)
+    (dataset,) = t.post("knowledge.dataset_get", source_uri=uri)["datasets"]
+    return {"source_uri": uri, "dataset_id": dataset["dataset_id"]}
+
+
+def test_a_cut_dataset_query_keeps_each_row_id_beside_its_row(tenant: Tenant) -> None:
+    """Fails when following a `knowledge.query` cut serves a row twice or never, or when a
+    page holds the ids of rows other than those it holds (`ReplyShape.paired`)."""
+    dataset = _published_dataset(tenant, "doc://shifts.csv", _shifts_csv(60))
+    body = {
+        "datasets": [dataset],
+        "select": [{"column": "shift"}, {"column": "note"}],
+        "order_by": [{"by": "shift"}],
+    }
+    full, budget = _budget(tenant, "knowledge.query", body)
+    assert len(full["rows"]) == len(full["row_ids"]) == 60, len(full["rows"])
+    pages = _walk(tenant, "knowledge.query", body, budget)
+    assert len(pages) >= 3
+    assert _items(pages, "rows") == full["rows"]
+    assert _items(pages, "row_ids") == full["row_ids"]
+    shape = _cut_shape(OPERATIONS_BY_NAME["knowledge.query"], full)
+    assert _unpaired(pages, full, shape) is None
 
 
 def _quiet_instant() -> datetime:

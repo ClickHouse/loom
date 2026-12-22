@@ -33,6 +33,7 @@ from server.transport.reply_budget import (
     Fitted,
     ResumeAt,
     fit_reply,
+    resume_point,
 )
 
 LEAD = ReplyShape(kind="items", paths=("files",), lead=("content",), resume=OFFSET)
@@ -443,6 +444,23 @@ def test_the_other_resume_fields_without_reply_offset_are_refused(fields):
         KnowledgeOutlineInput(org="acme", namespace="docs", source_uri="a.md", **fields)
     assert "reply_item_offset and reply_set" in str(refused.value)
     KnowledgeOutlineInput(org="acme", namespace="docs", source_uri="a.md", reply_offset=0, **fields)
+
+
+@pytest.mark.parametrize(
+    ("fields", "at"),
+    [
+        ({}, None),
+        ({"reply_offset": 0}, None),
+        ({"reply_offset": 0, "reply_set": "a" * 32}, None),
+        ({"reply_offset": 3, "reply_set": "a" * 32}, ResumeAt(3, 0, "a" * 32)),
+        ({"reply_offset": 0, "reply_item_offset": 5}, ResumeAt(0, 5, None)),
+    ],
+)
+def test_a_call_continues_only_from_a_position_earlier_pages_served(fields, at):
+    """Every `next` names a `reply_offset` past 0 or characters into the item there: a
+    `reply_offset` of 0 alone continues nothing, so its call is served as a first call."""
+    call = KnowledgeOutlineInput(org="acme", namespace="docs", source_uri="a.md", **fields)
+    assert resume_point(call) == at
 
 
 async def test_the_receipts_follow_the_items_a_page_holds():

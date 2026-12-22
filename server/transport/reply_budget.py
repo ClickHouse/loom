@@ -15,7 +15,9 @@ the handler (`read_envelope.bind_budget`) and fits the reply after its post-hand
   (`ReplyShape.replaced_by_next`), which a cut that names none keeps. A shape's `lead`
   text is served before the items: a reply it alone overflows is cut in it, and one where
   it leaves no room for the first item, clipped or whole, serves it alone, each with every
-  item left out.
+  item left out. A list the shape pairs with an item list (`ReplyShape.paired`) keeps one
+  entry per item: it is cut to the kept prefix, and a continuation skips past its entries
+  with the items they ride beside.
 - `rows` drops trailing rows into `cut.dropped`, with no continuation.
 - `ranges` cuts its text field, at the top level or nested (`document.text`), and leaves
   out the fields that describe the span it held (`ReplyShape.derived`).
@@ -504,7 +506,9 @@ async def fit_reply(
     or of the rest of an answer that holds part of a list, `render` the continuation as
     the connection calls it (HTTP's `{op, arguments}` when None) and `resume_at` where the
     earlier pages of a call replayed by an `OFFSET` shape stopped, from which the answer is
-    served with no budget too. Raises `ReplyBudgetTooSmallError` when no cut keeps an
+    served with no budget too. Each list the shape pairs with an item list
+    (`ReplyShape.paired`) is cut to the same prefix as those items and, on a continuation,
+    skipped past by as many entries. Raises `ReplyBudgetTooSmallError` when no cut keeps an
     item, clipped or whole, or a character of a range, or a `whole` reply does not fit."""
     if budget.chars is None and resume_at is None:
         return Fitted(payload)
@@ -572,13 +576,13 @@ def _resumed(
 ) -> tuple[ReplyShape, _Offset]:
     """`payload`, an answer of an `OFFSET` shape, served from `at`: the shape resolved on
     the uncut answer, so every page counts the same positions (`resolved_shape`), and the
-    page (`read_envelope.skip_served`), with the entries of a paired list past those of the
-    items earlier pages served (`ReplyShape.paired`), which says `set_changed` when the
-    uncut answer digests otherwise than the page `at` continues."""
+    page (`read_envelope.skip_served`), with each paired list (`ReplyShape.paired`) past
+    the entries of the items earlier pages served. When the digest of the replayed answer
+    differs from the one `at` names (`reply_set`), the page says `set_changed`."""
     shape = resolved_shape(payload, shape, measure)
     units = serve_units(payload, kind=shape.kind, paths=shape.paths, lead=shape.lead_of(payload))
-    twins = _twins(payload, shape)
-    digest = reply_digest(units, shape.per_call, [held for _, _, held in twins])
+    paired_lists = _paired_lists(payload, shape)
+    digest = reply_digest(units, shape.per_call, [held for _, _, held in paired_lists])
     resumed = skip_served(
         payload,
         units,
@@ -589,7 +593,10 @@ def _resumed(
     )
     page = with_values(
         resumed.payload,
-        {twin: held[resumed.skipped_by_path.get(path, 0) :] for path, twin, held in twins},
+        {
+            paired_list: held[resumed.skipped_by_path.get(path, 0) :]
+            for path, paired_list, held in paired_lists
+        },
     )
     if at.digest is not None and at.digest != digest:
         page["set_changed"] = True
@@ -597,13 +604,15 @@ def _resumed(
     return shape, _Offset(at.offset, resumed, at.digest or digest)
 
 
-def _twins(payload: Mapping[str, Any], shape: ReplyShape) -> list[tuple[str, str, list[Any]]]:
+def _paired_lists(
+    payload: Mapping[str, Any], shape: ReplyShape
+) -> list[tuple[str, str, list[Any]]]:
     """The lists `shape` pairs with one of its lists (`ReplyShape.paired`), as (that list's
     path, the paired list's, the paired list), each one `payload` holds."""
     return [
-        (path, twin, held)
-        for path, twin in shape.paired
-        if isinstance(held := value_at(payload, twin), list)
+        (path, paired_list, held)
+        for path, paired_list in shape.paired
+        if isinstance(held := value_at(payload, paired_list), list)
     ]
 
 
@@ -612,12 +621,12 @@ def _with_lists(
 ) -> dict[str, Any]:
     """`payload` with the list at each path of `lists` replaced by a prefix of it, and each
     list paired with one of them (`ReplyShape.paired`) cut to that prefix's length."""
-    twins = {
-        twin: held[: len(lists[path])]
-        for path, twin, held in _twins(payload, shape)
+    paired = {
+        paired_list: held[: len(lists[path])]
+        for path, paired_list, held in _paired_lists(payload, shape)
         if path in lists
     }
-    return with_values(payload, {**lists, **twins})
+    return with_values(payload, {**lists, **paired})
 
 
 def _served(payload: dict[str, Any], shape: ReplyShape, offset: _Offset | None) -> Fitted:
@@ -758,13 +767,14 @@ async def _lead_alone(
 
 def _riding_sizes(fit: _Fit, lists: list[tuple[str, list[Any]]]) -> dict[int, int]:
     """For the serve-order index of an item, the room a reply keeping it takes beside it:
-    its entry in each list paired with its list (`ReplyShape.paired`) and, for a list's
-    last item, the fields rendered from the list (`ReplyShape.derived`)."""
+    the sum of its `paired` entries, one in each list paired with its list
+    (`ReplyShape.paired`), and, for a list's last item, the fields rendered from the list
+    (`ReplyShape.derived`)."""
     sizes: dict[int, int] = {}
-    twins = _twins(fit.payload, fit.shape)
+    paired_lists = _paired_lists(fit.payload, fit.shape)
     end = 0
     for path, items in lists:
-        for of, _, held in twins:
+        for of, _, held in paired_lists:
             if of == path:
                 for i, entry in enumerate(held[: len(items)], start=end):
                     sizes[i] = sizes.get(i, 0) + fit.measure.item(entry)
@@ -979,10 +989,12 @@ async def fit_answer(
 
 def resume_point(input_obj: BaseModel) -> ResumeAt | None:
     """Where the earlier pages of a call that continues a cut answer stopped, from its
-    `ReplyResume` fields; None for a call that sends no `reply_offset`."""
+    `ReplyResume` fields; None for a call that names no position they served
+    (`read_envelope.continues`)."""
     if not continues(input_obj):
         return None
-    # A call that sends `reply_offset` is of a `ReplyResume` input, which has all three.
+    # A call that names a position is of a `ReplyResume` input, which has all three and
+    # holds a `reply_offset` whenever it holds a `reply_item_offset`.
     offset, item_offset, digest = (getattr(input_obj, name) for name in RESUME_ARGS)
     return ResumeAt(offset, item_offset or 0, digest)
 

@@ -264,8 +264,10 @@ def _continued_recall_ops() -> list[str]:
 def test_a_continued_call_records_no_key_its_first_page_recorded(
     monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]], name: str
 ) -> None:
-    """A `next` replays the call from its `reply_offset`: the first page wrote a served row
-    for every key of the answer, so a later page writes none."""
+    """A `next` replays the call from the position earlier pages served, a `reply_offset`
+    past 0 or characters into the item there: the first page wrote a served row for every
+    key of the answer, so a later page writes none. A `reply_offset` of 0 alone names no
+    position, so its call writes the row a first call does."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     input, answer = _answers()[name]
@@ -278,8 +280,11 @@ def test_a_continued_call_records_no_key_its_first_page_recorded(
     _run(handler, input)
     assert [w["ns_keys"] for w in written] == [{"n": ["k"]}]
     written.clear()
-    assert _run(handler, input.model_copy(update={"reply_offset": 1})) is answer
+    for later in ({"reply_offset": 1}, {"reply_offset": 0, "reply_item_offset": 40}):
+        assert _run(handler, input.model_copy(update=later)) is answer
     assert written == []
+    assert _run(handler, input.model_copy(update={"reply_offset": 0})) is answer
+    assert [w["ns_keys"] for w in written] == [{"n": ["k"]}]
 
 
 def test_a_recall_op_continues_by_replay() -> None:
