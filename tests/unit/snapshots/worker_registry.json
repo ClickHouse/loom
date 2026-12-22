@@ -50,6 +50,7 @@
    "max_pass_live": null,
    "max_pass_seconds": null,
    "name": "credential_upkeep",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.identity.workers.credential_upkeep:run_pass"
@@ -1216,6 +1217,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 705.0,
    "name": "knowledge_source_probes",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.source_probes:run_pass"
@@ -1764,6 +1766,7 @@
    "max_pass_live": null,
    "max_pass_seconds": null,
    "name": "credential_upkeep",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.identity.workers.credential_upkeep:run_pass"
@@ -3019,6 +3022,7 @@
    "max_pass_live": null,
    "max_pass_seconds": null,
    "name": "credential_upkeep",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.identity.workers.credential_upkeep:run_pass"
@@ -4489,6 +4493,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 705.0,
    "name": "knowledge_source_probes",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.source_probes:run_pass"
@@ -5056,6 +5061,7 @@
    "max_pass_live": null,
    "max_pass_seconds": null,
    "name": "credential_upkeep",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.identity.workers.credential_upkeep:run_pass"
