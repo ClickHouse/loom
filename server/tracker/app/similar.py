@@ -9,7 +9,7 @@ import logging
 import time
 from typing import Any
 
-from server.core.errors import ValidationError, caller_text
+from server.core.errors import ModelEndpointInsecure, ValidationError, caller_text
 from server.llm import customer, endpoint_posture
 from server.observability import degradations
 from server.settings import settings
@@ -297,7 +297,9 @@ async def _similar_legs(
             return await _similar_vector_leg(
                 src, input, q, item, kinds, before, status, meta if meta is not None else {}
             )
-        except TrackerUnavailable:
+        except (TrackerUnavailable, ModelEndpointInsecure):
+            # `_guarded` names the leg unavailable; a query held for its endpoint sent
+            # nothing, and the other legs send no text to a model
             raise
         except customer.HOLDS:
             raise  # the org's model calls are held: the request answers that, not an outage
@@ -318,7 +320,8 @@ async def _similar_legs(
         )
 
     # Every leg runs to its end; then a held model call (`customer.HOLDS`) is the
-    # request's answer, rather than a degraded one without the vector leg.
+    # request's answer, rather than a degraded one without the vector leg, except one held
+    # for its endpoint, which `_guarded` turned into the leg's own outage.
     results = await asyncio.gather(
         leg("lexical", lexical()),
         leg("frames", frames()),
@@ -343,12 +346,13 @@ async def _guarded(
     errors: dict[str, BaseException] | None,
     timings: dict[str, int],
 ) -> tuple[str, list[dict[str, Any]]]:
-    """One leg's rows; an unavailable leg is named in `status` (and `errors`) and
-    answers none, so its siblings still serve."""
+    """One leg's rows; an unavailable leg, or one whose model call was held for its
+    endpoint (`ModelEndpointInsecure`, nothing sent), is named in `status` (and `errors`)
+    and answers none, so its siblings still serve."""
     t0 = time.monotonic()
     try:
         return name, await coro
-    except TrackerUnavailable as e:
+    except (TrackerUnavailable, ModelEndpointInsecure) as e:
         common._unavailable(f"tracker.similar/{name}", ns, e)
         status[name] = "tracker_unavailable"
         if errors is not None:

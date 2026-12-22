@@ -17,7 +17,7 @@ import pytest
 
 import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
-from server.core.errors import ValidationError
+from server.core.errors import ModelEndpointInsecure, ValidationError
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -1555,6 +1555,49 @@ async def test_two_transient_failures_leave_the_leg_degraded_with_its_reason(mon
 
 
 @pytest.mark.asyncio
+async def test_a_vector_leg_held_for_its_endpoint_degrades_the_check_unretried(
+    monkeypatch,
+) -> None:
+    """A vector leg whose embedding is held for its endpoint sent nothing: the check answers
+    from its other legs, the leg degraded with the hold's own reason and not retried (a
+    second try is held again), and `epistemic` says `degraded`."""
+    from server.tracker.app.embed_index import CatchUp
+
+    s = _Src()
+    _wire(monkeypatch, s)
+    monkeypatch.setattr(settings, "tracker_similar_vector_leg", True, raising=False)
+    monkeypatch.setattr(settings, "tracker_dupcheck_leg_retry_delay_ms", 0, raising=False)
+    tries = {"n": 0}
+
+    async def held(repo, input, q, item):
+        tries["n"] += 1
+        raise ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0)
+
+    async def no_catch_up(*a, **k):
+        return CatchUp(status="skipped")
+
+    monkeypatch.setattr(tsim, "_vector_query", held)
+    monkeypatch.setattr(tsim, "_vector_catch_up", no_catch_up)
+    degradations.begin()
+    out = await hd.handle_tracker_duplicate_check(
+        TrackerDuplicateCheckInput(org=ORG, namespace=NS, **DRAFT)
+    )
+    vec = _leg(out, "vector")
+    assert (vec.status, vec.reason, vec.cause, vec.retried) == (
+        "degraded",
+        "model_endpoint_insecure",
+        "model_endpoint_insecure",
+        False,
+    )
+    assert tries["n"] == 1
+    assert out.legs["lexical"] == "served" and out.epistemic == "degraded"
+    assert out.items and out.items[0]["number"] == 31768
+    assert [n for n in degradations.current() if "_leg_dropped" in n] == [
+        "tracker: vector_leg_dropped (model_endpoint_insecure)"
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_deterministic_failure_is_not_retried(monkeypatch) -> None:
     """A refused statement (unknown table) or an open breaker would fail again: one read,
     degraded, not retried."""
@@ -1683,6 +1726,12 @@ def test_classify_names_transient_and_deterministic_failures() -> None:
     ):
         got = dl.classify(TrackerUnavailable(text))
         assert (got.reason, got.transient) == (want, False), text
+    # a call held for its endpoint sent nothing, and a second try is held again: its 503
+    # is no upstream's server error
+    held = ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0)
+    for e in (held, wrapped(held)):
+        got = dl.classify(e)
+        assert (got.reason, got.transient) == ("model_endpoint_insecure", False)
 
 
 @pytest.mark.asyncio
@@ -1800,21 +1849,8 @@ async def test_a_failed_hydrate_marks_the_legs_whose_rows_it_dropped() -> None:
     assert hd_answer._epistemic({"coef": {}}, status) == "degraded"
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("held", ["switched_off", "unread"])
-async def test_a_refit_whose_vector_leg_is_held_raises_and_stores_nothing(
-    monkeypatch, held
-) -> None:
-    """The replay's vector leg embeds each gold query: a call the model-call switch
-    holds is no outage of the leg, so the refit raises it (the links pass skips the
-    namespace) rather than fitting, or degrading, without vectors."""
-    from server.llm import customer
-
-    error = (
-        customer.ModelCallsDisabled("model calls are switched off for org 'clickhouse'")
-        if held == "switched_off"
-        else customer.SwitchUnread("the model-call switch could not be read")
-    )
+def _refit_embedding_refused(monkeypatch, error: BaseException) -> _Src:
+    """One gold issue whose replay embeds its query, the embedder raising `error`."""
     monkeypatch.setattr(df, "PACE_S", 0.0)
     monkeypatch.setattr(df, "MIN_POSITIVES", 1)
     monkeypatch.setattr(settings, "tracker_similar_vector_leg", True, raising=False)
@@ -1845,7 +1881,41 @@ async def test_a_refit_whose_vector_leg_is_held_raises_and_stores_nothing(
     monkeypatch.setattr(
         "server.tracker.app.embed_index.cursor_state", lambda code_repo=None: _NoCursor()
     )
+    return s
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", ["switched_off", "unread"])
+async def test_a_refit_whose_vector_leg_is_held_raises_and_stores_nothing(
+    monkeypatch, held
+) -> None:
+    """The replay's vector leg embeds each gold query: a call the model-call switch
+    holds is no outage of the leg, so the refit raises it (the links pass skips the
+    namespace) rather than fitting, or degrading, without vectors."""
+    from server.llm import customer
+
+    error = (
+        customer.ModelCallsDisabled("model calls are switched off for org 'clickhouse'")
+        if held == "switched_off"
+        else customer.SwitchUnread("the model-call switch could not be read")
+    )
+    s = _refit_embedding_refused(monkeypatch, error)
     state = _State()
     with pytest.raises(type(error)):
         await df.refit_namespace(s, state, ORG, NS, now=T0, negatives=0)
+    assert not state.rows
+
+
+@pytest.mark.asyncio
+async def test_a_refit_whose_vector_leg_is_held_for_its_endpoint_stores_nothing(
+    monkeypatch,
+) -> None:
+    """A replay whose embedding is held for its endpoint answers without the vector leg,
+    which counts as a leg unavailable: the refit is `degraded` and stores no fit trained
+    without vectors, and the stored one keeps serving."""
+    held = ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0)
+    s = _refit_embedding_refused(monkeypatch, held)
+    state = _State()
+    out = await df.refit_namespace(s, state, ORG, NS, now=T0, negatives=0)
+    assert (out.status, out.replays) == ("degraded", 1)
     assert not state.rows

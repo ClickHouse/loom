@@ -36,6 +36,10 @@ async def _embed(text: str) -> list[float]:
 
     try:
         return list(await get_embedder().embed(text[:4000]))
+    except ModelEndpointInsecure as e:
+        # held unsent (logged where held): as for a failed embed, the other signals rank
+        degradations.partial("embedder", "fusion_vector_leg_dropped", e)
+        return []
     except customer.HOLDS:
         raise  # the org's model calls are held: the request answers that
     except Exception as e:  # noqa: BLE001 — no vector leg, the others still rank
@@ -131,8 +135,9 @@ async def _read_and_embed(
     *,
     carried: Sequence[tuple[str, str]],
 ) -> tuple[list[dict[str, Any]], list[float]] | None:
-    """A window read and the report's embedding, both run to their end: a held
-    embed is raised even when the read failed first. None when either failed.
+    """A window read and the report's embedding, both run to their end: a held embed
+    (`customer.HOLDS`) is raised even when the read failed first, except one held for its
+    endpoint, which leaves the vector out (`_embed`). None when either failed.
     `read` is a callable because a source without `window_prs` fails on the call.
     `carried` names the namespaces whose text `text` is, which judge its embedding."""
 
