@@ -375,6 +375,13 @@ class LiveSourceRow(ProjectedRow, AudienceEcho):
     attested_objects: list[str] | None = None
     value_columns: list[str] | None = None
     required_filters: dict[str, str] | None = None
+    # On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the
+    # grant each call sends; null on any other source and for readers who are not
+    # namespace admins.
+    hop_grant_public_key: str | None = None
+    # On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any
+    # other source and for readers who are not namespace admins.
+    hop_grant_issuer: str | None = None
     # Whether the source's own ad hoc SQL switch is on at the role this deployment asks,
     # whatever live_sql_enabled says.
     ad_hoc_sql_stored: bool | None = None

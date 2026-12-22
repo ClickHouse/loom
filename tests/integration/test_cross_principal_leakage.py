@@ -17618,3 +17618,122 @@ def test_inherited_branch(control_plane_url: str, mint_test_token: Any) -> None:
                 assert trunk not in r.text, (who, namespace, r.text[:300])
 
     assert probe(reader, added).status_code == 200
+
+
+def test_an_org_admins_bot_listing_and_consents_name_nothing_of_a_restricted_namespace(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A bot holds a role on restricted namespace R and ordinary namespace N, declares a
+    label that a source in each maps, has made requests in both and holds a person's
+    consent on both. An org admin with no grant on R reads `bots.list` and `delegation.list`
+    (scope org) with no trace of R: not its name, not its source's name, not its requests.
+    A platform admin's listing names R in the bot's roles alone."""
+    from server.auth import consent
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources
+
+    org = unique_org("leak-bots")
+    tag = uuid.uuid4().hex[:6]
+    n, r = f"open-{tag}", f"vault-{tag}"
+    bot, person, hidden_source = f"leak{tag}x", f"pat-{tag}@example.com", f"vaultbooks{tag}"
+    # Before the org's first call: the server reads its directory once and keeps it.
+    _restricted(org, r, f"vera-{tag}@example.com")
+    _register(
+        {**_restricted_row(org, n, "owner@example.com", "open"), "classification": "standard"}
+    )
+    operator = mint_test_token(
+        org="*",
+        namespaces=["*"],
+        roles=["platform_admin"],
+        subject="operator@example.com",
+        is_service_account=False,
+    )
+    body = {
+        "name": bot,
+        "org": org,
+        "namespace_roles": [f"{n}=viewer", f"{r}=viewer"],
+        "reads_as": ["support"],
+    }
+    created = _post(control_plane_url, operator, "admin/bots.create", body)
+    assert created.status_code == 200, created.text[:300]
+    for ns, name in ((n, f"openbooks{tag}"), (r, hidden_source)):
+        source = KnowledgeSource(
+            org=org,
+            namespace=ns,
+            name=name,
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            items=[{"type": "file", "id": "synthetic-file"}],
+            access="mirrored",
+            active=True,
+            reads_as={"support": ("user:svc-desk@example.com",)},
+        )
+        _in_process.run(lambda source=source: sources.insert_source(source))
+    now = datetime.now(UTC)
+    ch_client.insert(
+        "loom.agent_events",
+        [
+            [
+                now,
+                org,
+                ns,
+                "-",
+                "-",
+                "-",
+                "memory.search",
+                "request",
+                uuid.uuid4().hex,
+                1,
+                True,
+                bot,
+            ]
+            for ns, count in ((n, 2), (r, 7))
+            for _ in range(count)
+        ],
+        column_names=[
+            "ts",
+            "org",
+            "namespace",
+            "agent",
+            "user_id",
+            "session_id",
+            "operation",
+            "kind",
+            "request_id",
+            "latency_ms",
+            "success",
+            "bot",
+        ],
+    )
+    roles = [(n, "viewer"), (r, "viewer")]
+    seen = consent.Seen()
+    _in_process.run(lambda: consent.record(org, bot, person, roles=roles, days=7, seen=seen))
+    assert seen.landed
+    lead = mint_test_token(
+        org=org,
+        namespaces=["*"],
+        roles=["org_admin"],
+        subject=f"lead-{tag}@example.com",
+        is_service_account=False,
+    )
+
+    listed = _post(control_plane_url, lead, "admin/bots.list", {})
+    assert listed.status_code == 200, listed.text[:300]
+    assert r not in listed.text and hidden_source not in listed.text, listed.text[:600]
+    [row] = [b for b in listed.json()["bots"] if b["name"] == bot]
+    assert row["namespace_roles"] == [f"{n}=viewer"] and row["use"]["requests"] == 2, row
+    held = _post(
+        control_plane_url, lead, "delegation.list", {"org": org, "scope": "org", "bot": bot}
+    )
+    assert held.status_code == 200, held.text[:300]
+    assert r not in held.text, held.text[:600]
+    assert [c["namespaces"] for c in held.json()["delegations"]] == [[n]]
+
+    seen = _post(control_plane_url, operator, "admin/bots.list", {"org": org})
+    assert seen.status_code == 200, seen.text[:300]
+    [operator_row] = [b for b in seen.json()["bots"] if b["name"] == bot]
+    assert operator_row["namespace_roles"] == [f"{n}=viewer", f"{r}=viewer"]
+    rest = json.dumps({k: v for k, v in operator_row.items() if k != "namespace_roles"})
+    assert r not in rest and hidden_source not in rest, rest[:600]
+    assert operator_row["use"]["requests"] == 2

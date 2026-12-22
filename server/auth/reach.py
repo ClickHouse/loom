@@ -31,6 +31,9 @@ Under a narrowed reach (an audience that is not the person read as, or any audie
 trusted caller acting for a person by attribution) a read also leaves out personal
 collections, rows of one user, mirrored documents and live reads of a connected account.
 
+A bot registered to require an audience (`require_audience`) reads content only under
+one: a content read that names none is refused before anything is read for it.
+
 Nothing outside a request binds a reach, so a worker never narrows.
 """
 
@@ -49,6 +52,7 @@ from typing import TYPE_CHECKING, Final, Literal
 from server.core.ch import query_tag
 from server.core.errors import (
     AudienceRequestError,
+    AudienceRequiredError,
     AuthInsufficientError,
     BackendUnavailableError,
     LoomServerError,
@@ -75,6 +79,7 @@ log = logging.getLogger(__name__)
 AUDIENCE_MIGRATION: Final = 347
 AUDIENCE_HEADER: Final = "X-Loom-Audience"
 # The longest address a person audience names.
+# not a setting: an input bound, the longest a mail address can be
 _ADDRESS_MAX_CHARS: Final = 254
 _ADDRESS: Final = re.compile(r"[^\s@:,]+@[^\s@:,]+")
 
@@ -90,6 +95,12 @@ _QUERY_TAG: Final = "auth.audience"
 _UNRESOLVED = "audience must be group:<id>, everyone, public or user:<person>"
 _NO_GROUP = "no group of this org with that name has members"
 _NO_PERSON = "no person of this org with that name"
+# The refusal of a bot that requires an audience and named none. It names the argument
+# first: MCP reads the argument alone.
+_REQUIRED = (
+    "this bot must name an audience on every call that answers content: send the audience "
+    "argument (over HTTP, the X-Loom-Audience header also works), or use a token bound to one"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,7 +269,9 @@ async def resolve(
     `audience_unresolved` for an audience that names nothing, no group of the org with a
     member, no person of the org, or one whose membership cannot be read (the same words
     as the absent case of its kind, so a client never retries into a read). Each is
-    counted in `loom.read.audience`."""
+    counted in `loom.read.audience`. A bot registered to require an audience whose
+    request names none by field, header or claim is refused 400 `audience_required`
+    (`AudienceRequiredError`), which the caller counts in `loom.auth.refusals`."""
     base = for_token(auth, org)
     if not content:
         return base
@@ -287,6 +300,8 @@ async def resolve(
             )
         requested = claim
     if not requested.sent:
+        if auth is not None and auth.bot_flags.require_audience:
+            raise AudienceRequiredError(_REQUIRED, reason="audience_required", field="audience")
         return base
     return await _resolved(base, requested)
 
@@ -328,6 +343,8 @@ class _Bound:
     namespaces: asyncio.Future[frozenset[str]] | None = None
     withheld: set[str] = field(default_factory=set)
     unlisted: bool = False
+    # The login handle of each spelling the request asked for (`login_handle`).
+    login_handles: dict[str, asyncio.Future[str]] = field(default_factory=dict)
 
 
 _BOUND: ContextVar[_Bound | None] = ContextVar("loom_reach", default=None)
@@ -375,6 +392,27 @@ def sent_argument() -> dict[str, str]:
     held = _BOUND.get()
     echo = held.reach.audience.echo() if held is not None else None
     return {"audience": echo} if echo else {}
+
+
+async def login_handle(org: str, subject: str) -> str:
+    """The login handle of `subject` (`aliases.canonical_subject`), read once per bound
+    request for each spelling, so the person's connected-account check and the live
+    broker's identity check read one answer; outside a bound request, or for another org,
+    read each time. A failed read raises, and raises again for the rest of the request."""
+    from server.auth import aliases
+
+    state = _BOUND.get()
+    if state is None or state.reach.org != org:
+        return await aliases.canonical_subject(org, subject)
+    read = state.login_handles.get(subject)
+    if read is None:
+        read = state.login_handles[subject] = asyncio.ensure_future(
+            aliases.canonical_subject(org, subject)
+        )
+        # The read runs on when its awaiter is cancelled; its failure is retrieved here,
+        # as in `audience_namespaces`.
+        read.add_done_callback(lambda done: done.cancelled() or done.exception())
+    return await asyncio.shield(read)
 
 
 async def audience_namespaces(org: str, audience: Audience) -> frozenset[str]:
@@ -518,6 +556,7 @@ __all__ = [
     "current",
     "for_token",
     "header_names_audience",
+    "login_handle",
     "narrowed",
     "note_unlisted",
     "note_withheld",

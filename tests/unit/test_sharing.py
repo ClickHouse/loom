@@ -442,20 +442,19 @@ def test_namespaces_skipped_names_the_cap_a_knowledge_search_stops_at(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from scripts.codegen.docs_reference import _class_comments
+    from server.auth.fanout import Fanout
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
     from server.knowledge.app import knowledge_search
     from server.settings import settings
 
     passed: list[tuple[int | None, str | None]] = []
 
-    async def split(
-        org: str, namespace: str, scope: str | None, *, cap: int | None, kinds: str | None
-    ) -> tuple[list[str], list[str]]:
+    async def resolve_fanout(org: str, cap: int, kinds: str | None) -> Fanout:
         passed.append((cap, kinds))
-        return [namespace], []
+        return Fanout(org=org, namespaces=(), cap=cap)
 
     monkeypatch.setattr(settings, "knowledge_search_max_namespaces", 40)
-    monkeypatch.setattr(knowledge_search, "namespaces_to_search", split)
+    monkeypatch.setattr(knowledge_search.fanout, "resolve_fanout", resolve_fanout)
     asyncio.run(
         knowledge_search.resolve_search(KnowledgeSearchInput(org=ORG, namespace="col-0", query="q"))
     )
@@ -1133,7 +1132,7 @@ def test_an_unguarded_write_of_the_same_text_keeps_the_author_and_takes_the_writ
         "source_class": "asserted",
     }
     body = KnowledgeAddInput(org=ORG, namespace="col-hr", source_uri="doc/1", content="plan")
-    assert writes.settle_text(body, bobs, alice) is None  # the write goes on
+    assert writes.settle_text(body, bobs, alice, kind=None) is None  # the write goes on
     row, _ = writes._version_rows(
         ORG,
         "col-hr",
@@ -1601,8 +1600,8 @@ def test_an_end_user_s_search_reads_its_namespace_unless_it_asks_for_more(
     class _Read(Exception):
         pass
 
-    async def _namespaces(org: str, namespace: str, scope: str, **_k: Any) -> Any:
-        scopes.append(scope)
+    async def _fanout(org: str, *_a: Any, **_k: Any) -> Any:
+        scopes.append("all_mine")
         raise _Read
 
     class _Embedder:
@@ -1615,7 +1614,7 @@ def test_an_end_user_s_search_reads_its_namespace_unless_it_asks_for_more(
         scopes.append("this")
         raise _Read
 
-    monkeypatch.setattr(knowledge_search, "namespaces_to_search", _namespaces)
+    monkeypatch.setattr(knowledge_search.fanout, "resolve_fanout", _fanout)
     # A collection's search under `this` reads the collections inside it too.
     monkeypatch.setattr(knowledge_search, "_collection_and_inside", _collection)
     monkeypatch.setattr(knowledge_search, "get_embedder", _Embedder)

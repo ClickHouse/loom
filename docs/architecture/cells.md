@@ -1423,9 +1423,9 @@ read-only scope, lists any tenancy row the directory does not place.
   body that names the org. A bot route reads the bot again under the bot's lock before
   it writes and answers 503 `GRANT_BUSY`, to retry, when a replace moved it to another
   org meanwhile. A platform-admin read that names no org (`audit.summary`,
-  `budget.violations`, `consumers`, `events.tail`, `fleet.cost`, `bots.list` and
-  `revocations`, of which the last three take none, and the repositories of
-  `workers.status`) runs `check_acted_for` once in each org it would read
+  `budget.violations`, `consumers`, `events.tail`, `bots.list`, and `fleet.cost` and
+  `revocations`, which take none, and the repositories of `workers.status`) runs
+  `check_acted_for` once in each org it would read
   (`admin_routes.admitted_orgs`, a few orgs at a time) and leaves out the rows of every
   org that refuses the subject, as if that org held none; a check it cannot read answers
   503, never a partial answer, and on `workers.status` leaves the repositories out.

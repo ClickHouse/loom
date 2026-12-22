@@ -130,6 +130,14 @@ UNCHECKED_NETWORK_REFUSAL = (
     "cannot be checked"
 )
 EGRESS_REFUSALS = (EGRESS_REMOTE_REFUSAL, EGRESS_PROXY_REFUSAL, UNCHECKED_NETWORK_REFUSAL)
+# Why a git job did not run for an entry's remote: a job starts for a network remote
+# `parse_remote` takes, the one `code.repo.add` stores, and for an `https://` URL it
+# refuses for its user info alone. A fixed sentence with no part of the remote: a clone's
+# stage, a fetch's error and a tier's record show it.
+UNREAD_REMOTE_REFUSAL = (
+    "repository job refused: the entry's remote is not a path on the server or a remote "
+    "code.repo.add takes"
+)
 # What a clone and the `ls-remote` before an add say when that proxy itself refused
 # git's connection, followed by the status it answered: they show a fixed reason, never
 # git's own words, and a refusal that read `exit 128` would name no cause.
@@ -279,11 +287,12 @@ def shown_detail(key: str, detail: str) -> str:
 
 def shown_clone_reason(reason: str) -> str:
     """A failed clone's reason kept only in a shape the mirror job writes: the exit,
-    the timeout, the sandbox refusal, the outbound host refusal, a git proxy refusal
-    (Loom's own, or the proxy's with its status) or `clone failed: <kind>`. Anything else
-    (git's stderr, an OSError's path, a sandbox's message) can name this host's paths or
-    another org's remote: it reads as CLONE_FAILED."""
-    fixed = (CLONE_TIMED_OUT, CLONE_FAILED, SANDBOX_REQUIRED_REFUSAL)
+    the timeout, the sandbox refusal, the outbound host refusal, the refusal of the
+    entry's remote, a git proxy refusal (Loom's own, or the proxy's with its status) or
+    `clone failed: <kind>`. Anything else (git's stderr, an OSError's path, a sandbox's
+    message) can name this host's paths or another org's remote: it reads as
+    CLONE_FAILED."""
+    fixed = (CLONE_TIMED_OUT, CLONE_FAILED, SANDBOX_REQUIRED_REFUSAL, UNREAD_REMOTE_REFUSAL)
     if reason in (*fixed, *GIT_PROXY_REFUSALS, *EGRESS_REFUSALS):
         return reason
     if _CLONE_EXIT_RE.fullmatch(reason) or _CLONE_PROXY_REFUSED_RE.fullmatch(reason):

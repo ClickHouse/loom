@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useReducer, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
@@ -8,9 +8,7 @@ import { Select } from "@clickhouse/click-ui/Select";
 import { Table } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { setViewParam, useStore, useIdentity } from "../../lib/state";
-import { useUrlParam } from "../../lib/useUrlParam";
-import { TabTrigger } from "../../components/ui/TabTrigger";
+import { useStore, useIdentity } from "../../lib/state";
 import { Credentials } from "./Credentials";
 import { ListPager, usePageSize } from "../../components/ui/ListPager";
 import { administersOrg, hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
@@ -31,9 +29,11 @@ import { confirmAction } from "../../components/ConfirmDialog";
 import { PageContainer } from "../../layout/PageContainer";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { TableSkeleton } from "../../components/Skeleton";
-import { Alert, PageHeader, PathSteps, TipTarget, Unavailable } from "../../components/ui";
+import { Alert, PageHeader, PathSteps, TabTrigger, TipTarget, Unavailable } from "../../components/ui";
 import { isCollectionName } from "../../lib/namespace";
-import { BotQuotaCell, botOfSubject, useBotQuotas, type BotQuotas } from "./BotQuota";
+import { oneOf } from "../../lib/oneOf";
+import { usePageTab } from "../../lib/usePageTab";
+import { Bots } from "./Bots";
 import {
   collectionPlace,
   isOthersPersonal,
@@ -46,11 +46,26 @@ import {
 
 type Filter = "all" | "pending" | "active7d";
 
+// Users holds the people, their stored credentials and the registered bots, one tab each
+// (`?tab=credentials`, `?tab=bots`).
+const USERS_TABS = { people: "People", credentials: "Credentials", bots: "Bots" } as const;
+type UsersTab = keyof typeof USERS_TABS;
+const USERS_TAB_IDS = Object.keys(USERS_TABS) as UsersTab[];
+const USERS_DESCRIPTIONS: Record<UsersTab, string> = {
+  people:
+    "See the accounts with a grant or a namespace of their own in the organization, outside the restricted namespaces you cannot read, what they can reach, and when they were last active.",
+  credentials:
+    "See the stored credentials you answer for, within the namespaces you can read: each one's owner, holder, verified scope, age and uses.",
+  bots: "See each registered bot's namespaces and roles, flags, quota, use, identity mappings and delegations, within the namespaces you can read; a platform admin sees every role a bot is registered with.",
+};
+
 /**
- * Users — org-admin view. Aggregates every subject with a grant or an owned
+ * Users — org-admin view. People aggregates every subject with a grant or an owned
  * namespace outside the restricted namespaces the caller cannot read, with those
  * namespaces, the role on each and the last activity. Service accounts hidden by
- * default; toggle to surface.
+ * default; toggle to surface. Credentials lists the stored credentials (`Credentials`)
+ * and Bots the registered bots (`Bots`), each mounted only while its tab is open, so
+ * People makes the calls it makes alone.
  *
  * Gated server-side via Role.ORG_ADMIN on the admin.users op. The
  * Sidebar gates the visibility client-side as a UX hint, but the
@@ -60,6 +75,7 @@ export function Users() {
   const identity = useStore((s) => s.identity);
   const whoami = useStore((s) => s.whoami);
   const phone = useMedia(PHONE_QUERY);
+  const [tab, pickTab] = usePageTab(USERS_TAB_IDS, "people");
   const [data, setData] = useState<AdminUsersResult | null>(null);
   // Whether those accounts were read with service accounts: under the other setting they
   // are not the list's to page. Null before the first read, and after an answer that could
@@ -77,18 +93,14 @@ export function Users() {
 
   // admin.users requires ORG_ADMIN of the org: without it the page says so and reads nothing.
   const operator = administersOrg(whoami);
-  // People (the accounts) or Credentials, kept in the address (`?tab=`; none is People). A
-  // tab is mounted only while open, so the page's first paint reads no credential.
-  const [, redraw] = useReducer((n: number) => n + 1, 0);
-  const tab = useUrlParam("tab") === "credentials" ? "credentials" : "people";
-  const selectTab = (next: string) => {
-    setViewParam("tab", next === "credentials" ? "credentials" : null);
-    redraw();
-  };
+  // People reads its accounts once its tab first opens: a return from another tab keeps the
+  // accounts loaded, and the page shown, as they were.
+  const [peopleOpened, setPeopleOpened] = useState(tab === "people");
+  if (tab === "people" && !peopleOpened) setPeopleOpened(true);
   // Refresh and Retry read again through the effect, so a newer read drops an older one.
   const [reads, setReads] = useState(0);
   const load = (signal: AbortSignal, live: () => boolean) => {
-    if (!identity || !operator) return;
+    if (!identity || !operator || !peopleOpened) return;
     setError(null);
     setRefreshing(true);
     adminListUsers(
@@ -118,11 +130,7 @@ export function Users() {
         if (live()) setRefreshing(false);
       });
   };
-  useAbortableEffect(load, [identity?.org, includeServiceAccounts, reads, operator]);
-  // With service accounts listed, each registered bot's own quota, for a platform admin: the
-  // registered bots are that role's read alone.
-  const showQuotas = hasPlatformAdminClaim(whoami) && includeServiceAccounts;
-  const bots = useBotQuotas(identity?.org, showQuotas);
+  useAbortableEffect(load, [identity?.org, includeServiceAccounts, reads, operator, peopleOpened]);
 
   // The next accounts after those loaded. They are added only to the read their cursor
   // came from: a refresh or a toggle in the meantime replaced it.
@@ -213,29 +221,44 @@ export function Users() {
       <div className="mb-6">
         <PageHeader
           title="Users"
-          description="See the accounts with a grant or a namespace of their own in the organization, outside the restricted namespaces you cannot read, what they can reach, and when they were last active."
+          tab={USERS_TABS[tab]}
+          description={USERS_DESCRIPTIONS[tab]}
           actions={
-            <BusyButton
-              type="secondary"
-              htmlType="button"
-              iconLeft="refresh"
-              onClick={() => {
-                setReads((n) => n + 1);
-                if (showQuotas) bots.reload();
-              }}
-              busy={refreshing}
-            >
-              Refresh
-            </BusyButton>
+            tab === "people" && (
+              <BusyButton
+                type="secondary"
+                htmlType="button"
+                iconLeft="refresh"
+                onClick={() => setReads((n) => n + 1)}
+                busy={refreshing}
+              >
+                Refresh
+              </BusyButton>
+            )
           }
         >
-          <ScopeBadge kind="org" value={identity.org} />
+          {/* A platform admin's bots are every org's. */}
+          {(tab !== "bots" || !hasPlatformAdminClaim(whoami)) && <ScopeBadge kind="org" value={identity.org} />}
         </PageHeader>
       </div>
-      <Tabs value={tab} onValueChange={selectTab}>
-        <Tabs.TriggersList className="mb-3" aria-label="Users">
-          <TabTrigger value="people">People</TabTrigger>
-          <TabTrigger value="credentials">Credentials</TabTrigger>
+
+      <Tabs
+        value={tab}
+        onValueChange={(v) => {
+          const picked = oneOf(USERS_TAB_IDS, v);
+          if (picked) pickTab(picked);
+        }}
+      >
+        <Tabs.TriggersList className="mb-5" aria-label="Users">
+          <TabTrigger value="people" icon="users">
+            {USERS_TABS.people}
+          </TabTrigger>
+          <TabTrigger value="credentials" icon="secure">
+            {USERS_TABS.credentials}
+          </TabTrigger>
+          <TabTrigger value="bots" icon="services">
+            {USERS_TABS.bots}
+          </TabTrigger>
         </Tabs.TriggersList>
         <Tabs.Content value="credentials">
           <Credentials org={identity.org} whoami={whoami} />
@@ -317,8 +340,6 @@ export function Users() {
                 orgAdminCount={data?.org_admin_count ?? null}
                 onUsersChanged={() => setReads((n) => n + 1)}
                 aliasesOf={hasOrgAdminClaim(whoami) ? identity.org : null}
-                quotas={showQuotas ? bots.quotas : null}
-                onQuotasChanged={bots.reload}
               />
               <ListPager
                 label="Users pages"
@@ -357,6 +378,9 @@ export function Users() {
           )}
 
           <ClaimReleaseSection />
+        </Tabs.Content>
+        <Tabs.Content value="bots">
+          <Bots />
         </Tabs.Content>
       </Tabs>
     </PageContainer>
@@ -475,7 +499,6 @@ function FilterLabel({ label, count, icon }: { label: string; count: number | nu
 }
 
 const USER_HEADERS = [{ label: "Subject" }, { label: "Grants" }, { label: "Auth" }, { label: "Last active" }];
-const QUOTA_HEADER = { label: "Quota" };
 const ACTIONS_HEADER = { label: <span className="sr-only">Actions</span> };
 
 /** Make an account an org admin of `org`, or remove one, after a confirm that says what the
@@ -552,8 +575,6 @@ function UserListTable({
   orgAdminCount,
   onUsersChanged,
   aliasesOf,
-  quotas,
-  onQuotasChanged,
 }: {
   rows: AdminUserRow[];
   filter: Filter;
@@ -564,10 +585,6 @@ function UserListTable({
   onUsersChanged: () => void;
   /** The org whose people's email aliases the reader may enter and remove, or null. */
   aliasesOf: string | null;
-  /** The registered bots' quotas, which add a Quota column once read; null or "hidden"
-   *  adds none. */
-  quotas: BotQuotas;
-  onQuotasChanged: () => void;
 }) {
   // A grant on a collection is tagged as one, by title where the viewer can read it.
   const org = useStore((s) => s.identity?.org);
@@ -577,14 +594,6 @@ function UserListTable({
   // A person's aliases are on the row of their login handle, the one naming their email; a
   // row granted under that email points there.
   const handleOf = new Map(rows.filter((u) => u.contact_email).map((u) => [u.contact_email.toLowerCase(), u.subject]));
-  // A registered bot's own row (`sa:<name>`) shows its quota; any other row's cell is empty.
-  const quotaOf = org && quotas instanceof Map ? quotas : null;
-  const quotaCell = (subject: string) => {
-    const name = botOfSubject(subject);
-    const quota = name === null ? undefined : quotaOf?.get(name);
-    if (!org || name === null || quota === undefined) return null;
-    return <BotQuotaCell org={org} name={name} quota={quota} onChanged={onQuotasChanged} />;
-  };
   return (
     <Table
       id="users-list"
@@ -598,7 +607,7 @@ function UserListTable({
             ? "No users active in the last 7 days."
             : "No users to show."
       }
-      headers={[...USER_HEADERS, ...(quotaOf ? [QUOTA_HEADER] : []), ...(adminsOf ? [ACTIONS_HEADER] : [])]}
+      headers={[...USER_HEADERS, ...(adminsOf ? [ACTIONS_HEADER] : [])]}
       rows={rows.map((u: AdminUserRow) => ({
         id: u.subject,
         items: [
@@ -658,7 +667,6 @@ function UserListTable({
               </span>
             ),
           },
-          ...(quotaOf ? [{ label: quotaCell(u.subject), overflowMode: "wrap" as const }] : []),
           ...(adminsOf
             ? [
                 {

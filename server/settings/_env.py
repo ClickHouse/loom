@@ -59,6 +59,7 @@ NON_SETTINGS_ENV = frozenset(
         "LOOM_AGENT",
         "LOOM_API_KEY",
         "LOOM_API_KEY_FILE",
+        "LOOM_AUDIENCE",
         "LOOM_AUTO_RUN",
         "LOOM_BASE_URL",
         "LOOM_BIND_PORT",
