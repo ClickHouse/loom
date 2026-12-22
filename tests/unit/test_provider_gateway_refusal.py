@@ -125,7 +125,7 @@ def _commit(store: dict[str, Any], setup: ProviderSetupInput, version: int = 100
     "refused",
     [
         _setup("compatible", "https://myres.openai.azure.com/openai"),
-        _setup("compatible", "https://10.0.0.5/v1"),
+        _setup("compatible", "https://192.0.2.5/v1"),
         _setup("gemini"),
     ],
 )
@@ -165,7 +165,7 @@ async def test_a_refused_configuration_lets_a_process_without_the_key_start(
     monkeypatch.setattr(boot.settings, "embedding_model", "text-embedding-3-large")
     monkeypatch.setattr(embedder.gateway, "keyless", lambda: False)
     if refused:
-        _commit(store, _setup("compatible", "https://10.0.0.5/v1"))
+        _commit(store, _setup("compatible", "https://192.0.2.5/v1"))
     await runtime.load_active_configuration()
     assert provider_key("openai") == ""
     if refused:
@@ -249,7 +249,7 @@ async def test_a_save_off_the_gateway_is_refused_before_it_is_stored(store: dict
     from fastapi import HTTPException
 
     with pytest.raises(HTTPException) as refused:
-        await activation.save_configuration(_setup("compatible", "https://10.0.0.5/v1"))
+        await activation.save_configuration(_setup("compatible", "https://192.0.2.5/v1"))
     assert refused.value.status_code == 422 and store["rows"] == []
 
 
@@ -307,7 +307,7 @@ async def test_a_second_refusal_after_the_first_hold_ended_holds_again(
     _commit(store, _setup("gemini"))
     await runtime.load_active_configuration()
     await _reset_without_rebuild(store)
-    second = _commit(store, _setup("compatible", "https://10.0.0.5/v1"), version=10**20)
+    second = _commit(store, _setup("compatible", "https://192.0.2.5/v1"), version=10**20)
     await runtime.load_active_configuration()
     assert store["gate"].closed and runtime._maintenance_config_id == second
 
