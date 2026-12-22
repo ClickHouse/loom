@@ -22,6 +22,8 @@ from server.cli._ch import connect_code_plane
 from server.cli._client import typed_command
 from server.cli.code_maintenance import _compact_after_bulk
 from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg, code_command
+from server.code.app.index.grants import branch_claim
+from server.code.store.index import content_store
 from server.code.store.index.repair_evidence import capture_repair
 from server.core.background import gather_or_cancel
 from server.llm import customer
@@ -451,15 +453,28 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         if (args.workers or 1) > 1:
             print("--workers applies to --phase index", file=sys.stderr)
             return 2
+        # A shared branch's embed pass writes by its claim's route, as the index phase does.
+        await stack.enter_async_context(branch_claim(*_identity(args)))
         return await _backfill_embed(CodeRepo(), *_identity(args), args)
     if (worker := getattr(args, "backfill_worker", None)) is not None:
         run = await worker_run(args, worker.head, worker.started)
-        return await code_backfill_workers.serve(run, worker)
+        # The parent holds the branch's claim for the run; its route is this process's.
+        route = getattr(args, "backfill_route", None)
+        with (
+            content_store.routed(*_identity(args), route)
+            if route is not None
+            else contextlib.nullcontext()
+        ):
+            return await code_backfill_workers.serve(run, worker)
     # Before declaring the org: an unconfigured entry records nothing.
     cfg = _local_entry(_repo_cfg(args))
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
     repo = CodeRepo()
+    # The branch's claim for the whole run, its `--workers` processes included: they write
+    # by the route the claim read, which they are handed (`backfill_route`).
+    held = await stack.enter_async_context(branch_claim(org, ns))
+    args.backfill_route = None if held is None else held.values
 
     git_dir = cfg.git_dir
     if not await asyncio.to_thread(os.path.isdir, git_dir):

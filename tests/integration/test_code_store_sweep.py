@@ -11,8 +11,8 @@ import pytest
 from server.code.app.index import store_sweep
 from server.code.domain.index import content_stores, repos
 from server.code.store.index import CodeRepo, content_store
-from server.code.store.index.content_store import write_chunk_rows
 from tests.integration import test_code_content_store_live as live
+from tests.integration.store_writes import write_chunk_rows
 from tests.integration.test_code_content_store_live import IDS, MODEL
 from tests.unit.code_fixtures import repo_config
 

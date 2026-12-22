@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 from typing import Any
@@ -13,9 +14,9 @@ from server.code.app.index import repo_registry as reg
 from server.code.app.index import store_pin
 from server.code.domain.index import repos
 from server.code.store.index import CodeRepo
-from server.code.store.index.content_store import write_chunk_rows
 from server.code.store.index.rows import build_row, version_now
 from server.core.errors import ValidationError
+from tests.integration.store_writes import write_chunk_rows
 from tests.integration.test_code_content_store_live import IDS, MODEL, ORG, _row, chunk_clone
 from tests.unit.code_fixtures import repo_config
 
@@ -23,9 +24,17 @@ TAG = os.urandom(4).hex()
 STORE = f"crs-{TAG}" + "1" * 16
 
 
-def _live(ns: str, store: str = STORE) -> dict[str, Any]:
+def _live(ns: str, store: str | None = None) -> dict[str, Any]:
     """The registry row `reg.live_row` reads under the pin's locks."""
-    return {"org": ORG, "namespace": ns, "content_store": store}
+    return {"org": ORG, "namespace": ns, "content_store": STORE if store is None else store}
+
+
+@pytest.fixture(autouse=True)
+def _a_store_of_each_test(request: pytest.FixtureRequest) -> None:
+    """The tests of this module share chunk ids: a store each, or the embedded row of one test
+    is another's."""
+    global STORE
+    STORE = "crs-" + hashlib.sha256(request.node.name.encode()).hexdigest()[:24]
 
 
 @pytest.fixture

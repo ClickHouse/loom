@@ -12,7 +12,7 @@ import pytest
 from server.code.app.index.ingest_chunks import chunk_row
 from server.code.domain.index import repos
 from server.code.store.index import CodeRepo, content_store
-from server.code.store.index.content_store import write_chunk_rows
+from tests.integration.store_writes import write_chunk_rows
 from tests.unit.code_fixtures import repo_config
 
 ORG = "o-" + os.urandom(4).hex()
@@ -303,7 +303,7 @@ async def test_a_member_row_without_its_store_row_is_retired_with_its_file(
 ) -> None:
     """A write cut short after the member row: the file's deletion must retire it, or the
     chunk of a deleted file reads again once another branch writes the same content."""
-    from server.code.app.index.ingest import tombstone_file
+    from tests.integration.store_writes import tombstone_file
 
     store = "crs-" + "e" * 24
     for ns in ("unbacked-a", "unbacked-b"):
@@ -336,7 +336,7 @@ async def test_a_chunk_another_branch_supplied_after_the_first_read_is_retired_w
     """A write cut short after A's member row; the deletion reads A's chunks (the join misses
     it: no store row), then B writes the same chunk, store row included. The member rows are
     read as they stand, so the chunk is retired whichever read B's write fell between."""
-    from server.code.app.index.ingest import tombstone_file
+    from tests.integration.store_writes import tombstone_file
 
     store = "crs-" + "d" * 24
     for ns in ("late-a", "late-b"):
@@ -414,7 +414,7 @@ async def test_two_branches_that_share_a_chunk_read_their_own_symbol_ids(
     """The continuation of a long function has one chunk id on both branches and, when the
     signature differs on a line above it, different symbol ids: each branch reads its own,
     and a change of the ids alone writes the member row."""
-    from server.code.app.index.ingest import ingest_file
+    from tests.integration.store_writes import ingest_file
 
     store = "crs-" + "b" * 24
     for ns in ("ids-a", "ids-b"):
@@ -541,8 +541,8 @@ async def test_the_round_prefetch_and_the_direct_read_move_the_same_chunks_of_a_
 ) -> None:
     """An unchanged one-function file: the direct read of its chunk index and the round's
     batch read carry the same columns, so neither rewrites a member row that has not moved."""
-    from server.code.app.index.ingest import ingest_file
     from server.code.app.index.round_reads import RoundReads
+    from tests.integration.store_writes import ingest_file
 
     store, ns = "crs-" + "8" * 24, "prefetch-a"
     monkeypatch.setitem(repos._content_stores, (ORG, ns), store)

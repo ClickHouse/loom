@@ -111,9 +111,9 @@ async def _build_full(
     second pass against the finished name table, then the watermark and the stamps."""
     from server.code.app.index import gitrepo
     from server.code.app.index.bootstrap import record_backfill_stamps
-    from server.code.app.index.ingest import ingest_file
     from server.code.app.index.ingest_resolve import forget_index_reads
     from server.embedding.embedder import get_embedder
+    from tests.integration.store_writes import ingest_file
 
     model = get_embedder().model_name
     paths = sorted(await gitrepo.ls_tree(cfg.git_dir, sha, cfg.path_prefixes))

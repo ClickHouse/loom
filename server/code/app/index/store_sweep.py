@@ -44,6 +44,7 @@ from server.code.app.index import grants, retire
 from server.code.app.index.entry_lock import (
     EntryLockHeld,
     EntryLockUnavailable,
+    check_held,
     copy_lease_name,
     pass_lease_name,
 )
@@ -193,7 +194,6 @@ async def _claimed(
                     copy_lease_name(org, ns),
                     lambda ns=ns: _lets_go_now(ch, org, ns),  # type: ignore[misc]
                     lambda letting_go: "" if letting_go else "it does not let go of the store",
-                    renew=True,
                 )
             )
         except (EntryLockHeld, EntryLockUnavailable, grants.Refused) as e:
@@ -220,14 +220,17 @@ async def _free_claimed(ch: Any, org: str, store: str, dropped: list[str]) -> in
     # First, before any row goes: a branch held in the store again is copied from the start, also
     # when this is stopped between the deletes.
     for name in names:
+        check_held()  # every claim the freeing holds, each branch's too
         await CodeRepo(ch).set_state(org, name, content_stores.COPY_MARKER_KEY, "0")
     freed = 0
     for table in await store_tables(ch):
         row = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {_UNNAMED}", params)
         if n := int(row["n"]) if row else 0:
+            check_held()
             await ch.execute(f"DELETE FROM {table} WHERE {_UNNAMED}", params)
             freed += n
     if names:
+        check_held()
         await ch.execute(
             "DELETE FROM loom.code_chunk_members WHERE org = {org:String}"
             " AND namespace IN {held:Array(String)}",

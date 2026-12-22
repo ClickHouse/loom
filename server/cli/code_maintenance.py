@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.cli._ch import OrgFree, connect_code_plane, connect_declared, reads, writes
 from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg, code_command
+from server.code.app.index.grants import branch_claim
 
 if TYPE_CHECKING:
     from server.observability.cost_accumulator import _Accumulator
@@ -161,7 +162,8 @@ async def _reconcile(args: argparse.Namespace) -> int:
         print("refusing to heal with the fallback embedder; set OPENAI_API_KEY", file=sys.stderr)
         return 2
     todo = found.stale[: args.limit] if args.limit else found.stale
-    return await _heal_owing(repo, cfg, head, todo, owed, embedder)
+    async with branch_claim(cfg.org, cfg.namespace):
+        return await _heal_owing(repo, cfg, head, todo, owed, embedder)
 
 
 async def _heal_owing(
@@ -238,16 +240,19 @@ async def _reembed(args: argparse.Namespace) -> int:
             flush=True,
         )
 
-    stats = await reembed_namespace(
-        CodeRepo(),
-        org,
-        ns,
-        source_model=source,
-        embedder=embedder,
-        path_prefix=args.prefix,
-        batch_rows=args.batch,
-        progress=progress,
-    )
+    # The claim of a shared branch, for the run: its rows are written by the route the claim
+    # read, and a pin waits until the run ends.
+    async with branch_claim(org, ns):
+        stats = await reembed_namespace(
+            CodeRepo(),
+            org,
+            ns,
+            source_model=source,
+            embedder=embedder,
+            path_prefix=args.prefix,
+            batch_rows=args.batch,
+            progress=progress,
+        )
     print(
         f"done: rows_written={stats.rows_written} rows_skipped={stats.rows_skipped} "
         f"paths={stats.paths_seen} embed={stats.embed_seconds:.1f}s "
@@ -735,7 +740,8 @@ async def _describe(args: argparse.Namespace) -> int:
             card = await _card_for(repo, org, ns, embedder.model_name, path, True)
         await asyncio.gather(*(_one(path, r, card) for r in pending))
 
-    await asyncio.gather(*(_file(p) for p in target_paths))
+    async with branch_claim(org, ns):
+        await asyncio.gather(*(_file(p) for p in target_paths))
     print(run.summary())
     await _compact_after_bulk(run.described, embedder.model_name)
     _note(

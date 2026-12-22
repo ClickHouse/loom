@@ -19,13 +19,7 @@ from typing import Any
 from server.auth.grant_claims import account_change
 from server.code.app.index import grants
 from server.code.app.index import repo_registry as reg
-from server.code.app.index.entry_lock import (
-    EntryLockHeld,
-    copy_busy,
-    copy_lease_name,
-    entry_lock,
-    pass_lease,
-)
+from server.code.app.index.entry_lock import check_held, entry_lock, pass_lease
 from server.code.store.index import CodeRepo, content_store
 from server.code.store.index.prefix_twin import fill_twin, is_prefix_twin
 from server.core import ch as ch_core
@@ -59,14 +53,9 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
     async with contextlib.AsyncExitStack() as held:
         await held.enter_async_context(entry_lock(org, ns, wait=False))
         await held.enter_async_context(pass_lease("code_refresh", org, ns))
-        try:
-            grant = await held.enter_async_context(
-                grants.granted(
-                    org, ns, copy_lease_name(org, ns), lambda: _live_store(cfg, ch), renew=True
-                )
-            )
-        except EntryLockHeld:
-            raise copy_busy(ns) from None
+        grant = await held.enter_async_context(
+            grants.copy_claim(org, ns, lambda: _live_store(cfg, ch))
+        )
         store = grant.values
         if not store:  # rows of its own: nothing to copy
             await _publish(cfg, ch, repo, store)
@@ -74,15 +63,18 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
         async with pass_lease("code_store", org, store):
             # A shared branch holds no chunk rows of its own: those it has are what an earlier
             # try cut short copied, and a commit may have deleted a chunk since. They go
-            # before the copy.
+            # before the copy. A claim or lease lost from here on stops the pin: nothing is
+            # written or published after it.
             with governance_journal.not_journalled("code.reindex"):
                 for table in content_store.chunk_tables():
+                    check_held()
                     await content_store.drop_chunk_rows(repo, org, ns, table)
             for table in content_store.own_tables():
                 copied += await content_store.own_chunk_rows(repo, org, ns, table, store)
             await content_store.own_tombstones(repo, org, ns)
             for label in twins:  # widths of one model may share a physical table
                 await fill_twin(ch, org, ns, label)
+            check_held()
             await _publish(cfg, ch, repo, store)
     return copied
 

@@ -199,29 +199,26 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     # of it, pass after pass.
     starts = cut_points(pass_context.resume_cursor())
     repos = rotate_to(repos, starts.get("commits", ""), key=cut_key)
-    if not pg.enabled() and not (org and namespace):
-        # A ClickHouse worker pass holds no refresh lease, so a pin copying a shared branch
-        # would not meet it: the branch is served under the claim the pin takes, and the
-        # registry that routes the writes is read again before they start, and read.
-        claims = _Claims(result)
-        try:
+    # A shared branch is served under its copy claim, the one a pin, a removal and an access
+    # change take: whichever pass serves it (the poller's, a code.refresh), whichever authority
+    # holds the leases, so that no two writers of its rows meet. The claim reads the route of
+    # its writes strictly, under it.
+    claims = _Claims(result)
+    try:
+        if not pg.enabled() or (org and namespace):
+            # A ClickHouse worker pass holds no refresh lease, and a code.refresh holds the
+            # entry's: the registry that routes the writes is read again before they start.
             if await _registry_read_again(repos, result):
                 await _serve(result, budget, repos, starts, None, claims)
-        finally:
-            await claims.close()
-        return
-    if not pg.enabled() or (org and namespace):
-        # A code.refresh holds the entry's lease: the registry that routes the writes is read
-        # again before they start, and read.
-        if await _registry_read_again(repos, result):
-            await _serve(result, budget, repos, starts, None)
-        return
-    # In Postgres mode the pass runs each entry under its refresh lease, and the mirror
-    # sweep keeps the mirrors of the entries it serves until it ends.
-    async with _refresh_leases(repos, result) as leased:
-        served = [c for c in repos if (c.org, c.namespace) in leased]
-        with shards.running(served):
-            await _serve(result, budget, repos, starts, leased)
+            return
+        # In Postgres mode the pass runs each entry under its refresh lease, and the mirror
+        # sweep keeps the mirrors of the entries it serves until it ends.
+        async with _refresh_leases(repos, result) as leased:
+            served = [c for c in repos if (c.org, c.namespace) in leased]
+            with shards.running(served):
+                await _serve(result, budget, repos, starts, leased, claims)
+    finally:
+        await claims.close()
 
 
 @contextlib.asynccontextmanager
@@ -275,10 +272,11 @@ async def _refresh_leases(
 
 class _Claims:
     """The copy claims (`entry_lock.copy_lease_name`, the one a pin takes while it copies) of
-    the shared branches a ClickHouse worker pass is serving, one each: taken without waiting
-    right before the branch's commits are indexed, with the registry read strictly under it
+    the shared branches a pass is serving, one each: taken without waiting right before the
+    branch's commits are indexed, with the registry read strictly under it
     (`grants.granted`), kept renewed, and given up when the branch's last unit of the pass
-    has published. A pin, a removal or a restriction of another branch is not held up."""
+    has published. The branch's writes go by the route that read gave, not by the snapshot. A
+    pin, a removal or a restriction of another branch is not held up."""
 
     def __init__(self, result: CodeIngestResult) -> None:
         self._result = result
@@ -292,7 +290,6 @@ class _Claims:
         its own, which no pin copies."""
         from server.code.app.index import grants
         from server.code.app.index.entry_lock import copy_lease_name
-        from server.code.app.index.repo_registry import refresh_db_repos
         from server.code.domain.index.repos import content_store_of
 
         if not content_store_of(cfg.org, cfg.namespace):
@@ -304,8 +301,9 @@ class _Claims:
                     cfg.org,
                     cfg.namespace,
                     copy_lease_name(cfg.org, cfg.namespace),
-                    lambda: refresh_db_repos(force=True, strict=True),
-                    renew=True,
+                    lambda: grants.route_read(cfg.org, cfg.namespace),
+                    fence=False,  # each unit is fenced by the entry's leases (`fencing`)
+                    route=lambda store: store,
                 )
             )
         except EntryLockHeld:
@@ -389,7 +387,7 @@ async def _serve(
     repos = [c for c in entries if leased is None or (c.org, c.namespace) in leased]
     # Each unit of an entry is fenced by the lease it is served under: the refresh lease, or the
     # copy claim of a shared branch of a worker pass; a lost one stops that entry.
-    with fencing(held if claims is None else claims.fences):
+    with fencing(held, {} if claims is None else claims.fences):
         commit_budget = budget.phase(settings.code_ingest_walk_budget_share)
         await prefetch_mirrors(repos, result)  # One fetch per mirror
         plans = await _plan_commits(repos, result, budget, commit_budget, claims)

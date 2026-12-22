@@ -10,7 +10,7 @@ pass of the index copies it in batches of files (`fill_when_owed`):
    shared, gone or being erased, it is not copied; the marker it copies from is the one read
    under the claim (`grants.granted`), and what was read before it is a hint that nothing is
    owed. While the claim is held `code.repo.remove`, `remove_all`, `set_access` and `pin` on the
-   index are refused with BUSY (`entry_lock.copy_claim`), the freeing leaves the index's marker
+   index are refused with BUSY (`grants.copy_claim`), the freeing leaves the index's marker
    and member rows alone (`store_sweep`), and an erasure waits (`erasing`).
 2. A batch is the files whose newest chunk row (live or tombstoned, in every chunk table
    without the prefix twins) is newer than the marker, the oldest first; files of one version
@@ -103,7 +103,13 @@ async def fill_when_owed(cfg: Any, repo: Any, budget: PassBudget) -> None:
         ) >= await _newest(repo, org, ns, tables):
             return
         async with grants.granted(
-            org, ns, copy_lease_name(org, ns), lambda: _conditions(cfg, repo), _refusal
+            org,
+            ns,
+            copy_lease_name(org, ns),
+            lambda: _conditions(cfg, repo),
+            _refusal,
+            fence=False,  # the copy renews it and fences each batch itself
+            renew=False,
         ) as grant:
             await _copy(cfg, repo, grant.lease, budget, tables, twins, grant.values.marker)
     except EntryLockHeld:
@@ -125,12 +131,15 @@ class _Conditions:
 
 async def _conditions(cfg: Any, repo: Any) -> _Conditions:
     """With the index claimed: the marker, and whether the index is active, with rows of its
-    own, not pinned, restricted or being erased."""
+    own, not pinned, restricted or being erased, and its repository still has a shared branch
+    (the registry, read again now)."""
     org, ns = cfg.org, cfg.namespace
     live = await reg.live_row(cfg, repo._ch) or {}
+    await reg.refresh_db_repos(force=True, strict=True)
     return _Conditions(
         int(await repo.get_state(org, ns, MARKER_KEY) or 0),
-        not (
+        repos.shares_store(org, cfg.repo)
+        and not (
             live.get("content_store")
             or live.get("pinned")
             or live.get("classification") == "restricted"
@@ -140,7 +149,7 @@ async def _conditions(cfg: Any, repo: Any) -> _Conditions:
 
 
 def _refusal(found: _Conditions) -> str:
-    return "" if found.claimable else "pinned, restricted, shared or being erased"
+    return "" if found.claimable else "pinned, restricted, shared, alone or being erased"
 
 
 async def _copy(

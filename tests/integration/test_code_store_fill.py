@@ -10,13 +10,13 @@ from typing import Any
 
 import pytest
 
-from server.code.app.index import store_fill, store_sweep
+from server.code.app.index import grants, store_fill, store_sweep
 from server.code.app.index.ingest_chunks import chunk_row
 from server.code.app.index.pass_budget import PassBudget, pass_budget
 from server.code.domain.index import content_stores, repos
 from server.code.store.index import CodeRepo, content_store
-from server.code.store.index.content_store import write_chunk_rows
 from server.code.store.index.rows import version_now
+from tests.integration.store_writes import write_chunk_rows
 from tests.unit.code_fixtures import repo_config
 
 MODEL = "fake-ngram-1024"
@@ -460,7 +460,7 @@ async def test_a_chunk_with_no_id_in_the_store_is_counted_and_the_comparison_not
 
 
 async def test_an_operation_that_holds_the_claim_keeps_a_copy_from_starting(env: Any) -> None:
-    from server.code.app.index.entry_lock import copy_claim
+    from server.code.app.index.grants import copy_claim
 
     repo, org, store, own, _entries = env
     await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha")])
@@ -484,22 +484,24 @@ async def test_an_operation_is_refused_while_a_copy_holds_the_claim_and_accepted
     _repo, org, _store, _own_cfg, _entries = env
     monkeypatch.setattr(entry_lock, "_MIN_LEASE_TTL_S", 1.0)
     monkeypatch.setattr(entry_lock.settings, "ch_timeout_write_s", 0.0)
-    claim = await entry_lock.take_copy_claim(org, "own")  # a copy that is never renewed
+    claim = await entry_lock.take_claim(
+        org, "own", entry_lock.copy_lease_name(org, "own")
+    )  # a copy that is never renewed
 
     with pytest.raises(ValidationError) as busy:
-        async with entry_lock.copy_claim(org, "own"):
+        async with grants.copy_claim(org, "own"):
             raise AssertionError("the operation must not run")
     assert "being copied" in str(busy.value)
 
     await asyncio.sleep(1.2)  # the claim lapsed
-    async with entry_lock.copy_claim(org, "own"):
+    async with grants.copy_claim(org, "own"):
         pass
     await claim.release()
 
 
 async def test_a_pin_is_refused_while_the_index_is_claimed(env: Any) -> None:
     from server.code.app.index import store_pin
-    from server.code.app.index.entry_lock import copy_claim
+    from server.code.app.index.grants import copy_claim
     from server.core.errors import ValidationError
 
     repo, org, store, _own_cfg, _entries = env
@@ -514,7 +516,7 @@ async def test_an_erasure_waits_while_the_index_is_claimed(env: Any) -> None:
     from datetime import UTC, datetime
 
     from server.code.app.index import erasing
-    from server.code.app.index.entry_lock import copy_claim
+    from server.code.app.index.grants import copy_claim
 
     _repo, org, _store, _own_cfg, _entries = env
     async with copy_claim(org, "own"):
@@ -606,7 +608,7 @@ async def test_a_claim_is_renewed_after_the_half_of_its_time(
 
     _repo, org, _store, _own_cfg, _entries = env
     _short_claim(monkeypatch, 3.0)
-    claim = await entry_lock.take_copy_claim(org, "own")
+    claim = await entry_lock.take_claim(org, "own", entry_lock.copy_lease_name(org, "own"))
     await asyncio.sleep(1.6)
     assert not claim.held, "the writes it fences stop"
     assert await claim.renew(), "and it is still ours"
@@ -850,7 +852,7 @@ async def test_a_freeing_leaves_the_branch_a_copy_holds_alone(
 ) -> None:
     """The freeing writes the marker and the member rows of a branch the registry says lets go
     of the store: it takes the branch's claim first, as a copy does."""
-    from server.code.app.index.entry_lock import copy_claim
+    from server.code.app.index.grants import copy_claim
 
     repo, org, store, own, _entries = env
     await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha")])
@@ -947,7 +949,7 @@ async def test_a_worker_pass_does_not_serve_a_shared_branch_a_pin_holds(
     """A ClickHouse worker pass holds no refresh lease: it takes the claim a pin holds while it
     copies, and a branch whose claim is held waits for the next pass."""
     from server.code.app.index import ingest_pass
-    from server.code.app.index.entry_lock import copy_claim
+    from server.code.app.index.grants import copy_claim
     from server.code.app.index.pass_budget import CodeIngestResult
 
     _repo, org, _store, own, entries = env
@@ -967,7 +969,8 @@ async def test_a_worker_pass_holds_the_claim_of_the_branch_it_serves_and_no_othe
     """While the pass indexes one shared branch, a pin, a removal or a restriction of another
     shared branch of the pass is not refused, and the branch it serves refuses them."""
     from server.code.app.index import ingest_pass
-    from server.code.app.index.entry_lock import copy_claim, copy_lease_name
+    from server.code.app.index.entry_lock import copy_lease_name
+    from server.code.app.index.grants import copy_claim
     from server.code.app.index.pass_budget import CodeIngestResult
     from server.core import leases
     from server.core.errors import ValidationError
