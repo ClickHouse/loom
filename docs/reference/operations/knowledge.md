@@ -1422,7 +1422,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `since_seconds` | `int \| None` | `None` | Keep only chunks Loom wrote in the last this many seconds: the write time, whatever the source's date. |
 | `since` | `AwareDatetime \| None` | `None` | Keep only chunks of documents dated at or after this time, ISO 8601 with an offset: by `date`, a document's `source_modified_at` (its write time when it has none) or its creation time. |
 | `until` | `AwareDatetime \| None` | `None` | Keep only chunks of documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
-| `date` | `Literal['modified', 'created']` | `'modified'` | The date `since` and `until` compare: modified (the source's last change, else the write time) or created (when the document was created at its source; a document with no creation time is left out and counted in… |
+| `date` | `Literal['modified', 'created'] \| None` | `None` | The date `since` and `until` compare: unset, each document's own (a recording copy's meeting start, every other document's last change); modified, the source's last change, else the write time; created, when the document was created at its… |
 | `sources` | `list[str]` | *(computed)* | Keep only documents from these sources, by name, their mirrored copies included; a name the caller cannot read is refused (`unknown_source`). |
 | `kinds` | `list[str]` | *(computed)* | Keep only documents from sources of these kinds (a source's `kind`); with `sources`, both must hold. |
 | `top_k` | `int` | `5` | At most this many hits are returned (1 to `search_top_k_max`, 100 by default). |
@@ -1538,7 +1538,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only: each channel with its name and status; a real add also says when reading started and its read floor. [] for other kinds. |
 | `backfill_days` | `int \| None` | Slack only: how many days before each channel is added its threads are also read; None for other kinds. |
-| `notice` | `str` | slack only: the notice to post in each channel before members_notified is sent: what Loom reads, who can see it, how long it is kept and how to exclude a thread. '' for other kinds, and when it could not be built. |
+| `notice` | `str` | The notice to give before members_notified (slack) or participants_notified (recording read by scope) is sent: for slack, posted in each channel, it says what Loom reads, who can see it, how long it is kept and how to exclude a thread; for… |
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. |
 | `card` | `SourceCardSummary \| None` | The card the add stores, with this call's lint advice; a dry run answers the card it would store. |
 
@@ -1559,16 +1559,17 @@ Probe a registered document source with its stored credential or its owner's con
 | --- | --- | --- |
 | `name` | `str` | The source checked. |
 | `reachable` | `bool` | False when the probe failed; `summary` says why. |
-| `documents` | `int` | Documents the source lists now: the first page, 1000 at most, of the folders, of each shared drive and of each filter, and each file item (gdrive); at most 1000 (recording); each project's first page (linear); the listed pages and the… |
+| `documents` | `int` | Documents the source lists now: the first page, 1000 at most, of the folders, of each shared drive and of each filter, and each file item (gdrive); at most 1000 (recording; for a recording source read by scope, the meetings of the newest… |
 | `more` | `bool` | True when more documents match than were listed, so `documents` is a lower bound. |
 | `sample` | `list[str]` | Up to five document titles, most recently changed first. |
 | `checked` | `int` | Items the probe checked: every item while there are at most 20, else the 20 added last. |
 | `sampled` | `bool` | True when the source holds more items than were checked. |
-| `summary` | `str` | One line: what was found, or why it failed; for slack how many channels are readable and why the others are not, in words. |
+| `summary` | `str` | One line: what was found, or why it failed; for slack how many channels are readable and why the others are not, and for a recording source read by scope how many people it reads, in words. |
 | `checked_at` | `str` | When the probe ran, ISO UTC. |
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only: every channel probed, with the name and status Slack answered; `read_from` ''. |
 | `participants` | `Literal['', 'available', 'unavailable']` | Slack: `available` when the token holds users:read and users:read.email (members' names and emails); recording: `available` when it reads past meetings' participants; else `unavailable`; '' for other kinds. |
 | `missing_scope` | `str` | With `participants` `unavailable`: the scope the token lacks (Slack: the first of the two). |
+| `users` | `int \| None` | Recording source read by scope: the people whose meetings it reads, exclusions removed; null otherwise. |
 
 ## `knowledge.source.exclude`
 
@@ -2054,6 +2055,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `remove_links` | `list[str]` | *(computed)* | Links to remove, read as items; a folder link also removes a shared drive of the same id the source holds. |
 | `crawl_options` | `KnowledgeSourceCrawlOptions \| None` | `None` | Crawl only: replace the explicit delegation selectors; default unchanged. |
 | `include` | `list[str] \| None` | `None` | gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, replacing the stored ones; default unchanged. |
+| `config` | `dict[str, Any] \| None` | `None` | Recording only: the whole config, replacing the stored one and checked as on add; default unchanged. |
 | `mine_decisions` | `bool \| None` | `None` | Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source… |
 | `paused` | `bool \| None` | `None` | Worker source only: true pauses it and false resumes it; default unchanged. |
 | `repo` | `str \| None` | `None` | Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. |
@@ -2105,7 +2107,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only: each channel as now stored, with its name, status, when reading started, its read floor, the oldest day Slack returned and the copies kept that Slack no longer returns; [] for other kinds. |
 | `backfill_days` | `int \| None` | Slack only: how many days before each channel was added its threads are read, as in force after the call; None for other kinds. |
 | `read_floor_days` | `int \| None` | Slack only: the backfill window in days after the call, or the source retention when shorter, which counts back from today, not from a channel's read_from; each channel's read_floor is the day it reads back to. |
-| `notice` | `str` | Slack only: the notice to post in each channel as it reads after the update, so a client can tell when it changed; '' for other kinds, and when it could not be built. |
+| `notice` | `str` | The notice as it reads after the update, so a client can tell when it changed: the one a slack source posts in each channel, or the one a recording source's widened scope needs, as add answers it; '' otherwise, and when it could not be… |
 | `optout_reaction` | `str \| None` | Slack only: the opt-out reaction this call stored, '' when it cleared one; null when the call left the reaction as it was, and for other kinds. |
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other kinds. |
 | `card` | `SourceCardSummary \| None` | The source's card as stored after the call, with this call's lint advice; null when the call set no card field. |

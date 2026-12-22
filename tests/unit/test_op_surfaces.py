@@ -16,6 +16,7 @@ import pytest
 from scripts.codegen import op_reach_census as census
 from server.operations.base import Role
 from server.operations.dashboard import (
+    AGENT_READ,
     AGENT_STEP,
     CODE_QUESTION,
     NOT_IN_DASHBOARD,
@@ -124,6 +125,14 @@ def test_an_op_a_reason_names_is_on_the_dashboard():
         for other in re.findall(r"[a-z_]+(?:\.[a-z_]+)+", reason):
             assert other in OPERATIONS_BY_NAME, (name, other)
             assert "dashboard" in OPERATIONS_BY_NAME[other].reach, (name, other)
+
+
+def test_the_assistant_sql_tool_has_no_dashboard_call_site():
+    """Ask AI shows the statements an answer ran and runs none: no dashboard source posts
+    `insights.query`, and the op keeps its reason for staying off the dashboard."""
+    assert NOT_IN_DASHBOARD["insights.query"].startswith(AGENT_READ)
+    assert "dashboard" not in census.derive_static_reach().get("insights.query", ())
+    assert "dashboard" not in OPERATIONS_BY_NAME["insights.query"].reach
 
 
 def test_an_op_named_twice_is_refused():

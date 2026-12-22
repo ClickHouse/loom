@@ -379,6 +379,7 @@ def test_one_wording_names_every_flag() -> None:
     )
     writer = BotFlags(grants_only=True, grants_only_max_role=Role.WRITER, reads_as=("support",))
     assert bot_flags.label(writer) == "grants only (max writer)"
+    assert bot_flags.label(BotFlags(delegation="consented")) == "reads as consenting people"
 
 
 @pytest.mark.parametrize(("fleet", "said"), [(True, "enforced"), (False, "pending")])
@@ -549,9 +550,9 @@ def test_a_replace_names_each_flag_it_would_drop_as_it_is_passed() -> None:
     assert bot_flags.dropped(old, NO_FLAGS) == (
         "--grants-only writer",
         "--acting-for strict",
-        f"--delegation consented {_LATER}",
-        f"--redirect-uri https://a.example/cb {_LATER}",
-        f"--redirect-uri https://b.example/cb {_LATER}",
+        "--delegation consented",
+        "--redirect-uri https://a.example/cb",
+        "--redirect-uri https://b.example/cb",
         f"--reads-as support {_LATER}",
         f"--audience-groups group:eng {_LATER}",
     )

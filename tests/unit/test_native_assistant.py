@@ -655,6 +655,40 @@ def test_an_assistant_worklist_call_that_names_two_kinds_is_refused(offline: lis
     assert offline == []
 
 
+def test_only_the_sql_tool_offers_and_accepts_document_sets(
+    offline: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    offered = tools.Tools("org", "ns", "t", "r").descriptors(context.ROSTER)
+    by_name = {t["function"]["name"]: t["function"]["parameters"] for t in offered}
+    query = OPERATIONS_BY_NAME["insights.query"].mcp_tool_name
+    assert set(by_name[query]["properties"]) == {"sql", "limit", "doc_sets"}
+    # A set's filters are offered with it.
+    assert "DocSetSpec" in by_name[query]["$defs"]
+    assert [n for n, p in by_name.items() if "doc_sets" in p["properties"]] == [query]
+    sets = {"a": {"contains": "out of memory"}}
+
+    async def scenario() -> None:
+        tool = tools.Tools("org", "ns", "t", "r")
+        receipt = await tool.call(
+            query, {"sql": "SELECT count() FROM docs_a", "doc_sets": sets}, origin="model_tool"
+        )
+        assert receipt.arguments["doc_sets"] == sets
+        # Run again with other sets, the same SQL is another request, not a repeat.
+        await tool.call(
+            query,
+            {"sql": "SELECT count() FROM docs_a", "doc_sets": {"a": {"contains": "oom"}}},
+            origin="model_tool",
+        )
+        with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
+            await tool.call(
+                "loom_knowledge_search", {"query": "oom", "doc_sets": sets}, origin="model_tool"
+            )
+
+    asyncio.run(scenario())
+    assert [name for name, _ in offline] == [query, query]
+
+
 def test_model_followup_is_adaptive_and_bounded(
     offline: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:

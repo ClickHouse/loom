@@ -2971,15 +2971,16 @@ def every_tag_to_document_search(text: str) -> str:
 # tools the assistant listing has, and says what a citation takes from the result.
 ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     # The answer's citation check matches the statement itself, not a digest the answer
-    # writes (server/assistant/app/citations.py).
+    # writes (`_sql_match` in server/assistant/app/evidence.py).
     "insights.query": (
         "Run one read-only SQL SELECT (or WITH) over the tables insights.catalog lists, "
         "for questions no other read answers: counts, rankings and trends over memories, "
         "conflicts, usage, documents and the request ledger. It reads only this namespace's "
         "rows, deleted and replaced versions excluded (FINAL is applied for you), and "
         "returns at most `limit` rows: aggregate rather than page. A statement over a cap "
-        "fails with the cap it hit; add a time or key filter. Show the statement in the "
-        "answer exactly as sent, in a fenced sql block: that block is its citation."
+        "fails with the cap it hit; add a time or key filter. Show the statement its "
+        "result returns, comment lines included, else the SQL as sent, in a fenced sql "
+        "block: that block is its citation."
     ),
     "namespace.audit": (
         "How a namespace is used, read-only: exact-key reads against searches, hash keys, "

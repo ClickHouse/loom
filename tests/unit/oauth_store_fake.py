@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from server.auth import alias_proof, claims, device, oauth, platform_signin
+from server.auth import alias_proof, claims, delegation_page, device, oauth, platform_signin
 from server.auth.oauth_store import ClickHouseStore, Grant
 from server.identity.app import password_link
 
@@ -26,6 +26,7 @@ def oauth_app() -> FastAPI:
     app.include_router(oauth.router)
     app.include_router(platform_signin.router)
     app.include_router(alias_proof.router)
+    app.include_router(delegation_page.router)
     app.include_router(device.router)
     app.include_router(password_link.router)
     app.include_router(oauth.connect_router)

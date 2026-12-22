@@ -80,6 +80,8 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
     named = ["confirm_channels"] if input.confirm_channels else []
     if input.members_notified:
         named.append("members_notified")
+    if (input.config or {}).get("participants_notified") is True:
+        named.append("participants_notified")
     # A new reaction removes stored threads; clearing one ('' or ':') removes nothing.
     if input.optout_reaction and input.optout_reaction.strip(" :"):
         named.append("optout_reaction")

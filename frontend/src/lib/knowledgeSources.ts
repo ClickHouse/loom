@@ -946,6 +946,9 @@ export interface KnowledgeSourceProbe {
   channels?: KnowledgeSourceChannel[];
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
+  /** A recording source read by scope: the people whose meetings it reads; `documents`
+   *  then counts the newest month of the first of them. Null otherwise. */
+  users?: number | null;
 }
 
 export interface KnowledgeSourceAddResult {
@@ -1571,7 +1574,15 @@ export const STORE_WORDS = {
   required: "Loom needs a finished Zoom check first.",
   stale: "The Zoom check is older than 7 days.",
   notApplied: "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… after the upgrade.",
+  scoped: "A source that reads people's meetings does not follow Zoom's deletions.",
 } as const;
+
+/** Whether a recording source's config reads people's meetings rather than the meeting
+ *  ids it lists: the Zoom check asks about meetings by id, so the server refuses such a
+ *  source the check and following Zoom's deletions. */
+export function readsPeople(config: Record<string, unknown> | null | undefined): boolean {
+  return (config?.scope ?? "ids") !== "ids";
+}
 
 /** The words of the follow-the-store fields, for a write an older server did not apply. */
 export const STORE_FIELD_LABELS: Readonly<Record<string, string>> = {
@@ -3452,6 +3463,15 @@ export function probeCount(p: KnowledgeSourceProbe): string {
   return `${p.documents}${p.more ? "+" : ""} ${p.documents === 1 && !p.more ? "document" : "documents"}`;
 }
 
+/** What a probe reaches, after `subject` ("Reachable: it"): what it lists, or for a source
+ *  read by scope the people it reads, then what the newest month of the first of them
+ *  lists, so one person's month never reads as the whole source. */
+export function probeReach(p: KnowledgeSourceProbe, subject: string): string[] {
+  if (p.users == null) return [`${subject} lists ${probeCount(p)}.`];
+  const people = p.users === 1 ? "1 person" : `${p.users} people`;
+  return [`${subject} reads the meetings of ${people}.`, `In the newest month of the first of them: ${probeCount(p)}.`];
+}
+
 /** The signed-in caller as one comparable string: a source view or dialog keyed by it
  *  resets, and a reply that lands under another caller is dropped. An ended session is
  *  the same caller, so open dialogs keep their input until the caller signs in again. */
@@ -3957,8 +3977,16 @@ export function ruleLabel(rule: { kind: string; value: Record<string, string>; n
   return UNREADABLE_RULE;
 }
 
+/** The days a recording source lists back when its config names none. */
+export const BACKFILL_DAYS = 30;
+
+/** The days a source lists back: its config's `backfill_days`, else `BACKFILL_DAYS`. */
+export function backfillDaysOf(config: Record<string, unknown> | null | undefined): number {
+  const days = config?.backfill_days;
+  return typeof days === "number" && Number.isInteger(days) ? days : BACKFILL_DAYS;
+}
+
 const STORE_STILL: Record<string, { it: string; that: string }> = {
-  recording: { it: "Zoom still lists it (last 30 days)", that: "that Zoom still lists (last 30 days)" },
   gdrive: { it: "Drive still has it", that: "that Drive still has" },
   notion: { it: "Notion still has it", that: "that Notion still has" },
   linear: { it: "Linear still has it", that: "that Linear still has" },
@@ -3966,18 +3994,23 @@ const STORE_STILL: Record<string, { it: string; that: string }> = {
 };
 
 /** The store in a let-back-in or rule-removal sentence, as the SDK's CLI words it
- *  (`cli_source_rules.STORE_STILL`): "if Zoom still lists it (last 30 days)", "2 that Drive
- *  still has". */
-export function storeStill(kind: string): { it: string; that: string } {
+ *  (`cli_source_rules.STORE_STILL`): "if Zoom still lists it (last 30 days)", with the days
+ *  a recording source lists back, "2 that Drive still has". */
+export function storeStill(kind: string, backfillDays = BACKFILL_DAYS): { it: string; that: string } {
+  if (kind === "recording")
+    return {
+      it: `Zoom still lists it (last ${backfillDays} days)`,
+      that: `that Zoom still lists (last ${backfillDays} days)`,
+    };
   return STORE_STILL[kind] ?? { it: "the store still has it", that: "that the store still has" };
 }
 
 /** The confirm before a document rule is removed: the document it deleted for good is read
  *  again if the store still has it. */
-export function letBackInRuleConfirm(title: string, source: string, kind: string) {
+export function letBackInRuleConfirm(title: string, source: string, kind: string, backfillDays = BACKFILL_DAYS) {
   return {
     title: `Let '${title}' back in?`,
-    message: `It was deleted for good. ${source} reads it again at its next sync if ${storeStill(kind).it}, and mines its decisions again if mining is on.`,
+    message: `It was deleted for good. ${source} reads it again at its next sync if ${storeStill(kind, backfillDays).it}, and mines its decisions again if mining is on.`,
     confirmLabel: LET_BACK_IN,
   };
 }
