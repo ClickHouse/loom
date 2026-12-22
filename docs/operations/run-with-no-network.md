@@ -295,7 +295,7 @@ nothing down. The job asserts, in this order:
    document: the local model's vectors find them, not the words.
 4. A checkout added by its path gets its first index. `code.search` answers the function
    asked for first, `code.symbol` its definition and `code.callers` its caller.
-5. Nothing has been refused so far: Health counts no unlisted host, and the outbound
+5. No refused call is recorded so far: Health counts no unlisted host, and the outbound
    host check has recorded no row since the run began. Health is read more than a minute
    after the step before, since a process reads those rows for Health once a minute at
    most.
@@ -332,19 +332,27 @@ What these checks leave unproven:
   network and the fence counts nothing. The script and the server enter the group with
   `no_new_privs` set, so no child of theirs changes its group through `sudo`, `newgrp`
   or another setuid or setgid program.
-- **A request handed to a daemon outside the group.** A process of the group keeps the
-  runner user's other groups, and one of them opens the container runtime's unix socket.
-  What that daemon sends for a caller is not the group's, and no check looks for such a
-  request.
+- **A request handed to a daemon outside the group.** A process of the group keeps none
+  of the runner user's other groups, so a daemon's socket that one of them opens, the
+  container runtime's among them, is closed to it. A unix socket any user may open is
+  not, and what a daemon behind one sends for a caller is not the group's. The first
+  assertion shows a name lookup is not answered that way; no check looks for another
+  such request.
 - **An attempt that builds no packet.** The fence counts packets. A connect to a literal
   IPv6 address on a runner with no IPv6 route fails with `ENETUNREACH` before a packet
   reaches the firewall's `OUTPUT` chain, and nothing counts it.
 - **A sender's refused call to the same host.** A process records a host it refuses once
   a minute, however many calls it refused, and every sender of a server process is
-  recorded under one component. A sender refused on `api.openai.com` within a minute of
-  the webhook, before or after it, leaves that one row with it. On Loom Lite, where the
-  script reads no recorded row, that holds from the Health read before the webhook to
-  the one after it.
+  recorded under one component. A sender refused on `api.openai.com` between the read
+  of the rows before the webhook and a minute after the webhook leaves that one row with
+  it. On Loom Lite, where the script reads no recorded row, that holds from the Health
+  read before the webhook to the one after it.
+- **A refused call that leaves no record, on any host.** A call refused under
+  [private work](../architecture/live-broker.md#private-work) or later in a
+  [marked request](../architecture/live-broker.md#marked-requests) writes no row. A row
+  that meets a full queue, or whose batch fails to insert, is dropped. And Health counts
+  no host when its own read of the rows fails while the rest of it answers, which on
+  Loom Lite is the only evidence before the webhook.
 - **The steps of this page as written.** No check runs the commands under
   [start and confirm](#start-and-confirm): the script asks `ops.capabilities` and Health
   itself. No check starts Loom with a model file missing: the line that start logs has

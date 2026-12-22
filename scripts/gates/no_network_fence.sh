@@ -12,8 +12,8 @@
 #
 #   no_network_fence.sh up                create the group, the chain and its rules
 #   no_network_fence.sh gid               print the group's id
-#   no_network_fence.sh run COMMAND...    run a command in the group, as the caller,
-#                                         with no way to more privileges
+#   no_network_fence.sh run COMMAND...    run a command as the caller, in the group
+#                                         and no other, with no way to more privileges
 #   no_network_fence.sh probe PYTHON      attempts made through `run` fail, and the
 #                                         rules they meet count them
 #   no_network_fence.sh assert-clean      fail unless the jump into the chain is in
@@ -59,7 +59,12 @@ for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
 '
 
 gid() {
-  getent group "$GROUP" | cut -d: -f3
+  local entry
+  if ! entry=$(getent group "$GROUP"); then
+    echo "no group $GROUP: run \`up\` first" >&2
+    exit 2
+  fi
+  echo "$entry" | cut -d: -f3
 }
 
 usage() {
@@ -96,11 +101,12 @@ up() {
 run() {
   # sudo gives a command its own PATH, may give it another HOME and drops the loader's
   # library path: the command keeps the caller's. Root then drops to the caller, with
-  # the fenced group as the primary one, and neither the command nor a child of it
-  # gains a privilege again: a setuid or setgid program, sudo among them, runs as the
-  # caller in the fenced group.
+  # the fenced group as its one group: a socket that another group of the caller opens,
+  # the container runtime's among them, is closed to the command. Neither the command
+  # nor a child of it gains a privilege again: a setuid or setgid program, sudo among
+  # them, runs as the caller in the fenced group.
   set -- env "PATH=$PATH" "HOME=$HOME" ${LD_LIBRARY_PATH:+"LD_LIBRARY_PATH=$LD_LIBRARY_PATH"} "$@"
-  sudo -E setpriv --reuid "$(id -un)" --regid "$GROUP" --init-groups --no-new-privs "$@"
+  sudo -E setpriv --reuid "$(id -un)" --regid "$GROUP" --clear-groups --no-new-privs "$@"
 }
 
 listing() {

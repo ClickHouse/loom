@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from scripts.gates import no_network_smoke as smoke
+from server.observability import egress
 from server.settings import ENDPOINT_SETTINGS, Settings
 from tests.unit.clock_fake import ManualClock
 
@@ -57,7 +58,8 @@ def server(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> dict[str, Any
     """A server and its ClickHouse that answer as the check expects. An op's answer is a
     body, a status and a text, or a list of those for its successive calls. `health` and
     `ledger` are the successive reads of Health's unlisted-host sentences and of the
-    ledger's rows; a read of Health that is an exception is not answered. The last of a
+    ledger's rows; a read of Health that is an exception is not answered, and one that
+    is a number is answered with that status. The last of a
     list is repeated. `asked` names each call, and `clickhouse` holds the address the
     ledger was last read at. A case changes one answer."""
     state: dict[str, Any] = {
@@ -90,6 +92,8 @@ def server(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> dict[str, Any
             counted = read(state["health"])
             if isinstance(counted, BaseException):
                 raise counted
+            if isinstance(counted, int):
+                return counted, json.dumps({"detail": {"code": "BACKEND_UNAVAILABLE"}})
             problems = [{"code": "egress_refused", "message": said} for said in counted]
             return 200, json.dumps({"problems": [{"code": "fake_llm", "message": ""}, *problems]})
         said = state.get(name, {})
@@ -226,12 +230,17 @@ def test_the_check_fails_on_one_answer_that_is_not_the_expected_one(
     ("reads", "said"),
     [
         ({"health": [[smoke.ONE_HOST]]}, r"Health counts \['Calls to 1 .* before the refused"),
-        ({"health": [OSError("reset")]}, "Health counts None before the refused call"),
+        (
+            {"health": [OSError("reset"), [smoke.ONE_HOST]]},
+            r"Health counts \['Calls to 1 .* before",
+        ),
+        ({"health": [OSError("reset")]}, "Health does not answer"),
+        ({"health": [503]}, "Health does not answer"),
         ({"ledger": [[(smoke.UNLISTED, 1)]]}, r"the ledger holds \[.*, 1\)\] before the refused"),
         ({"health": [[], [TWO_HOSTS]]}, r"Health counts \['Calls to 2 "),
         ({"health": [[], [smoke.ONE_HOST, TWO_HOSTS]]}, r"Health counts \['Calls to 1 .*, 'Calls"),
-        ({"health": [[], []]}, r"Health counts no unlisted host: \[\]"),
-        ({"health": [[], OSError("reset")]}, "Health counts no unlisted host: None"),
+        ({"health": [[], []]}, "Health counts no unlisted host"),
+        ({"health": [[], OSError("reset")]}, "Health does not answer"),
         (
             {"ledger": [[], [(smoke.UNLISTED, 2)]]},
             r"the ledger holds \[.*, 2\)\] after the refused",
@@ -244,7 +253,9 @@ def test_the_check_fails_on_one_answer_that_is_not_the_expected_one(
     ],
     ids=[
         "a host counted before",
+        "a host counted before, after a read that failed",
         "no Health before",
+        "a 503 from Health before",
         "a row before",
         "two hosts after",
         "two sentences after",
@@ -271,7 +282,16 @@ def test_the_check_fails_unless_its_own_refused_call_is_the_one_counted(
     assert sum(clock.sleeps) <= 2 * smoke.HEALTH_READ_S + smoke.HEALTH_WAIT_S + smoke.POLL_S
 
 
-def test_health_is_asked_again_while_it_counts_none_or_does_not_answer(
+def test_health_is_asked_again_before_the_refused_call_while_it_does_not_answer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server: dict[str, Any], clock: ManualClock
+) -> None:
+    """A reset connection and a 503 are no count: the first answer decides."""
+    server["health"] = [OSError("reset"), 503, [], [smoke.ONE_HOST]]
+    check(monkeypatch, tmp_path)
+    assert clock.sleeps == [smoke.HEALTH_READ_S, *[smoke.POLL_S] * 2, smoke.HEALTH_READ_S]
+
+
+def test_health_is_asked_again_after_the_refused_call_while_it_counts_none_or_does_not_answer(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server: dict[str, Any], clock: ManualClock
 ) -> None:
     """A read of the rows made before the refusal's row landed is kept a minute."""
@@ -403,80 +423,98 @@ def test_a_process_is_in_the_fenced_group_only_with_all_four_of_its_group_ids(
 
 
 class _Started:
-    """A started server that does not end when asked: its stop is recorded."""
+    """A started server that ends only once its process group is killed."""
 
     pid = 4242
     returncode: int | None = None
 
     def __init__(self) -> None:
-        self.calls: list[str] = []
+        self.asked = False
+        self.killed: list[int] = []
+        self.waits: list[float | None] = []
 
     def poll(self) -> int | None:
         return self.returncode
 
     def terminate(self) -> None:
-        self.calls.append("terminate")
+        self.asked = True
 
     def wait(self, timeout: float | None = None) -> int:
-        self.calls.append(f"wait {timeout}")
-        if timeout is not None:
-            raise subprocess.TimeoutExpired("server", timeout)
-        return 0
+        self.waits.append(timeout)
+        if self.returncode is None and self.pid not in self.killed:
+            raise subprocess.TimeoutExpired("server", timeout or 0)
+        return -9 if self.returncode is None else self.returncode
+
+    def stopped(self, groups: set[int]) -> None:
+        """The server was asked to stop, each of `groups` was killed once and nothing
+        else, and no wait for it was without a bound."""
+        assert self.asked
+        assert sorted(self.killed) == sorted(groups)
+        assert self.waits and all(bound is not None for bound in self.waits)
 
 
 @pytest.fixture
-def started(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> tuple[_Started, list[int]]:
-    """The server `served` starts, and the process groups it then kills. A group that is
-    already gone is no error."""
-    process, killed = _Started(), []
+def started(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> _Started:
+    """The server `served` starts. Its own group is there to kill; any other is already
+    gone, which is no error."""
+    process = _Started()
 
     def killpg(leader: int, _: int) -> None:
-        killed.append(leader)
-        raise ProcessLookupError
+        process.killed.append(leader)
+        if leader != process.pid:
+            raise ProcessLookupError
 
     monkeypatch.setattr(smoke.subprocess, "Popen", lambda *_, **__: process)
     monkeypatch.setattr(smoke.os, "killpg", killpg)
-    return process, killed
+    return process
 
 
 @pytest.mark.parametrize(
     ("server_pid", "groups"),
-    [(4242, [4242]), (777, [777, 4242])],
+    [(4242, {4242}), (777, {777, 4242})],
     ids=["a server from source", "Loom Lite"],
 )
 def test_the_stop_kills_the_group_of_the_started_process_and_of_the_server_it_names(
-    tmp_path: Path, started: tuple[_Started, list[int]], server_pid: int, groups: list[int]
+    tmp_path: Path, started: _Started, server_pid: int, groups: set[int]
 ) -> None:
     """Loom Lite's server leads a session of its own: its supervisor's group does not
     hold it, so the stop kills it by the process id the ready file gave."""
-    process, killed = started
     launch = smoke.Launch(["server"], {}, lambda _: (URL, server_pid))
     with smoke.served(launch, tmp_path, tmp_path) as found:
-        assert found == (URL, server_pid) and process.calls == [] and killed == []
-    assert process.calls == ["terminate", "wait 60", "wait None"]
-    assert sorted(killed) == groups
+        assert found == (URL, server_pid)
+        assert not started.asked and not started.killed
+    started.stopped(groups)
 
 
 def test_a_server_that_ends_before_it_serves_fails_and_is_stopped(
-    tmp_path: Path, started: tuple[_Started, list[int]]
+    tmp_path: Path, started: _Started
 ) -> None:
-    process, killed = started
-    process.returncode = 1
+    started.returncode = 1
     launch = smoke.Launch(["server"], {}, lambda _: None)
     with pytest.raises(AssertionError, match="the server exited with 1"):
         smoke.served(launch, tmp_path, tmp_path).__enter__()
-    assert process.calls == ["terminate", "wait 60", "wait None"] and killed == [4242]
+    started.stopped({started.pid})
 
 
 def test_a_server_that_never_serves_fails_at_its_bound_and_is_stopped(
-    tmp_path: Path, clock: ManualClock, started: tuple[_Started, list[int]]
+    tmp_path: Path, clock: ManualClock, started: _Started
 ) -> None:
-    process, killed = started
     launch = smoke.Launch(["server"], {}, lambda _: None)
     with pytest.raises(AssertionError, match=f"no server after {smoke.START_WAIT_S} s"):
         smoke.served(launch, tmp_path, tmp_path).__enter__()
     assert smoke.START_WAIT_S <= sum(clock.sleeps) <= smoke.START_WAIT_S + smoke.POLL_S
-    assert process.calls == ["terminate", "wait 60", "wait None"] and killed == [4242]
+    started.stopped({started.pid})
+
+
+def test_the_waits_and_the_one_row_rest_on_the_intervals_of_the_server() -> None:
+    """Health keeps its read of the rows `_HEALTH_TTL_S`: an answer later than that after
+    a step comes from a read made after it, and a read made before a row landed is gone
+    within the time the script asks again. A process records a host once every
+    `_RECORD_EVERY_S`, the minute the script's `ledger` names: one refused call, one row."""
+    assert smoke.HEALTH_READ_S > egress._HEALTH_TTL_S
+    assert smoke.HEALTH_WAIT_S > egress._HEALTH_TTL_S
+    assert egress._RECORD_EVERY_S == 60
+    assert "one row a minute" in str(smoke.ledger.__doc__)
 
 
 def test_the_refused_host_is_the_default_of_an_endpoint_setting() -> None:

@@ -107,9 +107,12 @@ INDEX_WAIT_S = 600
 # A server process reads the hour's refusal rows for Health at most once a minute, so an
 # answer given later than this after a send comes from a read made after it.
 HEALTH_READ_S = 65
-# How long Health is asked again after the refused call while it counts none: a read of
-# the rows made before that call's row landed is kept a minute.
+# How long Health is asked again while it does not answer and, after the refused call,
+# while it counts none: a read of the rows made before that call's row landed is kept a
+# minute.
 HEALTH_WAIT_S = 130
+# How long a stop waits for the server to end, asked and then killed.
+STOP_WAIT_S = 60
 POLL_S = 2
 # The most sends of one call while the server answers 5xx and calls it retryable.
 SENDS = 5
@@ -250,11 +253,13 @@ def served(launch: Launch, work: Path, models: Path) -> Iterator[tuple[str, int]
         # names its extractor to this script.
         server.terminate()
         with contextlib.suppress(subprocess.TimeoutExpired):
-            server.wait(60)
+            server.wait(STOP_WAIT_S)
         for leader in {server.pid, found[1] if found else server.pid}:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(leader, signal.SIGKILL)
-        server.wait()
+        # A killed process ends at once; one that does not is left to the runner.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            server.wait(STOP_WAIT_S)
 
 
 def fixture(src: Path) -> Path:
@@ -373,14 +378,25 @@ def ledger(since: float) -> list[tuple[str, int]]:
     return [(host, int(rows)) for host, rows in (line.split("\t") for line in said.splitlines())]
 
 
+def health_count(url: str, awaited: bool) -> list[str]:
+    """What Health counts, asked again, for `HEALTH_WAIT_S` at most, while it does not
+    answer and, when a count is `awaited`, while it counts none."""
+    deadline = time.monotonic() + HEALTH_WAIT_S
+    while (counted := health_refusals(url)) is None or (awaited and not counted):
+        what = "does not answer" if counted is None else "counts no unlisted host"
+        assert time.monotonic() < deadline, f"Health {what}"
+        time.sleep(POLL_S)
+    return counted
+
+
 def nothing_refused(url: str, since: float | None) -> None:
     """Before the check's own refused call Health counts no unlisted host, and the
     ledger of a server from source holds no row since `since`, the run's start: the one
     host counted afterwards is then that call's, not a sender's of Loom to the same
     host. Health is asked late enough that its answer comes from a read of the rows made
-    after the last step."""
+    after the last step; an answer that counts a host fails at once."""
     time.sleep(HEALTH_READ_S)
-    counted = health_refusals(url)
+    counted = health_count(url, awaited=False)
     assert counted == [], f"Health counts {counted} before the refused call"
     if since is not None:
         rows = ledger(since)
@@ -398,10 +414,7 @@ def refused_and_counted(url: str, since: float | None) -> None:
     refusal = f"{UNLISTED} is not on the outbound host allowlist"
     assert status == 422 and refusal in said, f"webhook.register answered {status}: {said}"
     time.sleep(HEALTH_READ_S)
-    deadline = time.monotonic() + HEALTH_WAIT_S
-    while not (counted := health_refusals(url)):
-        assert time.monotonic() < deadline, f"Health counts no unlisted host: {counted}"
-        time.sleep(POLL_S)
+    counted = health_count(url, awaited=True)
     assert counted == [ONE_HOST], f"Health counts {counted}"
     if since is not None:
         rows = ledger(since)
