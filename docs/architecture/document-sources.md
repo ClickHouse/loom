@@ -93,6 +93,37 @@ A sources lease busy past its wait ends the turn before it starts: nothing is wr
 the pass counts the source as failed, and the next pass tries again. A mirrored source's
 own state row is read where its turn reads it, under the mirror.
 
+**A pass a dependency outage holds.** While the process holds the embedder or a store
+([a dependency that is down](failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)),
+a sync pass starts no turn, mirrored or not, and one that the hold met midway starts no
+further turn and mines nothing; the request worker starts no prompt turn either. The
+pass marks itself behind, so the next one runs after
+`LOOM_KNOWLEDGE_SOURCE_SYNC_HELD_INTERVAL_SECONDS` (60 s; 10 to 300), not the sync
+interval or the idle interval: the first turn after the dependency recovers starts at
+most the hold's longest backoff (300 s) plus that wait after it. An extractor service
+the process holds stops no turn: a file whose format is routed to it waits with no
+fetch, its turn ends `dependency_hold` with every other file handled, and the pass keeps
+the sync interval: a hold lasts at most 300 s, under the interval's default of 900 s, so
+the next pass fetches the file. A source whose upstream did not answer holds itself
+(`sync.dependency_hold`) and is skipped until its hold ends or a sync request other than
+the one the held turn read is recorded, while the pass goes on with the other sources.
+The hold keeps that request (`request_read`, empty for none): a held turn keeps the
+request it read, so that request never ends the hold it led to, and one recorded during
+the turn, before the hold was set, does. A call that finds a full request waiting that
+already covers it records none (`sources.request_over`), so it does not end the hold;
+`sync_now` with `full`, and a configuration change that asks for a sync
+(`sources.request_for_change`), always record one. A mirrored source is skipped the same
+way: its turn writes the hold to its namespace row as well as under the mirror. A held
+turn ends `dependency_hold`, which reads as passed, not failing, and records no item's
+try.
+
+**A source whose upstream turned its API off.** A turn that meets the upstream's answer
+that its admin turned the API off ends at once `upstream_disabled`, a failing status, and
+charges no item. The pass skips the source until an admin updates it or asks for a sync
+after that answer, or a passing check of the API the turns call clears the status with a
+request recorded
+([an upstream that turned its API off](failure-and-recovery.md#source-freshness-and-an-upstream-that-turned-its-api-off)).
+
 A sync request's `requested_at` is stamped to the microsecond, with the fraction always
 written. A turn that completes clears the request it read at its start, compared by
 equality, so a request recorded during the turn has another stamp and waits for the
@@ -1604,10 +1635,12 @@ whatever their flat roles. The rows it may show are those of the caller's org-wi
 mirror. A synced page adds that scope's terms to the registry read, which keeps the org's
 active rows outside the reserved and inactive namespaces, after the last page's
 `(namespace, name)`, in that order. A live page keeps the org's leg states
-(`broker.leg_states`) whose namespace the scope admits and is active, one row per name: a
-registration removed and added again under its name has a leg state per source id, and its
-row sums their outcomes and shows the worse breaker. Both apply the scope on every page, so
-a cursor carries a position and no grant.
+(`broker.leg_states`) of the registrations that stand (`registrations.rows`), read beside
+the scope check, whose namespace the scope admits and is active. A source removed, or
+removed and added again under its name, keeps its old id's legs in the audit; its row shows
+only the standing registration's, as the namespace's `live.source.list` shows them and the
+broker keys its breaker. Both apply the scope on every page, so a cursor carries a position
+and no grant.
 
 The cursor is the last row's `(namespace, name)` under the server's MAC, bound to the op,
 the org and `rows` (`encode_bound_key`): one minted for another org or the other table
@@ -1618,8 +1651,8 @@ namespace the caller administers also shows its budget, as `knowledge.source.lis
 it to that admin: its rate (`sync_health.rate_view`, so every surface names the same pause
 instant), and a `paused` state while that pause runs, which coverage and the card do not
 read. A failed budget read answers null rates, with a `degraded` note when a row of the
-page would have shown one; a failed live read answers no live rows, with a note. A failed
-state read fails the call.
+page would have shown one; a failed read of the leg states or the registrations answers
+no live rows, with a note. A failed state read fails the call.
 
 ## Items and links
 

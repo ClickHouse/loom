@@ -1490,8 +1490,9 @@ counts. The driver refuses a run whose counts in any org are not the planned one
 carries:
 
 - `scan`: the pass's read of every active source (`seconds`, and the `rows` it read) and
-  its choice of the sources it syncs from them (`select_seconds`, and the `usable` sources
-  it kept), which is what the registrations no pass serves cost it.
+  its choice of the sources of active namespaces from them, whose states it reads, those
+  it syncs and those assigned to a worker (`select_seconds`, and the `active` sources it
+  kept), which is what the registrations no pass serves cost it.
 - `errors`: the pass's failed source turns, which a fault can cause and the pass records
   in its own result. They are figures, not harness errors.
 - `timed_out`: the pass ran past its bound and was cancelled; its `errors` reads 0, and the

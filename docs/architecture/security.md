@@ -3767,17 +3767,25 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   attempt spent, as for any held model call; a reranker keeps its input order, a
   classifier the caller's type and the duplicate check's judge the fit's verdict (naming
   `dupcheck_judge_skipped` in `degraded`); a knowledge search serves its hits
-  unnarrowed, naming `spans_unnarrowed` in `degraded`, and these optional legs are left
-  out as for any failure of their call, named in `degraded` too: a profile section's
-  vector, the vector leg of `tracker.similar` and `tracker.duplicate_check` and its
-  catch-up, and the report's vector rank in `code.bisect_candidates`. The other legs
-  answer. A held query embedding names the vector leg `tracker_unavailable` in a tracker
-  answer's `legs`, which makes a duplicate check's `epistemic` `degraded`; a held
-  catch-up keeps the table's answer and is named `vector_fresh_dropped`. A namespace's
-  own classifier off the gateway sends no key, so a restricted namespace's text reaches
-  it only at a loopback or allowed host. A hold is logged once a minute per host and
-  scope, with the host, org and namespace, never the URL's path or the text, and not at
-  all under [private work](live-broker.md#private-work) or later in a
+  unnarrowed, naming `spans_unnarrowed` in `degraded`. `code.ask` answers from lexical
+  evidence without its question's vector, naming `question_vector_dropped` in
+  `degraded`, and without its synthesis names `synthesis_skipped` in `degraded` and
+  serves the cited evidence as an abstain with reason `synthesis_unavailable`. Optional
+  legs are left out as for any failure of their call, named in `degraded` too: a profile
+  section's vector, the vector leg of a code search, which then answers from its lexical
+  leg (`vector_leg_dropped`), the vector leg of `tracker.similar` and
+  `tracker.duplicate_check` and its catch-up, and the report's vector rank in
+  `code.bisect_candidates`. The other legs answer. A `memory.search` or
+  `knowledge.search` whose query embedding is held answers the 503, as it answers a
+  failed query embedding; in `search.query` that section is left out
+  (`memory_leg_dropped`, `knowledge_leg_dropped`). A held query embedding names the
+  vector leg `tracker_unavailable` in a tracker answer's `legs`, which makes a duplicate
+  check's `epistemic` `degraded`; a held catch-up keeps the table's answer and is named
+  `vector_fresh_dropped`. A namespace's own classifier off the gateway sends no key, so
+  a restricted namespace's text reaches it only at a loopback or allowed host. A hold is
+  logged once a minute per host and scope, with the host, org and namespace, never the
+  URL's path or the text, and not at all under
+  [private work](live-broker.md#private-work) or later in a
   [marked request](live-broker.md#marked-requests).
 - **Health.** The `model_endpoint_insecure` problem
   ([monitoring](../operations/monitoring.md#v1health)) names each configured endpoint
@@ -4206,8 +4214,11 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   credentials (`loom.knowledge_sources.credential_enc` and `secret_enc`) and provider
   keys are encrypted at rest with a key derived from `LOOM_JWT_SECRET` and a
   per-purpose salt (`seal` and `unseal` in `server/core/secrets_at_rest.py`), as are
-  the signing keys in `loom.signing_keys`. Changing the secret makes them
-  undecryptable; re-enter the credentials and re-mint tokens. A removed repository's
+  the signing keys in `loom.signing_keys`. A rotation keeps them usable when the old
+  secret is set as `LOOM_JWT_SECRET_PREVIOUS` and `loom secrets reseal` is run; a changed
+  secret without that makes them undecryptable: re-enter each credential where an
+  operation takes one (a repository entry is removed and added again) and re-mint
+  tokens. A removed repository's
   `loom.code_repos` row keeps no token: `code.repo.remove` writes it empty. A removed
   tracker source's `loom.qa_sources` row keeps no password: `tracker.source.remove`
   writes it empty. A mapping or an audience change (`tracker.source.set_mapping`,

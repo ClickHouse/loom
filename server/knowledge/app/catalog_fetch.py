@@ -1,13 +1,14 @@
-"""`knowledge.get` of a catalogue card's address, `catalog://<namespace>/<card>`, the call
-a catalogue hit's `next` makes (docs/features/knowledge.md, Catalogue hits): the card as
-its reader is shown it, rendered as Markdown. The address reads the namespace the
-request names and the card now. An address that names no card the reader is shown (one
-that does not exist, one the reader may not see, one of another namespace or in another
-spelling) is read as a document's, so a document an earlier build stored at a
-`catalog://` address stays readable (`card_of`, `get`). A read of a card from its start,
-by a request that reads as its token's subject alone, leaves a `catalog_card` read
-receipt, which the catalogue section's usage prior counts (`note_card`): a later page of
-the read, or a span that starts further in, leaves none."""
+"""`knowledge.get` of a catalogue card's address, `catalog://<namespace>/<card>` or, for a
+provider's card, `catalog://<namespace>/<type>/<card>`, the call a catalogue hit's `next`
+makes (docs/features/knowledge.md, Catalogue hits): the card as its reader is shown it,
+rendered as Markdown. The address reads the namespace the request names and the card now.
+An address that names no card the reader is shown (one that does not exist, one the
+reader may not see, one of another namespace or in another spelling) is read as a
+document's, so a document an earlier build stored at a `catalog://` address stays readable
+(`card_of`, `get`). A read of a card from its start, by a request that reads as its
+token's subject alone, leaves a `catalog_card` read receipt under the card's type and
+name, which the catalogue section's usage prior counts (`note_card`): a later page of the
+read, or a span that starts further in, leaves none."""
 
 from __future__ import annotations
 
@@ -20,13 +21,21 @@ from server.knowledge.api.models_catalog import (
     CatalogItem,
     ClocksView,
     ExampleResult,
+    LiveCardView,
+    LiveOperationView,
+    LiveParamView,
     ModeView,
 )
 from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
 from server.knowledge.app import catalog
 from server.knowledge.app.catalog_probe import RANK_DEPTH
 from server.knowledge.domain import doc_lines
-from server.knowledge.domain.catalog_card import CardExample, parse_card_uri, rung_text
+from server.knowledge.domain.catalog_card import (
+    CardAddress,
+    CardExample,
+    parse_card_uri,
+    rung_text,
+)
 from server.knowledge.domain.hidden_text import Served
 from server.memory.app.read_receipts import note_card
 
@@ -52,20 +61,20 @@ def check(input: KnowledgeGetInput) -> None:
         raise ValidationError(CARD_FIELDS_REFUSED)
 
 
-def card_of(input: KnowledgeGetInput) -> str | None:
-    """The name of the card `input.source_uri` spells in `input.namespace`, the namespace
-    the transport authorized; None for any other address, which `knowledge.get` reads as
-    a document."""
+def card_of(input: KnowledgeGetInput) -> CardAddress | None:
+    """The card `input.source_uri` spells in `input.namespace`, the namespace the
+    transport authorized; None for any other address, which `knowledge.get` reads as a
+    document."""
     parsed = parse_card_uri(input.source_uri)
-    return parsed[1] if parsed is not None and parsed[0] == input.namespace else None
+    return parsed if parsed is not None and parsed.namespace == input.namespace else None
 
 
-async def get(input: KnowledgeGetInput, name: str) -> KnowledgeGetOutput | None:
-    """The card `name` of `input.namespace` (`card_of`) with its whole text to serve
-    (`_served`), noted for the answer's read receipt when the read starts at the card's
-    start (`_from_start`); None when the reader is shown no card of that name, and
-    `knowledge.get` reads the address as a document."""
-    card = await catalog.full_card(input.org, input.namespace, name)
+async def get(input: KnowledgeGetInput, address: CardAddress) -> KnowledgeGetOutput | None:
+    """The card `address` names in `input.namespace` (`card_of`) with its whole text to
+    serve (`_served`), noted under its type and name for the answer's read receipt when
+    the read starts at the card's start (`_from_start`); None when the reader is shown no
+    card of that type and name, and `knowledge.get` reads the address as a document."""
+    card = await catalog.full_card(input.org, input.namespace, address.card, address.card_type)
     if card is None:
         return None
     if _from_start(input):
@@ -163,10 +172,49 @@ def _section(title: str, lines: Iterable[str]) -> list[str]:
     return ["", f"## {title}", *body] if body else []
 
 
+def _cell(text: str) -> str:
+    """`text` as one Markdown table cell: on one line, `|` escaped."""
+    return " ".join(text.split()).replace("|", "\\|")
+
+
+def _param(p: LiveParamView) -> str:
+    said = f": {p.description}" if p.description else ""
+    return f"`{p.name}` {p.type}{'' if p.required else ', optional'}{said}"
+
+
+def _probe(op: LiveOperationView) -> str:
+    at = f" at {op.probed_at.isoformat()}" if op.probed_at is not None else ""
+    why = f" ({op.probe_reason})" if op.probe_reason else ""
+    return f"{op.probe_state}{at}{why}"
+
+
+def _live_lines(live: LiveCardView) -> list[str]:
+    """A live source's operations as a table, an example call of each, its schema cards
+    and whether it runs ad hoc SQL."""
+    rows = [
+        "| operation | title | parameters | probe |",
+        "| --- | --- | --- | --- |",
+        *(
+            f"| `{op.address}` | {_cell(op.title)} | "
+            f"{_cell('; '.join(map(_param, op.params))) or 'none'} | {_cell(_probe(op))} |"
+            for op in live.operations
+        ),
+    ]
+    examples = [
+        f"- `{op.example.op}` `{json.dumps(op.example.arguments, sort_keys=True)}`"
+        for op in live.operations
+    ]
+    out = _section("Operations", rows if live.operations else ())
+    out += _section("Example calls", examples)
+    out += _section("Schema cards", (f"- `{address}`" for address in live.schema_cards))
+    out += _section("Ad hoc SQL", [f"- {'on' if live.ad_hoc_sql else 'off'}"])
+    return out
+
+
 def render_card(card: CatalogCard) -> str:
     """The card as Markdown: its name, description and facts, then its clocks, facets,
     items, data sets, examples with the read each expects, and last probe, each part it
-    holds."""
+    holds, and a live source's operations, schema cards and ad hoc SQL switch."""
     out = [f"# {card.name}"]
     if card.description:
         out += ["", card.description]
@@ -210,4 +258,6 @@ def render_card(card: CatalogCard) -> str:
         if card.missing_fields:
             probe.append(f"- Fields missing: {', '.join(card.missing_fields)}")
         out += _section("Probe", probe)
+    if card.live is not None:
+        out += _live_lines(card.live)
     return "\n".join(out) + "\n"

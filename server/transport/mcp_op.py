@@ -500,18 +500,19 @@ _INSTEAD: dict[str, str] = {
     # The command reads the credential from a file, standard input or a variable, never
     # from an argument.
     "live.source.add": _credential_instead(
-        "a namespace admin registers the source through the API, an SDK or "
-        "`loom live source add --namespace <namespace> --name <name>` with --credential-file "
-        "(a path, or - for standard input) or --credential-env"
+        "a namespace admin registers the source with Add on the dashboard's Live tab under "
+        "Library → Sources, or with `loom live source add --namespace <namespace> --name "
+        "<name>` with --credential-file (a path, or - for standard input) or --credential-env"
     ),
     "live.source.rotate": _credential_instead(
-        "a namespace admin replaces it through the API, an SDK or "
-        "`loom live source rotate --namespace <namespace> --name <name>` with "
-        "--credential-file (a path, or - for standard input) or --credential-env"
+        "a namespace admin replaces it with Rotate on the source in the dashboard's Live tab "
+        "under Library → Sources, or with `loom live source rotate --namespace <namespace> "
+        "--name <name>` with --credential-file (a path, or - for standard input) or "
+        "--credential-env"
     ),
     "live.source.remove": person_decision(
-        "over HTTP or an SDK, where a namespace admin removes a live source and its stored "
-        "credential",
+        "the dashboard's Live tab under Library → Sources, where a namespace admin removes a "
+        "live source and its stored credential",
         "`loom live source remove --namespace <namespace> --name <name> --confirm <name>`",
     ),
     "live.source.approve": person_decision(APPROVE_PLACE, APPROVE_COMMAND),

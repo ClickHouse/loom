@@ -62,7 +62,8 @@ from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.knowledge.domain.catalog_card import IndexCardType
 from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
 from server.knowledge.domain.lifecycle import LifecycleOption
-from server.live.domain.model import LegResult
+from server.live.domain import cards
+from server.live.domain.model import LegResult, ProbeState
 from server.memory.domain.quote_turns import LinkKind
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.search_types import RecentNote
@@ -192,8 +193,9 @@ class SearchInput(ReplyChars, PerItemInput):
     bodies: Literal["full", "excerpt", "none", "unit"] = "excerpt"
     # Every section unwithheld, and the ranking terms of each memory hit.
     explain: bool = False
-    # Search the asker's connected sources without storing their results; off by default.
-    # Not run with tags, `exclude_tags`, `since`, `until`, `reviewed_only` or a page.
+    # Search the asker's connected sources and the search operations of the live sources
+    # of the namespaces read, without storing their results; off by default. Not run with
+    # tags, `exclude_tags`, `since`, `until`, `reviewed_only` or a page.
     live: StrictBool = False
     # Milliseconds the live sources may take, default `knowledge_live_search_timeout_s`,
     # clamped to `knowledge_live_search_timeout_max_s` and named in `applied` when clamped.
@@ -391,13 +393,46 @@ class LiveSearchHit(BaseModel):
     source_class: Literal["external"] = "external"
 
 
+class LiveRowHit(BaseModel):
+    """One row a live source's search operation answered."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # The operation that answered it, `<namespace>/<live source>/<operation>`.
+    op: str
+    namespace: str
+    # The live source's name.
+    source: str
+    # The row's `id`, `title` and `url` columns; the URL is always http or https.
+    id: str = Field(min_length=1, max_length=cards.HIT_ID_MAX)
+    title: str = Field(max_length=cards.HIT_TITLE_MAX)
+    url: str = Field(min_length=1, max_length=cards.HIT_URL_MAX)
+    # The row's `content` column, cut to 200 characters; empty without one or under
+    # `bodies: "none"`.
+    content: str = Field(default="", max_length=cards.HIT_EXCERPT_MAX)
+    live: Literal[True] = True
+    # Read live from an upstream: its title and text are fenced wherever a model reads them
+    # (`prompt_fence.fence_untrusted`).
+    source_class: Literal["external"] = "external"
+
+
 class LiveSearchResults(BaseModel):
-    """Connected-source results returned only in this response."""
+    """Connected-source hits and live-source rows returned only in this response."""
 
     model_config = ConfigDict(extra="forbid")
 
     live: Literal[True] = True
     results: list[LiveSearchHit] = Field(default_factory=list)
+    # Rows of the live sources' search operations, after the connected-source hits; at
+    # most `top_k` and `knowledge_live_search_max_hits`. Absent when none answered.
+    rows: list[LiveRowHit] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def _drop_no_rows(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if not data.get("rows"):
+            data.pop("rows", None)
+        return data
 
 
 def _preserve_section_order(value: Any, handler: ValidatorFunctionWrapHandler) -> dict[str, Any]:
@@ -473,10 +508,12 @@ class SearchSection(  # type: ignore[call-arg]  # mypy does not read PEP 728 `ex
 class CatalogSearchHit(BaseModel):
     """A catalogue card the query names or means: where to read, never an answer.
 
-    Its `next` fetches the whole card (`catalog://<namespace>/<card>`); an item's fetches
-    its source's card."""
+    Its `next` fetches the whole card (`catalog://<namespace>/<card>`, and a provider's
+    card under its type, such as `catalog://<namespace>/registration/<live source>`); an
+    item's fetches its source's card, and an operation's calls it."""
 
-    # source or item.
+    # source, item, registration (a live source) or operation (one of its approved
+    # operations).
     type: IndexCardType
     name: str
     namespace: str
@@ -489,7 +526,7 @@ class CatalogSearchHit(BaseModel):
     mode: str | None = None
     state: SourceState
     # The card's address, which `knowledge.get` reads in `namespace`: an item's is its
-    # source's card.
+    # source's card, and an operation's its live source's.
     source_uri: str = ""
     # The hit's stable ref: the same card gives the same ref on every search, and
     # `exclude` takes it. It names no stored address.
@@ -497,8 +534,13 @@ class CatalogSearchHit(BaseModel):
     # How the hit matched: `key` for a card the query names exactly, else `meaning`, and
     # `words` when its line holds a word of the query.
     matched_by: list[MatchedBy] = Field(default_factory=list)
+    # An operation's last golden-parameter probe: ok, failing or unknown; null for every
+    # other hit.
+    probe_state: ProbeState | None = None
     # A catalogue hit carries no record time: it says where to look.
     evidence: Literal["discovery"] = "discovery"
+    # How to read on: `knowledge.get` of the card, or for an operation a `live.query` call
+    # with its golden parameters that can be sent unchanged.
     next: NextCall | None = None
 
 
@@ -572,7 +614,8 @@ class SearchOutput(BaseModel):
     # is left out when its `url` is the hit's `source_link`; `duplicate_dropped` is absent
     # when none was.
     tracker: Annotated[dict[str, Any] | None, CONTENT] = None
-    # Ephemeral connected-source hits; absent unless the optional live leg answered.
+    # Ephemeral connected-source hits and live-source rows; absent unless the optional
+    # live section answered.
     live: LiveSearchResults | None = None
     # Request options served differently from how they were asked, such as a
     # `live_deadline_ms` past its ceiling; absent when every option was served as sent.

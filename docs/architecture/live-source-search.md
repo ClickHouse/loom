@@ -4,7 +4,9 @@
 Drive, Notion and Linear registrations. The default is false. Indexed retrieval,
 ranking, withholding and paging keep their existing paths; provider results join
 only the final response. No provider result becomes an indexed hit or an ingestion
-request.
+request. The same section also runs the search operations of the namespaces' live
+sources, which need none of the authority below
+([search operations](../features/live-queries.md#search-operations)).
 
 ## Authority and publication
 
@@ -54,10 +56,12 @@ The search reads at most `knowledge_live_search_max_sources` (16) eligible regis
 in namespace/name order; a further one is not asked and its leg reads `skipped` with
 `source_limit`. It returns at most `knowledge_live_search_max_hits` (100) hits, the
 smaller of that and `top_k`: each registration asks for its share of that budget, and the
-hits are served in registration order until the budget is filled. Each provider response
-is capped at the smaller of `knowledge_live_search_response_max_bytes` (1 MiB) and the
-configured source response limit. A leg whose connection dropped runs once more while
-`live_leg_min_ms` is left; there is no pagination.
+hits are served in registration order until the budget is filled. The live sources' search
+operations in the same section have a source cap and a row budget of their own, of the
+same sizes. Each provider response is capped at the smaller of
+`knowledge_live_search_response_max_bytes` (1 MiB) and the configured source response
+limit. A leg whose connection dropped runs once more while `live_leg_min_ms` is left; there
+is no pagination.
 
 The `knowledge_live_search_*` settings are admin limits, read at call time. Raise one only
 after every replica runs a build that accepts the new value: a build that still has the

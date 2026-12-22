@@ -38,8 +38,9 @@ export interface KnowledgeSourceSync {
   /** When the worker last finished a turn on the source; "" = never. */
   last_synced_at: string;
   /** ok · failed · rate_limited · credential_invalid · credential_revoked · provider_removed ·
-   *  upstream_budget_unavailable; "" = never run. A source assigned to a worker subject also
-   *  answers importing · needs_reconnect · blocked · revoked. */
+   *  upstream_budget_unavailable · dependency_hold · upstream_disabled; "" = never run, or released by a
+   *  passing check and not synced since. A source assigned to a worker subject also answers importing ·
+   *  needs_reconnect · blocked · revoked. */
   status: string;
   /** Only on an assigned source: why it is `blocked` or `failed`; "" on any other status. */
   reason?: string;
@@ -152,6 +153,12 @@ export interface KnowledgeSourceSync {
   /** Documents the last turn did not write because the source's secret policy refuses
    *  a document that holds a credential-shaped value. */
   documents_refused?: number;
+  /** The dependency the source's sync waits for while it does not answer; null or absent
+   *  when none is held. */
+  dependency_hold?: DependencyHold | null;
+  /** The source's failed items by class; null before a turn that read its waits, absent
+   *  from an older server. */
+  failed_counts?: FailedCounts | null;
   /** Links the last turn stored, tombstoned, refused for an attribute, address or validity
    *  not of its type, and cut at the per-item cap. Absent from an older server; 0 for a
    *  source the server shows no counts of (one that does not take controls). */
@@ -161,6 +168,16 @@ export interface KnowledgeSourceSync {
   links_capped?: number;
   /** Links the relation registry refused in the last turn, by reason. */
   links_refused?: Record<string, number>;
+  /** With `upstream_disabled`: the upstream's reason code, what an admin of the upstream does
+   *  and when Loom recorded it; null or absent otherwise. */
+  disabled?: UpstreamDisabled | null;
+}
+
+/** An upstream whose admin turned its API off: no sync runs until an admin acts. */
+export interface UpstreamDisabled {
+  reason: string;
+  action: string;
+  at: string;
 }
 
 /** The link counts of a source's last turn as Coverage lists them, the registry's
@@ -184,6 +201,26 @@ export function linkCounts(
       .sort(([a], [b]) => a.localeCompare(b)),
   };
 }
+
+/** A dependency outage holding a source's sync: the next try is at `until`. */
+export interface DependencyHold {
+  /** embedder · extractor · store · upstream; a later server may send another. */
+  dependency: string;
+  since: string;
+  until: string;
+  backoff_s: number;
+}
+
+/** A source's failed items: given up for their own failure (`item`), given up while a
+ *  dependency did not answer (`dependency`), and waiting for another try (`queued`). */
+export interface FailedCounts {
+  item: number;
+  dependency: number;
+  queued: number;
+}
+
+/** The failure classes `knowledge.source.sync_now` re-queues with `retry`. */
+export type FailureClass = "dependency" | "item";
 
 /** Who reads the copies a source stores, as the server states it in codes. A later server
  *  may send a code this dashboard does not know; `accessRuleWords` words each. */
@@ -1067,8 +1104,11 @@ export interface KnowledgeSourceSyncNowResult extends Pick<SourceCopies, "copies
    *  when the request waits for the sync worker's next pass. Absent from an older server. */
   starts_after?: string;
   /** The request fields the server that answered did not read: one a release behind
-   *  names `accept_absent` here and records a plain full request. */
+   *  names `accept_absent` here and records a plain full request, and `retry`, recording
+   *  a plain request. */
   ignored_args?: string[];
+  /** With `retry`: the items of each class asked for that get one more try. */
+  requeued?: Partial<Record<FailureClass, number>> | null;
 }
 
 /** What `knowledge.source.update` answers a pause or a resume of a worker source. */
@@ -2135,6 +2175,14 @@ export function outsideBound(sync: Pick<KnowledgeSourceSync, "outside_bound" | "
   return `${turns} than the bound: its copies will be ${then} between turns.`;
 }
 
+/** The dependencies a held sync waits for, as the badge names them. */
+export const DEPENDENCY_WORDS: Record<string, string> = {
+  embedder: "the embedding model",
+  extractor: "file reading",
+  store: "Loom's database",
+  upstream: "the upstream service",
+};
+
 /** The last sync as one badge. A turn that ended `ok` with a `cut_reason` reads
  *  "Incomplete", with what stopped it and when it goes on (`cutLine`); one with an
  *  `error` and no reason left a note and reads "Synced with a note", whatever the text
@@ -2158,7 +2206,16 @@ export function syncBadge(
   const cut = cutLine(sync, credentialMode);
   switch (sync.status) {
     case "":
-      return { text: "Never synced", tone: "muted", tip: "Loom has not synced this source yet." };
+      // A source a passing check released from a turned-off API has synced before.
+      return sync.last_synced_at
+        ? { text: "Sync requested", tone: "muted", tip: "The next sync writes the source's state." }
+        : { text: "Never synced", tone: "muted", tip: "Loom has not synced this source yet." };
+    case "upstream_disabled":
+      return {
+        text: "Upstream API turned off",
+        tone: "danger",
+        tip: sync.disabled?.action || "An admin of the upstream account must turn the API back on.",
+      };
     case "importing":
       return { text: "Importing", tone: "muted", tip: cut || "First import in progress." };
     case "needs_reconnect":
@@ -2204,6 +2261,15 @@ export function syncBadge(
           paused_until: ahead(sync.paused_until),
           next_due_at: ahead(sync.next_due_at),
         }),
+      };
+    }
+    case "dependency_hold": {
+      const hold = sync.dependency_hold;
+      const next = listTimeTitle(hold?.until);
+      return {
+        text: `Waiting for ${DEPENDENCY_WORDS[hold?.dependency ?? ""] ?? "a dependency"}`,
+        tone: "warn",
+        tip: `Nothing is charged to the items; the next try is ${next ? `at ${next}` : "at the next pass"}.`,
       };
     }
     case "upstream_budget_unavailable":
@@ -2257,6 +2323,34 @@ export function syncBadge(
       return { text: sync.status, tone: "warn", tip: sync.error || sync.status };
   }
 }
+
+/** A sync block no turn has written: what `statusBadge` fills in around a status. */
+export const BLANK_SYNC: KnowledgeSourceSync = {
+  requested_at: "",
+  last_synced_at: "",
+  status: "",
+  documents_seen: 0,
+  changed: 0,
+  removed: 0,
+  unconverted: 0,
+  unconverted_reasons: {},
+  skipped: 0,
+  error: "",
+};
+
+/** `syncBadge` for a caller that holds a status and a few of the block's fields, not a
+ *  whole sync block. */
+export function statusBadge(status: string, extra: Partial<KnowledgeSourceSync> = {}): SyncBadge {
+  return syncBadge({ ...BLANK_SYNC, ...extra, status });
+}
+
+/** The statuses whose badge tip says what to do or when the next try is: a row shows the
+ *  tip in place of the raw error, which is a code or the upstream's words. */
+export const TIP_LINE_STATUSES: ReadonlySet<string> = new Set([
+  "upstream_disabled",
+  "dependency_hold",
+  "upstream_budget_unavailable",
+]);
 
 /** "40 documents listed · 3 written · 1 retired · 2 not converted · 1 skipped · 2 held by a
  *  suite"; "" before a first turn. The source's details list the held files. */

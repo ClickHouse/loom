@@ -438,6 +438,15 @@ _PATHS: dict[str, PathRule] = {
             "publishing each one's closed version in its place; the new decision serves"
         ),
     ),
+    "provider.index_reset": PathRule(
+        "replace",
+        frozenset({"loom.chunk_vectors", "loom.memory_vectors", "loom.knowledge_catalog_index"}),
+        "worker",
+        reason=(
+            "clears the old model's indexes at publication. The new indexes are built from "
+            "the published vectors and catalogue cards"
+        ),
+    ),
     "store.derived": PathRule(
         "replace",
         frozenset(

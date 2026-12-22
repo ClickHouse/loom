@@ -249,33 +249,33 @@ def _payload(kind: str) -> dict[str, Any]:
     if kind == "tracker":
         return {"tracker": copy.deepcopy(_TRACKER), **base}
     if kind == "stale_code":
-        from server.memory.app.ask.reader_render import render_reader_block
+        from server.memory.app.ask.reader_render import reader_block
 
         hits = _code_hits()
         base["memory"] = {
             "results": [h.model_dump() for h in hits],
-            "reader_block": render_reader_block(hits, "q"),
+            "reader_block": reader_block(hits, "q")[0],
         }
         return base
     if kind in ("moved_code", "moved_code_no_block"):
-        from server.memory.app.ask.reader_render import render_reader_block
+        from server.memory.app.ask.reader_render import reader_block
 
         hits = _moved_hits()
         base["memory"] = {"results": [h.model_dump() for h in hits]}
         if kind == "moved_code":
-            base["memory"]["reader_block"] = render_reader_block(hits, "q")
+            base["memory"]["reader_block"] = reader_block(hits, "q")[0]
         return base
     if kind in ("summaries", "summaries_no_block", "summaries_by_claude_code"):
-        from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
+        from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, reader_block
         from server.memory.domain.cut_mark import marked
 
         hits = _summary_hits("claude-code" if kind == "summaries_by_claude_code" else "pr-bot")
         base["memory"] = {"results": [h.model_dump() for h in hits]}
         if kind != "summaries_no_block":
             # as `search_sections` renders it
-            base["memory"]["reader_block"] = render_reader_block(
+            base["memory"]["reader_block"] = reader_block(
                 [marked(h, READER_EXCERPT_CHARS) for h in hits], "q"
-            )
+            )[0]
         return base
     if kind == "no_block":
         base["memory"].pop("reader_block")
@@ -778,7 +778,7 @@ def _disputed_payload(
     `incomplete` is what each dispute object reads, `claim_class` the `source_class` of
     each other claim."""
     from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
-    from server.memory.app.ask.reader_render import render_reader_block
+    from server.memory.app.ask.reader_render import reader_block
     from server.memory.domain.use_guidance import (
         DefinitionDisputeDetail,
         OtherClaim,
@@ -826,7 +826,7 @@ def _disputed_payload(
         hits.append(hit("definition/b", "ninety days", "definition/a", "thirty days"))
     memory = MemorySearchOutput(results=hits, embedding_model="test").model_dump()
     if block:
-        memory["reader_block"] = render_reader_block(hits, "q", namespace="team")
+        memory["reader_block"] = reader_block(hits, "q", namespace="team")[0]
     return {"memory": memory, "knowledge": {}, "profile": {}, "conversations": {}}
 
 
@@ -1131,6 +1131,7 @@ def _rendered(
         request_id=request_id,
         listing=lambda: mcp_listing(None, None),
         reads_by_address=lambda: True,
+        fenced_structured=False,
     )
     result = SimpleNamespace(model_dump=lambda: copy.deepcopy(payload))
     return asyncio.run(_search_answer(call, result))  # type: ignore[arg-type]

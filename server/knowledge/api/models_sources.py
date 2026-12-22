@@ -785,6 +785,56 @@ class KnowledgeSourceSyncFields(BaseModel):
     )
 
 
+class FailedCountsOut(BaseModel):
+    """A source's failed items by class, derived from the waits its last turn read."""
+
+    item: int = Field(0, ge=0, description="Items given up for their own failure.")
+    dependency: int = Field(
+        0,
+        ge=0,
+        description="Items given up while a dependency (the embedder, an extractor, the "
+        "store, the upstream) did not answer.",
+    )
+    queued: int = Field(
+        0,
+        ge=0,
+        description="Items waiting for another try, those a retry or a recovery re-queued "
+        "included.",
+    )
+
+
+class DependencyHoldOut(BaseModel):
+    """The dependency a source's sync waits for while it does not answer. Every field has
+    a default, so a record a later build adds to still reads."""
+
+    dependency: str = Field(
+        "",
+        description="The dependency that did not answer: embedder, extractor, store or upstream.",
+    )
+    since: str = Field("", description="When the outage was first confirmed, ISO UTC.")
+    until: str = Field("", description="When the hold ends and the next try starts, ISO UTC.")
+    backoff_s: float = Field(
+        0.0, ge=0, description="The hold's length in seconds, doubling on each renewal."
+    )
+
+
+class KnowledgeSourceDisabled(BaseModel):
+    """What an upstream answered when its admin turned its API off."""
+
+    reason: str = Field(
+        ...,
+        max_length=64,
+        description="The fixed reason code the upstream answered, for example "
+        "accessnotconfigured; never upstream text.",
+    )
+    action: str = Field(
+        ...,
+        max_length=200,
+        description="What an admin of the upstream account does to turn the API back on.",
+    )
+    at: str = Field(..., description="When Loom recorded the disabled answer, ISO UTC.")
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -799,12 +849,17 @@ class KnowledgeSourceSync(BaseModel):
     # How that sync pass ended: ok, failed, rate_limited, credential_invalid,
     # credential_revoked (a Slack token refused as revoked for a day: see
     # `revoked_purge_at`), upstream_budget_unavailable (the budget store did not answer,
-    # so nothing was sent; the next pass retries), or blocked while Loom cannot read what
-    # governs the source's documents (nothing is fetched, written or deleted until it
-    # can); for a source assigned to a worker subject ok, importing (the listing goes on
-    # in the next sync pass), failed (retried by itself), needs_reconnect or blocked (a
-    # person must act, then ask for a sync) or revoked (access was withdrawn at the
-    # provider: assign the source again); '' = never run.
+    # so nothing was sent; the next pass retries), dependency_hold (a dependency did not
+    # answer, so the pass stopped and charged no item: see `dependency_hold`),
+    # upstream_disabled (the upstream's admin turned its API off: no turn runs until an
+    # admin updates the source, asks for a sync or a check of the upstream API passes;
+    # `disabled` names what to do), or blocked while Loom cannot read what governs the
+    # source's documents (nothing is fetched, written or deleted until it can); for a
+    # source assigned to a worker subject ok, importing (the listing goes on in the next
+    # sync pass), failed (retried by itself), needs_reconnect, blocked or
+    # upstream_disabled (a person must act, then ask for a sync) or revoked (access was
+    # withdrawn at the provider: assign the source again); '' = never run, or released by
+    # a passing check and not synced since.
     status: str = ""
     # Why the source is `blocked`: retention_unreadable, exclusion_rules_unreadable,
     # holds_unreadable or suppression_unreadable for a source whose copies live in the
@@ -1139,6 +1194,21 @@ class KnowledgeSourceSync(BaseModel):
         "`knowledge.source.list` fills it; null there for a source whose copies are in a "
         "mirror, whose list leaves out the documents a reader may not read, and when the "
         "count could not be read (noted in `degraded`); null on every other read.",
+    )
+    dependency_hold: DependencyHoldOut | None = Field(
+        default=None,
+        description="The dependency the source's sync waits for while it does not answer; "
+        "null when none is held.",
+    )
+    disabled: KnowledgeSourceDisabled | None = Field(
+        default=None,
+        description="With status upstream_disabled: the reason, what an admin does and when "
+        "it was recorded; null otherwise.",
+    )
+    failed_counts: FailedCountsOut | None = Field(
+        default=None,
+        description="The source's failed items by class; null before a turn that read its "
+        "waits, and for a source whose copies are in a mirror.",
     )
     cut_reason: str = Field(
         default="",
@@ -2593,11 +2663,14 @@ class KnowledgeSourceInspectOutput(BaseModel):
 
 class KnowledgeSourceCheckInput(PerItemInput):
     """Probe a registered document source with its stored credential or its owner's
-    connection now (a check of every item, or of the 20 added last, and a listing),
-    nothing written. A namespace admin may; a connected owner may also check their own
-    source. An administrator checking another person's connection receives source-level
-    standing only. A crawl check requires org and namespace administration and proves
-    delegated scope standing without returning item titles or counts."""
+    connection now (a check of every item, or of the 20 added last, and a listing). A
+    namespace admin may; a connected owner may also check their own source. An
+    administrator checking another person's connection receives source-level standing
+    only. A crawl check requires org and namespace administration and proves delegated
+    scope standing without returning item titles or counts. An API the upstream's admin
+    turned off is answered `upstream_disabled`. Nothing is written but the release of a
+    source in that status by a probe of the API its turns call; a check of standing
+    alone says to sync such a source now."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -2830,6 +2903,14 @@ class KnowledgeSourceSyncNowInput(BaseModel):
         "that starts with this request. Default false. A source that is not assigned to a "
         "worker subject holds no retirement and takes it as `full`.",
     )
+    retry: list[Literal["item", "dependency"]] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=2,
+        description="Give the source's items given up with these failure classes "
+        "(`dependency`, `item`) one more try in the next full listing. Default null: no "
+        "re-queue.",
+    )
     qualify: bool = Field(
         False,
         description="Ask the worker's next turn of a source assigned to a worker subject to "
@@ -2844,6 +2925,13 @@ class KnowledgeSourceSyncNowInput(BaseModel):
         "`knowledge.source.worker_assign` approves it; '' or the assigned digest qualifies "
         "the assigned spec.",
     )
+
+    @field_validator("retry")
+    @classmethod
+    def _retry_once(cls, v: list[str] | None) -> list[str] | None:
+        if v is not None and len(set(v)) != len(v):
+            raise ValueError("retry names each class once")
+        return v
 
 
 class KnowledgeSourceSyncNowOutput(BaseModel):
@@ -2861,6 +2949,14 @@ class KnowledgeSourceSyncNowOutput(BaseModel):
         "end ok).",
     )
     copies: str = Field(default="", description=_COPIES)
+    requeued: dict[str, int] | None = Field(
+        default=None,
+        description="With `retry`: the items of each class asked for that get one more "
+        "try, counted when the request was recorded. A class asked for while a retry "
+        "request for another waits joins that request, and a full request already waiting "
+        "tries them too. Null without `retry`, and for a mirrored source, whose `sync` "
+        "shows no counts.",
+    )
 
 
 class KnowledgeSourceAssignedItem(BaseModel):
