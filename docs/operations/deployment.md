@@ -1170,9 +1170,9 @@ peaks at about 2.8 GB for `local:qwen3-0.6b` and 3.7 GB for `local:arctic-m-v2`.
 process keeps its peak resident after the embed ends. In a bare process,
 `local:qwen3-0.6b` loads at about 1.7 GB and a 2048-token text adds about 0.9 GB, the
 same at 2 threads as at 4. The times were measured on a shared Arm server and are upper
-bounds. On x86 only `local:arctic-m-v2`'s load is measured: 2 GB in a bare process. On
-a CPU, a long text costs far more than a short one: attention memory and time grow with
-the square of the input.
+bounds. On x86 only `local:arctic-m-v2` is measured, in a bare process: 2 GB loaded, up
+to 2.66 GB with 8 streams and 3.3 GB with 16. On a CPU, a long text costs far more than
+a short one: attention memory and time grow with the square of the input.
 
 - **Prefetch.** The first check of either model downloads over a gigabyte. Fetch the
   files ahead, checked against their pins, with
@@ -1297,23 +1297,23 @@ the square of the input.
   the check before each such save embeds on it, so it needs no room for a second copy.
   A rebuild to either model embeds each stored text in an inference of its own, one at a
   time, but for `local:arctic-m-v2`'s stored queries, up to eight at once (above). It
-  lasts about the stored texts times the table's time for their length, where a memory
-  has two, its text and its key: with `local:qwen3-0.6b` about 7,000 texts of 63 tokens
-  an hour, or 1,200 of 511, and with `local:arctic-m-v2` about 9,000 of 64 tokens or
-  2,500 of 510, at the table's upper bounds. Those are at 4 threads: a step embeds on
-  its process's share of the CPUs, and at 1 thread, as with the chart's 2 CPUs and 2
-  server processes, a text takes about three times as long. Each step embeds a page of
-  64 rows after the 3 s wait between configuration refreshes, and loads the target model
-  again for it: on a 32-CPU Arm machine, at 4 threads or 32, 2 to 2.7 s where its
-  process loaded the model before (up to 5.4 s right after a cold load), and 3.1 to
-  5.4 s at the process's first step (16 to 19 s from a cold page cache). With the wait,
-  a page takes 5 to 6 s beyond its texts' embedding time, which makes a rebuild of a
-  table of short texts, one to a row, up to a quarter longer. A process's first page and
-  the page after a cold load take up to 8.4 s beyond that time, and a first page from a
-  cold page cache 19 to 22 s. Until the rebuild ends, data-plane requests get a
-  retryable maintenance response ([provider
-  reconfiguration](../architecture/provider-reconfiguration.md)), so switch a large
-  store when it can wait.
+  lasts about the stored texts times the table's time for their length, where a memory has
+  two, its text and its key: with `local:qwen3-0.6b` about 7,000 texts of 63 tokens an
+  hour, or 1,200 of 511, and with `local:arctic-m-v2` about 9,000 of 64 tokens or 2,500 of
+  510, at the table's upper bounds. Those are at 4 threads: a step embeds on its process's
+  share of the CPUs, and at 1 thread, as with the chart's 2 CPUs and 2 server processes, a
+  text takes about three times as long. Each step embeds a page of 64 rows after the 3 s
+  wait between configuration refreshes, and loads the target model again for it: on a
+  32-CPU Arm machine, at 4 threads or 32, 2 to 2.7 s where its process loaded the model
+  before (up to 5.4 s right after a cold load), and 3.1 to 5.4 s at the process's first
+  step (16 to 19 s from a cold page cache). With the wait, a page takes 5 to 6 s beyond
+  its texts' embedding time: at the table's times a rebuild of a table of short texts, one
+  to a row, takes about a fifth longer, and up to twice as long where a short text embeds
+  in under 0.1 s. A process's first page and the page after a cold load take up to 8.4 s
+  beyond that time, and a first page from a cold page cache 19 to 22 s. Until the rebuild
+  ends, data-plane requests get a retryable maintenance response ([provider
+  reconfiguration](../architecture/provider-reconfiguration.md)), so switch a large store
+  when it can wait.
 
 ### Models per job
 
