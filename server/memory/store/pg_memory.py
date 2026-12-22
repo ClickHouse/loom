@@ -4674,7 +4674,7 @@ async def key_recheck_heads(
         " ORDER BY row->>'recheck_at' IS NULL, row->>'recheck_at') AS n"
         " FROM loom.memory_current WHERE org = $1 AND namespace = $2"
         " AND memory_key = ANY($3::text[]) AND row->>'tombstoned_at' IS NULL"
-        f"{where}) AS h WHERE n <= ${len(args)}",
+        f"{where}) AS h WHERE n <= ${len(args)} ORDER BY memory_key, n",
         *args,
     )
     return [

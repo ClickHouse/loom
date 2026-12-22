@@ -1179,10 +1179,12 @@ key or finds other text, the drawer makes no change and says the memory changed 
 was opened. Text the drawer's own save wrote while the change waited is not other text:
 the change restates the saved text. The write carries the text's hash, so text changed
 after that read refuses it too, and the drawer then reads the memory again. **Save new
-version** holds the memory to the text its editor opened on in the same way: a save over
-text written since is refused, the editor then shows that text above the draft and keeps
-the draft, and a second save replaces what it shows. A save whose read fails says so and
-sends nothing. A memory an event also makes out of date
+version** holds the memory to the row and the text its editor opened on in the same way: a
+save while the drawer shows another row of the key, or whose read finds one, is refused; a
+save over text written since is refused, the editor then shows that text above the draft
+and keeps the draft, and a second save replaces what it shows. A save whose read fails says
+so and sends nothing. **Verify** and **Still true** made while the drawer's own save is out
+attest the text that save wrote. A memory an event also makes out of date
 shows the recheck line in its **Out of date** row, whose one **Still true** settles both.
 The worklist's **Due for a recheck** group opens these memories.
 

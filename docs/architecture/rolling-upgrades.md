@@ -14048,7 +14048,7 @@ in ClickHouse as before.
      operations](../operations/postgres.md#what-the-boot-checks)) and set the lost times
      again. `tests/unit/test_memory_recheck.py` checks N's side and the refusal, with the
      fleet read stubbed; `tests/integration/test_memory_recheck.py` checks N's side under
-     the ClickHouse authority; and the mixed-version gate checks that a time N set survives
+     both authorities; and the mixed-version gate checks that a time N set survives
      N-1's version write on ClickHouse (`recheck_time_survives`).
 
 ## What checks them
