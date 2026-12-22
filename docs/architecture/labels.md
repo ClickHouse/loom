@@ -206,10 +206,12 @@ A memory search computes the scope of each namespace it reads once
 (`retrieval.label.labelled`, held as `SearchQuery.label`), and every leg renders that one
 scope: `search_sql.names_sql` where the leg resolves versions, `search_sql.names_key_sql`
 in a `PREWHERE` and in a statement that serves no row of its own, such as a key set or a
-parent's date. The chunk leg's first stage reads `memory_chunks` without `FINAL` and
-carries the condition; its second stage re-reads each candidate under `FINAL` with it, so
-a chunk whose newest version is hidden is not served. A chunk whose parent memory the
-condition hides is left out with the parent.
+parent's date. A leg given a query whose scope was never loaded raises while the loader
+is installed, so a caller that skips `labelled` fails instead of reading the plain filter.
+The chunk leg's first stage reads `memory_chunks` without `FINAL` and carries the
+condition; its second stage re-reads each candidate under `FINAL` with it, so a chunk
+whose newest version is hidden is not served. A chunk whose parent memory the condition
+hides is left out with the parent.
 
 `tests/unit/test_label_scope_reads.py` fails for a function that reads a labelled or
 dependent table without the condition and is not listed in its `LABEL_SCOPE_EXEMPT` with a

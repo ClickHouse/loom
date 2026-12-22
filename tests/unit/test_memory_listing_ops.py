@@ -66,7 +66,27 @@ async def test_agents_list_returns_the_live_agents_of_the_namespace(ch) -> None:
     ((sql, params),) = fake.sql_for("loom.memory_embeddings")
     assert "tombstoned_at IS NULL" in sql and "DISTINCT agent" in sql
     assert params == {"org": "o", "ls_t0": "ns"}
-    assert "FINAL" in sql and "namespace = {ls_t0:String}" in sql
+    # The plain filter names the namespace alone and merges nothing.
+    assert "FINAL" not in sql and "namespace = {ls_t0:String}" in sql
+
+
+async def test_agents_list_tests_a_lapsed_removal_on_the_newest_version(
+    ch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the agent list reads a scope that leaves rows out before the merge: an
+    older version without the removal entry would list the agent of a hidden row."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"ns": ("finance#0:default_label",)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    fake = ch({"loom.memory_embeddings": [{"agent": "alpha"}]})
+    await _call("memory.agents_list", org="o", namespace="ns")
+    ((sql, params),) = fake.sql_for("loom.memory_embeddings FINAL")
+    assert "NOT hasAny(reach_removed, {ls_u0:Array(String)})" in sql
+    assert params["ls_u0"] == ["finance#0:default_label"]
 
 
 async def test_allowlist_list_maps_rows_and_passes_the_limit(ch) -> None:

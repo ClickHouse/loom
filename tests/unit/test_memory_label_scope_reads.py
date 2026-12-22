@@ -76,10 +76,20 @@ async def test_a_search_reads_under_the_scope_it_loads_once(
     assert params["ls_t0"] == NS and params["ls_u0"] == [ENTRY]
 
 
-def test_a_query_with_no_scope_reads_the_plain_filter() -> None:
+def test_a_query_with_no_scope_reads_the_plain_filter_without_a_loader() -> None:
     where, params = _build_where(_q())
     assert where[1] == "(e.namespace = {ls_t0:String})" and params["ls_t0"] == NS
     assert not any("reach_removed" in term for term in where)
+
+
+def test_a_query_that_skipped_the_load_is_refused_under_a_loader(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when a leg renders the plain filter for a query whose scope was never loaded
+    while a loader is installed: it would serve the rows the request's removals hide."""
+    with pytest.raises(RuntimeError, match="label scope was not loaded"):
+        _build_where(_q())
+    assert hiding == []
 
 
 async def test_the_list_and_its_count_test_the_removals_after_the_merge(

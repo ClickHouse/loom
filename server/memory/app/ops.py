@@ -592,14 +592,16 @@ async def handle_memory_agents_list(
 
     ch = get_client()
     params: dict[str, Any] = {"org": input.org}
-    # Under FINAL: the label condition holds of a row's newest version only.
-    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    label = await label_scope.scope(input.org, [input.namespace])
+    # A condition that leaves rows out holds of a row's newest version only, so it reads
+    # under FINAL; the plain filter names the namespace alone, and its read merges nothing.
+    final = " FINAL" if label.narrows else ""
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT agent
-        FROM loom.memory_embeddings FINAL
+        FROM loom.memory_embeddings{final}
         WHERE org = {{org:String}}
-          AND {names}
+          AND {label_scope.namespaces_sql(label, params)}
           AND tombstoned_at IS NULL
         ORDER BY agent
         """,

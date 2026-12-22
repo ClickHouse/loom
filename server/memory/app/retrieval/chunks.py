@@ -379,7 +379,7 @@ def _chunk_stage2_one_trip_sql(
     the 6 KB vector is read for those few rows only, never for the
     candidates' granules. The date joins sit outside the union so both
     branches are dated the same way; they are keyed (see
-    `_CHUNK_PARENT_DATE_JOIN_KEYED`) so nothing merges the namespace. Plain
+    `_parent_date_join`) so nothing merges the namespace. Plain
     WHERE under FINAL; `use_skip_indexes = 0` because both reads are
     primary-key lookups.
 
