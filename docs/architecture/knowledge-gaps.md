@@ -87,8 +87,9 @@ filled, and soft tags such as a `role`'s, do not count):
   knowledge section counts as empty when none of its hits answers. A knowledge hit
   answers when it is one of the three kinds `knowledge.search` counts: a close hit, a
   literal match or an exact-key match. A close hit here is one the search's similarity
-  floor (`min_similarity`) keeps under `literal: "off"`, not one as close as `_close`, so
-  a match by words alone that `literal: "auto"` serves under the floor answers nothing.
+  floor (`min_similarity`) keeps under `literal: "off"` by its own similarity, not by the
+  copies folded into it, and not one as close as `_close`, so a match by words alone that
+  `literal: "auto"` serves under the floor answers nothing.
   Its own memory and knowledge searches record nothing, so a question knowledge answers
   is not a gap because memory abstained.
 

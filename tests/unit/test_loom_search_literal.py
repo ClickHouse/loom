@@ -277,7 +277,8 @@ def test_applied_names_literal_only_when_the_request_sent_it(
     `literal` default a listing never sent as served `off`, or leaves out an `auto` the
     listing sent."""
     asked = SearchInput(**{"org": "acme", "namespace": HOME, "query": "deploy", **fields})
-    knowledge = loom_plan.knowledge_input(asked, "this")
+    order = loom_plan.served_order(asked).order
+    knowledge = loom_plan.knowledge_input(asked, "this", order=order)
     applied = knowledge_search._literal_applied(knowledge)
     assert [(a.field, a.requested, a.served) for a in applied] == (
         [("literal", "auto", "off")] if named else []
@@ -301,7 +302,10 @@ def test_a_listing_cursor_digests_literal_only_when_sent(
     asked = SearchInput(**{"org": "acme", "namespace": HOME, "query": "deploy", **fields})
 
     def digest(input: SearchInput) -> str:
-        return knowledge_search._cursor_digest(loom_plan.knowledge_input(input, "this"))
+        order = loom_plan.served_order(input).order
+        return knowledge_search._cursor_digest(
+            loom_plan.knowledge_input(input, "this", order=order)
+        )
 
     off = asked.model_copy(update={"literal": "off"})
     assert (digest(asked) == digest(off)) is same

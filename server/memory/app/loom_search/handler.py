@@ -240,9 +240,10 @@ def _knowledge_answers(knowledge: dict[str, Any], min_similarity: float) -> bool
     """Whether a hit of the served knowledge section answers its query: one of the three
     kinds of answer `knowledge.search` counts (`knowledge_search.answered`), a close hit,
     a literal match or an exact-key match, where a close hit is one this search's
-    similarity floor (`min_similarity`) keeps under `literal: "off"`, not one as close as
-    `knowledge_search._close`. A match by words alone that `literal: "auto"` serves under
-    the floor answers nothing."""
+    similarity floor (`min_similarity`) keeps under `literal: "off"` by its own
+    similarity, as `answered` judges a hit, not by the copies folded into it, and not one
+    as close as `knowledge_search._close`. A match by words alone that `literal: "auto"`
+    serves under the floor answers nothing."""
     kept, _ = knowledge_above_floor(knowledge, min_similarity, literal="off")
     return bool(kept.get("results")) or any(
         isinstance(h, dict) and "key" in (h.get("matched_by") or ())

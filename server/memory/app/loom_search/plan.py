@@ -290,7 +290,6 @@ def knowledge_input(
     filters."""
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 
-    order = served_order(input)[0]
     # A search ordered by date runs no literal passes, so it passes on only a `literal`
     # the request sent, never the default: only that one is named in `applied` as served
     # `off`, and a listing that sends none cuts the cursor a build defaulting to `off`
