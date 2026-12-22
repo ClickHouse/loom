@@ -11,11 +11,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import bot_flags, machines, revocation
+from server.auth import bot_flags, consent, machines, revocation
 from server.identity.app import account_admin
 from server.identity.store import namespaces
 
-_LATER = "(this release cannot set it; set it from a later one)"
 _URI = "https://bot.example.com/back"
 
 
@@ -52,6 +51,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(bot_flags, "state", enforced)
     monkeypatch.setattr(namespaces, "is_active", AsyncMock(return_value=True))
     monkeypatch.setattr(revocation, "revoked_outright", AsyncMock(return_value=False))
+    monkeypatch.setattr(consent, "unended", AsyncMock(return_value=[]))  # none to revoke
     monkeypatch.setattr(account_admin.audit, "emit", AsyncMock(return_value=""))
     return fake
 
@@ -72,7 +72,7 @@ def _bot(**flags: Any) -> machines.Machine:
 
 @pytest.fixture
 def consenting(store: _Store) -> machines.Machine:
-    """A saved bot whose row carries attributes this release does not set."""
+    """A saved bot that reads as consenting people."""
     saved: machines.Machine = {**_bot(), "delegation": "consented", "redirect_uris": [_URI]}
     store.rows["triage"] = saved
     return saved
@@ -84,9 +84,8 @@ async def test_a_replace_that_names_neither_attribute_saves_nothing(
     with pytest.raises(ValueError) as e:
         await account_admin.create_bot(_bot(), by="ops", replace=True)
     assert str(e.value) == (
-        f"replacing bot 'triage' would drop --delegation consented {_LATER}, "
-        f"--redirect-uri {_URI} {_LATER}; pass them again, or clear_flags (--clear-flags) "
-        "to drop them"
+        f"replacing bot 'triage' would drop --delegation consented, --redirect-uri {_URI}; "
+        "pass them again, or clear_flags (--clear-flags) to drop them"
     )
     assert store.saves == [] and store.ended == []
 

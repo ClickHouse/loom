@@ -96,6 +96,9 @@ def test_exactly_these_ops_pass_a_scoped_token_on_its_best_role() -> None:
     # A copy names two namespaces, and the registration and membership ops one the caller
     # may not hold yet: each handler acts for a scoped token only where its role map
     # reaches (tests/unit/test_scoped_token_cross_namespace_ops.py).
+    # A bot asks for a consent link with its own token, which holds namespace roles alone,
+    # and names no namespace; the handler answers only that token, and the approval only a
+    # person's own session (tests/unit/test_authz_org_level_ops.py).
     assert scoped == [
         "code.agent_sessions",
         "code.agent_use",
@@ -106,6 +109,8 @@ def test_exactly_these_ops_pass_a_scoped_token_on_its_best_role() -> None:
         "code.session_timeline",
         "collection.create",
         "collection.list",
+        "delegation.consent_link",
+        "delegation.grant",
         "grants.pending_for_me",
         "help.get",
         "help.search",

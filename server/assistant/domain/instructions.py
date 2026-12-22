@@ -68,8 +68,8 @@ claim. Do not emit explanatory text in a turn that requests a tool.
 # The SQL tool's instruction, in the text where the model is offered the tool.
 SQL_INSTRUCTION = (
     "For counts and trends, read loom_insights_catalog and execute a\n"
-    "SELECT with loom_insights_query; cite the exact executed statement in a fenced sql\n"
-    "block. "
+    "SELECT with loom_insights_query; cite the statement its result returns, comment\n"
+    "lines included, in a fenced sql block, or the SQL you sent when it returns none. "
 )
 INSTRUCTIONS = _TEXT.format(sql=SQL_INSTRUCTION, untrusted=UNTRUSTED_NOTE)
 INSTRUCTIONS_WITHOUT_SQL = _TEXT.format(sql="", untrusted=UNTRUSTED_NOTE)

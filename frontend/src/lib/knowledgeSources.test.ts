@@ -47,6 +47,7 @@ import {
   turnTimesLine,
   RECORDING_LINKS_HELP,
   probeCount,
+  probeReach,
   projectIds,
   removedForGoodMessage,
   retiredMessage,
@@ -622,6 +623,21 @@ describe("the add form", () => {
   it("counts a probe, a lower bound when there are more", () => {
     expect(probeCount({ documents: 1, more: false, sample: [] })).toBe("1 document");
     expect(probeCount({ documents: 1000, more: true, sample: [] })).toBe("1000+ documents");
+  });
+
+  // Fails when a source read by scope is worded as what one person's month lists, or an
+  // id list loses its count.
+  it("words what a probe reaches: a count, or the people read and one person's month", () => {
+    const probe = { documents: 4, more: false, sample: [] };
+    expect(probeReach(probe, "Reachable: it")).toEqual(["Reachable: it lists 4 documents."]);
+    expect(probeReach({ ...probe, users: null }, "Reachable: it")).toEqual(["Reachable: it lists 4 documents."]);
+    expect(probeReach({ ...probe, users: 3 }, "Reachable: it")).toEqual([
+      "Reachable: it reads the meetings of 3 people.",
+      "In the newest month of the first of them: 4 documents.",
+    ]);
+    expect(probeReach({ ...probe, users: 1 }, "Reachable: it")[0]).toBe(
+      "Reachable: it reads the meetings of 1 person.",
+    );
   });
 });
 

@@ -61,6 +61,7 @@ async def meeting(
         "id": f"rec-{meeting_id}",
         "name": title,
         "modifiedTime": (modified or at).isoformat().replace("+00:00", "Z"),
+        "start": at.isoformat().replace("+00:00", "Z"),
         "uri": f"https://api.zoom.us/v2/meetings/{meeting_id}/recordings",
         "meeting_id": meeting_id,
     }

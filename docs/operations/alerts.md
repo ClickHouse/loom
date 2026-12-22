@@ -315,6 +315,37 @@ Causes and remedies:
   lists its channels: the running sync writes back the oldest waiting channel it found
   from the confirmations it read when it started.
 
+## LoomRecordingDiscoveryStalled
+
+An active recording source that reads the meetings of named people has listed no window
+to its end for more than two full-listing intervals, for 30 minutes (gauge
+`loom.knowledge.recording_window_stall_ratio`: the longest time since a source's
+`window_advanced_at`, in `knowledge_source_sync_full_interval_seconds`). Such a source
+lists its people's meetings month by month, newest first, and records where it stopped,
+so a stalled source keeps the copies it has and finds no new meeting. The gauge reads under
+ClickHouse alone; under the Postgres authority this rule stays silent.
+
+First step: `loom knowledge source list` (`knowledge.source.list`) prints the source's
+sync block: `window_phase`, `days_listed` of `days_total`, `users_walked` of
+`users_total`, `window_advanced_at`, and its `status` and `error`.
+
+Causes and remedies:
+
+- **Rate limited** (`rate_limited`). Every recording source on the same store account and
+  app draws on one upstream budget, so a large backfill on one source slows the others.
+  The source continues at `paused_until`; spread the sources over more apps, or shorten
+  `backfill_days`.
+- **No budget** (`upstream_budget_unavailable`). The upstream budget could not be read;
+  [LoomUpstreamThrottled](#loomupstreamthrottled) lists the budgets of the deployment.
+- **Expired page tokens** (`page_token_expired`). The store answered a page token as
+  expired three times in one window; `page_token_expired` counts the restarts. The next
+  turn starts the window again.
+- **A refused credential** (`credential_invalid`). Rotate it with
+  `loom knowledge source rotate`.
+- **A pass too short for its people.** A turn lists people one after another inside a
+  window; with many people and long windows, raise
+  `knowledge_source_sync_max_pass_seconds`.
+
 ## LoomTranscriberQueueOld
 
 The oldest job of an audio or video format waiting for its transcript was queued more than

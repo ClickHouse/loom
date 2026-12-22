@@ -635,10 +635,12 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput):
     # compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper
     # bound.
     until: AwareDatetime | None = None
-    # The date `since` and `until` compare: modified (the source's last change, else the
-    # write time) or created (when the document was created at its source; a document
-    # with no creation time is left out and counted in `coverage.trimmed.no_created_at`).
-    date: DateBasis = "modified"
+    # The date `since` and `until` compare: unset, each document's own (a recording copy's
+    # meeting start, every other document's last change); modified, the source's last
+    # change, else the write time; created, when the document was created at its source (a
+    # document with no creation time is left out and counted in
+    # `coverage.trimmed.no_created_at`).
+    date: DateBasis | None = None
     # Keep only documents from these sources, by name, their mirrored copies included; a
     # name the caller cannot read is refused (`unknown_source`). At most
     # `search_sources_max` names. Empty = every source.

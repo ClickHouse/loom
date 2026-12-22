@@ -45,3 +45,22 @@ def test_every_source_command_a_refusal_names_takes_the_namespace_and_the_source
     instead = mcp_op._PERSON_FIELD_INSTEAD[field]
     if "loom knowledge source" in instead:
         assert "--namespace <ns>" in instead and "--name <source>" in instead, field
+
+
+def test_a_recording_config_that_states_the_notice_is_refused_over_mcp() -> None:
+    """Fails when an agent can store the statement that participants were told inside a
+    config, or when a config without it is held back as a person's field."""
+    op = OPERATIONS_BY_NAME["knowledge.source.update"]
+    people = {"provider": "zoom", "scope": "users", "users": ["ana@example.com"]}
+    stated = op.input_model(
+        org=ORG, namespace=NS, name="calls", config=people | {"participants_notified": True}
+    )
+
+    refused = mcp_call._person_field_refusal(1, op, stated, {}, "req-1")
+
+    assert refused is not None
+    shown = refused["result"]["structuredContent"]
+    assert (shown["code"], shown["fields"]) == ("OP_NOT_ON_MCP", ["participants_notified"])
+    assert "--participants-notified" in shown["instead"]
+    unstated = op.input_model(org=ORG, namespace=NS, name="calls", config=people)
+    assert mcp_call._person_field_refusal(1, op, unstated, {}, "req-1") is None

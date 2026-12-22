@@ -427,6 +427,13 @@ _INSTEAD: dict[str, str] = {
         "the person presses Confirm under Your email aliases in the dashboard's Settings → "
         "Connected accounts, then signs in with the alias"
     ),
+    # Only the person approves a bot reading as them, signed in on the page the link opens.
+    "delegation.grant": person_decision(
+        "on the authorization page the bot's consent link opens (/oauth/delegate), signed in "
+        "as the person",
+        "the CLI's `loom call` with this operation and the link's state, from the person's own "
+        "sign-in",
+    ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
     ),
@@ -611,6 +618,13 @@ _PERSON_FIELD_INSTEAD = {
     "classification": (
         "A person restricts a namespace over HTTP, with `loom namespace set <namespace> "
         f"classification=restricted --apply`. {_NO_WORKAROUND}"
+    ),
+    "participants_notified": (
+        "A person confirms that the people whose meetings a recording source reads were told, "
+        "by running `loom knowledge source update --namespace <ns> --name <source> --config "
+        "<file> --participants-notified` (or `add` with the same flags). Send the call without "
+        "participants_notified: its notice_required refusal carries the notice in "
+        f"detail.notice. Show the person that notice and ask them. {_NO_WORKAROUND}"
     ),
     "optout_reaction": (
         "A person sets the opt-out reaction, in the dashboard (Privacy and retention… → "

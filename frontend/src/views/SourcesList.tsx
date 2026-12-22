@@ -70,6 +70,7 @@ import {
   PRIVACY_AND_RETENTION,
   PROFILE_CHANGED,
   rateLimitLine,
+  readsPeople,
   retentionLine,
   retentionSummary,
   takesControls,
@@ -344,7 +345,12 @@ function SourceRow({
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds,
   // and a recording source's Zoom check, with what to do next.
   const deferred = waitingDeletions(s.deferred_deletions, s.kind);
-  const storeLine = admin && s.kind === "recording" ? storeCheckRowLine(s.store_check, s.follow_store === true) : null;
+  // A source that reads people's meetings takes no check: one left from its meeting ids
+  // offers nothing.
+  const storeLine =
+    admin && s.kind === "recording" && !readsPeople(s.config)
+      ? storeCheckRowLine(s.store_check, s.follow_store === true)
+      : null;
   // Answered to a namespace admin alone, for an assigned source: copies withheld for a
   // stale access list, documents not stored without one, and those the worker kept back.
   const access = assigned ? accessCountsLine(s) : "";

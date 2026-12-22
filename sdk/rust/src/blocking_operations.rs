@@ -6206,6 +6206,40 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::AliasConfirmOutput>, crate::CallFailure> {
         self.call("person.alias_confirm", &request, options)
     }
+    /// Call `delegation.consent_link`.
+    pub fn delegation_consent_link(
+        &self,
+        request: crate::DelegationConsentLinkInput,
+    ) -> Result<crate::DelegationConsentLinkOutput, crate::Error> {
+        self.delegation_consent_link_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `delegation.consent_link` with per-request options and metadata.
+    pub fn delegation_consent_link_with_options(
+        &self,
+        request: crate::DelegationConsentLinkInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::DelegationConsentLinkOutput>, crate::CallFailure> {
+        self.call("delegation.consent_link", &request, options)
+    }
+    /// Call `delegation.grant`.
+    pub fn delegation_grant(
+        &self,
+        request: crate::DelegationGrantInput,
+    ) -> Result<crate::DelegationGrantOutput, crate::Error> {
+        self.delegation_grant_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `delegation.grant` with per-request options and metadata.
+    pub fn delegation_grant_with_options(
+        &self,
+        request: crate::DelegationGrantInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::DelegationGrantOutput>, crate::CallFailure> {
+        self.call("delegation.grant", &request, options)
+    }
     /// Call `facts.list`.
     pub fn facts_list(
         &self,
