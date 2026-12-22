@@ -186,8 +186,9 @@ def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
         )
     if setting == REWRITE_TIMEOUT_SETTING:
         return (
-            "only the rewrite leg's model call reads it, and a call it cuts off gives no answer,"
-            " so the leg is served off and the run fails: no harness run measures it"
+            "on a document search only the rewrite leg's model call reads it, and a call it cuts"
+            " off gives no answer, so the leg is served off and the run fails: no harness run"
+            " measures it"
         )
     return None
 
