@@ -3392,9 +3392,12 @@ commit (above), so after a full run whose
 move did not follow, the whole tier reads stale until a delta applies each file. A file
 another build wrote since is marked too, and every
 mark stands under a later move until a delta that applies the file ends it. A Go pass
-ends the unbuilt marks of a module its run built only once its move lands, and keeps
-each module it retried in `scip_commit_go_retry` until then, so a move that does not
-follow leaves the marks, and the module runs again from its base. A later batch
+ends the unbuilt marks of a module its run built only once its move lands, and drops
+each module it retried from `scip_commit_go_retry` only after that, so a pass that stops
+first leaves both: the module runs again from its base, or in full when the stopped pass
+wrote its rows (its delta applied, or a full run built it), as they then hold that pass's
+build, which a run from the base does not answer for (a later commit that puts the base's
+`go.mod` back changes nothing from it). A later batch
 of the tier that finds the key naming such a batch, or another batch still pending with
 every part in whose move was held, marks the same files before it names itself; the
 pending one applies again later, and its delta ends the marks of the files it lists. A

@@ -321,6 +321,104 @@ async def test_a_retry_with_nothing_to_build_whose_move_fails_keeps_its_marks_an
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["move", "end", "retry"])
+async def test_a_retried_module_whose_pass_stops_after_its_apply_runs_whole_next(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stop: str
+) -> None:
+    """`b` changes `svc/go.mod` and `svc` fails, owed a retry from `a`. `c` changes the
+    manifest again: `svc` builds whole from `a` and its delta applies `svc/old.go` at `c`,
+    then the pass stops, at its move, at the end of the module's unbuilt marks once the
+    move landed, or at the retry's clear after that. The file's rows hold `c`'s build,
+    which a run from `a` does not answer for: `d` puts `a`'s manifest back, so `a..d`
+    changes nothing of `svc` while `c..d` does. The next pass runs `svc` whole and applies
+    the file at `d`, which then reads current with no mark."""
+    from server.code.app.index.entry_lock import tier_rows
+
+    org, ns = unique_org("scip-go-stopped-tail"), "code-go-stopped-tail"
+    repo = await _repo()
+    a, b, c, d = (n * 40 for n in "abcd")
+    mod, old = "svc/go.mod", "svc/old.go"
+    _fast_tier_writes(ch_client, org, ns, [old], _ago(180))
+    await apply_delta(
+        repo, org, ns, ScipDelta(commit=a, files=[_symbol_file(old, "svc.a")]), tier="go"
+    )
+    key = go_worker.WATERMARK
+    await _tiers_ran(repo, org, ns, _ago(120), [key], monkeypatch, commit=a)
+    # each commit changes the manifest, and `d` puts `a`'s back
+    windows = {(a, b): [mod], (b, c): [mod], (a, c): [mod], (c, d): [mod], (b, d): [mod]}
+    windows[a, d] = []
+    builds = {"svc": False}
+    runs: list[tuple[str, str, list[str]]] = []
+
+    async def harness(co: Path, base: str, head: str, out: Path, modules: list[str], cfg: Any):
+        runs.append((base, head, list(modules)))
+        log = ""
+        for m in modules:
+            if base != "--full" and not windows[base, head]:
+                (out / f"{m}.skip").touch()
+                log += f"skip {m} (no Go change in window)\n"
+            elif not builds[m]:
+                log += f"skip {m}: scip-go failed: x\n"
+            else:  # a full run, or a changed manifest: the module's every file
+                files = [_symbol_file(old, f"svc.{head[0]}").model_dump()]
+                delta = {"delta_version": 1, "commit": head, "files": files}
+                (out / f"{m}.json").write_text(json.dumps(delta))
+                log += f"done {m}\n"
+        return Unmasked(log.encode())
+
+    async def changed(co: Path, base: str, head: str, *, deleted_only: bool = False) -> list[str]:
+        return [] if deleted_only else windows[base, head]
+
+    async def tracked(co: Path, modules: set[str]) -> list[str]:
+        return [p for p in (mod, old) if p.split("/")[0] in modules]
+
+    monkeypatch.setattr(go_worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
+    monkeypatch.setattr(go_worker, "git", AsyncMock())
+    monkeypatch.setattr(go_worker, "_run_harness", harness)
+    monkeypatch.setattr(go_worker, "_module_dirs", AsyncMock(return_value=["svc"]))
+    monkeypatch.setattr(go_worker, "_workspace_dirs", AsyncMock(return_value=[]))
+    monkeypatch.setattr(go_worker, "_changed_paths", changed)
+    monkeypatch.setattr(go_worker, "_tracked_files", tracked)
+    cfg = repo_config(org=org, namespace=ns, scip_producer="go")
+
+    async def native_pass(head: str) -> bool:
+        await repo.set_state(org, ns, "git_head", head)
+        async with tier_rows(key, org, ns):  # as `run_tier` runs each entry
+            return await go_worker._run_repo(repo, cfg, go_worker.CodeScipGoDeltaResult())
+
+    with pytest.raises(TierDegraded):
+        await native_pass(b)
+    assert await repo.get_state(org, ns, go_worker.RETRY) == json.dumps({"svc": a})
+    assert await repo.scip_stale_marks(org, ns, "go", value=f"unbuilt:{a}") == {old}
+    builds["svc"] = True
+    set_state = repo.set_state
+
+    async def retry_kept(org: str, ns: str, state_key: str, value: str, *args: Any, **kw: Any):
+        if state_key == go_worker.RETRY and not value:  # the clear once the move landed
+            raise TimeoutError("retry")
+        return await set_state(org, ns, state_key, value, *args, **kw)
+
+    with monkeypatch.context() as patch:
+        if stop == "move":
+            patch.setattr(go_worker, "_move_watermark", AsyncMock(side_effect=TimeoutError(stop)))
+        elif stop == "end":
+            patch.setattr(go_worker, "_end_unbuilt", AsyncMock(side_effect=TimeoutError(stop)))
+        else:
+            patch.setattr(repo, "set_state", retry_kept)
+        with pytest.raises(TimeoutError):
+            await native_pass(c)
+    assert await repo.get_state(org, ns, key) == (b if stop == "move" else c)
+    assert await _names(repo, org, ns, old) == {"svc.c"}
+    assert await native_pass(d)
+    assert await _names(repo, org, ns, old) == {"svc.d"}
+    assert runs[-1] == ("--full", d, ["svc"])
+    assert await repo.get_state(org, ns, key) == d
+    assert await repo.get_state(org, ns, go_worker.RETRY) == ""
+    assert await repo.scip_stale_marks(org, ns, "go") == set()
+    assert await repo.scip_stale_paths(org, ns, [old]) == set()
+
+
+@pytest.mark.asyncio
 async def test_a_retry_that_skips_the_document_of_a_marked_file_keeps_it_stale(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

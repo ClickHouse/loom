@@ -41,12 +41,14 @@ changed files do (`_handed_on`). A module that failed is kept under
 `scip_commit_go_retry` with the base of the window it failed in, and every later
 pass runs it again from that base until it builds, whether or not the branch moved, or
 in full once a window removed a module that leaves it a file that base's run would miss
-(`_rebuilt_whole`); a module noted `unavailable` runs again when a window changes it, or
-with a module that failed or was held beside it. A module failure that no retry key
-names clears the watermark, so every module runs until a run gets as far as naming the
-modules that failed; the commit it clears is kept first (`DELETED_SINCE`), so the full
-run, in that pass or a later one, still retires the Go files the branch deleted since,
-and so does a pass that finds the watermark set to its target since by another writer.
+(`_rebuilt_whole`), or once a pass that wrote its rows stopped before it cleared the key,
+as those rows hold that pass's build; a module noted `unavailable` runs again when a
+window changes it, or with a module that failed or was held beside it. A module failure
+that no retry key names clears the watermark, so every module runs until a run gets as
+far as naming the modules that failed; the commit it clears is kept first
+(`DELETED_SINCE`), so the full run, in that pass or a later one, still retires the Go
+files the branch deleted since, and so does a pass that finds the watermark set to its
+target since by another writer.
 Each refused delta holds the run it came from (a retry's base, or the window's), and a
 pass runs the runs that are not held. A held module is still owed. Every pass
 writes the record its own modules give, whatever record it finds (`_record_pass`): a
@@ -992,17 +994,20 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         return not await _kept_when_nothing_built(repo, cfg)
 
     async with _owing(repo, cfg, owing, scip_commit):  # the harness reads the checkout
-        broken, unreachable, held, still_failing, applied, built = await _build(
+        broken, unreachable, held, still_failing, applied, built, wrote = await _build(
             repo, cfg, checkout, dirs, answers, runs, target, shape, result
         )
     result.modules_skipped.extend(f"{cfg.namespace}: {line}" for line in broken + unreachable)
     await _retire(repo, cfg, target, unowned)
     owed = await _retire_owed(repo, cfg, kept, batch_commit, target)
     # Before the watermark: a pass stopped in between runs the window again, and each module
-    # it retried runs again from its base, its unbuilt marks in force; once the move lands,
-    # those of each module a run built end (`_end_unbuilt`), and only the modules still
-    # failing stay owed.
-    if (owing_retry := {**retry, **still_failing}) != retry:
+    # it retried runs again from its base, its unbuilt marks in force, but in full once a
+    # run of this pass wrote its rows: they hold this build, which a run from that base does
+    # not answer for, as one whose window puts back the base's `go.mod`. Once the move
+    # lands, the marks of each module a run built end (`_end_unbuilt`), and only the
+    # modules still failing stay owed.
+    rebuilt = dict.fromkeys(retry.keys() & wrote, "")
+    if (owing_retry := {**retry, **rebuilt, **still_failing}) != retry:
         await repo.set_state(cfg.org, cfg.namespace, RETRY, json.dumps(owing_retry, sort_keys=True))
     await _move_watermark(repo, cfg, target, stamp, kept, owed, past)
     for base, modules in built:
@@ -1157,7 +1162,9 @@ async def _build(
     target: str,
     shape: dict[str, object],
     result: CodeScipGoDeltaResult,
-) -> tuple[list[str], list[str], list[str], dict[str, str], int, list[tuple[str, set[str]]]]:
+) -> tuple[
+    list[str], list[str], list[str], dict[str, str], int, list[tuple[str, set[str]]], set[str]
+]:
     """Run the harness once per base in `runs` and apply each module's delta, marking or
     retiring the files a module built leaves out (`_apply_run`), then mark the files of
     every module no run built (`_mark_unbuilt`), which `_run_repo` needs written before the
@@ -1166,9 +1173,10 @@ async def _build(
     the module failure lines (masked, or the failure a module's marker names when the
     output lost its line) that fail the tier, those whose dependency cannot be fetched
     here, a line per module of a held run (`refusal_held`), the modules to run again with
-    the base each ran from (their dirs as printed), the number of deltas applied, and
+    the base each ran from (their dirs as printed), the number of deltas applied,
     each run's base with the modules it built, whose unbuilt marks from that base
-    `_run_repo` ends once its move lands (`_end_unbuilt`)."""
+    `_run_repo` ends once its move lands (`_end_unbuilt`), and the built modules whose
+    rows a run wrote: a delta of the module applied, or a full run built it."""
     failed: list[str] = []
     unreachable_lines: list[str] = []
     held: list[str] = []
@@ -1177,6 +1185,7 @@ async def _build(
     # base -> the modules its run did not build: failed, unreachable, held (`_mark_unbuilt`)
     unbuilt: dict[str, set[str]] = {}
     ended: list[tuple[str, set[str]]] = []  # each run's base and the modules it built
+    wrote: set[str] = set()  # the built modules whose rows a run wrote
     applied = 0
     for base, modules in sorted(runs.items()):
         if modules and await refusal_held(repo, cfg, WATERMARK, base, target, result, shape):
@@ -1222,7 +1231,7 @@ async def _build(
             # having nothing to build: a harness that exits 0 has not shown that each delta
             # is there, and its output here holds only the job's last MiB.
             built = markers.pop("skip", set())
-            built |= await _apply_run(
+            delta_of = await _apply_run(
                 repo,
                 cfg,
                 checkout,
@@ -1235,6 +1244,7 @@ async def _build(
                 shape,
                 result,
             )
+            built |= delta_of
             applied += len(paths)
             # The harness runs each module of the run, named or its own listing's, or fails:
             # one the output accounts for neither way failed, and is owed from this base.
@@ -1250,6 +1260,8 @@ async def _build(
             if not_built:
                 unbuilt[base] = not_built
             ended.append((base, (built & selected) - not_built))
+            # a full run retires or marks the files of a module it found nothing to build in
+            wrote |= ((delta_of if base else built) & selected) - not_built
     # A failed or held module's record names the unreachable ones too: they run again
     # with it, so a retry that builds it alone cannot clear their note.
     if held or failed:
@@ -1257,7 +1269,7 @@ async def _build(
     for base, names in sorted(unbuilt.items()):
         reached = await _answers_of(answers, repo, cfg, checkout, (base, target), dirs)
         await _mark_unbuilt(repo, cfg, checkout, dirs, reached, base, names)
-    return sorted(failed), sorted(unreachable_lines), held, still_failing, applied, ended
+    return sorted(failed), sorted(unreachable_lines), held, still_failing, applied, ended, wrote
 
 
 async def _apply_run(
