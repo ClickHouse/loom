@@ -605,13 +605,19 @@ def test_a_copied_taken_up_row_is_fenced_and_the_note_explains_it() -> None:
 
 
 def test_a_copied_fix_record_s_lead_stays_before_the_fence() -> None:
-    """Loom writes a fix record's lead, so the fence starts after it; a line with no text
-    after its lead still prints a fence, which the sentence on the markers explains."""
+    """Loom writes a fix record's lead, so the fence starts after it."""
     lead = "fixed earlier in parse (lines 3-9); before the fix:"
     said = "The parser dropped the last byte."
     assert mff._fenced_on_line(f"{lead} {said}", lead) == f"{lead} {_fenced(said)}"
-    assert mff._fenced_on_line(lead, lead) == f"{lead} {_fenced('')}"
     assert mff._fenced_on_line(said, "") == _fenced(said)
+
+
+def test_a_copied_row_with_no_text_prints_an_empty_fence_and_the_sentence() -> None:
+    """Fails when a copied row whose stored text is empty prints with no fence while the
+    block still prints the sentence on the markers."""
+    row = _row("okf/empty", json.dumps(""), namespace="me", source_class="imported")
+    text, _, _ = mff.render_block("src/a.cpp", [row], 10_000, home="me", now=_NOW)
+    assert text.splitlines()[1:] == [f"- okf/empty: {_fenced('')}", prompt_fence.UNTRUSTED_NOTE]
 
 
 def test_a_fenced_block_stays_inside_the_budget() -> None:
@@ -629,7 +635,7 @@ def test_a_fenced_block_stays_inside_the_budget() -> None:
         text, tokens, truncated = mff.render_block("src/a.cpp", hits, budget, home="me")
         assert len(text) <= budget * mff.CHARS_PER_TOKEN and tokens <= budget
         assert truncated is text.splitlines()[-1].startswith("- … ")
-        assert ("<<data" in text) is (prompt_fence.UNTRUSTED_NOTE in text)
+        assert ("<<data content " in text) is (prompt_fence.UNTRUSTED_NOTE in text)
 
 
 def test_a_listing_line_is_not_fenced() -> None:
