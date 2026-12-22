@@ -13575,21 +13575,121 @@ in ClickHouse as before.
      and writes over the other's text, and that N stores both once N-1 stops
      (`provenance_waits_for_the_fleet`).
 
-614. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions`
+614. **Link patterns and revisions of a spec** (no migration; `link_patterns` in the
+     `server_features` of every `knowledge.source.worker.claim` answer, `qualify_revision`
+     in a claim's `features` and `revision` in a turn's `qualify`; `link_pattern`,
+     `link_pattern_check` and `revision_contract` on a done
+     `knowledge.source.worker.commit` and `stored_revision` in its answer;
+     `profile_digest` on `knowledge.source.sync_now`; the sync-state keys
+     `declared_link_pattern`, `qualify_revision`, `qualify_revision_turn` and
+     `qualification_revision`, and `link_pattern_check` inside a stored report; the
+     refusals `revision_unqualified` and `link_pattern_failed` of
+     `knowledge.source.worker_assign` and its preview). A worker sends `link_pattern` and
+     `link_pattern_check` only to a server whose claim answer lists `link_patterns`. A done
+     commit N-1 serves names both in `ignored_args`, neither a close match of a field N-1
+     declares, and stores its report without the check, so N serves no link through the
+     pattern until the next report N stores; N-1 reads a stored report ignoring the key.
+     N-1 ignores the word `qualify_revision` and answers no turn bound to a revision, so a
+     revision waits for a claim N answers. The last commit of a revision turn that N-1
+     serves is refused with 422 `UNKNOWN_ARGUMENT` when it carries `revision_contract`, a
+     close match of `contract`, and writes nothing: the worker ends the turn and its lease
+     runs out at the turn's bound. One with no `revision_contract` N-1 serves as a turn
+     of the assigned spec that listed nothing: the report, of another digest, is not
+     stored and its access probe is not judged, as N-1 probes only a report of the
+     assigned digest; the probe is retired as on N-1's own turns, since a claim records
+     the revision in `qualify_revision_turn`, apart from `qualify_turn`, which N-1 reads
+     as naming a probe. N-1 also records that commit as the assigned digest's last try in
+     `qualify_tried`, with a new `at` and its count of timed-out runs reset, so the
+     assigned spec's next `first`, `retry` or `nightly` run waits up to a day, and it
+     drops a request for the assigned spec made before the turn's claim. Either way N
+     recorded the claim as the revision's try, so the revision is bound again a day after
+     it, or at the next claim N answers once a namespace admin asks again. A
+     `sync_now` with `qualify` and `profile_digest` that N-1 serves records a
+     qualification of the assigned spec and names `profile_digest` in `ignored_args`;
+     `APPLIED_FIELDS` lists the field, so each SDK raises its not-applied error. N-1's
+     `worker_assign` accepts a new digest at once, as before, so an approval it serves
+     takes effect with no report of the new digest, which proves nothing until a turn
+     qualifies it; N's refusals hold once every replica runs N. Every N-1 writer of a
+     source's sync state carries the keys it does not know, as rule 575 says. A rollback
+     leaves the keys, which N-1 never reads: a revision that waits is not qualified, and
+     N-1 serves no link through a pattern. `tests/unit/test_source_revision.py`,
+     `tests/unit/test_revision_assign.py`, `tests/unit/test_source_state_round_trip.py`
+     and `tests/integration/test_source_revision.py` check N's side; the mixed-version
+     gate checks that N-1 names both link fields in `ignored_args` and stores the report
+     without them, binds a claim listing `qualify_revision` to the assigned spec, refuses
+     a revision turn's last commit carrying `revision_contract` and serves one without it
+     as `other_digest`, after which N binds the revision again once it is asked again.
+
+615. **A receipt made under private work names its reader** (rows of
+     `loom.read_receipts_private`, no migration, no column): N names the reader of the
+     receipt of an op run whole under private work, such as a tool call of the
+     assistant's answer on a namespace that holds a mirrored source, by the rules of any
+     other receipt, the agent, user and session the transport recorded for its request
+     included ([the receipt row](read-receipts.md#the-receipt-row)). N-1 files such a
+     receipt under `-` for each of the three that the request named to the transport
+     alone. While both serve, such a receipt names its reader or not by the replica that
+     answered. Both builds erase the rows by namespace and by reader, the `user_id` N
+     writes included, and both store rows of one form, so a rollback has nothing to
+     undo. `tests/unit/test_read_receipts.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+616. **Removal at a rolling window's end** (no migration; the gate of rule 610). N's
+     governance pass removes what a rolling source holds past its window
+     ([rolling sources](source-governance.md#rolling-sources)): a copy, a retired copy
+     or a version below a newer head not derived again by its expire age, privacy-removed
+     with cause `rolling_expired`, and, once a window, the stamp of that cause on the
+     extractor's edges citing the source. The leg, the stamp and a strict turn's skip of
+     a removed revision wait for `machines.fleet_at` on migration 328, read once a pass:
+     from then every live process is N or later and types the cause and the stamp,
+     which `set_edge_state` writes as the decision cascade's own phase 1 does, with no
+     new column or state value. The leg's sync-state keys are read only by it, and the
+     strict source's removed revisions (`rolling_expired`) are a sync-state map whose
+     entries under the Postgres authority are rows of `loom.cursor_entries`, which N-1
+     never reads once the gate has passed. **Named break:** past the gate, the copies of
+     existing Drive sources not derived again by their window's end are removed, the
+     copies a removed Drive source left are removed at their expire age, and every
+     decision mined from a Drive source before its window is purged early in the window
+     unless a person stood behind it (the frozen rule), which the cascade keeps with its
+     edges' quotes emptied. A rollback stops the removal; what N removed is not restored.
+     `tests/unit/test_rolling_sweep.py` checks the gate; the mixed-version gate does not
+     check this rule.
+
+617. **A custom name for a repository's namespace**
+     (`333_code_repo_name_stem.sql` for ClickHouse, `144_code_repo_name_stem.sql` for the
+     Postgres head; `CODE_REPO_NAME_STEM_MIGRATION`). Every add path of N holds an account
+     claim on the repository and branch before the namespace's own; N-1 takes the
+     namespace claim alone, so a plain add on N-1 and a named one on N could register one
+     branch under two namespaces. So N stores a name for the namespace (`name` on
+     `code.repo.add`) and a stem that `code.repo.add_branch` inherits only once every live
+     process runs the migration (`machines.fleet_at`). N checks at entry and again under
+     both claims before the first write for each named branch. A build that returns during
+     the remote probe causes a 503 `OVERLOADED` (`reason: rollout_incomplete`, retry after
+     30 s). An extra branch refused at that point goes in `skipped` and the primary stays
+     registered. An add without a stem works on either build. N-1 ignores the column,
+     copies a row whole and derives branch namespaces from the repository's own name.
+     Its upsert also leaves the stem of a retired row
+     on the entry that takes its place, so N inherits a stored stem only when it gives
+     that entry's own namespace (`inherited_stem`). A rollback keeps the column and the
+     stored stems. A writer can still start after the last check. Before bringing back
+     N-1, [pause and drain repository adds](../operations/upgrades.md#rollback) so its
+     duplicate check sees every completed registration.
+     `tests/integration/test_code_repo_name_stem.py` covers the gate and the drain.
+
+618. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions`
      and the columns `source` and `sealed` on `loom.instance_transfers`, migration
-     `332_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
-     Postgres migration `143_absorb_copies.sql`; the transfer kind `absorb`; the op
+     `334_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
+     Postgres migration `145_absorb_copies.sql`; the transfer kind `absorb`; the op
      `deployment.status`): N-1 neither reads nor writes the three tables, and its ledger
      rows name their columns, so the two new columns take their empty defaults. N-1's
      `instance.transfer.get` and `instance.transfer.list` validate a row's kind against
      a `Literal` without `absorb` and would answer 500 on one (rule 3). So while any live
-     replica, in every deployment sharing the database, has a schema version below 332,
+     replica, in every deployment sharing the database, has a schema version below 334,
      or no heartbeat has been read, `instance.absorb` answers 503 (`absorb_ready`), and no
      absorb row exists while N-1 serves. N-1 answers `deployment.status` as an op it does
      not serve. `loom deployment move` and `loom instance absorb` are N's commands: each
      refuses stores whose migration ledgers differ from its own, a move copies with the
      source stopped, and an absorb runs its last pass so. `loom instance absorb`'s last
-     pass refuses while a replica runs below 332 or no heartbeat is read, and is run again
+     pass refuses while a replica runs below 334 or no heartbeat is read, and is run again
      after the rollout: it lands the orgs' bots with their flags (rule 598), which a build
      before them leaves out of a bot's tokens. N's boot refuses stores a move recorded as
      moved (`server/core/moved_away.py`); a build before N does not read that record, so a

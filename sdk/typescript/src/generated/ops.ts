@@ -457,6 +457,43 @@ export interface ValidBasis {
   first_write?: number;
 }
 
+export interface AssistantCompletion {
+  /** What the answer cost in USD: its model turns as priced, its tool calls as they reported, and every estimate; null when not known, never 0 for unknown. */
+  cost_usd: number | null;
+  /** reported, estimated (part of the cost is a reservation) or unknown. */
+  cost_status: "reported" | "estimated" | "unknown";
+  /** From the answer's start to its end. */
+  duration_ms: number;
+  /** From the request's arrival to the answer's start, its admission included. */
+  queue_ms: number;
+  usage: AssistantUsage;
+  /** The answer's model turns. */
+  steps: number;
+  /** The tool calls it made, the host's and the model's. */
+  tool_calls: number;
+  /** The answer's id: its tool calls' run_id on the ledger. */
+  run_id: string;
+  /** The model that answered. */
+  model: string;
+  /** The request's id, as its response header echoes it. */
+  request_id: string;
+  /** What a client does with the answer: ok, ok_partial, ok_unsupported, no_answer or needs_choice, in the vocabulary of an error's detail.outcome. */
+  outcome: "ok" | "ok_partial" | "ok_unsupported" | "no_answer" | "needs_choice";
+}
+
+export interface AssistantUsage {
+  /** Input tokens the provider read uncached. */
+  input: number;
+  /** Output tokens, reasoning included. */
+  output: number;
+  /** Input tokens read from the provider's cache. */
+  cache_read: number;
+  /** Input tokens written to the provider's cache. */
+  cache_write: number;
+  /** Reasoning tokens; null unless every model turn reported a count. */
+  reasoning?: number | null;
+}
+
 export interface AssistantAskOutput {
   /** True when this answer is private to the caller's protected session; false by default. */
   mirrored?: boolean;
@@ -470,6 +507,8 @@ export interface AssistantAskOutput {
   searched?: string[];
   /** The union of the coverage blocks of the answer's searches; null when it made no search that reports one. */
   coverage?: Coverage | null;
+  /** How the answer ran: its cost, time, usage, ids and outcome. */
+  completion?: AssistantCompletion | null;
 }
 
 export interface AuditListInput {
@@ -2946,7 +2985,13 @@ export interface CodeRepoAddInput {
   exclude?: string[];
   exclude_generated?: boolean;
   scip_producer?: "" | "go" | "typescript" | "clang" | "python" | "jvm";
+  embed_exclude?: string[];
+  include_contrib?: boolean;
+  include_contrib_paths?: string[];
+  ignore_file?: string | null;
   branches?: string[];
+  indexer?: "local" | "external";
+  index_namespace?: string;
 }
 
 export interface CodeRepoAddOutput {
@@ -5274,6 +5319,8 @@ export interface CostSummaryRow {
   latency_p99_ms: number;
   cache_hits?: number;
   cache_saved_usd?: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
   response_tokens?: number | null;
   response_tokens_basis?: "estimated_bytes_by_class";
   unpriced_ops?: number;
@@ -7993,6 +8040,8 @@ export interface ContractView {
   deletion_lag_action?: "flag" | "withhold";
   qualification?: QualificationView | null;
   qualify_requested_at?: string | null;
+  link_pattern?: LinkPatternView | null;
+  revision?: RevisionView | null;
 }
 
 export interface LagBoundsView {
@@ -8013,6 +8062,23 @@ export interface QualificationView {
   api_version?: string;
   ran_at: string; // date-time
   requalify?: boolean;
+}
+
+export interface LinkPatternView {
+  pattern: string;
+  proven: boolean;
+  proven_at?: string | null;
+  reason?: string;
+}
+
+export interface RevisionView {
+  spec_digest: string;
+  requested_at: string; // date-time
+  words?: Record<string, WordView>;
+  link_pattern?: LinkPatternView | null;
+  qualification?: QualificationView | null;
+  approvable?: boolean;
+  refusal?: string;
 }
 
 export interface CatalogItem {
@@ -9088,6 +9154,14 @@ export interface TextRange {
   line_end?: number | null;
 }
 
+export interface SyncedFrom {
+  name?: string;
+  kind?: string;
+  document_id?: string;
+  synced_at?: string;
+  uploaded_by?: string;
+}
+
 export interface RestsOnOut {
   state: "current" | "changed" | "kept" | "not_linked" | "not_linked_yet" | "unread" | "unreadable";
   readable: boolean;
@@ -9189,6 +9263,9 @@ export interface KnowledgeGetOutput {
   content_sha256?: string | null;
   source_link?: string | null;
   source_modified_at?: string | null;
+  created_at?: string | null;
+  authority?: "primary" | "authoritative" | "corroborating" | "unrated";
+  synced_from?: SyncedFrom | null;
   properties?: Record<string, string> | null;
   text_owner?: TextOwner | null;
   write_note?: string | null;
@@ -10891,14 +10968,6 @@ export interface Alternate {
   why: "same_text" | "same_link" | "replaced";
 }
 
-export interface SyncedFrom {
-  name?: string;
-  kind?: string;
-  document_id?: string;
-  synced_at?: string;
-  uploaded_by?: string;
-}
-
 export interface CodeLink {
   code_namespace: string;
   path: string;
@@ -12334,6 +12403,8 @@ export interface KnowledgeSourceSyncNowInput {
   accept_absent?: boolean;
   /** Ask the worker's next turn of a source assigned to a worker subject to qualify its spec, its access probe included; namespace admins only, and sent without `ful */
   qualify?: boolean;
+  /** With `qualify`: the SHA-256 of a revision of the source's spec, mounted beside the assigned one on a worker that holds both, to qualify before `knowledge.source */
+  profile_digest?: string;
 }
 
 export interface KnowledgeSourceSyncNowOutput {
@@ -12527,7 +12598,7 @@ export interface KnowledgeSourceWorkerClaimInput {
   profile_digests: string[];
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
-  /** What this worker runs of the turn protocol, at most 8 short lower-case words: `qualify_canary` puts the access probe a qualification turn names. A word this ser */
+  /** What this worker runs of the turn protocol, at most 8 short lower-case words: `qualify_canary` puts the access probe a qualification turn names; `qualify_revisi */
   features?: string[];
 }
 
@@ -12559,6 +12630,7 @@ export interface KnowledgeSourceWorkerQualify {
   stage?: "live";
   reason: "first" | "retry" | "request" | "nightly";
   canary?: KnowledgeSourceWorkerCanary | null;
+  revision?: boolean;
 }
 
 export interface KnowledgeSourceWorkerCanary {
@@ -12687,6 +12759,15 @@ export interface DeclaredDataSet {
   words?: string[];
 }
 
+export interface KnowledgeSourceWorkerLinkPatternCheck {
+  /** Its outcome. */
+  outcome: "passed" | "failed";
+  /** With `failed`: the rule it broke, a code such as `link_pattern:no_match`; '' otherwise. */
+  reason?: string;
+  /** With `failed`: the name of the fixture file the check failed on; '' otherwise. */
+  fixture?: string;
+}
+
 export interface KnowledgeSourceWorkerRateLimitAnswer {
   /** The upstream answer's HTTP status. */
   status: number;
@@ -12732,6 +12813,12 @@ export interface KnowledgeSourceWorkerCommitInput {
   contract?: DeclaredContract | null;
   /** With `done`, on a turn whose claim named `qualify.canary`: the access probe was put and stored. Default false. */
   canary_put?: boolean;
+  /** With `done`, from a worker whose claim answer lists `link_patterns`: the link pattern the bound spec declares, '' for none. A pattern that breaks a rule of the  */
+  link_pattern?: string | null;
+  /** With `done` and `qualification`, from a worker whose claim answer lists `link_patterns`, for a spec that declares a link pattern: the harness's check of it on t */
+  link_pattern_check?: KnowledgeSourceWorkerLinkPatternCheck | null;
+  /** With `done`, on a turn whose claim named `qualify.revision`: the contract the revision declares, sent in place of `contract`, which such a turn does not store. */
+  revision_contract?: DeclaredContract | null;
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
@@ -12744,7 +12831,7 @@ export interface KnowledgeSourceWorkerCommitOutput {
   source_id?: string;
   retired?: number;
   absent_held?: number;
-  qualification?: "" | "stored" | "other_digest" | "not_last_commit";
+  qualification?: "" | "stored" | "stored_revision" | "other_digest" | "not_last_commit";
   budget?: KnowledgeSourceWorkerBudget | null;
 }
 
@@ -12981,7 +13068,7 @@ export interface KnowledgeSourceWorkerAssignOutput {
   changed?: boolean;
   /** How this call switched who reads the source's copies: `narrow` (namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. The copies at the p */
   switch?: "" | "narrow" | "widen";
-  /** The source's contract after the call; null when the call set no contract field. */
+  /** The source's contract after the call; null when the call set no contract field and approved no revision of the source's spec. */
   contract?: ContractView | null;
 }
 
@@ -25691,7 +25778,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "reads_as": "reads_as", "dry_run": "", "audience": "audience"} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
-  { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, appliedFields: {"qualify": ""} },
+  { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, appliedFields: {"qualify": "", "profile_digest": ""} },
   { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract"} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
