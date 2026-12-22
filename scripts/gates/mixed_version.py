@@ -118,6 +118,11 @@ Then it writes from each build and reads from the other, and checks:
   the source; N-1 names `reads_as` in `ignored_args` beside a discovery switch it sets,
   and its rewrite of the row drops the mapping, which narrows what a bot reads (skipped
   where N-1 maps labels on sources);
+- a content read sent with `audience`, in the field or the `X-Loom-Audience` header, is
+  served by N-1 for the caller alone, with no echo and the field in `ignored_args`; N
+  narrows it to the audience, which reads no ordinary namespace, and answers the
+  namespace as one that does not exist; while N-1 serves, N reports
+  `audience: pending` (rule 660; skipped where N-1 carries the audience gate migration);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -198,10 +203,11 @@ Then it writes from each build and reads from the other, and checks:
   from, which N serves from there; a base build whose outline takes no such fields serves
   the call from the start and names `reply_offset` and `reply_set` in `ignored_args`, so
   makes the Python SDK raise `NotAppliedError` (a base build that takes them answers as N);
-- N lists `knowledge.get` over MCP as `loom_fetch` and not as
-  `loom_knowledge_get`, and answers a call to `loom_knowledge_get` as it answers
-  `loom_fetch`; a base build serves `loom_knowledge_get`, and answers
-  `loom_fetch` as an unknown tool unless it lists it;
+- N lists `loom_search`, `loom_fetch`, `loom_query` and `loom_op` over MCP on
+  `?toolset=context`, in that order, where a base build that lists `loom_fetch` there
+  lists the same or the three without `loom_query`, in that order; N answers a call to
+  the former fetch name `loom_knowledge_get` as an unknown tool, and a base build
+  serves `loom_fetch`, or `loom_knowledge_get` where it does not list `loom_fetch`;
 - N answers a `knowledge.get` whose `items` name two documents with both, in the
   order named; a base build without `items` refuses it with 422 for want of
   `source_uri` (a base build with `items` answers as N does);
@@ -895,6 +901,7 @@ class Scenario:
         self.consent_revoke_across()
         self.branch_inheritance_waits_for_the_fleet()
         self.reads_as_across()
+        self.audience_across()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -914,7 +921,7 @@ class Scenario:
         self.parked_pages_across()
         self.catalog_cursor_across()
         self.continuation_across()
-        self.fetch_tool_rename_across()
+        self.context_listing_across()
         self.fetch_items_across()
         self.fetch_fresh_across()
         self.catalog_section_across()
@@ -1690,14 +1697,20 @@ class Scenario:
         )
 
     def answer(
-        self, build: str, op: str, body: dict[str, Any], token: str | None = None
+        self,
+        build: str,
+        op: str,
+        body: dict[str, Any],
+        token: str | None = None,
+        headers: dict[str, str] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         """The status `build` answers `op` with, and the detail of its refusal: empty for
-        an answer that carries none."""
+        an answer that carries none. `token` replaces the gate's own; `headers` are sent
+        beside it."""
         r = httpx.post(
             f"{self.builds[build].url}/v1/{op}",
             json=body,
-            headers={"Authorization": f"Bearer {token or self.token}"},
+            headers={**(headers or {}), "Authorization": f"Bearer {token or self.token}"},
             timeout=CALL_TIMEOUT_S,
         )
         detail: Any = None
@@ -2773,6 +2786,63 @@ class Scenario:
         finally:
             asyncio.run(sources_store.insert_source(retired(source, False), ch=rows))
 
+    def audience_across(self) -> None:
+        """A `knowledge.search` sent for the audience `everyone`, in the field or the
+        `X-Loom-Audience` header. N-1 serves it for the caller alone: the field is named
+        in `ignored_args`, the header is not read, and neither answer echoes an audience.
+        N narrows it: `everyone` reads no ordinary namespace, so N refuses the gate's
+        namespace in the words it refuses a namespace that does not exist, apart from the
+        request id and the name. While N-1 serves, N reports
+        `audience: pending` (rule 660 of `docs/architecture/rolling-upgrades.md`). A base
+        build that carries the gate migration is no such replica."""
+        if any((self.builds["N-1"].tree / "schemas" / "migrations").glob("*_audience_gate.sql")):
+            print("  skip  audience: N-1 carries the audience gate")
+            return
+        caps = self.call("N", "ops.capabilities", {})
+        self.check(caps.get("audience") == "pending", "N reports the audience pending")
+        body = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "query": "mixed-version audience",
+        }
+        sent = {"X-Loom-Audience": "everyone"}
+        try:
+            field = self.call("N-1", "knowledge.search", {**body, "audience": "everyone"})
+            header = self.builds["N-1"].call(self.token, "knowledge.search", body, headers=sent)
+        except AssertionError as e:
+            print(f"  {e}")
+            field, header = {}, {}
+        self.check(
+            "audience" in (field.get("ignored_args") or []) and "audience" not in field,
+            "N-1 serves a read sent with audience for the caller alone, naming the field",
+        )
+        self.check(
+            bool(header) and "audience" not in header,
+            "N-1 serves a read sent with X-Loom-Audience for the caller alone",
+        )
+        absent = f"absent-{uuid.uuid4().hex[:8]}"
+
+        def refused(
+            namespace: str, extra: dict[str, Any], headers: dict[str, str] | None
+        ) -> tuple[int, str]:
+            """N's status, and its refusal without the request id, `absent` read as the
+            gate's namespace."""
+            sent_body = {**body, **extra, "namespace": namespace}
+            status, detail = self.answer("N", "knowledge.search", sent_body, headers=headers)
+            words = json.dumps({k: v for k, v in detail.items() if k != "request_id"})
+            return status, words.replace(absent, body["namespace"])
+
+        for how, extra, headers in (
+            ("field", {"audience": "everyone"}, None),
+            ("header", {}, sent),
+        ):
+            status, words = refused(body["namespace"], extra, headers)
+            self.check(
+                status == 403 and (status, words) == refused(absent, extra, headers),
+                f"N narrows a read sent with the audience in the {how}, refusing the "
+                "namespace as one that does not exist",
+            )
+
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its
         preview included, 503 `rollout_incomplete` with a 30-second retry, while N-1
@@ -3787,11 +3857,16 @@ class Scenario:
             "N-1 reads a catalogue on after N's cursor or names cursor in ignored_args",
         )
 
-    def fetch_tool_rename_across(self) -> None:
-        """`knowledge.get` over MCP by its tool name, of one document N added. N lists it
-        as `loom_fetch` and not by its former name `loom_knowledge_get`, and answers a call
-        to the former name as it answers `loom_fetch`. A base build serves the former name;
-        it answers `loom_fetch` as an unknown tool, unless it lists it."""
+    def context_listing_across(self) -> None:
+        """The `context` listing and the fetch tool's names over MCP. N lists `loom_search`,
+        `loom_fetch`, `loom_query` and `loom_op` on `?toolset=context`, in that order; a
+        base build that lists `loom_fetch` there has the `context` toolset and lists the
+        same, or the three without `loom_query`, in that order. N answers a call to the
+        former fetch name `loom_knowledge_get` as an unknown tool. A base build serves
+        `loom_fetch` when it lists it, and else the former name: a build without the
+        `context` toolset answers `?toolset=context` with its default listing, which names
+        neither, and serves `loom_knowledge_get`, by its own name before the rename and as
+        an alias after it."""
         scope = {"org": self.org, "namespace": self.ident["namespace"]}
         uri = "gate://fetch-tool"
         text = "The ferry leaves the north pier on the hour."
@@ -3802,42 +3877,33 @@ class Scenario:
             self.check(False, "N answers knowledge.add")
             return
         arguments = {"namespace": scope["namespace"], "source_uri": uri}
+        roster = ["loom_search", "loom_fetch", "loom_query", "loom_op"]
 
-        def listed(build: str) -> set[str]:
-            tools = self.builds[build].mcp(self.token, "tools/list", {}).get("tools") or []
-            return {str(t.get("name")) for t in tools}
+        def listed(build: str) -> list[str]:
+            out = self.builds[build].mcp(self.token, "tools/list", {}, toolset="context")
+            return [str(t.get("name")) for t in out.get("tools") or []]
 
         def fetched(build: str, tool: str) -> dict[str, Any]:
             params = {"name": tool, "arguments": arguments}
-            return self.builds[build].mcp(self.token, "tools/call", params)
-
-        def served(out: dict[str, Any]) -> bool:
-            body = out.get("structuredContent") or {}
-            return out.get("isError") is False and text in str(body.get("content") or "")
+            return self.builds[build].mcp(self.token, "tools/call", params, toolset="context")
 
         try:
-            new = listed("N")
+            self.check(listed("N") == roster, "N lists the four context tools in order")
+            base = listed("N-1")
+            if "loom_fetch" in base:
+                self.check(
+                    base in (roster, [t for t in roster if t != "loom_query"]),
+                    "N-1 lists its context tools in order, the same or all but loom_query",
+                )
+            former = fetched("N", "loom_knowledge_get")
+            refusal = former.get("structuredContent") or {}
             self.check(
-                "loom_fetch" in new and "loom_knowledge_get" not in new,
-                "N lists loom_fetch and not loom_knowledge_get",
+                former.get("isError") is True and refusal.get("code") == "UNKNOWN_OP",
+                "N answers loom_knowledge_get as an unknown tool",
             )
-            current, former = fetched("N", "loom_fetch"), fetched("N", "loom_knowledge_get")
-            self.check(
-                served(current) and former == current,
-                "N answers loom_knowledge_get with the document, as it answers loom_fetch",
-            )
-            self.check(
-                served(fetched("N-1", "loom_knowledge_get")), "N-1 serves loom_knowledge_get"
-            )
-            out = fetched("N-1", "loom_fetch")
-            if "loom_fetch" in listed("N-1"):
-                self.check(served(out), "N-1 serves loom_fetch, which it lists")
-                return
-            refusal = out.get("structuredContent") or {}
-            self.check(
-                out.get("isError") is True and refusal.get("code") == "UNKNOWN_OP",
-                "N-1 answers loom_fetch, which it does not list, as an unknown tool",
-            )
+            tool = "loom_fetch" if "loom_fetch" in base else "loom_knowledge_get"
+            body = fetched("N-1", tool).get("structuredContent") or {}
+            self.check(text in str(body.get("content") or ""), f"N-1 serves {tool}")
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "each build answers tools/list and tools/call over MCP")

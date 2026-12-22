@@ -672,6 +672,7 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 # keep a mirror's copies through its namespace's, the model-call check that holds a
 # mirror's copies as restricted, the document store that keeps access lists in mirrors
 # alone, the access explanation that looks for a copy where a mirrored source keeps it,
+# the release leg that judges a mirror's revoked deferral by its namespace's registry row,
 # and the helpers themselves. Any other module that reads a name's form reads both forms.
 _MIRROR_ONLY = {
     "server/cli/ops.py",  # a mirror's rechunk is private: its spend, scope and status rows
@@ -683,6 +684,7 @@ _MIRROR_ONLY = {
     "server/erasure/domain/scopes.py",  # a speaker scope's mirror choices name a mirror each
     "server/erasure/store/steps_held.py",  # a mirror's copies kept by its namespace's holds
     "server/knowledge/app/access_explain.py",  # a mirrored source keeps a copy in the namespace's one live mirror
+    "server/knowledge/app/hold_release.py",  # a mirror's revoked deferral is judged by its namespace's registry row
     "server/knowledge/app/ingest_run.py",  # a mirror's job runs inside the private scope
     "server/knowledge/app/legal_holds.py",
     "server/knowledge/app/media.py",  # a mirror's transcriptions are booked as its private spend

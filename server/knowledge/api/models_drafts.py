@@ -5,15 +5,16 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_anchors import ClientChannelIn, DraftOut, MarkRef
 from server.knowledge.domain.drafts import NOTE_CHARS_MAX
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 
 
-class KnowledgeDraftDecideInput(PerItemInput):
+class KnowledgeDraftDecideInput(PerItemInput, AudienceInput):
     """Publish or reject a document draft: an agent's edit held under Agent drafts. A
     person with writer role decides; publish sends the content_sha256 of the draft text
     read, reject a note. Not skill drafts (skill.decide) nor suite drafts."""
@@ -33,7 +34,7 @@ class KnowledgeDraftDecideInput(PerItemInput):
     client_channel: ClientChannelIn = Field(default="http", json_schema_extra=MCP_HIDDEN)
 
 
-class KnowledgeDraftDecideOutput(BaseModel):
+class KnowledgeDraftDecideOutput(AudienceEcho):
     outcome: Literal["published", "rejected"]
     # The document's live revision after the call; 0 when none is live.
     revision: int

@@ -134,9 +134,13 @@ async def test_an_enabled_connection_needs_an_admin_group(dsn: str) -> None:
 async def test_delete_removes_the_row(dsn: str) -> None:
     written = await _write()
     assert isinstance(written, org_connections.Connection)
-    assert await org_connections.delete("acme", written.connection_id)
-    assert not await org_connections.delete("acme", written.connection_id)
-    assert not await org_connections.delete("acme", "not-a-uuid")
+    # The delete answers the id as stored, the issuer and the client id of the row it removed,
+    # whatever spelling of the id the call typed.
+    typed = written.connection_id.replace("-", "").upper()
+    removed = (written.connection_id, ISSUER, "acme-client")
+    assert await org_connections.delete("acme", typed) == removed
+    assert await org_connections.delete("acme", written.connection_id) is None
+    assert await org_connections.delete("acme", "not-a-uuid") is None
     assert await org_connections.rows("acme") == ()
     assert await org_connections.closed_orgs() == frozenset()
 

@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt, model_validator
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.domain.extract.artifact import MAX_COLUMN_CHARS
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
@@ -150,7 +151,7 @@ class QueryOrder(BaseModel):
     desc: bool = False
 
 
-class KnowledgeQueryInput(ReplyResume, PerItemInput):
+class KnowledgeQueryInput(ReplyResume, PerItemInput, AudienceInput):
     """Calculate over the live snapshots of ingested datasets with a typed
     plan: filters, inner joins, groups and aggregates, or the rows themselves.
     Every row of the datasets is read, never a sample, and the receipt names
@@ -223,7 +224,7 @@ class QueryReceipt(BaseModel):
     params: Annotated[dict[str, str], CONTENT]
 
 
-class KnowledgeQueryOutput(BaseModel):
+class KnowledgeQueryOutput(AudienceEcho):
     # The result's columns, in order.
     columns: list[QueryResultColumn]
     # The result's rows; a decimal or an integer JSON cannot hold exactly is its text.

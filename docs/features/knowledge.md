@@ -400,6 +400,23 @@ operation.
   the source; each repository's state is in the `repositories` sync block of
   `knowledge.source.list` and `knowledge.source.inspect`
   ([a GitHub source](../architecture/document-sources.md#a-github-source)).
+- A tracker source of teams:
+  `loom knowledge source add --kind linear --item team:<key> --include issues,projects`
+  with `--credential-file <file>`, or `--item workspace` for every team the key sees;
+  `loom knowledge source update --item team:<key> --include <sets>` and
+  `--remove-item team:<key>`; `loom call knowledge.source.add`. In the dashboard,
+  Library → Sources → Add a source → Linear → Teams or Whole workspace, where customer
+  requests are offered only on a restricted namespace; Edit items changes each team's
+  data sets, and the source's details list its teams
+  ([a tracker's teams](#syncing-a-trackers-teams)).
+- A tracker source read with an app's client credentials:
+  `loom knowledge source add --kind linear --credential-file <file>` or
+  `loom knowledge source rotate --credential-file <file>`, the file holding
+  `{"client_id", "client_secret"}`; `loom call knowledge.source.add` and
+  `knowledge.source.rotate`, and `knowledge.source.check`, which mints the app's token to
+  read. In the dashboard, Add a source → Linear → Credential → App client credentials.
+  Not served over MCP: add and rotate carry a credential ([a tracker app's
+  credentials](#a-tracker-apps-client-credentials)).
 - A Slack source's follow item: `loom knowledge source add --item-json` or
   `loom knowledge source update --item-json` with
   `{"type": "follow", "include": [...], "exclude": [...]}`, which takes no attestation;
@@ -459,8 +476,12 @@ the repository's documentation legs read them. Five kinds are served: `gdrive`, 
 folder of docs, slides, spreadsheets, PDFs, `.pptx` decks, `.docx` documents, `.xlsx`
 workbooks and Markdown, text, CSV and HTML files, read with a service account the folders
 are shared to read-only, whose credential is the account's JSON key;
-`linear`, the documents of a project tracker's projects, read with a read-only API key of
-an account that sees the projects; `notion`, a page store's pages and databases, read with
+`linear`, the documents of a project tracker's projects, or its teams' issues with their
+comments, projects, project updates and documents ([a tracker's
+teams](#syncing-a-trackers-teams)), read with a read-only API key of an account that sees
+them or with an app's client credentials ([a tracker app's
+credentials](#a-tracker-apps-client-credentials)); `notion`, a page store's pages and
+databases, read with
 an integration that has read content access and that the pages and databases are shared
 with, whose credential is the integration's token; `recording`, the transcripts of a
 meeting store's recordings ([recordings](#a-recording-source)); and `slack`, named public
@@ -695,8 +716,9 @@ From a terminal, `loom knowledge source check --namespace <ns> --name <source>` 
 probe of `knowledge.source.check` and exits 0 only when the source was reached.
 
 A source reads its items, of mixed types, each an object with a `type`: at most 300
-(`MAX_ITEMS`) for `gdrive`, and 20 for `linear` and `notion`, whose turns read every
-item on every pass with no pass-time bound on the listing. A `gdrive` turn stops at the
+(`MAX_ITEMS`) for `gdrive`, and 20 for `linear` projects and `notion`, whose turns read
+every item on every pass with no pass-time bound on the listing; a `linear` source reads
+up to 100 teams or the one workspace instead. A `gdrive` turn stops at the
 pass deadline between walk levels and between items and lists only what changed, but
 walks its recursive folders and reads each `file` item's metadata on every pass, one
 request each, so a source of many single files costs more per pass than one folder
@@ -710,6 +732,8 @@ holding them.
 | `gdrive` | `filter`           | any of `name_contains`, `kinds` (as `include`), `modified_after` (`YYYY-MM-DD`), `in` (a folder id) | the files that match every field it names; the store matches `name_contains` at the start of a word in the name |
 | `notion` | `page`, `database` | `id`, 32 hex digits with or without dashes (stored dashed, lower case)                              | the page and its child pages; the database's pages                                                              |
 | `linear` | `project`          | `id` (a project UUID) or `slug_id` (the 12 hex characters a project link ends with)                 | the project's documents                                                                                         |
+| `linear` | `team`             | `id` (a team UUID) or `key` (`ENG`), optionally `include`                                           | the team's issues and the data sets `include` names                                                             |
+| `linear` | `workspace`        | optionally `include`                                                                                | every team the key sees                                                                                         |
 
 A recursive walk cut at either bound notes `more subfolders than a walk reads`, and its
 full turns then retire only a file the store reports deleted or trashed, or one of a
@@ -3449,7 +3473,7 @@ menu item in the dashboard or with the three operations:
 | Source kind | Setup                                                                                                                                                                                                                                                                                                                                                                   |
 | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `gdrive`    | `knowledge.source.push_configure` creates the channels for the account and up to 19 shared drives it belongs to and answers `active`. There is nothing to choose at the provider.                                                                                                                                                                                       |
-| `linear`    | `push_configure` answers `pending` with the notification address (`callback_url`). Create a webhook in Linear with that address, subscribed to Documents and Projects, then call `knowledge.source.push_confirm` with the answer's `generation` and the webhook's `signing_secret`.                                                                                     |
+| `linear`    | `push_configure` answers `pending` with the notification address (`callback_url`). Create a webhook in Linear with that address, subscribed to Documents and Projects (and Issues and Comments for a source of teams), then call `knowledge.source.push_confirm` with the answer's `generation` and the webhook's `signing_secret`.                                     |
 | `notion`    | `push_configure` answers `pending` with the notification address. Add it to the Notion connection, subscribed to the page, database and data source events. `knowledge.source.push_status` with `reveal_challenge: true` shows the verification token Notion sent; verify it in Notion, then call `push_confirm` with the `generation` and the `challenge_fingerprint`. |
 
 From a terminal,
@@ -4421,6 +4445,79 @@ are given up on their revision at once; any other GraphQL error, whatever its st
 `5xx`, a timeout and an answer without the document (`no_document`) make it wait. List
 pages are paced half a second apart.
 
+### Syncing a tracker's teams
+
+A `linear` source of `team` items, or of the one `workspace` item, reads the teams'
+issues with their comments and, per item, the data sets its `include` names:
+
+```bash
+loom knowledge source add --namespace eng --name tracker --kind linear \
+  --item team:ENG --item team:OPS --include issues,projects,project_updates \
+  --credential-file key.txt
+loom knowledge source update --namespace eng --name tracker --item team:ENG --include issues
+```
+
+- **Data sets.** `issues`, `projects`, `project_updates`, `documents` and
+  `customer_requests`; an item without `include` reads all but customer requests.
+  Sending a held team again with `--include` replaces its data sets. A top-level
+  `include` is refused `BAD_CONFIG` (`reason: "include"`). Customer requests are offered
+  and read only on a restricted namespace (`reason: "namespace_not_restricted"`
+  elsewhere), and their copies are removed once the namespace is no longer restricted.
+- **The credential.** A shared source only, with a read-only API key or an app's client
+  credentials ([a tracker app's credentials](#a-tracker-apps-client-credentials)); a
+  team's key resolves to the one team the credential sees under it. The check refuses a
+  team the credential cannot see, and says how many private teams it withholds.
+- **Issues.** Each issue is one document titled `<identifier> <title>`, its comments
+  its turns, with `team:`, `project:`, `state:`, `label:` and `priority:` tags. A person
+  is keyed by the tracker's user id, so speaker erasure finds their comments. An issue
+  moved between the source's teams keeps its copy; one moved into a private team the
+  key's account sees is removed by the next sync, and one moved into a team the key
+  cannot open, or deleted, by the next full sync, which finds it no longer there; a
+  trashed one, or one moved to a public team the source does not read, is retired at the
+  next full listing; an archived one stays.
+- **Private teams.** A team that is not public is withheld: its issues are not read, and
+  what was read through it while it was public is removed, a held copy once the hold is
+  released: its issues, and the projects, updates, documents and customer requests no
+  public team of the source reaches. A team that drops out of what the key's account
+  sees, and none of whose issues the key can open any more, is taken as private too:
+  that is how a team made private to accounts the key's is not among looks.
+  The source's details list each team with its status; a private team is shown to a
+  platform admin, and by its name and withheld count to a namespace admin.
+- **Syncs.** Each turn reads what changed, newest first, and a cut turn resumes where it
+  stopped; a full sync lists every id and retires what is gone. During a rolling upgrade,
+  an `add` or `update` with team or workspace items answers 503 `OVERLOADED`
+  (`reason: "rollout_incomplete"`) until every process runs the build that reads them
+  ([rolling upgrades](../architecture/rolling-upgrades.md), rule 659).
+
+The design is in [tracker teams and
+workspaces](../architecture/document-sources.md#tracker-teams-and-workspaces).
+
+### A tracker app's client credentials
+
+A shared `linear` source takes, in place of an API key, the client id and secret of an app
+installed with the read scope, as the JSON credential
+`{"client_id": "…", "client_secret": "…"}`:
+
+```bash
+loom knowledge source add --namespace eng --name tracker --kind linear \
+  --item team:ENG --credential-file app.json
+loom knowledge source rotate --namespace eng --name tracker --credential-file app.json
+```
+
+- **The token.** Each process mints the app's token with the client-credentials grant
+  and the `read` scope at its first request, and refuses a token that grants any other
+  scope, checked at every mint. The token stays in the process's memory until a day
+  before it expires (at half its life when it lives under two days) and is never stored,
+  logged or returned: the sealed credential is the client id and secret. A token the
+  tracker refuses is dropped and minted again at the next request; a refused mint ends
+  the turn `credential_invalid`, and `check` answers it as a refused credential.
+- **The dashboard.** Add a source → Linear → Credential → App client credentials takes
+  the two fields; the rotate dialog takes the JSON.
+- **Rolling upgrade.** An `add` or `rotate` with app credentials answers 503 `OVERLOADED`
+  (`reason: "rollout_incomplete"`) until every process runs the build that reads them,
+  since an older one would send the JSON as an API key; a dry run does not wait
+  ([rolling upgrades](../architecture/rolling-upgrades.md), rule 661).
+
 ## Searching
 
 ![Find a passage on the Documents page: three passages, each cited by its document, revision and lines](../assets/screenshots/document-search.webp)
@@ -4640,7 +4737,11 @@ loom call knowledge.search query="deploy window" \
 The answer gains a `live` section. Its `results` are the sources' hits (`id`, `title`,
 `url`, `provider`, an excerpt in `content`, the `source` the request named and
 `source_class: "external"`, so an MCP reply fences each hit's title and excerpt as
-[copied text](provenance.md#copied-text-reaching-a-model)), and Loom stores none of them. Its `sources` hold one outcome per named source, in the
+[copied text](provenance.md#copied-text-reaching-a-model)), and Loom ingests none of
+them. Only a reply cut to its budget keeps the hits it leaves out, as a short-lived live
+handle that its `cut.next_live` pages
+([handles from a search](live-queries.md#handles-from-a-search)). Its `sources` hold one
+outcome per named source, in the
 request's order: `searched` with its count of `hits`, `skipped`, `cut_off`,
 `unavailable`, `rate_limited` or `not_found`, with a `reason` where one applies. A
 source that had nothing reads `searched` with `hits: 0`, one that ran out of time reads

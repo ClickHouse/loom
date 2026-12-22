@@ -65,3 +65,13 @@ groups:
           summary: "A rolling source holds copies older than their re-derive age"
           description: "{{ $value }} rolling sources hold copies that were not derived again in time; the governance pass removes each such copy at its window less 24 hours, so its document leaves search until a sync writes it again."
           runbook_url: __RUNBOOK_URL__#loomrollingcopiesoverdue
+      - alert: LoomRevocationPurgeOverdue
+        expr: max(loom_knowledge_revocation_purge_overdue{job="__JOB__"}) > 0
+        for: 10m
+        labels:
+          severity: critical
+          job: __JOB__
+        annotations:
+          summary: "A revoked rolling source's copies outlived their purge bound"
+          description: "{{ $value }} rolling sources whose credential was revoked still have copies past rolling_revocation_purge_s. Look for unreadable legal holds or source settings, a purge whose residue never reads clean, or an unfinished mutation of a purged table."
+          runbook_url: __RUNBOOK_URL__#loomrevocationpurgeoverdue

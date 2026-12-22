@@ -348,7 +348,8 @@ def _register_add(ssub: Any) -> None:
         p_add,
         "The file holding the source's read-only credential (slack: the app's xoxb- bot "
         'token, bare or as JSON; github: {"app_id", "installation_id", "private_key"} as '
-        "JSON, or the App flags instead); - reads it from stdin",
+        'JSON, or the App flags instead; linear: the API key, or an app\'s {"client_id", '
+        '"client_secret"} as JSON); - reads it from stdin',
     )
     p_add.add_argument(
         "--retention-days",
@@ -814,7 +815,7 @@ def _items(p: argparse.ArgumentParser, prefix: str = "", verb: str = "read") -> 
         action="append",
         default=[],
         metavar="TYPE[:VALUE]",
-        help=f"An item to {verb} as TYPE[:VALUE], e.g. folder:<id>; repeatable",
+        help=f"An item to {verb} as TYPE[:VALUE], e.g. team:ENG or folder:<id>; repeatable",
     )
     p.add_argument(
         f"--{prefix}item-json",
@@ -842,7 +843,9 @@ def _include(p: argparse.ArgumentParser, then: str) -> None:
         action="append",
         default=None,
         help="gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, "
-        f"txt, csv, html), {then}; repeatable",
+        f"txt, csv, html), {then}; linear: the data sets of the team and workspace items "
+        "given beside it (issues, projects, project_updates, documents, customer_requests), "
+        "comma-separated; repeatable",
     )
 
 
@@ -1183,6 +1186,8 @@ def _typed_items(values: list[str], flag: str = "--item") -> list[dict[str, Any]
     with no value), or None (with the reason printed) for one that is not one. A value
     that starts with `{` is JSON, which argparse read as an abbreviation of `{flag}-json`
     before this flag existed."""
+    from server.knowledge.domain.sources import TRACKER_ID_RE
+
     out = []
     for value in values:
         if value.lstrip().startswith("{"):
@@ -1192,8 +1197,26 @@ def _typed_items(values: list[str], flag: str = "--item") -> list[dict[str, Any]
         if not kind:
             print(f"{flag}: expected TYPE[:VALUE], got {value[:80]!r}", file=sys.stderr)
             return None
-        out.append({"type": kind, "id": ident} if ident else {"type": kind})
+        if kind == "team" and ident and not TRACKER_ID_RE.fullmatch(ident.lower()):
+            out.append({"type": kind, "key": ident})  # the server resolves a key to its id
+        else:
+            out.append({"type": kind, "id": ident} if ident else {"type": kind})
     return out
+
+
+_TRACKER_ITEMS = ("team", "workspace")
+
+
+def _included(
+    items: list[dict[str, Any]], include: list[str] | None
+) -> tuple[list[dict[str, Any]], list[str] | None]:
+    """The call's items and its own `include`: given beside team or workspace items, the
+    data sets go into each of them (a tracker source's are each item's), comma-separated
+    values split; else `include` stays the call's."""
+    if not include or not any(i.get("type") in _TRACKER_ITEMS for i in items):
+        return items, include
+    sets = [d.strip() for value in include for d in value.split(",") if d.strip()]
+    return [{**i, "include": sets} if i.get("type") in _TRACKER_ITEMS else i for i in items], None
 
 
 def _all_items(args: argparse.Namespace, prefix: str = "") -> list[dict[str, Any]] | None:
@@ -1994,7 +2017,12 @@ def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
     items = _all_items(args)
     if items is None:
         return None
-    return {**({"items": items} if items else {}), **({"links": args.link} if args.link else {})}
+    items, include = _included(items, args.include)
+    return {
+        **({"items": items} if items else {}),
+        **({"links": args.link} if args.link else {}),
+        **({"include": include} if include else {}),
+    }
 
 
 def _recording_items(args: argparse.Namespace) -> dict[str, Any] | None:
@@ -2045,8 +2073,6 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
         "dry_run": args.dry_run,
         **fields,
     }
-    if args.include:
-        body["include"] = args.include
     if args.no_mining:
         body["mine_decisions"] = False
     # Off is the default, so it is never sent.
@@ -2982,6 +3008,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
     removed = _all_items(args, "remove-")
     if removed is None:
         return 2
+    added, include = _included(added, args.include)
     body: dict[str, Any] = {
         "name": args.name,
         "add_items": added,
@@ -2989,8 +3016,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
         "remove_items": removed,
         "remove_links": args.remove_link,
     }
-    if args.include:
-        body["include"] = args.include
+    if include:
+        body["include"] = include
     if args.mining is not None:
         body["mine_decisions"] = args.mining
     if args.read_again:

@@ -35,7 +35,7 @@ import {
   resolveToken,
   shuntCachePath,
 } from "./loom-client.mjs";
-import { INVISIBLE_CLASS, identityParts, readReference, repoSlug } from "./code-shunt.mjs";
+import { INVISIBLE_CLASS, hostInLogin, identityParts, readReference, repoSlug, stripped } from "./code-shunt.mjs";
 import { withoutTrailingSlashes } from "./end-strip.mjs";
 import { resolveTimeoutMs } from "./hook-bounds.mjs";
 import { checkoutDir, readCache } from "./repo-due.mjs";
@@ -131,6 +131,36 @@ function bracketOutsideHost(remoteUrl) {
   return BRACKET.test(host[1].slice(1, -1)) || BRACKET.test(written.replace(host[1], ""));
 }
 
+// A value that starts with a scheme as the lookup takes one, after any
+// remote-helper prefixes (`<helper>::`): a letter of `a` to `z` in either
+// case, then any of those letters, digits, `+`, `.` and `-`.
+const SCHEMED = /^(?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*:\/\//i;
+
+/** Whether a git remote has one of three forms the lookup reads no host from
+ *  and takes no candidate from: a value `stripped` changes, which holds a
+ *  character that renders as nothing, or white space at an end; a value that
+ *  starts with no scheme (`SCHEMED`) and holds a `://`; and a value with no
+ *  scheme and no square bracket where a `:` stands before the last `@` of
+ *  the text before its first `/`. A value with a bracket is
+ *  `bracketOutsideHost`'s. Each test reads the value once. */
+function readOtherwise(remoteUrl) {
+  const remote = String(remoteUrl || "");
+  if (stripped(remote) !== remote) return true;
+  if (SCHEMED.test(remote)) return false;
+  if (remote.includes("://")) return true;
+  const head = remote.replace(/^(?:[a-z0-9+.-]+::)*/i, "").split("/", 1)[0];
+  return !head.includes("[") && head.slice(0, Math.max(0, head.lastIndexOf("@"))).includes(":");
+}
+
+/** Whether the lookup reads no host from a git remote and takes it as no
+ *  candidate: one with a square bracket anywhere but around its host
+ *  (`bracketOutsideHost`), one whose text before its host holds a `/` or a
+ *  square bracket, written or percent-encoded (`hostInLogin`), and one git
+ *  reads otherwise than the lookup would (`readOtherwise`). */
+function namesNoHost(remoteUrl) {
+  return bracketOutsideHost(remoteUrl) || hostInLogin(remoteUrl) || readOtherwise(remoteUrl);
+}
+
 /** `host/path` of a git remote's URL, lower-cased, without scheme, user, port
  *  or `.git`: `git@host:owner/name.git`, `ssh://git@host:7999/owner/name` and
  *  `https://host/owner/name` give one answer: the key the server gives the
@@ -145,12 +175,13 @@ function bracketOutsideHost(remoteUrl) {
  *  `[2001:db8::1]/owner/name` and `https://[2001:0db8::1]/owner/name` gives
  *  `[2001:0db8::1]/owner/name`. "" for
  *  a local path, for anything that names no host, for a remote longer than a
- *  reference may be, for one that holds a square bracket anywhere but around
- *  its host (`bracketOutsideHost`), and for a path that holds an `@`: a remote
- *  that is a candidate has none in its path (`identityParts`), so the text
- *  before the `:` is no host. */
+ *  reference may be, for one the lookup reads no host from (`namesNoHost`: a
+ *  square bracket anywhere but around its host, a `/` or a square bracket in
+ *  the text before its host, or a value git reads otherwise), and for a path
+ *  that holds an `@`: a remote that is a candidate has none in its path
+ *  (`identityParts`), so the text before the `:` is no host. */
 export function remoteAt(remoteUrl) {
-  if (bracketOutsideHost(remoteUrl)) return "";
+  if (namesNoHost(remoteUrl)) return "";
   const url = readReference(remoteUrl);
   // `[user@]host:path`; a host of one letter is a Windows drive, and one in
   // brackets ends at its `]`.
@@ -512,9 +543,15 @@ export const LOOKUP_ENTRY_CHARS_MAX = 256;
  * login, and one longer than a reference may be is no candidate. Neither is a
  * remote or a configured repository with no repository identity: a path on
  * the machine, or an `@`, a `?` or a `#`, written or percent-encoded, or a
- * `\` in a part of its reduction. Nor is a remote that holds a square bracket
- * anywhere but around its host (`bracketOutsideHost`), or a configured name
- * of two parts with an `@` in its first and no `:` before its `/`
+ * `\` in a part of its reduction. Nor is a remote the lookup reads no host
+ * from (`namesNoHost`): one that holds a square bracket anywhere but around
+ * its host, one whose text before its host holds a `/` or a square bracket,
+ * written or percent-encoded, and one git reads otherwise than the lookup
+ * would (its URL, as the lookup reads it from git's line, is a word
+ * `stripped` changes, or holds a `://` after a start with no scheme, or a
+ * `:` before the last `@` of a host written with no scheme and no
+ * brackets). Nor is a configured name of two
+ * parts with an `@` in its first and no `:` before its `/`
  * (`configuredParts`).
  * The answer is what one lookup takes (`withinLookup`), so every caller names
  * the candidates that are asked about.
@@ -549,9 +586,8 @@ function withinLookup(candidates, configured) {
  *  part of the remote's reduction (`identityParts`), the host folded as
  *  `remoteAt` folds it. The reduction names a host in forms `remoteAt` reads
  *  none from, among them: after a login that holds an `@`, after a
- *  remote-helper prefix, in `login@host/path` written with no `:`, after a
- *  user info written with no scheme, and in `host/owner/name` written with no
- *  scheme. A candidate with no host is matched on its name on any host, so
+ *  remote-helper prefix, in `login@host/path` written with no `:`, and in
+ *  `host/owner/name` written with no scheme. A candidate with no host is matched on its name on any host, so
  *  the rows of such a remote are compared with the host its id is derived
  *  from. "" for a reduction of two parts whose remote holds no `:` and no
  *  `@`: an owner and a name written alone name no host. */
@@ -571,7 +607,7 @@ function gitRemotes(root) {
   const out = [];
   for (const r of ordered) {
     const slug = repoSlug(r.url);
-    if (!slug || bracketOutsideHost(r.url) || out.some((c) => c.slug === slug)) continue;
+    if (!slug || namesNoHost(r.url) || out.some((c) => c.slug === slug)) continue;
     const via = r.name === "origin" || r.name === "upstream" ? r.name : `remote:${r.name}`;
     out.push({
       slug,

@@ -618,4 +618,4 @@ def test_the_ledger_counts_each_outcome() -> None:
     )
     assert one["out_fresh"] == "rate_limited=1"
     assert "out_fresh" not in event_args.project_result({"found": True}, op_name="knowledge.get")
-    assert event_args.project_args({"fresh": True})["fresh"] == "true"
+    assert event_args.project_args({"fresh": True}, KnowledgeGetInput)["fresh"] == "true"

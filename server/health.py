@@ -66,13 +66,18 @@ async def _egress_for_health(ch_ok: bool) -> tuple[tuple[EgressRefusal, ...], bo
 
 async def _platform_admin(request: Request) -> AuthInfo | None:
     """The caller's auth when its bearer token verifies as a platform admin's, who reads
-    each code-index entry that is not restricted. No token, one that does not verify, or
-    a grants-only bot's, which no route outside the op endpoint serves, is an anonymous
-    caller (None): `/v1/health` refuses no one."""
+    each code-index entry that is not restricted. No token, one that does not verify, a
+    grants-only bot's or one bound to an audience, which no route outside the op endpoint
+    serves, is an anonymous caller (None), and so is any token sent with an
+    `X-Loom-Audience` header: `/v1/health` refuses no one."""
     from server.auth import bot_flags
     from server.auth.bearer import bearer_token
     from server.auth.jwt import TokenError, authenticate_token
+    from server.auth.reach import header_names_audience
     from server.operations.base import Role
+
+    if header_names_audience(request.headers):
+        return None
 
     try:
         token = bearer_token(request.headers.get("Authorization"))
@@ -81,7 +86,7 @@ async def _platform_admin(request: Request) -> AuthInfo | None:
         info = await authenticate_token(token)
     except TokenError:
         return None
-    if bot_flags.refuses(info) or not info.has_role(Role.PLATFORM_ADMIN):
+    if bot_flags.refuses(info) or info.aud_principal or not info.has_role(Role.PLATFORM_ADMIN):
         return None
     return info
 

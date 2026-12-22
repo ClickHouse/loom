@@ -55,6 +55,7 @@ from server.erasure.store.mutations import (
 from server.erasure.store.predicates import (
     CHUNK_KEYS_IN,
     CONSOLIDATED_IN,
+    EVENT_AUDIENCE_USER,
     JOB_PERSON,
     NS_EQ,
     NS_IN,
@@ -237,13 +238,19 @@ _EVENT_REFS_SCRUB = (
 )
 # One UPDATE: the identity column and what the row pointed at.
 EVENTS_SCRUB_MUTATION = f"UPDATE user_id = '{ERASED}', {_EVENT_REFS_SCRUB}"
+# A user erasure's ledger rows: the user's own calls, by `user_id` or as the end user
+# (`subject` `user:<user_id>`), and the calls answered to them under any of their spellings.
+_USER_EVENTS = (
+    "org = {org:String} AND (user_id = {uid:String} OR subject = {p:String} "
+    f"OR {EVENT_AUDIENCE_USER})"
+)
 # The user erasure's: a call answered to the user keeps its caller's `user_id` and
 # `subject`, so erasing one user never rewrites another's identity.
 _USER_EVENTS_SCRUB = (
     f"UPDATE user_id = if(user_id = {{uid:String}} OR subject = {{p:String}}, "
     f"'{ERASED}', user_id), {_EVENT_REFS_SCRUB}, "
     f"subject = if(subject = {{p:String}}, '{ERASED}', subject), "
-    f"audience = if(audience = {{p:String}}, '{ERASED}', audience)"
+    f"audience = if({EVENT_AUDIENCE_USER}, '{ERASED}', audience)"
 )
 
 
@@ -255,6 +262,7 @@ EVENT_TABLES = ("loom.agent_events", "loom.agent_events_private")
 async def scrub_events_by_user(
     org: str,
     user_id: str,
+    spellings: Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> int:
@@ -262,24 +270,21 @@ async def scrub_events_by_user(
     `memory_key` column and the identifier entries of `args` that named the
     subject's rows; on an end user's own calls, the `subject` that
     names them (`user:<user_id>`) too. A call another caller made and answered to them
-    loses the `audience` that names them and what it pointed at, since what it read was
-    read for them, and keeps its caller's `user_id` and `subject`. Preserves aggregate
-    cost rollups; removes the identity and what it pointed at. Then the user's rows of
-    the hourly spend rollup (`_delete_spend`), which hold the user_id in their sort
-    key."""
+    loses the `audience` that names them under one of `spellings` (the user's, lower-cased)
+    and what it pointed at, since what it read was read for them, and keeps its caller's
+    `user_id` and `subject`. Preserves aggregate cost rollups; removes the identity and
+    what it pointed at. Then the user's rows of the hourly spend rollup (`_delete_spend`),
+    which hold the user_id in their sort key."""
     ch = ch or _default_client()
-    where = (
-        "org = {org:String} AND (user_id = {uid:String} OR subject = {p:String} "
-        "OR audience = {p:String})"
-    )
+    params = {"org": org, "uid": user_id, "p": "user:" + user_id, "spellings": list(spellings)}
     total = 0
     for table in EVENT_TABLES:
         total += await count_then_mutate(
             table,
-            count_where=where,
+            count_where=_USER_EVENTS,
             mutation=_USER_EVENTS_SCRUB,
-            mutation_where=where,
-            params={"org": org, "uid": user_id, "p": "user:" + user_id},
+            mutation_where=_USER_EVENTS,
+            params=params,
             final=False,
             ch=ch,
         )

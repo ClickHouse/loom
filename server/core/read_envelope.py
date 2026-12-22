@@ -512,6 +512,32 @@ class Coverage(BaseModel):
         return {k: data[k] for k in keys if k in data}
 
 
+# An input bound, not policy: `user:` and an address of 254 characters, with room.
+AUDIENCE_MAX_CHARS: Final = 320
+
+
+class AudienceInput(BaseModel):
+    """The request field of every content read (`Operation.returns_content`)."""
+
+    audience: str | None = Field(
+        default=None,
+        max_length=AUDIENCE_MAX_CHARS,
+        description=(
+            "Who will read the answer: group:<id>, everyone, public or user:<person>; "
+            "serves only what both you and they may read"
+        ),
+    )
+
+
+class AudienceEcho(BaseModel):
+    """The reply field of every content read."""
+
+    # The audience the answer was served for, as sent (lower-cased); left out when none
+    # was sent, so an answer for the caller alone, or a model nested in another answer,
+    # carries no such key.
+    audience: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class Envelope(BaseModel):
     """The reply fields every read op shares.
 
@@ -570,6 +596,16 @@ def coverage_notes(cov: Coverage, notes: CoverageNotes) -> None:
     cov.recheck_unavailable = _merged(cov.recheck_unavailable, notes.recheck_unavailable)
 
 
+def audience_marked(leg: LegCoverage, cut: bool) -> LegCoverage:
+    """`leg`, partly searched for the audience when `cut` (the read lost a namespace to its
+    audience) and it was searched whole, so the answer is not complete. The marker holds
+    no count and no namespace: legs that run at once share the request's cut, so it may
+    fall on a leg that lost nothing, which only understates completeness."""
+    if cut and leg.state == "searched":
+        return leg.model_copy(update={"state": "partial", "reason": "audience"})
+    return leg
+
+
 def selected_legs(legs: Iterable[LegCoverage]) -> list[LegCoverage]:
     """The legs the request selected: every leg but those it narrowed away."""
     return [leg for leg in legs if not _narrowed(leg)]
@@ -586,6 +622,7 @@ def finish_coverage(
     view: CoverageView,
     past_complete: bool | None = None,
     vector_method: str | None = None,
+    narrowed: bool = False,
 ) -> Coverage:
     """A copy of `cov` with `complete` and `summary` set from its parts, zero counts
     dropped and, under the summary view, cut until it fits `SUMMARY_VIEW_MAX_CHARS` or no
@@ -602,7 +639,8 @@ def finish_coverage(
     configured method) and were not skipped, then cuts names into the `*_more` counts
     and sources and legs to their codes until the block fits (`_FITTING`). No cut drops
     a leg, a ref of a failed recheck or the summary, so more legs, legs not searched or
-    long source names can keep a block above the bound."""
+    long source names can keep a block above the bound. `narrowed`: the read was cut to
+    an audience, and the summary names no leg read partly or skipped for it."""
     out = cov.model_copy(deep=True)
     out.withheld = {r: n for r, n in out.withheld.items() if n > 0}
     out.trimmed = {r: n for r, n in out.trimmed.items() if n > 0}
@@ -614,7 +652,7 @@ def finish_coverage(
         and not out.withheld
         and past_complete is not False
     )
-    out.summary = summary_sentence(out, empty=empty)
+    out.summary = summary_sentence(out, empty=empty, narrowed=narrowed)
     if view == "summary":
         _summary_view(out, vector_method)
     return out
@@ -630,12 +668,13 @@ def present_coverage(
     view: CoverageView,
     vector_method: str | None = None,
     notes: CoverageNotes | None = None,
+    narrowed: bool = False,
 ) -> Coverage:
     """The finished coverage (`view`) of a read of the present: `legs` in their order,
     the `sources` it drew on, the copies it `withheld` and the items a request option
     `trimmed`, by reason, and the `notes` its producers handed over. Every read that
     answers what is held now builds its block here. `empty` says the answer holds no
-    item."""
+    item; `narrowed` as for `finish_coverage`."""
     cov = Coverage(complete=True, summary="")
     for leg in legs:
         coverage_add_leg(cov, leg)
@@ -646,7 +685,9 @@ def present_coverage(
         coverage_trim(cov, why, n)
     if notes is not None:
         coverage_notes(cov, notes)
-    return finish_coverage(cov, empty=empty, view=view, vector_method=vector_method)
+    return finish_coverage(
+        cov, empty=empty, view=view, vector_method=vector_method, narrowed=narrowed
+    )
 
 
 def fanout_leg(
@@ -871,18 +912,21 @@ def _counts_clause(lead: str, counts: dict[str, int], words: dict[str, str]) -> 
     return _clause(lead, items)
 
 
-def summary_sentence(cov: Coverage, *, empty: bool) -> str:
+def summary_sentence(cov: Coverage, *, empty: bool, narrowed: bool = False) -> str:
     """The block in fixed words for a person: the legs searched, partly searched, not
     searched and skipped by the request, the sources that are not current, the sources
     an admin withheld or the caller must connect to read, the hits whose recheck
     failed, the withheld and trimmed counts, and `ABSENCE_SENTENCE` when the answer is
     empty or not complete. It names legs and reasons in words, never as codes, and
     names only readable things; a live source searched is named only through the
-    `live` leg (`_folded_live_sources`). `empty` says the answer holds no item."""
+    `live` leg (`_folded_live_sources`). `empty` says the answer holds no item.
+    `narrowed`: the read was cut to an audience, and no leg read partly or skipped for it
+    is named, so the sentence says nothing of what the audience may not read."""
     withheld = {r: cov.withheld.get(r, 0) for r in get_args(WithheldReason)}
     trimmed = {r: cov.trimmed.get(r, 0) for r in get_args(TrimmedReason)}
+    legs = [leg for leg in cov.legs if not (narrowed and leg.reason == "audience")]
     clauses = [
-        *_legs_clauses(_folded_live_sources(cov.legs)),
+        *_legs_clauses(_folded_live_sources(legs)),
         _sources_clause(cov.sources),
         _note_clause("source_withheld", cov.source_withheld),
         _note_clause("connect_to_read", cov.connect_to_read),

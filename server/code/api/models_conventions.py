@@ -6,10 +6,11 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field, field_validator
 
 from server.code.api.models_common import _CodeIdentity
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
 
@@ -17,7 +18,7 @@ from server.operations.reply_shape import ReplyResume
 CONVENTIONS_FILES_MAX = 400
 
 
-class CodeSettingFactsInput(_CodeIdentity, ReplyResume, PerItemInput):
+class CodeSettingFactsInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """One ClickHouse setting, the four places that define it: its
     declaration and tier (production / important / beta / experimental /
     obsolete), every default change with the release it shipped in, whether
@@ -33,7 +34,7 @@ class CodeSettingFactsInput(_CodeIdentity, ReplyResume, PerItemInput):
     history_limit: int = Field(default=10, ge=1, le=50)
 
 
-class CodeSettingFactsOutput(BaseModel):
+class CodeSettingFactsOutput(AudienceEcho):
     # The setting asked about, trimmed.
     name: str
     # known | not_a_setting | unknown
@@ -60,7 +61,7 @@ class CodeSettingFactsOutput(BaseModel):
     trace_run_id: str = ""
 
 
-class CodeConventionsInput(_CodeIdentity, ReplyResume, PerItemInput):
+class CodeConventionsInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """The repository's recurring maintainer checks as facts over one PR's
     diff: a setting added or re-defaulted without a SettingsChangesHistory
     entry; the same setting's docs mention; a new
@@ -99,7 +100,7 @@ class CodeConventionsInput(_CodeIdentity, ReplyResume, PerItemInput):
         return v
 
 
-class CodeConventionsOutput(BaseModel):
+class CodeConventionsOutput(AudienceEcho):
     # The PR asked about; 0 when none was named.
     pr_number: int = 0
     # ledger | head_sha | supplied

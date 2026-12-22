@@ -9,6 +9,7 @@ import asyncio
 import logging
 from collections.abc import Iterator
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -174,3 +175,56 @@ def test_admit_bot_of_reads_the_bot_behind_the_call(ch: _CH) -> None:
     asyncio.run(budget.admit_bot_of(person(), ORG))
     asyncio.run(budget.admit_bot_of(None, ORG))
     assert len(ch.reads) == reads
+
+
+def test_a_ledger_row_names_the_bot_its_quota_reads(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the ledger row of a request a bot is behind spells the bot otherwise than
+    its quota reads it: the spend statement matches the ledger's `bot` column, and the
+    rollup's scope 'b' rows it folds from that column, on the one name `admit_bot_of`
+    reads, so the bound would never count the bot's own spend."""
+    from server.auth import reach
+    from server.observability import events, ledger
+
+    captured: list[events.AgentEvent] = []
+    monkeypatch.setattr(ledger, "get_emitter", lambda: SimpleNamespace(emit=captured.append))
+    for auth in auth_shapes("b1").values():
+        bound = asyncio.run(reach.resolve(auth, ORG, field=None, header=None, content=False))
+        with reach.bound(bound):
+            ledger.emit_agent_event(
+                op_name="memory.search",
+                identity={
+                    "org": ORG,
+                    "namespace": "team",
+                    "agent": "a",
+                    "user_id": "-",
+                    "session_id": "-",
+                },
+                request_id="r",
+                latency_ms=1,
+                success=True,
+                error_code="",
+            )
+        budget._bot_spends.clear()
+        asyncio.run(budget.admit_bot_of(auth, ORG))
+    assert [e.bot for e in captured] == [p["bot"] for _, p in ch.reads] == ["b1"] * 4
+
+
+def test_the_chat_route_s_row_names_the_bot_its_quota_reads(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chat route's one ledger row carries the answer's model spend and is written
+    outside any op's bound reach (a streamed answer writes it once the route returned):
+    it names the bot behind the call itself, by the name `admit_bot_of` reads."""
+    from server.assistant.app import routes
+    from server.observability import events, ledger
+
+    captured: list[events.AgentEvent] = []
+    monkeypatch.setattr(ledger, "get_emitter", lambda: SimpleNamespace(emit=captured.append))
+    for auth in [*auth_shapes("b1").values(), person()]:
+        routes._Row(auth, ORG, "team", "r").write(None)
+        budget._bot_spends.clear()
+        asyncio.run(budget.admit_bot_of(auth, ORG))
+    assert [e.bot for e in captured] == ["b1"] * 4 + [""]
+    assert [p["bot"] for _, p in ch.reads] == ["b1"] * 4
