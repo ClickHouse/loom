@@ -490,6 +490,27 @@ No migration runs. During the rollout a replica of the previous build serves the
 mirrored passages as before and names `include_per_item` in `ignored_args`. A rollback
 leaves nothing behind.
 
+## Rows derived from a decision a provider's terms remove
+
+From this release, when a document is removed because a provider's terms ended its text
+(`rolling_expired`), the decision cascade purges the rows derived from each decision mined
+from it before the decision itself: the rows of any writer at a key declared
+`derived_from` the decision since it was mined, written since then, the promoted row at
+the key included ([terms causes](../architecture/decision-lineage.md#terms-causes)). Each
+leaves every read first, is then purged with every version and copy, and cannot be
+restored. Each writes a `decision.cascade` audit subject with reason
+`derived_from:rolling_expired` and counts as `derived_deleted` in
+`loom.decision.cascade`. Every other removal cause purges the extractor's decisions only,
+as before.
+
+No migration runs and no setting gates the step: a replica of the release runs it from
+its first pass. During the rollout a replica of the previous build purges such a decision
+alone, and no later pass looks for the rows derived from a decision purged that way. A
+rollback leaves the purged rows deleted; a decision a pass left waiting for its derived
+rows is then purged alone by the previous build. A derived row a pass took out of reads
+but had not purged yet stays out of reads, and its history stays until an erasure or the
+retention window removes it.
+
 ## Outbound host enforcement
 
 Migration 274 marks the first release whose every outbound client checks the

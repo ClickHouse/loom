@@ -1764,6 +1764,8 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("person.alias_confirm", true, false, &["org"], &[]),
     ("delegation.consent_link", true, false, &["org"], &[]),
     ("delegation.grant", false, false, &[], &[]),
+    ("delegation.list", true, true, &["org"], &[]),
+    ("delegation.revoke", true, false, &["org"], &[]),
     ("facts.list", true, true, &["namespace", "org"], &[]),
     ("facts.related", true, true, &["namespace", "org"], &[]),
     ("facts.traverse", true, true, &["namespace", "org"], &[]),
@@ -41080,6 +41082,178 @@ impl DelegationGrantInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<DelegationGrantOutput>, crate::CallFailure> {
         client.call("delegation.grant", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DelegationListOutputScope {
+    #[serde(rename = "own")]
+    Own,
+    #[serde(rename = "org")]
+    Org,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DelegationRow {
+    pub consent_id: String,
+    pub bot: String,
+    pub person: String,
+    pub namespaces: Vec<String>,
+    pub granted_at: String,
+    pub expires_at: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub last_used_at: Option<String>,
+    pub renewable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DelegationListOutput {
+    pub org: String,
+    pub scope: DelegationListOutputScope,
+    pub delegations: Vec<DelegationRow>,
+    #[serde(default = "default_delegation_list_output_next_cursor")]
+    pub next_cursor: String,
+    #[serde(default = "default_delegation_list_output_last_use_unread")]
+    pub last_use_unread: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DelegationListInputScope {
+    #[serde(rename = "own")]
+    Own,
+    #[serde(rename = "org")]
+    Org,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DelegationListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub scope: Option<DelegationListInputScope>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub bot: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub person: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cursor: Option<String>,
+}
+impl Default for DelegationListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl DelegationListInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            scope: None,
+            bot: None,
+            person: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn scope(mut self, scope: DelegationListInputScope) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+    pub fn bot(mut self, bot: impl Into<String>) -> Self {
+        self.bot = Some(bot.into());
+        self
+    }
+    pub fn person(mut self, person: impl Into<String>) -> Self {
+        self.person = Some(person.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<DelegationListOutput>, crate::CallFailure> {
+        client.call("delegation.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DelegationRevokeOutput {
+    pub consent_id: String,
+    pub revoked: bool,
+    pub effective_within_s: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DelegationRevokeInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub consent_id: String,
+}
+impl DelegationRevokeInput {
+    pub fn new(consent_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            consent_id: consent_id.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<DelegationRevokeOutput>, crate::CallFailure> {
+        client.call("delegation.revoke", &self, options).await
     }
 }
 
@@ -138189,6 +138363,12 @@ fn default_decision_review_queue_output_next_cursor() -> String {
 }
 fn default_decision_review_queue_output_degraded() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_delegation_list_output_next_cursor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_delegation_list_output_last_use_unread() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_entity_decide_output_decision_id() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

@@ -10459,9 +10459,9 @@ in ClickHouse as before.
 
 500. **A coding-agent token refused for its session says so**
      (`reason: sign_in_required` on `/v1/me/personal_tokens.create`'s
-     `AUTH_INSUFFICIENT`; no migration): N's refusal of a session that is no password
-     or SSO sign-in carries the reason, and N's dashboard words it as the token's
-     refusal, not the role's. N-1's
+     `AUTH_INSUFFICIENT`; no migration): N's refusal of a token that is no single
+     sign-on sign-in of the dashboard or `loom login` session carries the reason, and
+     N's dashboard words it as the token's refusal, not the role's. N-1's
      refusal carries no reason, so a dashboard on N whose request an N-1 replica answered
      words it as a role refusal, as N-1's own does; N-1's dashboard ignores the reason.
      The code, the status and the message are unchanged. Nothing is stored, so a rollback
@@ -14168,6 +14168,31 @@ in ClickHouse as before.
      gate checks the refusal while N-1 serves, N-1's copy, N's decision and the read once
      N-1 stops.
 
+633. **People list, revoke and renew their consents** (no migration): `delegation.list` and
+     `delegation.revoke` read and write `loom.delegation_consents`, which N-1 reads, and
+     N-1 answers both ops 404. A revoke writes its revocation, which every replica's
+     revocation list reads within `jwt_revocation_cache_ttl_seconds`, before the consent's
+     tombstone, so N-1 stops serving the consent's tokens within that refresh too. N's
+     renewal holds the consent's claim from its read to its write, as both builds'
+     approvals and revokes do, so no renewal writes a live version over a tombstone. N
+     signs a renewal link for an audience of its own (`#delegation-renew`): N-1 refuses it
+     as no link and records nothing, and the person opens it again on N. N's tokens carry
+     a `consent_exp` claim, which N-1 ignores and which grants nothing; N's exchange takes
+     three more form fields (the bot's PKCE challenge, return URL and state) and answers
+     three more fields (`consent_expires_at`, `renewal_link`, a re-signed `refresh_token`),
+     all of which N-1 and clients ignore. A refresh grant N-1 issued expires
+     `auth_delegation_max_days` past the consent as it stood; N re-signs it at the first
+     exchange after a renewal, which comes before that end. N-1 answers a consent that no
+     longer holds with plain `invalid_grant`, and N with `reason: delegation_required`;
+     the SDK reads the plain answer as `AuthInvalid`. A rollback leaves only longer
+     consent rows, which N-1 reads as it reads every consent.
+     `tests/unit/test_delegation_manage.py`, `tests/unit/test_consent.py` and
+     `tests/unit/test_consent_exchange.py` check N's side; the mixed-version gate checks
+     N's listing, N-1's 404, and that N-1 refuses a token whose parents name a consent N
+     revoked within the revoke's `effective_within_s`. N-1's refusal of a renewal link has
+     no gate check: the gate signs no link, and `tests/unit/test_consent.py` checks that a
+     reader of consent links refuses a renewal link's audience.
+
 633. **Required read receipts wait for the whole fleet** (`340_receipt_commit_gate.sql`, no
      statement; `RECEIPT_COMMIT_MIGRATION` in `server/memory/domain/read_receipts.py`). N
      reads `audit_reads_required`: a read it covers commits its receipts under a majority
@@ -14324,6 +14349,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   base build stops this build serves the reader the branch
   (`branch_inheritance_waits_for_the_fleet`, rule 632; skipped where the base build has
   the migration);
+- this build answers a signed-in person's `delegation.list` with their consents, none
+  there, and a base build that does not declare the op answers it 404
+  (`delegation_list_across`, rule 633; skipped where the base build declares it);
+- a consent the person revokes through this build stops a base build taking a token
+  whose parents name it within the `effective_within_s` the revoke answers
+  (`consent_revoke_across`, rule 633);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

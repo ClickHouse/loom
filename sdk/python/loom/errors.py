@@ -67,6 +67,23 @@ class AuthInvalid(LoomError):
     code = "AUTH_INVALID"
 
 
+#: The reason of a token exchange refused because the person must approve the bot again.
+DELEGATION_REQUIRED = "delegation_required"
+
+
+class DelegationRequired(AuthInvalid):
+    """`agent.delegation.token_for`: the person has not approved the bot, or their
+    consent ended. Show them `consent_link`, to them alone; '' when the server signed
+    none."""
+
+    reason = DELEGATION_REQUIRED
+
+    def __init__(self, message: str, *, consent_link: str = "") -> None:
+        super().__init__(message)
+        self.consent_link = consent_link
+        self.detail = {"reason": DELEGATION_REQUIRED, "consent_link": consent_link}
+
+
 class AuthInsufficient(LoomError):
     code = "AUTH_INSUFFICIENT"
 

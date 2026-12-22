@@ -141,6 +141,11 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   then stays while its document is gone. A decision whose document was removed for
   privacy is purged, every version and copy, and cannot be restored
   ([decision lineage](../../architecture/decision-lineage.md#the-cascade)).
+- When a provider's terms end a source's text, the rows of any writer at a key declared
+  `derived_from` such a decision, written since it was mined, are first taken out of
+  every read, then purged the same way before the decision itself, the promoted row at
+  their key included; they cannot be restored either
+  ([terms causes](../../architecture/decision-lineage.md#terms-causes)).
 
 To remove the bytes, use an [erasure](#erasure). To strip one value but keep the row and
 audit trail, use [`memory.redact`](./history-and-provenance.md#scrubbing-history-memoryredact).
@@ -829,6 +834,16 @@ flowchart TD
   deletes the alias rows they own. A user erasure leaves them: they are catalogue rows,
   with `user_id` `-` on every one, and records of a person kind are refused until a
   person erasure reaches them.
+- **Consents to bots that read as a person** (`loom.delegation_consents`): a user erasure
+  takes every consent whose person is the user, or that the user revoked, under any
+  spelling the directory ties to them, and a namespace erasure every consent that names
+  the namespace. It revokes each live one first, so no token issued under it is served,
+  and then deletes every version of each, since deleting only the matched version would
+  bring an older live version back; a consent narrowed out of the namespace since keeps
+  its newest version, and only its older versions that name the namespace are deleted.
+  Erasing an admin therefore ends the consents that admin revoked; they read nothing
+  already, and the audit log and the governance journal keep their history as ids
+  ([tokens and grants](../../guides/tokens-and-grants.md#bots-that-read-as-you)).
 
 ### The federated cascade
 

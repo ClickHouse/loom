@@ -211,6 +211,7 @@ Authentication, tokens and identity providers.
 | `LOOM_AUTH_DELEGATION_MAX_DAYS` | `int` | `90` | live | Days a consent lasts from its approval. |
 | `LOOM_AUTH_DELEGATION_LINK_TTL_S` | `int` | `600` | live | Seconds a consent link can be opened; a stale link records nothing. |
 | `LOOM_AUTH_DELEGATION_TOKEN_TTL_S` | `int` | `300` | live | Seconds a delegation access token lives; the bot exchanges again for the next one. |
+| `LOOM_AUTH_DELEGATION_RENEW_NOTICE_DAYS` | `int` | `7` | live | Days before a consent expires that the token exchange and whoami carry a renewal link, which the bot shows the person, at most half of auth_delegation_max_days; 0 sends none. |
 
 ### Timeouts, budgets and caches
 

@@ -3578,11 +3578,13 @@ both tables (`server/memory/app/webhook_boot.py`).
 - Writes are not transactional across tables; bulk writes and cross-namespace promotion
   are not atomic.
 - Loom deletes only what its writer asked to delete
-  ([retention](../concepts/memory.md#retention)). The memory retention window is a
-  removal the operator or a namespace's administrator asks for. One path retires
-  documents nobody asked it to: the copies of a source assigned to a worker subject, once nobody has
-  verified its connection within the copy age bound
-  ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)).
+  ([retention](../concepts/memory.md#retention)), the memory retention window being a
+  removal the operator or a namespace's administrator asks for, with two exceptions: the
+  copies of a source assigned to a worker subject are retired once nobody has verified
+  its connection within the copy age bound
+  ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)),
+  and a provider's terms (`TERMS_CAUSES`) purge, one hop, the rows any writer derived
+  from a decision they delete ([terms causes](decision-lineage.md#terms-causes)).
 - An authored link (`memory.link`) never joins a key to itself (422 `SELF_LINK`), and each
   author holds its own row of an edge in `loom.operator_edges`, whose sort key ends with
   `author`: a tombstone retracts its writer's row alone, and every reader takes an edge's

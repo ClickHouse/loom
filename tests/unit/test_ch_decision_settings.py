@@ -15,6 +15,7 @@ fixtures stand in for, and `REGISTRY_READS`, each with the consistency it is sen
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -29,7 +30,7 @@ from server.auth.reader_identity import ReaderIdentity
 from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
-from server.core import ch, control_state, grant_cache, idempotency
+from server.core import ch, control_state, grant_cache, idempotency, lease_writes
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
@@ -78,8 +79,15 @@ from server.live.domain import reduce as live_reduce
 from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
-from server.memory.app import decision_people_read, decision_versions_read
+from server.memory.app import (
+    decision_cascade_acts,
+    decision_people_read,
+    decision_purge,
+    decision_versions_read,
+)
 from server.memory.store import MemoryRow, entity_records, history
+from server.memory.store import decision_purge as decision_purge_store
+from server.memory.store import shared as shared_repo
 
 OFF = {"use_query_condition_cache": 0}
 # Kept before the unit suite's stand-in replaces it for every read of withheld sources.
@@ -478,8 +486,65 @@ async def _deleted_item_retraction(client: _SettingsRecorder) -> None:
     await item_links_write._retract("acme", "docs", [gone], item_links_write.EVERY_ASSERTER)
 
 
+async def _decision_purge_reads(client: _SettingsRecorder) -> None:
+    """The decision purge's reads: the rows derived from a decision a provider's terms
+    purge, the suggestions it deletes, a group's reads before its deletes (a busy fence
+    stops it there), what its mutations take, and its residue check."""
+    c: Any = client
+    await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
+    await decision_purge_store.suggestion_prints(
+        "acme", "team", ["note:a"], [("agent-x", "u1", "s1", "note:b")], ch=c
+    )
+    await decision_purge_store.mutations_due(
+        "acme", "team", {("agent-x", "u1", "s1", "note:a"): {"m1"}}, ch=c
+    )
+
+    @asynccontextmanager
+    async def busy(names: list[str], **_: Any) -> AsyncIterator[Any]:
+        raise lease_writes.FenceUnavailableError("busy", kind="busy")
+        yield
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(lease_writes, "fenced_many", busy)
+        group = await decision_purge._purge_group(
+            "acme",
+            "team",
+            ("agent-x", "u1", "s1"),
+            ["note:a"],
+            derived=True,
+            vectors="window",
+            due_by=None,
+        )
+    assert group == []
+    await decision_purge_store.residue("acme", "team", ["note:a"], {"note:a": {"m1"}}, ch=c)
+
+
+async def _derived_purge_reads(client: _SettingsRecorder) -> None:
+    """The reads that decide which rows a provider's terms purge with a decision and how:
+    the edges into its key, a derived decision's own terms marks, the edges a wait between
+    decisions is traced along, whether a promoted row is live to be demoted, and whether a
+    derived memory head is live to be tombstoned."""
+    acts = decision_cascade_acts
+    c: Any = client
+    await shared_repo.promotion_heads("acme", "team", ["note:s"], ch=c)
+    head: Any = SimpleNamespace(created_at=datetime(2026, 12, 1, tzinfo=UTC))
+    batch = acts.Batch(
+        "acme", "team", "p1", {"decision:k": head}, {}, lambda ref: True, {}, Counter()
+    )
+    due = datetime(2026, 12, 2, tzinfo=UTC)
+    assert await acts.purge_derived_of(
+        batch, ["decision:k"], cause="rolling_expired", due_by=due, purging=()
+    ) == {"decision:k"}
+    assert await acts._terms_marked(batch, ["decision:e"]) == set()
+    assert await acts._waiting_on(batch, {"decision:e"}, ["decision:k"]) == set()
+    row = ("acme", "team", "agent-x", "-", "-", "note:x")
+    assert await acts._leave_reads(batch, [row], {}, "rolling_expired") == ([row], set())
+
+
 # Each decision funnel, driven against the recording client.
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
+    "decision purge reads": _decision_purge_reads,
+    "derived purge reads": _derived_purge_reads,
     "erasure residue census": lambda c: census.residue_census(
         "acme",
         "user_id",
@@ -549,6 +614,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         unended=consent.UNENDED,
         ch=c,  # type: ignore[arg-type]
     ),
+    # The consents a person lists, cut to their view, and the one a revoke names by its id.
+    "delegation consent listing": lambda c: consent.listing(
+        "acme", persons=["ada"], view=None, limit=10
+    ),
+    "delegation consent by id": lambda c: consent.by_id("acme", "c" * 32),
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),

@@ -1,0 +1,314 @@
+"""People list and revoke the bots that read as them (`delegation.list`,
+`delegation.revoke`): who may call each, the cut of every row to the caller's view, and
+the answer that never tells a consent the caller may not reach from a missing one."""
+
+from __future__ import annotations
+
+import base64
+import json
+import math
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.auth import aliases, authz, consent, fail_closed, org_view
+from server.auth.jwt import AuthInfo
+from server.auth.org_view import OrgWideView
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    NotFoundError,
+    ValidationError,
+)
+from server.identity.api.models_delegation import DelegationListInput, DelegationRevokeInput
+from server.identity.app import delegation as h
+from server.settings import settings
+from tests.unit.principals import acting_as
+
+CID = "a" * 32
+
+
+def _person(subject: str = "ada@example.com", **over: Any) -> AuthInfo:
+    fields: dict[str, Any] = {
+        "subject": subject,
+        "org": "acme",
+        "namespaces": ("support",),
+        "roles": (authz.Role.VIEWER,),
+        "is_service_account": False,
+        "session_id": "sess-1",
+        **over,
+    }
+    return AuthInfo(**fields)
+
+
+def _consent(**over: Any) -> consent.Consent:
+    now = datetime.now(UTC)
+    fields: dict[str, Any] = {
+        "org": "acme",
+        "bot": "helpdesk",
+        "person": "ada@example.com",
+        "consent_id": CID,
+        "roles": (("support", "viewer"), ("secret", "viewer")),
+        "granted_at": now - timedelta(days=1),
+        "expires_at": now + timedelta(days=60),
+        "revoked": False,
+        **over,
+    }
+    return consent.Consent(**fields)
+
+
+class World:
+    """The consents, the caller's view, the directory and what each read was asked."""
+
+    def __init__(self) -> None:
+        self.consents = [_consent()]
+        self.view: OrgWideView | None = OrgWideView(hidden=frozenset({"secret"}), readable=None)
+        self.listed: list[dict[str, Any]] = []
+        self.used: dict[str, datetime] | None = {CID: datetime(2026, 12, 20, tzinfo=UTC)}
+        self.used_asked: list[list[str]] = []
+        self.more = False
+        self.org_admin = False
+        self.reach: dict[str, bool | None] = {}
+        self.revoked: list[tuple[str, str, str]] = []
+        self.directory_fails = False
+        self.unverified = 0
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> World:
+    w = World()
+
+    async def listing(org: str, **kw: Any) -> tuple[list[consent.Consent], bool]:
+        w.listed.append({"org": org, **kw})
+        return list(w.consents), w.more
+
+    async def last_used(org: str, ids: list[str]) -> dict[str, datetime] | None:
+        w.used_asked.append(list(ids))
+        return None if w.used is None else {k: v for k, v in w.used.items() if k in ids}
+
+    async def view(auth: AuthInfo, org: str, **_: Any) -> OrgWideView | None:
+        return w.view
+
+    async def canonical(org: str, subject: str, **_: Any) -> str:
+        if w.directory_fails:
+            raise RuntimeError("directory away")
+        return subject.lower()
+
+    async def tied(org: str, subject: str, **_: Any) -> list[str]:
+        return ["user:ada"] if subject == "ada@example.com" else []
+
+    async def by_id(org: str, consent_id: str) -> consent.Consent | None:
+        return next((c for c in w.consents if (c.org, c.consent_id) == (org, consent_id)), None)
+
+    async def revoke(org: str, key: consent.ConsentKey, *, by: str, reason: str) -> bool:
+        w.revoked.append((key.consent_id, by, reason))
+        return True
+
+    async def row_reach(org: str, ns: str, role: Any) -> bool | None:
+        return w.reach.get(ns, False)
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(consent, "listing", listing)
+    monkeypatch.setattr(consent, "last_used", last_used)
+    monkeypatch.setattr(consent, "by_id", by_id)
+    monkeypatch.setattr(consent, "revoke", revoke)
+    monkeypatch.setattr(org_view, "org_wide_view", view)
+    monkeypatch.setattr(aliases, "canonical_subject", canonical)
+    monkeypatch.setattr(aliases, "aliases_of", tied)
+    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: w.org_admin)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(
+        fail_closed, "note_answered_unverified", lambda: setattr(w, "unverified", w.unverified + 1)
+    )
+    return w
+
+
+async def _list(auth: AuthInfo | None, **kw: Any) -> Any:
+    with acting_as(auth):
+        return await h.handle_delegation_list(DelegationListInput(org="acme", **kw))
+
+
+async def _revoke(auth: AuthInfo | None, consent_id: str = CID) -> Any:
+    with acting_as(auth):
+        return await h.handle_delegation_revoke(
+            DelegationRevokeInput(org="acme", consent_id=consent_id)
+        )
+
+
+# -- the listing ------------------------------------------------------------------------------
+
+
+async def test_a_person_lists_their_consents_cut_to_their_view(world: World) -> None:
+    out = await _list(_person())
+    [asked] = world.listed
+    assert asked["persons"] == ["ada@example.com", "user:ada"]
+    assert asked["bot"] == "" and asked["after"] == ("", "", "")
+    assert asked["view"] is world.view and asked["limit"] == 50
+    [row] = out.delegations
+    assert row.namespaces == ["support"]  # `secret` is hidden from the caller
+    # A row cut to the view answers no last use: its tokens may serve reads it hides.
+    assert row.last_used_at is None and world.used_asked == [[]]
+    assert (row.bot, row.person, row.renewable) == ("helpdesk", "ada@example.com", False)
+    assert out.next_cursor == "" and out.last_use_unread is False
+
+
+async def test_an_uncut_row_answers_its_last_use_and_whether_renewal_is_due(
+    world: World,
+) -> None:
+    world.view = OrgWideView(hidden=frozenset(), readable=None)
+    world.consents = [_consent(expires_at=datetime.now(UTC) + timedelta(days=2))]
+    [row] = (await _list(_person())).delegations
+    assert row.last_used_at == datetime(2026, 12, 20, tzinfo=UTC)
+    assert row.renewable is True and world.used_asked == [[CID]]
+    world.used = None
+    out = await _list(_person())
+    assert out.last_use_unread is True and out.delegations[0].last_used_at is None
+
+
+async def test_the_next_page_starts_after_the_last_rows_key(world: World) -> None:
+    world.more = True
+    out = await _list(_person(), limit=1)
+    assert world.listed[0]["limit"] == 1 and out.next_cursor
+    await _list(_person(), cursor=out.next_cursor)
+    assert world.listed[1]["after"] == ("helpdesk", "ada@example.com", CID)
+    with pytest.raises(ValidationError) as bad:
+        await _list(_person(), cursor=base64.urlsafe_b64encode(b'{"a":1}').decode())
+    assert bad.value.extra["field"] == "cursor"
+    with pytest.raises(ValidationError):
+        await _list(_person(), cursor="not base64 at all!")
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [
+        _person("sa:ci", is_service_account=True),
+        _person(session_id=""),  # a personal token, no sign-in session
+        _person(act="sa:helpdesk", reads_as_creator=True, creator="ada@example.com"),
+    ],
+    ids=["service-account", "no-session", "delegation-token"],
+)
+async def test_only_a_persons_own_sign_in_lists_their_consents(
+    world: World, auth: AuthInfo
+) -> None:
+    with pytest.raises(AuthInsufficientError):
+        await _list(auth)
+    assert world.listed == []
+
+
+async def test_a_third_party_clients_session_of_the_person_lists_their_consents(
+    world: World,
+) -> None:
+    """An MCP client the person signed in to lists them, as the ops' MCP surface needs; only
+    a token that reads as the person is refused."""
+    out = await _list(_person(first_party=False))
+    assert [r.consent_id for r in out.delegations] == [CID]
+
+
+async def test_the_own_scope_takes_no_filter_and_no_other_org(world: World) -> None:
+    with pytest.raises(ValidationError):
+        await _list(_person(), bot="helpdesk")
+    with pytest.raises(AuthInsufficientError):
+        await _list(_person(org="other"))
+    assert world.listed == []
+
+
+async def test_an_org_admin_lists_every_persons_consents_by_bot_or_person(world: World) -> None:
+    with pytest.raises(AuthInsufficientError, match="org admin"):
+        await _list(_person(), scope="org")
+    world.org_admin = True
+    await _list(_person("admin@example.com"), scope="org", bot="helpdesk")
+    assert world.listed[0]["persons"] is None and world.listed[0]["bot"] == "helpdesk"
+    await _list(_person("admin@example.com"), scope="org", person=" ADA@Example.com ")
+    assert world.listed[1]["persons"] == ["ada@example.com", "user:ada"]
+
+
+async def test_an_unreadable_directory_or_view_refuses_and_never_lists_less(
+    world: World,
+) -> None:
+    world.directory_fails = True
+    with pytest.raises(BackendUnavailableError):
+        await _list(_person())
+    world.directory_fails = False
+    world.view = None
+    with pytest.raises(BackendUnavailableError):
+        await _list(_person())
+    assert world.listed == []
+
+
+# -- the revoke -------------------------------------------------------------------------------
+
+
+async def test_a_person_revokes_their_consent_and_learns_when_it_takes_effect(
+    world: World,
+) -> None:
+    out = await _revoke(_person())
+    assert world.revoked == [(CID, "ada@example.com", "delegation_revoked")]
+    assert out.revoked is True and out.consent_id == CID
+    assert out.effective_within_s == math.ceil(settings.jwt_revocation_cache_ttl_seconds)
+    assert h.revoke_audit_subject(
+        DelegationRevokeInput(org="acme", consent_id=CID), out.model_dump()
+    ) == {"consent_id": CID, "revoked": True}
+
+
+async def test_a_consent_revoked_already_answers_so_and_writes_nothing(world: World) -> None:
+    world.consents = [_consent(revoked=True)]
+    out = await _revoke(_person())
+    assert out.revoked is False and world.revoked == []
+
+
+async def test_a_stranger_gets_the_answer_of_a_missing_consent(world: World) -> None:
+    stranger = _person("bob@example.com")
+    with pytest.raises(NotFoundError) as theirs:
+        await _revoke(stranger)
+    with pytest.raises(NotFoundError) as missing:
+        await _revoke(stranger, consent_id="b" * 32)
+    assert str(theirs.value).replace(CID, "") == str(missing.value).replace("b" * 32, "")
+    assert world.revoked == [] and world.unverified == 0
+
+
+async def test_an_org_admin_revokes_only_a_consent_their_view_reaches(world: World) -> None:
+    world.org_admin = True
+    world.consents = [_consent(roles=(("secret", "viewer"),))]
+    with pytest.raises(NotFoundError):
+        await _revoke(_person("admin@example.com"))
+    world.consents = [_consent()]
+    await _revoke(_person("admin@example.com"))
+    assert world.revoked == [(CID, "admin@example.com", "delegation_revoked")]
+
+
+async def test_a_namespace_admin_revokes_a_consent_naming_their_namespace(world: World) -> None:
+    world.reach = {"support": True}
+    await _revoke(_person("lead@example.com"))
+    assert [by for _, by, _ in world.revoked] == ["lead@example.com"]
+
+
+async def test_a_check_that_could_not_be_read_refuses_as_missing_and_says_so(
+    world: World,
+) -> None:
+    world.reach = {"support": None}
+    with pytest.raises(NotFoundError):
+        await _revoke(_person("lead@example.com"))
+    assert world.unverified == 1 and world.revoked == []
+
+
+async def test_a_bot_never_revokes_the_consent_it_reads_under(world: World) -> None:
+    token = _person(act="sa:helpdesk", reads_as_creator=True, creator="ada@example.com")
+    with pytest.raises(AuthInsufficientError):
+        await _revoke(token)
+    assert world.revoked == []
+
+
+def test_a_cursor_is_the_rows_key_and_nothing_else() -> None:
+    c = replace(_consent(), bot="b", person="p")
+    assert json.loads(base64.urlsafe_b64decode(h._cursor(c))) == ["b", "p", CID]
+
+
+def test_the_cursor_of_the_longest_bot_and_person_is_taken_back() -> None:
+    """Fails when a `next_cursor` the op answers is longer than its own input admits: a
+    bot name of 63 characters and a subject of 320 characters out of ASCII."""
+    c = replace(_consent(), bot="b" * 63, person="\U0001f600" * 320)
+    cursor = h._cursor(c)
+    assert DelegationListInput(org="acme", cursor=cursor).cursor == cursor
+    assert h._after(cursor) == (c.bot, c.person, CID)

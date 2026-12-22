@@ -273,9 +273,11 @@ the delta and interval when the comparison is not withheld), each arm's answer
 correctness, judge errors and reader tokens. The reader has no tools, so the arm measures
 what the delivered text changes in an answer, not tool calls. The paid arm refuses to
 start when its worst case exceeds what `--max-usd` leaves, and starts only after the free
-report is written and every free gate passed. Its verdict sets the exit code: 1 on `fail`,
-3 when `withheld` or `unresolved`. `--agent --dry-run` prints its calls and worst-case
-spend. Run the paid arm only on the owner's request.
+report is written and every free gate passed. Its verdict sets the exit code (1 on `fail`,
+3 when `withheld` or `unresolved`), so the arm prints its verdict on every run, as the
+block for a published pair and as the reason for a withheld one, and the harness takes
+no `--gate`. `--agent --dry-run` prints its calls and worst-case spend. Run the paid arm
+only on the owner's request.
 
 ## 1. Prepare a server with real providers
 

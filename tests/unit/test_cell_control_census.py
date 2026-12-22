@@ -348,7 +348,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_followers_sql", "DELETE FROM", "loom.{t}"): 1,
     },
     # The privacy purges over their fixed lists of tables (`PURGED_TABLES`,
-    # `DECISION_PURGE_TABLES`), and the removal records' own table by key.
+    # `DECISION_PURGE_TABLES`, `DERIVED_PURGE_TABLES`), and the removal records' own table
+    # by key.
     "server/knowledge/store/document_purge.py": {
         ("_purge_slice", "DELETE FROM", "{table}"): 2,
         # `loom.link_audit_labels`, the extractor audit samples below each floor.
@@ -373,6 +374,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_graph", "DELETE FROM", "{table}"): 1,
         ("delete_links", "DELETE FROM", "{table}"): 1,
         ("delete_after_graph", "DELETE FROM", "{table}"): 1,
+        ("delete_derived", "DELETE FROM", "{table}"): 1,
+        ("delete_key_derived", "DELETE FROM", "{table}"): 2,
     },
     # The older versions of a hold released scrubbed, by literal (hold number, version).
     "server/knowledge/store/legal_holds.py": {

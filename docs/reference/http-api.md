@@ -54,8 +54,11 @@ always empty in a whoami answer. A SCIM route answers it in SCIM's error form, a
 only what that subject may read, within the caller's roles) or `attribution`. `ceiling`, for
 a bot's token or one acting strictly that carries namespace roles, lists those roles, which
 bound every call (`[{"namespace", "role"}]`). A delegation token also gets `act`, the bot
-that holds it and reads as the person in `subject` (`sa:<bot>`), and `delegation_id`, the
-consent it reads under ([bots that read as a person](../architecture/delegation.md)).
+that holds it and reads as the person in `subject` (`sa:<bot>`), `delegation_id`, the
+consent it reads under, and `consent_expires_at`, when that consent ends (null for a token
+minted without it). From `auth_delegation_renew_notice_days` before that end it also gets
+`renewal_link`, a page where the person extends the consent
+([bots that read as a person](../architecture/delegation.md#renewal)).
 `sender_constrained` is true for a token bound to a proof key (its `cnf.jkt` claim), which
 is served only with `Authorization: DPoP` and a proof of that key
 ([tokens bound to the bot's key](../operations/sso.md#tokens-bound-to-the-bots-key-dpop)).
