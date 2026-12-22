@@ -14105,7 +14105,7 @@ in ClickHouse as before.
      `tests/unit/test_catalog_probe.py` check N's side; the mixed-version gate does not
      check this rule.
 
-631. **A bot's own quota and a rate limiter that fails** (`337_agent_spend_by_bot.sql`;
+631. **A bot's own quota and a rate limiter that fails** (`338_agent_spend_by_bot.sql`;
      the runtime override kind `ratelimit.subject`; the setting `ratelimit_on_error`; the
      `ops.incidents` kind `admission`):
      - The migration changes only the query of `loom.agent_spend_hourly_refresh`, adding a
@@ -14261,7 +14261,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   skipped where the base build has the migration);
 - a bot quota this build stores (`daily_requests: 1`) refuses the bot's second call on
   this build with a 429 `bot_daily_requests`, and a base build that does not read the
-  override kind serves every call of the bot (`bot_quota_across`, rule 629; skipped where
+  override kind serves every call of the bot (`bot_quota_across`, rule 631; skipped where
   the base build carries the bot quota);
 - while a base build without the delegation gate serves, this build answers a bot's
   delegation code redemption and token exchange with a 503 `temporarily_unavailable` and

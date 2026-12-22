@@ -1,4 +1,4 @@
-"""The spend rollup's bot rows (scope 'b') come from 337_agent_spend_by_bot.sql, which
+"""The spend rollup's bot rows (scope 'b') come from 338_agent_spend_by_bot.sql, which
 replaces the refresh's query with 170_agent_spend_hourly.sql's plus one grouping set, and
 every reader that sums the namespace and user spend still names its scope, so the bot rows
 add to none of their figures."""
@@ -11,7 +11,7 @@ from server.core.paths import MIGRATIONS_DIR
 from server.observability import budget, otel_probes
 
 FIRST = MIGRATIONS_DIR / "170_agent_spend_hourly.sql"
-BOT = MIGRATIONS_DIR / "337_agent_spend_by_bot.sql"
+BOT = MIGRATIONS_DIR / "338_agent_spend_by_bot.sql"
 
 
 def _query(sql: str, start: str) -> str:
