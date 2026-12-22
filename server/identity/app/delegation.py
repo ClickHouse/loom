@@ -325,13 +325,13 @@ async def handle_delegation_list(input: DelegationListInput) -> DelegationListOu
         persons = await _spellings(input.org, wanted) if wanted else None
     view = await bot_view.view_for(auth, input.org)
     # Only a caller the checks above let in has its cursor reserved and parsed.
-    bot, person, consent_id = _after(input.cursor, 3)
+    after = _after(input.cursor, 3)
     consents, more = await consent.listing(
         input.org,
         persons=persons,
         bot=input.bot,
         view=view,
-        after=(bot, person, consent_id),
+        after=after,
         limit=input.limit,
     )
     shown = [(c, _seen(c.namespaces, view)) for c in consents]
@@ -461,35 +461,48 @@ async def handle_delegation_revoke(input: DelegationRevokeInput) -> DelegationRe
     )
 
 
-async def _opt_out(auth: AuthInfo | None, found: consent.Consent) -> DelegationRevokeOutput:
-    """`delegation.revoke` of a group consent: a person it holds opts out of its bot's
-    group consents, which stand for everyone else, once every live process reads an opt-out;
-    an org admin is sent to `delegation.admin_consent.revoke`; anyone else is told it is
-    missing, as for an id of no consent."""
-    persons: list[str] = []
+async def _held_person(auth: AuthInfo | None, found: consent.Consent) -> str:
+    """The person the caller signs in as when the group consent `found` holds them, '' for
+    none; BackendUnavailableError when the directory, their groups or the consents cannot
+    be read."""
     try:
         persons = await _person(auth)
     except AuthInsufficientError:
-        pass  # no person: the org admin's check decides
-    if persons:
-        person = persons[0]
-        held = (await consent.covering(found.org, person, persons, bot=found.bot)).get(found.bot)
-        if held is not None and found.consent_id in {c.consent_id for c in held.covering}:
-            await machines.require_fleet(ch.get_client(), consent.ADMIN_CONSENT_MIGRATION)
-            if await consent.opt_out(
-                found.org, found.bot, person, admin_consent_id=found.consent_id
-            ):
-                log.info(
-                    "delegation opted out bot=%s opt_out=%s",
-                    log_value(found.bot),
-                    log_value(consent.opt_out_id(found.org, found.bot, person)),
-                )
-            return DelegationRevokeOutput(
-                consent_id=found.consent_id,
-                revoked=False,
-                effective_within_s=math.ceil(settings.jwt_revocation_cache_ttl_seconds),
-                opted_out=True,
+        return ""  # no person
+    person = persons[0]
+    held = (await consent.covering(found.org, person, persons, bot=found.bot)).get(found.bot)
+    holds = held is not None and found.consent_id in {c.consent_id for c in held.covering}
+    return person if holds else ""
+
+
+async def _opt_out(auth: AuthInfo | None, found: consent.Consent) -> DelegationRevokeOutput:
+    """`delegation.revoke` of a group consent: a person it holds opts out of its bot's
+    group consents, which stand for everyone else, once every live process reads an
+    opt-out; an org admin is sent to `delegation.admin_consent.revoke`; anyone else is
+    told it is missing, as for an id of no consent. When whether it holds the caller
+    cannot be read, an org admin gets the 503 and anyone else the missing answer, marked
+    the server's, as `_revoker` answers."""
+    try:
+        person = await _held_person(auth, found)
+    except BackendUnavailableError:
+        if auth is not None and authz.org_wide_admin(auth, found.org):
+            raise  # it may hold the admin, who opts out on a retry
+        fail_closed.note_answered_unverified()
+        raise NotFoundError(f"no consent {found.consent_id} here") from None
+    if person:
+        await machines.require_fleet(ch.get_client(), consent.ADMIN_CONSENT_MIGRATION)
+        if await consent.opt_out(found.org, found.bot, person, admin_consent_id=found.consent_id):
+            log.info(
+                "delegation opted out bot=%s opt_out=%s",
+                log_value(found.bot),
+                log_value(consent.opt_out_id(found.org, found.bot, person)),
             )
+        return DelegationRevokeOutput(
+            consent_id=found.consent_id,
+            revoked=False,
+            effective_within_s=math.ceil(settings.jwt_revocation_cache_ttl_seconds),
+            opted_out=True,
+        )
     if auth is not None and authz.org_wide_admin(auth, found.org):
         raise ValidationError(
             "a group consent is revoked with delegation.admin_consent.revoke",
@@ -626,10 +639,10 @@ async def handle_admin_consent_revoke(input: AdminConsentRevokeInput) -> AdminCo
 async def handle_admin_consent_list(input: AdminConsentListInput) -> AdminConsentListOutput:
     auth = current_auth()
     _org_admin_person(auth, input.org)
-    bot, consent_id = _after(input.cursor, 2)
+    after = _after(input.cursor, 2)
     view = await bot_view.view_for(auth, input.org)
     consents, more = await consent.admin_listing(
-        input.org, bot=input.bot, view=view, after=(bot, consent_id), limit=input.limit
+        input.org, bot=input.bot, view=view, after=after, limit=input.limit
     )
     return AdminConsentListOutput(
         org=input.org,

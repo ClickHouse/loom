@@ -219,4 +219,21 @@ describe("BotGroupConsents", () => {
     answer({ bot: "desk", group: "support-team", revoked: true, effective_within_s: 30 });
     await waitFor(() => expect(toasts.toast).toHaveBeenCalledTimes(1));
   });
+
+  it("holds the other rows' Revoke until the running one ends", async () => {
+    api.listGroupConsents.mockResolvedValue(page([consent("support-team"), consent("sales")]));
+    let answer: (value: unknown) => void = () => {};
+    api.revokeGroupConsent.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    confirmAction.mockResolvedValue(true);
+    render(<BotGroupConsents org="acme" bot="desk" />);
+    const first = await screen.findByRole("button", { name: "Revoke the group consent of desk for support-team" });
+    const other = screen.getByRole("button", { name: "Revoke the group consent of desk for sales" });
+    await userEvent.click(first);
+    await waitFor(() => expect(first).toHaveAttribute("aria-busy", "true"));
+    expect(other).toBeDisabled();
+    expect(first).not.toBeDisabled();
+    answer({ bot: "desk", group: "support-team", revoked: true, effective_within_s: 30 });
+    await waitFor(() => expect(other).not.toBeDisabled());
+    expect(api.revokeGroupConsent).toHaveBeenCalledTimes(1);
+  });
 });

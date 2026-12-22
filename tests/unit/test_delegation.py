@@ -339,6 +339,7 @@ async def test_a_delegation_token_mints_no_service_account_token(world) -> None:
         {"delegation_id": "not-a-consent"},
         {"delegation_id": None},  # a bot without its consent
         {"act": None},  # a consent without its bot
+        {"act": None, "delegation_id": None, "delegation_group": "support-team"},  # a group alone
         {"parents": ["f" * 32]},  # the consent is not its parent
         {"parent_subjects": ["sa:other"]},  # nor the bot its parent subject
         {"creator": "bob"},  # reads as another than its subject

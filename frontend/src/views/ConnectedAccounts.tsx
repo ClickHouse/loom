@@ -277,6 +277,18 @@ function lastUse(row: ShownDelegation): string {
   return row.last_used_at ? `last used ${utcDate(row.last_used_at)}` : "not in 30 days";
 }
 
+/** The rows a page lists, one per consent, with a person's opt-out shown once per bot: it
+ *  covers every group consent of the bot, so the first of them stands for the rest. */
+function oneOptOutPerBot(rows: DelegationRow[]): DelegationRow[] {
+  const opted = new Set<string>();
+  return rows.filter((row) => {
+    if (row.kind !== "admin_group" || !row.opted_out) return true;
+    if (opted.has(row.bot)) return false;
+    opted.add(row.bot);
+    return true;
+  });
+}
+
 /** The consents the person gave bots to read as them, and Revoke; and the org admin's group
  *  consents that hold them, and Opt out, which stops the bot reading as them through any
  *  group. A renewal starts from the bot's own link, so nothing here renews. */
@@ -295,7 +307,7 @@ function BotsThatReadAsYou({ org, subject }: { org: string; subject: string }) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const shown = (page: { delegations: DelegationRow[]; last_use_unread: boolean }) =>
-    page.delegations.map((row) => ({ ...row, lastUseUnread: page.last_use_unread }));
+    oneOptOutPerBot(page.delegations).map((row) => ({ ...row, lastUseUnread: page.last_use_unread }));
 
   useAbortableEffect(
     async (signal, live) => {

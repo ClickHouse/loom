@@ -688,6 +688,23 @@ describe("Bots that read as you", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it("shows an opt-out once for a bot whose consents for two groups hold the person", async () => {
+    vi.mocked(delegationApi.listDelegations).mockResolvedValue(
+      page([
+        grouped("notes-bot", { opted_out: true }),
+        grouped("notes-bot", { opted_out: true, consent_id: "f".repeat(32), group: "sales" }),
+        grouped("desk-bot"),
+        grouped("desk-bot", { consent_id: "e".repeat(32), group: "sales" }),
+      ]),
+    );
+    render(<ConnectedAccounts />);
+    await screen.findAllByRole("button", { name: "Opt out of desk-bot" });
+    const text = (await section()).textContent ?? "";
+    expect(text.split("You opted out of notes-bot reading as you through a group")).toHaveLength(2);
+    // Before the opt-out, each group the bot reads through has its own row.
+    expect(screen.getAllByRole("button", { name: "Opt out of desk-bot" })).toHaveLength(2);
+  });
+
   it("opts out after the confirmation and says when it takes effect", async () => {
     vi.mocked(delegationApi.listDelegations)
       .mockResolvedValueOnce(page([grouped("desk-bot")]))

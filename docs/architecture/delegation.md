@@ -86,10 +86,11 @@ group consent is a row of `loom.delegation_consents` of kind `admin_group`, with
 the group's id, the admin who set it, the bot's namespaces at its roles when it was set, and
 an expiry within `auth_delegation_max_days`. Setting it again for the same bot and group
 keeps its id and the admin who created it and takes the new expiry and roles; an org holds
-at most 1000 live group consents. A set and a revoke of one (bot, group) hold its claim
-(`grant_claims.group_consent_change`), so they never interleave, and a set holds the bot's
-claim from its read of the bot to its write, as an approval does, so no disable lands
-between them. The admin sets it in their own name: a token another minted for them, a bot
+at most 1000 live group consents. A set and a revoke of one (bot, group), the revoke an
+erasure makes included, hold its claim (`grant_claims.group_consent_change`), so they never
+interleave and a set never brings a revoked consent back; a set holds the bot's claim from
+its read of the bot to its write, as an approval does, so no disable lands between them.
+The admin sets it in their own name: a token another minted for them, a bot
 reading as them, an impersonation or a service account is refused.
 
 The bot exchanges a person assertion instead of a refresh grant: a JWT signed by its own

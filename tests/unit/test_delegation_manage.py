@@ -580,6 +580,31 @@ async def test_a_group_consent_that_does_not_hold_the_caller_answers_as_missing(
     assert world.opted == [] and world.revoked == []
 
 
+async def test_a_group_consent_whose_hold_cannot_be_read_answers_as_missing_and_says_so(
+    world: World,
+) -> None:
+    """Fails when a read that cannot tell whether a group consent holds the caller answers
+    a stranger 503: an unknown id answers 404 with no read, so a stranger could tell a
+    group consent's id apart while the directory or the groups are away."""
+    world.consents.append(_covered().covering[0])
+    stranger = _person("bob@example.com")
+    with pytest.raises(NotFoundError) as missing:
+        await _revoke(stranger, consent_id="b" * 32)
+    for away in ("groups_fail", "directory_fails"):
+        setattr(world, away, True)
+        with pytest.raises(NotFoundError) as theirs:
+            await _revoke(stranger, GROUP_CID)
+        setattr(world, away, False)
+        assert str(theirs.value).replace(GROUP_CID, "") == str(missing.value).replace("b" * 32, "")
+    assert world.unverified == 2
+    # An org admin it may hold retries, and opts out once it reads.
+    world.org_admin = True
+    world.groups_fail = True
+    with pytest.raises(BackendUnavailableError):
+        await _revoke(_person("lead@example.com"), GROUP_CID)
+    assert world.unverified == 2 and world.opted == [] and world.revoked == []
+
+
 def test_a_cursor_is_the_rows_key_and_nothing_else() -> None:
     assert json.loads(base64.urlsafe_b64decode(h._cursor("b", "p", CID))) == ["b", "p", CID]
 

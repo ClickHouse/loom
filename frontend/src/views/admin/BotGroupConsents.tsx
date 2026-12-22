@@ -61,7 +61,8 @@ export function BotGroupConsents({ org, bot }: { org: string; bot: string }) {
   // group, or that reads no namespace), which no field of the form can fix.
   const [botError, setBotError] = useState("");
   const [saving, setSaving] = useState(false);
-  // The consent whose revoke is in flight: its button ignores a second press.
+  // The consent whose revoke is in flight: its button ignores a second press, and the
+  // other rows' buttons wait for it.
   const [revoking, setRevoking] = useState("");
 
   useAbortableEffect(
@@ -196,6 +197,7 @@ export function BotGroupConsents({ org, bot }: { org: string; bot: string }) {
                     htmlType="button"
                     aria-label={`Revoke the group consent of ${bot} for ${row.group}`}
                     busy={revoking === row.consent_id}
+                    disabled={revoking !== "" && revoking !== row.consent_id}
                     onClick={() => void revoke(row)}
                   >
                     Revoke

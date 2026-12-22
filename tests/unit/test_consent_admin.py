@@ -418,6 +418,7 @@ async def test_an_erasure_ends_a_group_consent_and_never_an_opt_out(store: Store
     finds only a person's consent: the rows would be deleted with the tokens issued under
     them still served until they expire."""
     c, _ = await _set()
+    [(_, (set_claim, _))] = [entry for entry in store.log if entry[0] == "claim"]
     await consent.opt_out("acme", "helpdesk", "ada", admin_consent_id=c.consent_id)
     del store.log[:]
     group = consent.ConsentKey("helpdesk", "", c.consent_id)
@@ -429,12 +430,38 @@ async def test_an_erasure_ends_a_group_consent_and_never_an_opt_out(store: Store
         "write",
         "auth.delegation_admin_consent_revoked",
     ]
+    # The claim a re-set holds: the two never interleave.
+    assert store.log[0][1][0] == set_claim
     del store.log[:]
     oid = consent.opt_out_id("acme", "helpdesk", "ada")
     assert not await consent.revoke(
         "acme", group._replace(person="ada", consent_id=oid), by="-", reason="erasure"
     )
     assert _steps(store) == ["claim"] and store.log[0][1][0].startswith("consent:")
+
+
+async def test_an_erasure_ends_the_version_a_re_set_wrote_while_it_waited_for_the_claim(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the erasure's revoke of a group consent ends the version it read before
+    taking the claim: its tombstone would not be of the re-set that committed meanwhile."""
+    c, _ = await _set()
+    later = _until(30).replace(tzinfo=None)
+    claims = MemoryClaims()
+
+    async def take(name: str, **kw: Any) -> Any:
+        if name.startswith("group_consent:"):
+            # A re-set that held the claim first commits a later expiry under the same id.
+            newest = store.rows[-1]
+            store.rows.append({**newest, "expires_at": later, "version": newest["version"] + 1})
+        return await claims.take(name, **kw)
+
+    monkeypatch.setattr(grant_claims, "take", take)
+    key = consent.ConsentKey("helpdesk", "", c.consent_id)
+    assert await consent.revoke("acme", key, by="-", reason="erasure")
+    tombstone = store.rows[-1]
+    assert (tombstone["revoked"], tombstone["expires_at"]) == (1, later)
+    assert await consent.admin_live("acme", "helpdesk", "support-team") == []
 
 
 async def test_a_revoked_group_consent_is_never_set_again_under_its_id(store: Store) -> None:

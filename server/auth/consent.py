@@ -487,7 +487,7 @@ async def listing(
     persons: Sequence[str] | None,
     bot: str = "",
     view: org_view.OrgWideView | None,
-    after: tuple[str, str, str] = ("", "", ""),
+    after: Sequence[str] = ("", "", ""),
     limit: int,
 ) -> tuple[list[Consent], bool]:
     """The live person consents of `org` in key order past `after` (bot, person, consent
@@ -862,18 +862,12 @@ async def admin_count(org: str) -> int:
 
 async def _groups_of(org: str, subject: str) -> list[str]:
     """The ids of the groups that hold `subject`, as its group grants read them
-    (`sharing.groups_of`, through the grant cache); BackendUnavailableError (503) when they
-    cannot be read, never a shorter list."""
+    (`sharing.groups_of`, through the grant cache); a 503 when they cannot be read, never a
+    shorter list."""
     from server.auth import sharing
 
-    try:
+    with _unavailable("read the person's groups"):
         held = await sharing.groups_of(org, subject)
-    except LoomServerError:
-        raise
-    except Exception as e:  # any store failure refuses, never a person in no group
-        raise BackendUnavailableError(
-            "the person's groups cannot be read; retry", retryable=True
-        ) from e
     return [g.removeprefix("group:") for g in held]
 
 
@@ -938,7 +932,7 @@ async def admin_listing(
     *,
     bot: str = "",
     view: org_view.OrgWideView | None,
-    after: tuple[str, str] = ("", ""),
+    after: Sequence[str] = ("", ""),
     limit: int,
 ) -> tuple[list[Consent], bool]:
     """The live group consents of `org` in key order past `after` (bot, consent id), at

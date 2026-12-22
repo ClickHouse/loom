@@ -9,6 +9,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pydantic
 import pytest
 
 from server.auth import authz, consent, machines, org_view, sharing
@@ -308,3 +309,32 @@ async def test_the_listing_cuts_each_consent_to_the_admins_view_and_pages(world:
     world.consents = [replace(world.consents[0], roles=(("secret", "viewer"),))]
     last = await _list(_admin())
     assert last.next_cursor == "" and last.consents[0].namespaces == []
+
+
+@pytest.mark.parametrize("limit", [0, 501])
+def test_a_page_size_out_of_range_is_refused(limit: int) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        AdminConsentListInput(org="acme", limit=limit)
+
+
+async def test_the_next_cursor_walks_every_consent_once_in_key_order(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = [_group_consent(consent_id=n * 32, group=f"team-{n}") for n in "312"]
+
+    async def admin_listing(org: str, *, after: Any, limit: int, **_: Any) -> Any:
+        rest = sorted(
+            (c for c in made if (c.bot, c.consent_id) > tuple(after)),
+            key=lambda c: (c.bot, c.consent_id),
+        )
+        return rest[:limit], len(rest) > limit
+
+    monkeypatch.setattr(consent, "admin_listing", admin_listing)
+    first = await _list(_admin(), limit=2)
+    second = await _list(_admin(), limit=2, cursor=first.next_cursor)
+    assert [c.consent_id for c in first.consents + second.consents] == [
+        "1" * 32,
+        "2" * 32,
+        "3" * 32,
+    ]
+    assert first.next_cursor and second.next_cursor == ""
