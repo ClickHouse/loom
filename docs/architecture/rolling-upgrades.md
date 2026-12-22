@@ -13534,17 +13534,18 @@ in ClickHouse as before.
      N-1 ignores the word `qualify_revision` and answers no turn bound to a revision, so a
      revision waits for a claim N answers. The last commit of a revision turn that N-1
      serves is refused with 422 `UNKNOWN_ARGUMENT` when it carries `revision_contract`, a
-     close match of `contract`, and writes nothing: the worker ends the turn, its lease
-     runs out at the turn's bound, and since no attempt was recorded the next claim N
-     answers binds the revision again. One with no `revision_contract` N-1 serves as a
-     turn of the assigned spec that listed nothing: the report, of another digest, is not
+     close match of `contract`, and writes nothing: the worker ends the turn and its lease
+     runs out at the turn's bound. One with no `revision_contract` N-1 serves as a turn
+     of the assigned spec that listed nothing: the report, of another digest, is not
      stored and its access probe is not judged, as N-1 probes only a report of the
      assigned digest; the probe is retired as on N-1's own turns, since a claim records
      the revision in `qualify_revision_turn`, apart from `qualify_turn`, which N-1 reads
-     as naming a probe. N-1 also records that commit as the assigned
-     digest's last try in `qualify_tried`, with a new `at` and its count of timed-out runs
-     reset, so the assigned spec's next `first`, `retry` or `nightly` run waits up to a
-     day, and it drops a request for the assigned spec made before the turn's claim. A
+     as naming a probe. N-1 also records that commit as the assigned digest's last try in
+     `qualify_tried`, with a new `at` and its count of timed-out runs reset, so the
+     assigned spec's next `first`, `retry` or `nightly` run waits up to a day, and it
+     drops a request for the assigned spec made before the turn's claim. Either way N
+     recorded the claim as the revision's try, so the revision is bound again a day after
+     it, or at the next claim N answers once a namespace admin asks again. A
      `sync_now` with `qualify` and `profile_digest` that N-1 serves records a
      qualification of the assigned spec and names `profile_digest` in `ignored_args`;
      `APPLIED_FIELDS` lists the field, so each SDK raises its not-applied error. N-1's
@@ -13559,7 +13560,7 @@ in ClickHouse as before.
      gate checks that N-1 names both link fields in `ignored_args` and stores the report
      without them, binds a claim listing `qualify_revision` to the assigned spec, refuses
      a revision turn's last commit carrying `revision_contract` and serves one without it
-     as `other_digest`, after which N binds the revision again.
+     as `other_digest`, after which N binds the revision again once it is asked again.
 
 ## What checks them
 

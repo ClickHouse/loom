@@ -265,10 +265,10 @@ def _check_rung(
     permissioned: bool,
     assigned: bool,
     kind: str,
-    held: bool = False,
+    kept: bool = False,
 ) -> None:
     """Whether the data set `name` may take `choice`: its words proven and at most what
-    the terms allow. A `held` rung, one the card keeps through an approval of a revision
+    the terms allow. A `kept` rung, one the card keeps through an approval of a revision
     of the spec, is held to its words alone: the revision's terms cut it in the view
     (`modes.mode_for`), as any spec's do."""
     data_set = next(ds for ds in contract.data_sets if ds.name == name)
@@ -276,10 +276,10 @@ def _check_rung(
     flags = {"team_namespace": team_namespace, "permissioned": permissioned}
     by_terms = modes.terms_ceiling(terms)
     try:
-        modes.check_choice(choice, None if held else by_terms, caps, data_set, **flags)
+        modes.check_choice(choice, None if kept else by_terms, caps, data_set, **flags)
     except modes.RungUnproven as e:
         words = _alternatives(choice.name, modes.held(caps, data_set), **flags)
-        if held:
+        if kept:
             why = (
                 "not proven by the revision; send a lower rung with the approval, or qualify "
                 "a revision that proves this one"
@@ -292,7 +292,7 @@ def _check_rung(
                 f"not proven for the {kind} kind in this release; its proven words allow "
                 f"at most {ceiling}"
             )
-        verb = "keep" if held else "take"
+        verb = "keep" if kept else "take"
         raise ChoiceRefused(
             "rung_unproven",
             f"data set {name!r} cannot {verb} rung {choice.name!r}: {words} {why}",
@@ -334,7 +334,7 @@ def validate_change(
     assigned: bool,
     kind: str,
     always_withhold: bool,
-    prove_held: bool = False,
+    prove_kept: bool = False,
 ) -> CardContract:
     """The card's contract after `change`, or ChoiceRefused for the first check it fails,
     in this order: each data set given a rung is one the source declares; no rung is
@@ -344,7 +344,7 @@ def validate_change(
     at most what the terms allow, and a cache sent, or a stored one when the call moves
     the permission bound, keeps a result no longer than that bound; last, `flag` is no
     deletion action of a source whose copies always withhold past the deletion bound
-    (`always_withhold`: a mirrored source or a worker copy). With `prove_held`, as for an
+    (`always_withhold`: a mirrored source or a worker copy). With `prove_kept`, as for an
     approval of a revision of the spec, a stored rung the call does not send also has its
     words proven; the revision's terms and bounds cut it in the view and refuse nothing,
     as a new spec's do, and one off the ladder reads as `none`. A data set given None,
@@ -402,8 +402,8 @@ def validate_change(
         if name not in names:
             continue  # a data set the spec dropped: no view reads its choice
         chosen = sent.get(name) is not None
-        held = not chosen and prove_held and choice.name in modes.ORDER
-        if chosen or held:
+        kept = not chosen and prove_kept and choice.name in modes.ORDER
+        if chosen or kept:
             _check_rung(
                 name,
                 choice,
@@ -413,7 +413,7 @@ def validate_change(
                 permissioned=permissioned,
                 assigned=assigned,
                 kind=kind,
-                held=held,
+                kept=kept,
             )
         if chosen or bound_moved:
             _check_ttl(name, choice, permissions_s)

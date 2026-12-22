@@ -36,7 +36,7 @@ A new profile digest on an assigned source approves a revision of its spec: it i
 refused until the revision qualified under its own digest on a worker that holds both
 (`conformance.revision_refusal`) and its record proves each rung an admin chose on the
 card for a data set the revision declares, and each rung sent (`contract_admin.changes`
-with `held_rungs`). A rung no admin chose is computed from the proven words, so it
+with `kept_rungs`). A rung no admin chose is computed from the proven words, so it
 follows the revision's. After the registry row, the assignment writes the revision's
 report, declared contract and link pattern as the assigned spec's into the sync state,
 read again there so it keeps the full turn an access switch asked for
@@ -493,7 +493,7 @@ async def _approval(request: _Request, plan: _Plan, held: KnowledgeSource) -> _P
     carried = conformance.approved(detail, digest)
     card = await catalog_admin.stored_card(held)
     changes = contract_admin.changes(
-        CardContext(plan.row, card, detail=carried), request.contract, held_rungs=True
+        CardContext(plan.row, card, detail=carried), request.contract, kept_rungs=True
     )
     return dataclasses.replace(
         plan, card_changes=changes, card=card, detail=carried, approves=digest

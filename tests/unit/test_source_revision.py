@@ -148,6 +148,25 @@ def test_a_revision_turn_that_sent_no_report_is_tried_again_after_a_day(world: _
     assert asked.source.qualify is not None and asked.source.qualify.revision
 
 
+def test_a_revision_turn_that_never_ends_is_tried_again_after_a_day(world: _World) -> None:
+    """Fails when a revision turn whose lease ran out with no last commit, as one whose
+    claim was lost or whose worker died, leaves the revision due at the next claim, which
+    would hold back every turn of the assigned spec while each try ends so; or when the
+    revision is never tried again."""
+    _reported(world)
+    _ask(qualify=True, profile_digest=REVISION)
+    lost = _claim(features=FEATURES, profile_digests=HELD)
+    assert lost.source.qualify is not None and lost.source.qualify.revision
+    world.tick(ops.BOUND + 1)  # the turn's lease ends; no last commit came
+    ordinary = _claim(features=FEATURES, profile_digests=HELD)
+    assert ordinary.source.profile_digest == DIGEST and ordinary.source.qualify is None
+    _done(ordinary.claim)
+    world.tick(conformance.RETRY_AFTER_S)
+    retried = _claim(features=FEATURES, profile_digests=HELD)
+    assert retried.source.profile_digest == REVISION
+    assert retried.source.qualify is not None and retried.source.qualify.revision
+
+
 def test_a_mirrored_revision_turn_judges_its_access_probe(
     world: _World, mirror: Any, probe: _Probe
 ) -> None:

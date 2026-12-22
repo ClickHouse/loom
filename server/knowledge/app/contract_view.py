@@ -154,9 +154,9 @@ def revision_view(
     its words and link pattern as its record holds them, nothing proven before one, and
     whether `knowledge.source.worker_assign` with its digest would pass now, by the
     checks that call makes (`conformance.revision_refusal`, then
-    `contract_admin.held_refusal` over the contract the approval carries); None when none
+    `contract_admin.kept_refusal` over the contract the approval carries); None when none
     waits."""
-    from server.knowledge.app.contract_admin import held_refusal  # it imports this module
+    from server.knowledge.app.contract_admin import kept_refusal  # it imports this module
 
     pending = conformance.pending_revision(detail)
     if pending is None or pending[0] == conformance.spec_digest(src):
@@ -169,7 +169,7 @@ def revision_view(
         carried = conformance.approved(detail, digest)
         contract, report = _read(src, carried, digest=digest)
         if refused is None:
-            refused = held_refusal(src, contract, stored)
+            refused = kept_refusal(src, contract, stored)
         recorded = {
             "words": word_views(contract.capabilities),
             "link_pattern": link_pattern_view(

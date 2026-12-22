@@ -335,9 +335,10 @@ Its last commit sends the revision's declared contract as `revision_contract`, n
 report, the contract and the link pattern in a record beside the assigned spec's
 (`qualification_revision`), answering `stored_revision`. The assigned spec's report, its
 contract, its pattern, the cursor, the counts and the schedule are left as the claim found
-them, so the source's next turn runs under the assigned spec at once. A request newer
-than the last turn bound to the revision makes it due again, and a turn that sent no
-report is asked again after a day.
+them, so the source's next turn runs under the assigned spec at once. The claim of a
+turn bound to the revision is its try: a request newer than that claim makes it due
+again, and a turn that sent no report, or whose last commit never landed, is asked again
+a day after its claim, while the source's turns run under the assigned spec.
 
 `knowledge.source.worker_assign` with the revision's digest is the approval, and its
 preview answers the same. It is refused with 422 `BAD_CONFIG`:
@@ -358,11 +359,12 @@ accepted approval writes the registry row, then carries the record into the sync
 read again under the same sources lease so it keeps the full turn an access switch of
 the same call asked for. The record becomes the assigned spec's report, declared
 contract and link pattern, and the turn that reported becomes the digest's last try, so
-its next `nightly` run is a day after that turn. A write that fails after the row leaves
-the new digest with no report, which proves nothing. The contract view shows a namespace
-admin the revision that waits (`revision`): its digest, when it was asked for, its words
-and link pattern as its record holds them, its report, and whether an approval would
-pass now (`approvable`, `refusal`), by the checks the approval makes.
+its next `nightly` run is a day after that turn. A request made since for another
+revision stays, and that revision is qualified as before. A write that fails after the
+row leaves the new digest with no report, which proves nothing. The contract view shows
+a namespace admin the revision that waits (`revision`): its digest, when it was asked
+for, its words and link pattern as its record holds them, its report, and whether an
+approval would pass now (`approvable`, `refusal`), by the checks the approval makes.
 
 ## Terms
 

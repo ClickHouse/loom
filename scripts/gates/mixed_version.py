@@ -3938,10 +3938,11 @@ class Scenario:
         it carries `revision_contract`, a close match of `contract`, and writes nothing,
         so N shows the revision with no report. Sent without that field, as a revision
         that declares no contract sends it, that build serves it as a turn of the assigned
-        spec whose report is of another digest, so it records no attempt of the revision
-        and N's next claim binds the revision again; N records the report that turn's last
-        commit carries. A base build that lists `link_patterns` knows revisions, and one
-        that does not list `contract_declared` or serves no worker turn is not checked."""
+        spec whose report is of another digest, so it records no report of the revision,
+        whose try N recorded at the claim; once the admin asks again, N's next claim binds
+        the revision again and N records the report that turn's last commit carries. A
+        base build that lists `link_patterns` knows revisions, and one that does not list
+        `contract_declared` or serves no worker turn is not checked."""
         scope = {"org": self.org, "namespace": "mixed-revision"}
         admin = mint(self.org, scope["namespace"])
         subject = "sa:mixed-version-reviser"
@@ -4027,7 +4028,7 @@ class Scenario:
                 "N-1 serves the revision turn's last commit without revision_contract as a "
                 f"turn of the assigned spec ({served.get('qualification')})",
             )
-            self.call("N", "knowledge.source.sync_now", source, admin)
+            self.call("N", "knowledge.source.sync_now", asked, admin)
             again = self.call("N", claim, poll, worker)
             self.check(
                 bound(again) == (revision, True),

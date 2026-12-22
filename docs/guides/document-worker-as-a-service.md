@@ -442,7 +442,9 @@ revision qualified under its own digest and a namespace administrator approved i
 
    The worker's next turn of the source runs the harness on the revision, lists nothing,
    and records the report beside the assigned profile's. A qualification of the assigned
-   profile asked for at the same time or later runs first. `knowledge.source.inspect`
+   profile asked for at the same time or later runs first. A turn that ends with no
+   report, or never ends, is tried again a day after it started; ask again to run it at
+   the next turn. `knowledge.source.inspect`
    shows it to a namespace administrator as `contract.revision`, with `approvable` and
    the `refusal` an approval would get now.
 

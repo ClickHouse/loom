@@ -24,6 +24,7 @@ from tests.unit.test_contract_admin_scope import _Cards
 from tests.unit.test_contract_admin_scope import cards as cards  # the fixture
 
 REVISION = "cd" * 32
+OTHER = "ef" * 32  # a later revision
 PATTERN = "https://notes.example.com/pages/{id}"
 CONTRACT = {
     "data_sets": [{"name": DEFAULT_DATA_SET, "words": ["listing"]}],
@@ -208,6 +209,24 @@ def test_an_approved_revision_becomes_the_assigned_spec(registry: _Registry) -> 
     assert registry.states == before
 
 
+def test_an_approval_keeps_a_request_for_another_revision(registry: _Registry) -> None:
+    """Fails when approving a revision that reported drops a request made since for
+    another revision, which no turn would then qualify and nobody would be told of."""
+    _assign()
+    later = conformance.revision_request(OTHER, "2026-03-10T11:55:00+00:00")
+    _seed(registry, _recorded() | later)
+    assert _assign(profile_digest=REVISION).changed
+    detail = json.loads(registry.states["notes"]["detail"])
+    assert detail[conformance.REVISION_KEY] == later[conformance.REVISION_KEY]
+    assert conformance.REVISION_RECORD_KEY not in detail
+    at = datetime(2026, 3, 10, 13, 0, tzinfo=UTC)
+    held = [REVISION, OTHER]
+    due = conformance.revision_due(
+        detail, REVISION, now=at, held=held, features=[conformance.QUALIFY_REVISION]
+    )
+    assert due == OTHER
+
+
 def test_an_approval_beside_a_narrowing_keeps_the_full_turn_the_switch_asks_for(
     registry: _Registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -291,7 +310,7 @@ def test_an_approval_keeps_the_rung_an_admin_chose_that_the_revision_proves(
     assert cards.written == []
 
 
-def test_a_held_rung_is_cut_by_the_revisions_terms_and_bounds_not_refused(
+def test_a_kept_rung_is_cut_by_the_revisions_terms_and_bounds_not_refused(
     registry: _Registry, cards: _Cards
 ) -> None:
     """Fails when a rung an admin chose is refused an approval for what the revision's

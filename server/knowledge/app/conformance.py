@@ -31,11 +31,12 @@ A revision of the spec, mounted beside the assigned one, takes effect only once 
 qualifies under its own digest and a namespace admin approves it. A namespace admin asks
 for its qualification (`REVISION_KEY`), and the next claim of a worker that holds both
 digests and qualifies revisions is a turn bound to the revision, unless a request for the
-assigned spec made since waits (`revision_due`). That turn's report, declared contract
-and link pattern go to a record beside the assigned spec's (`revision_recorded`). An
-approval is refused until that record holds a live report of the revision and a passed
-check of the link pattern it declares (`revision_refusal`), and then carries it into the
-assigned keys (`approved`).
+assigned spec made since waits (`revision_due`); that claim is the revision's try
+(`revision_claimed`). The turn's report, declared contract and link pattern go to a
+record beside the assigned spec's (`revision_recorded`). An approval is refused until
+that record holds a live report of the revision and a passed check of the link pattern
+it declares (`revision_refusal`), and then carries it into the assigned keys
+(`approved`).
 """
 
 from __future__ import annotations
@@ -181,7 +182,7 @@ PATTERN_KEY: Final = "declared_link_pattern"
 # Inside a stored report: the harness's check of the spec's link pattern on its fixtures.
 CHECK_KEY: Final = "link_pattern_check"
 # {digest, requested_at, claimed_at}: the one revision of the spec a namespace admin asked
-# to qualify, and when the last of its turns whose last commit landed was claimed.
+# to qualify, and when the last turn bound to it was claimed: its try, ended or not.
 REVISION_KEY: Final = "qualify_revision"
 # {holder, digest}: the turn a claim bound to a revision, until that turn's last commit;
 # the source's next claim drops it. Apart from TURN_KEY, whose every record the build
@@ -688,10 +689,11 @@ def revision_due(
     `now` should qualify in place of its spec; '' for none. Due for a claim whose worker
     holds the revision (`held`) and qualifies revisions (`features`), while the revision
     a namespace admin asked for by `now` is not the assigned spec and no turn claimed
-    since that request reported on it, unless the last such turn sent no report and was
-    claimed within RETRY_AFTER_S. A request for the assigned spec made with it or since,
-    by `now`, goes first (`requested`); one made before it waits, so a request no turn
-    answers, as for a spec that sends no report, holds back no revision asked for later."""
+    since that request reported on it, unless the last turn bound to it was claimed
+    within RETRY_AFTER_S (`revision_claimed`), as one whose last commit never landed or
+    carried no report. A request for the assigned spec made with it or since, by `now`,
+    goes first (`requested`); one made before it waits, so a request no turn answers, as
+    for a spec that sends no report, holds back no revision asked for later."""
     pending = pending_revision(detail)
     if pending is None or QUALIFY_REVISION not in features:
         return ""
@@ -711,6 +713,20 @@ def revision_due(
     return digest if now - tried >= timedelta(seconds=RETRY_AFTER_S) else ""
 
 
+def revision_claimed(
+    detail: dict[str, Any], digest: str, *, claimed_at: datetime
+) -> dict[str, Any]:
+    """The sync detail once a turn claimed at `claimed_at` was bound to the revision
+    `digest`: the claim is the revision's try, so a turn whose last commit never lands,
+    as one whose claim was lost, waits RETRY_AFTER_S as one that carried no report does,
+    and the source's turns go on under the assigned spec meanwhile. A request for another
+    revision, made since the claim read the state, is left as it is."""
+    pending = pending_revision(detail)
+    if pending is None or pending[0] != digest:
+        return detail
+    return {**detail, REVISION_KEY: {**detail[REVISION_KEY], "claimed_at": claimed_at.isoformat()}}
+
+
 def revision_recorded(
     detail: dict[str, Any],
     report: KnowledgeSourceWorkerQualification | None,
@@ -725,27 +741,23 @@ def revision_recorded(
 ) -> tuple[dict[str, Any], Status | Literal[""]]:
     """The sync detail once the last commit of a turn claimed at `claimed_at` and bound to
     the revision `digest` carried `report`, and the commit answer's status ('' with no
-    report). The turn counts as the revision's try. A report of `digest` is recorded with
-    the leak `probe`'s outcome and the link pattern's `check` inside, beside the
-    `contract` and the `pattern` the revision declares; the assigned spec's report, its
-    `requalify` and its tries are left as they are. A report of another digest is not
-    recorded."""
-    after = dict(detail)
-    pending = pending_revision(detail)
-    if pending is not None and pending[0] == digest:
-        after[REVISION_KEY] = {**detail[REVISION_KEY], "claimed_at": claimed_at.isoformat()}
+    report). A report of `digest` is recorded with the leak `probe`'s outcome and the
+    link pattern's `check` inside, beside the `contract` and the `pattern` the revision
+    declares; the assigned spec's report, its `requalify` and its tries are left as they
+    are. A report of another digest is not recorded. The claim already counted as the
+    revision's try (`revision_claimed`)."""
     if report is None:
-        return after, ""
+        return detail, ""
     if report.spec_digest != digest:
-        return after, "other_digest"
-    after[REVISION_RECORD_KEY] = {
+        return detail, "other_digest"
+    record = {
         "digest": digest,
         "report": report_json(report, now=now, probe=probe, check=check),
         "contract": contract.model_dump(mode="json") if contract is not None else None,
         "link_pattern": pattern or "",
         "claimed_at": claimed_at.isoformat(),
     }
-    return after, "stored_revision"
+    return {**detail, REVISION_RECORD_KEY: record}, "stored_revision"
 
 
 def _live_report(record: Mapping[str, Any] | None, digest: str) -> Mapping[str, Any] | None:
@@ -800,16 +812,16 @@ def approved(detail: Mapping[str, Any], digest: str) -> dict[str, Any]:
     """The sync detail an approval of the revision `digest` writes: the revision's report,
     declared contract and link pattern as the assigned spec's, and the turn that reported
     it as the digest's last try, so the next run is a day after it; the revision's
-    request and record and the replaced spec's `requalify` dropped, every other key
-    kept. The caller has found the record of `digest` (`revision_record`, which
+    record, its request and the replaced spec's `requalify` dropped, every other key
+    kept, a request for another revision among them, which still waits for its own turn.
+    The caller has found the record of `digest` (`revision_record`, which
     `revision_refusal` reads)."""
     record = revision_record(detail, digest)
     assert record is not None, "an approval needs the revision's record"
-    after = {
-        key: value
-        for key, value in detail.items()
-        if key not in (REVISION_KEY, REVISION_RECORD_KEY, REQUALIFY_KEY)
-    }
+    dropped = {REVISION_RECORD_KEY, REQUALIFY_KEY}
+    if (pending := pending_revision(detail)) is not None and pending[0] == digest:
+        dropped.add(REVISION_KEY)
+    after = {key: value for key, value in detail.items() if key not in dropped}
     report = record.get("report")
     after[REPORT_KEY] = report
     tried: dict[str, Any] = {"digest": digest}

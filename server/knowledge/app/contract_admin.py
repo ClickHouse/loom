@@ -9,7 +9,7 @@ call. A refusal answers 422 and writes nothing. Nothing here writes.
 
 An assignment that approves a revision of a source's spec is checked against what the
 revision's record proves: each rung an admin chose on the card for a data set the
-revision declares, held to its words alone (`held_refusal`), as well as each rung sent.
+revision declares, held to its words alone (`kept_refusal`), as well as each rung sent.
 A rung no admin chose is computed from the proven words, so it follows the revision's."""
 
 from __future__ import annotations
@@ -41,10 +41,10 @@ def _validated(
     stored: CardContract,
     change: ContractChange,
     *,
-    held_rungs: bool = False,
+    kept_rungs: bool = False,
 ) -> CardContract:
     """`stored` after `change`, checked against `contract`, `src`'s declared contract or a
-    revision's (`contract_choice.validate_change`). With `held_rungs` each rung `stored`
+    revision's (`contract_choice.validate_change`). With `kept_rungs` each rung `stored`
     holds for a data set `contract` declares, and `change` does not send, has its words
     proven as well."""
     return contract_choice.validate_change(
@@ -55,20 +55,20 @@ def _validated(
         assigned=domain.is_assigned(src),
         kind=src.kind,
         always_withhold=domain.always_withholds(src),
-        prove_held=held_rungs,
+        prove_kept=kept_rungs,
         **contract_view.mode_flags(src),
     )
 
 
 def changes(
-    ctx: CardContext, sent: Mapping[str, Any], *, held_rungs: bool = False
+    ctx: CardContext, sent: Mapping[str, Any], *, kept_rungs: bool = False
 ) -> dict[str, Any]:
     """The contract columns of `ctx.src`'s card after `sent`, from `ctx.stored` and the
     sync state `ctx.detail` read under the sources lease; {} when nothing changes. A
     terms note a card's lint refuses raises its 422 (`catalog_admin.check_note`), and a
     change the contract does not allow 422 BAD_CONFIG with the refusal's reason and what
     it names (`contract_choice.validate_change`). A rolling Drive source refuses a rung
-    for a data set (reason `rolling_days`): its window is its mode. With `held_rungs`, as
+    for a data set (reason `rolling_days`): its window is its mode. With `kept_rungs`, as
     for an approval of a revision of the spec, each rung an admin chose on the card has
     its words proven as well."""
     from server.knowledge.app import catalog_admin  # it imports this module
@@ -94,13 +94,13 @@ def changes(
     )
     contract = contract_view.contract_of(src, ctx.detail)
     try:
-        new = _validated(src, contract, stored, change, held_rungs=held_rungs)
+        new = _validated(src, contract, stored, change, kept_rungs=kept_rungs)
     except ChoiceRefused as e:
         raise BadConfigError(str(e), reason=e.reason, **e.extra) from None
     return contract_choice.columns_of(new, stored)
 
 
-def held_refusal(
+def kept_refusal(
     src: KnowledgeSource, contract: Contract, stored: CardContract
 ) -> ChoiceRefused | None:
     """Why `knowledge.source.worker_assign`, sent with no contract field, would refuse to
@@ -109,7 +109,7 @@ def held_refusal(
     the first rung an admin chose on the card (`stored`) for a data set the revision
     declares whose words it does not prove (`rung_unproven`); None when it would pass."""
     try:
-        _validated(src, contract, stored, ContractChange(), held_rungs=True)
+        _validated(src, contract, stored, ContractChange(), kept_rungs=True)
     except ChoiceRefused as e:
         return e
     return None

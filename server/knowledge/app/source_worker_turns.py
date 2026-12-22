@@ -69,10 +69,12 @@ registry row, which changes the version the claim names.
 A claim from a worker that holds a revision of the source's spec a namespace admin asked
 to qualify, and lists `qualify_revision`, may be a turn bound to that revision
 (`conformance.revision_due`): its `profile_digest` is the revision's, and it qualifies
-that spec and lists nothing. Its last commit records the report, the declared contract
-and the link pattern the revision sent beside the assigned spec's, and ends the turn
-leaving every other key of the sync state as the claim found it, so the source's next
-turn runs under the assigned spec at once.
+that spec and lists nothing. The claim is the revision's try
+(`conformance.revision_claimed`): a turn that never ends waits as long as one that ends
+with no report. Its last commit records the report, the declared contract and the link
+pattern the revision sent beside the assigned spec's, and ends the turn leaving every
+other key of the sync state as the claim found it, so the source's next turn runs under
+the assigned spec at once.
 """
 
 from __future__ import annotations
@@ -605,7 +607,8 @@ async def _under_lease(
             return None
         qualify, digest = _qualify_turn(src, found.config, detail, features, held, claimed_at)
         if _noted(qualify) or any(k in detail for k in _CLAIM_KEYS):
-            await _qualify_noted(src, claim, detail.get(conformance.TURN_KEY), qualify, digest)
+            stale = detail.get(conformance.TURN_KEY)
+            await _qualify_noted(src, claim, stale, qualify, digest, claimed_at=claimed_at)
         with sequential_reads():  # a replica behind the last turn's uploads
             home = await mirrors.assigned_home(src)
             copies = await store.count_assigned_copies(src.org, home, src.source_id) if home else 0
@@ -700,14 +703,17 @@ async def _qualify_noted(
     stale: object,
     qualify: KnowledgeSourceWorkerQualify | None,
     digest: str,
+    *,
+    claimed_at: datetime,
 ) -> None:
-    """Record in the sync state the qualification `qualify` the new turn `claim` runs when
-    it names an access probe (`TURN_KEY`) or binds the revision `digest`
-    (`REVISION_TURN_KEY`), in place of the records an earlier turn left, whose access
-    probe (`stale`) is retired first: the copy a last commit keeps named, or the probe of
-    a claim that was lost or a turn that timed out. One write under the sources lease, on
-    the state read again there, which a commit writes under the same lease, so neither
-    loses the other's keys."""
+    """Record in the sync state the qualification `qualify` the new turn `claim`, claimed
+    at `claimed_at`, runs when it names an access probe (`TURN_KEY`) or binds the
+    revision `digest` (`REVISION_TURN_KEY`, and the claim as the revision's try), in
+    place of the records an earlier turn left, whose access probe (`stale`) is retired
+    first: the copy a last commit keeps named, or the probe of a claim that was lost or a
+    turn that timed out. One write under the sources lease, on the state read again
+    there, which a commit writes under the same lease, so neither loses the other's
+    keys."""
     if stale_id := _canary_id(stale):
         turn = await current(src.org, src.namespace, src.name, claim)
         await _retire_uris(turn, [copy_uri(turn.src, stale_id)])
@@ -724,6 +730,7 @@ async def _qualify_noted(
             }
         if qualify is not None and qualify.revision:
             after[conformance.REVISION_TURN_KEY] = {"holder": _holder(claim), "digest": digest}
+            after = conformance.revision_claimed(after, digest, claimed_at=claimed_at)
         await store.write_state(
             src.org,
             src.namespace,

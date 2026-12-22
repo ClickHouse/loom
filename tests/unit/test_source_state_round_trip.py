@@ -35,8 +35,8 @@ CARRIES: dict[tuple[str, str, int], str] = {
     "`schedule.ended` and `holds.observed`, which copy the detail",
     ("knowledge/app/source_worker_turns.py", "_record", 0): "a held put's record, through "
     "`holds.hold` and `holds.admit`, which copy the detail",
-    ("knowledge/app/source_worker_turns.py", "_qualify_noted", 0): "a claim's access probe, "
-    "set on the detail read again under the sources lease",
+    ("knowledge/app/source_worker_turns.py", "_qualify_noted", 0): "a claim's access probe "
+    "or revision turn and try, set on the detail read again under the sources lease",
     ("knowledge/app/source_worker_turns.py", "_revision_commit", 0): "a revision turn's "
     "commit, its keys set on a copy of the detail read under the sources lease",
     ("knowledge/app/assigned_sources.py", "_approve", 0): "an approval of a revision, "
