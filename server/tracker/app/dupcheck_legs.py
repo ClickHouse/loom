@@ -8,8 +8,8 @@ configuration: a Loom error of category `configuration`, such as `GATEWAY_REQUIR
 the embedder's refused key or unknown model, which the transports answer as
 PROVIDER_REFUSED. `classify` turns the failure into a short reason code, a fixed message
 (never the upstream text, which may carry SQL or a URL) and whether the failure is
-transient. The deadline is the op's
-latency budget, started when the call arrives; a retry runs only inside it.
+transient. The deadline is the op's latency budget, started when the call arrives; a
+retry runs only inside it.
 Pure half: the handler runs the reads (`server.tracker.app.dupcheck`).
 """
 
