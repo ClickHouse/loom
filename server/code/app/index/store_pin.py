@@ -113,17 +113,12 @@ async def _live_row(cfg: Any, ch: Any) -> dict[str, Any]:
 
 
 async def _live_store(cfg: Any, ch: Any) -> str:
-    """The store the registry row names now, read under the branch's locks: the one `cfg` was
-    asked with, "" for an index with rows of its own. A request that carries an older view finds
-    nothing to delete."""
+    """The store the registry row names now, read under the branch's claim, "" for an index with
+    rows of its own: the claim covers what changed since the request, whose `cfg` decides
+    nothing."""
     row = await _live_row(cfg, ch)
     if row.get("pinned"):
         raise ValidationError(
             f"{quoted_name(cfg.namespace)} is pinned already", code="ALREADY_PINNED"
         )
-    store = str(row.get("content_store") or "")
-    if store != cfg.content_store:
-        raise ValidationError(
-            f"{quoted_name(cfg.namespace)} changed since the request; retry", code="BUSY"
-        )
-    return store
+    return str(row.get("content_store") or "")
