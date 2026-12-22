@@ -54,15 +54,15 @@ page that read part of its list): it is cut then, as one over its budget would b
 what fits beside the continuation.
 
 A cut keeps at least one item, clipped or whole, or a range's text through its first
-non-blank character (one character of a text of whitespace alone), or a page of the
-whitespace before that character when the page cannot hold both: a reply that cannot is
-refused with `ReplyBudgetTooSmallError`, which names the least budget that serves one with
-its continuation. Fitting measures the skeleton once, each item once and a text by the
-escaped length of its slices, and measures the whole reply only to find it over, to confirm
-the result, to size the least reply that keeps a range's text, which bounds the cut, to size
-a page of the whitespace that leads a text and the page after it when that least reply is
-over, and, for a refusal, the least reply that keeps an item, so a large reply costs a few
-full measures.
+non-blank character, or, when the cut names a continuation, one character of a text of
+whitespace alone or a page of the whitespace before that first character when the page
+cannot hold both: a reply that cannot is refused with `ReplyBudgetTooSmallError`, which
+names the least budget that serves one with its continuation. Fitting measures the skeleton
+once, each item once and a text by the escaped length of its slices, and measures the whole
+reply only to find it over, to confirm the result, to size the least reply that keeps a
+range's text, which bounds the cut, to size a page of the whitespace that leads a text and
+the page after it, cut and whole, when that least reply is over, and, for a refusal, the
+least reply that keeps an item, so a large reply costs a few full measures.
 """
 
 from __future__ import annotations
@@ -974,9 +974,11 @@ async def _fit_range(fit: _Fit, *, lead: bool = False) -> Fitted:
         remaining = len(text) - kept if fit.offset is not None else None
         return Cut(reason=fit.reason, dropped=len(flat) or None, clipped=1, remaining=remaining)
 
-    def least_at(kept: int) -> int:
+    def least_at(kept: int, start: int = 0) -> int:
         return fit.measure.whole(
-            fit.with_cut(with_values(rest, {key: text[:kept]}), cut_of(kept), fit.text_next(kept))
+            fit.with_cut(
+                with_values(rest, {key: text[start:kept]}), cut_of(kept), fit.text_next(kept)
+            )
         )
 
     # Keep the text through its first non-blank character (one character of a text of
@@ -992,18 +994,16 @@ async def _fit_range(fit: _Fit, *, lead: bool = False) -> Fitted:
     least, end = least_at(one), len(text)
     if least > fit.chars and one > 1 and continues:
         # Leading whitespace the page cannot hold with the character after it is paged by
-        # characters, up to that character, when the page after it, which holds that
-        # character alone with what it brings (its fence and the line on the markers), fits
-        # too: a blank page is never fenced, so it is measured as sent. That page is
-        # measured whole, since the text block and the structured content count some
-        # whitespace differently. Otherwise the cut is refused for the larger of the two
-        # pages, so a walk at that budget reads on past the whitespace. A cut with no
-        # continuation serves no page of it.
+        # characters, up to that character, when the page after it fits too: the rest of
+        # the text whole, or that character alone with what it brings (its fence and the
+        # line on the markers). A blank page is never fenced, so it is measured as sent.
+        # Otherwise the cut is refused for the larger of the two pages, so a walk at that
+        # budget reads on past the whitespace. A cut with no continuation serves no page
+        # of it.
         blank = least_at(1)
-        after = fit.measure.whole(
-            fit.with_cut(
-                with_values(rest, {key: text[one - 1 : one]}), cut_of(one), fit.text_next(one)
-            )
+        after = min(
+            least_at(one, one - 1),
+            fit.measure.whole(with_values(fit.payload, {key: text[one - 1 :]})),
         )
         if max(blank, after) > fit.chars:
             raise fit.refuse(max(blank, after))

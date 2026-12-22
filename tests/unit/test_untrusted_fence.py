@@ -22,6 +22,7 @@ from server.llm import agent as model
 from server.memory.domain import prompt_fence
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE, fence_untrusted, link_text
 from server.transport import lean_results
+from server.transport.reply_budget import Measure, ResumeAt
 from tests.unit import _assistant_script as script
 
 NONCE = "0a1b2c3d"
@@ -1509,62 +1510,98 @@ def test_a_copied_text_led_by_whitespace_the_page_holds_alone_serves_the_whitesp
     assert sent.whole(served) <= chars
 
 
+def _copied_measure() -> Measure:
+    """The measure of an MCP reply that fences its structured content (`_SentText`): the
+    longer of the text block and the structured content as the client counts it."""
+    from server.transport.mcp_outcome import _SentText
+
+    text = _SentText(lambda p: lean_results.tool_text(None, p), fenced=True)
+    return Measure(whole=text.measure, ascii=True, fenced=True)
+
+
+def _read_copied(
+    content: str, chars: int, args: dict[str, Any], at: ResumeAt | None
+) -> dict[str, Any]:
+    """A `knowledge.get` page of a copied text under `chars` as MCP measures it, replayed
+    by offset from `at`."""
+    import asyncio
+
+    from server.core.read_envelope import ReplyBudget
+    from server.operations.reply_shape import OFFSET, ReplyShape
+    from server.transport.reply_budget import fit_reply
+
+    fitted = asyncio.run(
+        fit_reply(
+            {"source_uri": "doc/harbor", "content": content, "source_class": "imported"},
+            ReplyBudget(chars, "call"),
+            op="knowledge.get",
+            args=args,
+            shape=ReplyShape(kind="ranges", paths=("content",), resume=OFFSET),
+            measure=_copied_measure(),
+            resume_at=at,
+        )
+    )
+    return fitted.payload
+
+
+def _walk_copied(content: str, chars: int) -> list[dict[str, Any]]:
+    """Every page of a copied text under `chars`, following each `cut.next`."""
+    pages: list[dict[str, Any]] = []
+    args: dict[str, Any] = {}
+    at: ResumeAt | None = None
+    while len(pages) < 100:
+        pages.append(_read_copied(content, chars, args, at))
+        next_call = (pages[-1].get("cut") or {}).get("next")
+        if next_call is None:
+            return pages
+        args = next_call["arguments"]
+        at = ResumeAt(args["reply_offset"], args.get("reply_item_offset", 0), args.get("reply_set"))
+    raise AssertionError("the walk did not end")
+
+
 @pytest.mark.parametrize(
-    "lead", [" " * 400, "\u3000" * 20, "\xa0" * 20], ids=["space", "ideographic", "no-break"]
+    ("lead", "paged"),
+    [(" " * 400, True), ("\u3000" * 20, False), ("\xa0" * 20, False), ("\u3000" * 200, True)],
+    ids=["space", "ideographic", "no-break", "ideographic-paged"],
 )
 def test_a_copied_text_led_by_whitespace_is_walked_at_the_budget_a_refusal_names(
-    lead: str,
+    lead: str, paged: bool
 ) -> None:
     """Followed by `next` at the budget a refusal names, a copied text led by whitespace is
     read to its end with no refusal: the pages of the whitespace, never fenced, and the
     page that reaches its first character past it, fenced with the line on the markers,
     each fit as MCP measures them, the longer of the text block and the structured
     content. Whitespace the text block writes as itself (U+3000, U+00A0) is six
-    characters a piece in the structured content."""
-    import asyncio
-
+    characters a piece in the structured content, which sizes a page of a long run of it.
+    A run the page cannot hold with the first `c` is served first as a page of its own."""
     from server.core.errors import ReplyBudgetTooSmallError
-    from server.core.read_envelope import ReplyBudget
-    from server.operations.reply_shape import OFFSET, ReplyShape
-    from server.transport.mcp_outcome import _SentText
-    from server.transport.reply_budget import Measure, ResumeAt, fit_reply
 
-    text = _SentText(lambda p: lean_results.tool_text(None, p), fenced=True)
-    sent = Measure(whole=text.measure, ascii=True, fenced=True)
     content = lead + "c" * 2_000
-    answer = {"source_uri": "doc/harbor", "content": content, "source_class": "imported"}
-    shape = ReplyShape(kind="ranges", paths=("content",), resume=OFFSET)
-
-    def fit(chars: int, args: dict[str, Any], at: ResumeAt | None) -> dict[str, Any]:
-        fitted = asyncio.run(
-            fit_reply(
-                dict(answer),
-                ReplyBudget(chars, "call"),
-                op="knowledge.get",
-                args=args,
-                shape=shape,
-                measure=sent,
-                resume_at=at,
-            )
-        )
-        return fitted.payload
-
     with pytest.raises(ReplyBudgetTooSmallError) as refused:
-        fit(50, {}, None)
+        _read_copied(content, 50, {}, None)
     least = refused.value.extra["min_reply_chars"]
-    pages: list[dict[str, Any]] = []
-    args: dict[str, Any] = {}
-    at: ResumeAt | None = None
-    while len(pages) < 100:
-        pages.append(fit(least, args, at))
-        next_call = (pages[-1].get("cut") or {}).get("next")
-        if next_call is None:
-            break
-        args = next_call["arguments"]
-        at = ResumeAt(args["reply_offset"], args.get("reply_item_offset", 0), args.get("reply_set"))
+    pages = _walk_copied(content, least)
     assert "".join(page["content"] for page in pages) == content
-    assert all(sent.whole(page) <= least for page in pages)
+    assert all(_copied_measure().whole(page) <= least for page in pages)
     assert any(page["content"].strip() for page in pages[:-1])
+    assert (not pages[0]["content"].strip()) is paged
+
+
+def test_a_copied_text_led_by_whitespace_is_read_past_it_by_a_page_that_fits_uncut() -> None:
+    """A copied text led by whitespace whose rest past it fits a page uncut, with no `cut`
+    and no `next`, is walked to its end at a budget that holds that page and the pages of
+    the whitespace, though not the rest's first character cut with its continuation."""
+    from server.core.errors import ReplyBudgetTooSmallError
+    from server.transport.reply_budget import MIN_MARGIN_CHARS
+
+    content = " " * 400 + "c" * 20
+    with pytest.raises(ReplyBudgetTooSmallError) as cut_page:
+        _read_copied(content, 50, {}, ResumeAt(400))
+    chars = cut_page.value.extra["min_reply_chars"] - MIN_MARGIN_CHARS - 1
+    pages = _walk_copied(content, chars)
+    assert "".join(page["content"] for page in pages) == content
+    assert "cut" not in pages[-1]
+    assert all(_copied_measure().whole(page) <= chars for page in pages)
 
 
 def _named_types(annotation: object) -> Iterator[object]:

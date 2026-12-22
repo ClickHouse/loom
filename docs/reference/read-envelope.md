@@ -491,8 +491,9 @@ first non-blank character, and a `whole` reply over its budget, is refused
 fenced, so a reply that names its continuation pages a text of whitespace alone by
 characters, and the whitespace that leads a text when the page cannot hold the first
 character after it, a page of it ending where it does; a budget too small for the page
-after that whitespace, which holds the character with what it brings (its fence and the
-line on the markers), is refused for that page. The refusal carries:
+after that whitespace, which holds the rest of the text whole when that fits uncut, else the
+character with what it brings (its fence and the line on the markers), is refused for that
+page. The refusal carries:
 
 | Field             | Meaning                                                                                                                                                                                                               |
 | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
