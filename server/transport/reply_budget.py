@@ -63,6 +63,7 @@ from server.core.read_envelope import (
     with_clamp,
 )
 from server.memory.app.loom_search import parked
+from server.memory.domain import prompt_fence
 from server.observability import metrics
 from server.operations.base import Operation
 from server.operations.reply_shape import NARROW_HINTS, REPLY_CHARS_WIRE_MAX, ReplyShape
@@ -197,13 +198,23 @@ def _measured_shape(payload: dict[str, Any], measure: Measure) -> ReplyShape:
 class Measure:
     """How a transport measures what it sends: `whole` measures a reply, and `ascii`
     says the measure writes non-ASCII text as escapes (MCP's `units.reply_chars`) rather
-    than as itself (HTTP's compact JSON), which sets the length of an item and a text."""
+    than as itself (HTTP's compact JSON), which sets the length of an item and a text.
+    `fenced` says the reply's structured content is sent fenced (MCP to a client whose
+    model reads it, `lean_results.fence_structured`), so an item is measured fenced as
+    `whole` measures the reply."""
 
     whole: Callable[[dict[str, Any]], int]
     ascii: bool
+    fenced: bool = False
 
     def item(self, value: Any) -> int:
-        """`value` as one more entry of a list: its JSON and a separator."""
+        """`value` as one more entry of a list: its JSON and a separator, with the text of
+        an item that names an untrusted class fenced when `fenced`
+        (`prompt_fence.fence_untrusted`). A fence is as long under any nonce. An entry
+        whose class its container names is measured unfenced: the fit's last check is
+        `whole`, which fences it."""
+        if self.fenced:
+            value, _ = prompt_fence.fence_untrusted(value, prompt_fence.new_nonce())
         if self.ascii:
             return len(json.dumps(value, default=str)) + 2
         return len(_compact(value)) + 1
@@ -576,19 +587,18 @@ def _clipped(item: Any, room: int, fit: _Fit) -> Any:
     key = _clip_field(item, fit.shape)
     if key is None:
         return None
-    room -= fit.measure.item({**item, key: ""}) + fit.measure.text(CLIP_MARKER)
+    room -= _least(item, fit)
     if room < 0:
         return None
     return {**item, key: item[key][: fit.measure.prefix(item[key], room)] + CLIP_MARKER}
 
 
 def _least(item: Any, fit: _Fit) -> int:
-    """The least room `item` takes in a reply: clipped to its marker, or whole when it
-    cannot be clipped."""
+    """The least room `item` takes in a reply: clipped to its marker, measured with the
+    marker in its clip field so a fence of that field counts, or whole when it cannot be
+    clipped."""
     key = _clip_field(item, fit.shape)
-    if key is None:
-        return fit.measure.item(item)
-    return fit.measure.item({**item, key: ""}) + fit.measure.text(CLIP_MARKER)
+    return fit.measure.item(item if key is None else {**item, key: CLIP_MARKER})
 
 
 # ------------------------------------------------------------------------- ranges

@@ -101,6 +101,7 @@ from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import text_owner
 from server.knowledge.store import document_parses
 from server.memory.app.read_receipts import note_document
+from server.memory.domain import prompt_fence
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -1645,19 +1646,27 @@ def _served_range(text: str, page: fetch_page.Page) -> TextRange:
     )
 
 
+# The one character the skeleton of a page holds for its text (`_without_text`): a blank
+# text is not fenced, and this one is, as the page's text will be.
+_TEXT_STAND_IN = "x"
+
+
 def _without_text(
     output: KnowledgeGetOutput, input: KnowledgeGetInput, req: fetch_page.PageRequest
 ) -> int:
     """What the answer takes without its text, as `units.reply_chars` measures a reply:
     with every passage of the span at its offset in the text, and the longest `range`,
-    count of controls and `cut` the read can name."""
+    count of controls and `cut` the read can name. A document copied from outside Loom is
+    measured as the MCP reply fences it (`prompt_fence.fence_untrusted`): its fields
+    fenced, the fence its text sits in, and the line before the text block that says what
+    the markers mean."""
     total = output.body_total or 0
     lines = max(output.line_count or 0, 1)
     served = output._served
     passages = served.passages if served is not None else ()
     skeleton = output.model_copy(
         update={
-            "content": "",
+            "content": _TEXT_STAND_IN,
             "hidden_passages": _passages_out(
                 [p for p in passages if p.end > req.start and p.start < req.end]
             ),
@@ -1674,7 +1683,10 @@ def _without_text(
             ),
         }
     )
-    return units.reply_chars(skeleton.model_dump(mode="json"))
+    nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
+    fenced, count = prompt_fence.fence_untrusted(skeleton.model_dump(mode="json"), nonce)
+    note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
+    return units.reply_chars(fenced) - len(_TEXT_STAND_IN) + note
 
 
 def _next_call(input: KnowledgeGetInput, offset: int, digest: str) -> NextCall:

@@ -107,7 +107,8 @@ UNTRUSTED_NOTE: Final = (
 # The fields of an untrusted item that hold text its upstream or its writer wrote: its
 # passage and the window a narrowed hit repeats of it, a memory's value and excerpt, a
 # definition claim's body, its tags, a document's metadata, frontmatter properties and
-# change note, a locator's author names and the speakers of a chat or meeting. Not its
+# change note, the repository path its text owner names (from its metadata, else its
+# address), a locator's author names and the speakers of a chat or meeting. Not its
 # headings (`section`, `section_path`): a citation names the section exactly as the read
 # holds it.
 UNTRUSTED_TEXT_FIELDS: Final = (
@@ -127,14 +128,16 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "metadata",
     "properties",
     "change_note",
+    "repo_path",
     "speaker",
     "speakers",
 )
-# The fields fenced only on a record held under one key: the display name of a meeting's
-# or chat's participant, which its upstream user sets. Not every `name`: a source's, a
-# coverage note's or a code place's name is Loom's.
+# The fields fenced only on a record held under one key: the display name and email of a
+# meeting's or chat's participant, which its upstream or the uploader sets, an email being
+# any text up to 320 characters. Not every `name`: a source's, a coverage note's or a code
+# place's name is Loom's.
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
-    "participants": frozenset({"name"}),
+    "participants": frozenset({"name", "email"}),
 }
 # Each part stops at the next delimiter, so a scan of text with no closing one is linear.
 _MD_LINK = re.compile(r"\[([^\[\]\n]{0,500})\]\(([^\s()]{1,2048})\)")

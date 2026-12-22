@@ -1146,7 +1146,8 @@ def _memory_section_lines(
     order memory.ask would read them, whole excerpts. On the deep-memory bench
     an external reader scored 83.3% over this block against 70.8% over key +
     200-char lines, level with memory.ask at a fifth of the latency. The
-    reading rule rides once, ahead of the block. Without a block (a later
+    reading rule rides once, ahead of the block, without its sentence on the data
+    markers, which the text prints on its own line (`_fence_note`). Without a block (a later
     page) the agent reads the plain hit lines, which carry the block line's
     note for a hit that names code (`code_change.hit_note`), under the block's
     sentence on what was compared. A labelled hit's line (`served_label.line_label`: out
@@ -1175,11 +1176,11 @@ def _memory_section_lines(
     if block:
         instr = str(memory.get("reader_instructions") or "").strip()
         if instr:
-            # The full rule once per session, then a pointer.
+            # The full rule once per session, then a pointer. The sentence on the data
+            # markers is the text's own line (`_fence_note`), never repeated here.
+            rule = instr.removesuffix(prompt_fence.UNTRUSTED_NOTE).rstrip()
             out.append(
-                "\nHow to read the memories below: " + instr
-                if instructions
-                else READER_RULE_POINTER
+                "\nHow to read the memories below: " + rule if instructions else READER_RULE_POINTER
             )
         total = int(memory.get("candidates_total") or 0)
         head = "\nMemory hits"

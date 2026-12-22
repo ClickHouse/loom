@@ -247,7 +247,7 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
         structured,
         input_obj=call.input_obj,
         auth=call.auth,
-        measure=Measure(whole=sent.measure, ascii=True),
+        measure=Measure(whole=sent.measure, ascii=True, fenced=call.fenced_structured),
         render=lambda next_call: render_next(next_call, call.listing()),
     )
     structured, text = fitted.payload, sent.text_of(fitted.payload)
@@ -428,7 +428,7 @@ async def _success_response(
         lean_dict,
         input_obj=input_obj,
         auth=auth,
-        measure=Measure(whole=sent.measure, ascii=True),
+        measure=Measure(whole=sent.measure, ascii=True, fenced=call.fenced_structured),
         render=lambda next_call: render_next(next_call, call.listing()),
     )
     lean_dict = fitted.payload

@@ -1040,9 +1040,9 @@ class MemorySearchOutput(BaseModel):
     # mark is `[cut here: <its next> reads the whole record]`, or `[cut here]` where `next`
     # is empty.
     reader_block: Annotated[str, CONTENT] = ""
-    # render="reader" only: the synthesizer instructions memory.ask pairs
-    # with `reader_block`, and the sentence that says what its data markers mean; empty
-    # otherwise.
+    # render="reader" only: the synthesizer instructions memory.ask pairs with
+    # `reader_block`, ending, when the block fences copied text, with the sentence that says
+    # what its data markers mean; empty otherwise.
     reader_instructions: str = ""
     # Whole values the unit step of bodies "unit" and "source" served, where under "source"
     # a hit counted here can then be served its passage instead.
