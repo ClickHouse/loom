@@ -15488,6 +15488,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"help.get":                               {{"reply_offset", ""}},
 	"help.search":                            {{"reply_offset", ""}},
 	"hypothesis.record":                      {{"audience", "audience"}},
+	"identity.members_in":                    {{"reply_offset", ""}},
 	"inbox.list":                             {{"reply_offset", ""}, {"audience", "audience"}},
 	"inbox.policy_list":                      {{"reply_offset", ""}},
 	"inbox.register":                         {{"audience", "audience"}},

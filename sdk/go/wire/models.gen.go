@@ -9688,9 +9688,13 @@ type IdentityEntry struct {
 
 // IdentityMembersInInput is the request to identity.members_in.
 type IdentityMembersInInput struct {
-	Org     *string  `json:"org,omitempty"`
-	Group   string   `json:"group"`
-	Persons []string `json:"persons"`
+	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
+	ReplyOffset     Optional[int64]  `json:"reply_offset,omitempty"`
+	ReplyItemOffset Optional[int64]  `json:"reply_item_offset,omitempty"`
+	ReplySet        Optional[string] `json:"reply_set,omitempty"`
+	Org             *string          `json:"org,omitempty"`
+	Group           string           `json:"group"`
+	Persons         []string         `json:"persons"`
 }
 
 // IdentityMembersInOutput is the response from identity.members_in.
