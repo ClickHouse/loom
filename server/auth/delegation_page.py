@@ -131,10 +131,11 @@ def _not_sent(request_id: str, shown: str = "") -> Response:
 
 
 def _not_now(request_id: str, shown: str = "") -> Response:
-    """A store failure before the person answered: nothing was asked of them yet."""
+    """A store failure before the person answered: the link is not spent, so it opens
+    again."""
     return _page(
-        "<h2>Not available right now</h2><p>Loom could not show this approval now. Ask the "
-        "bot for a new link.</p>"
+        "<h2>Not available right now</h2><p>Loom could not show this approval now. Open the "
+        "link again in a minute.</p>"
         f"<p>Request id: <code>{html.escape(request_id)}</code></p>",
         503,
         shown=shown,
@@ -142,10 +143,7 @@ def _not_now(request_id: str, shown: str = "") -> Response:
 
 
 def _failed(
-    e: LoomServerError,
-    request_id: str,
-    shown: str,
-    page: Callable[[str, str], Response] = _unrecorded,
+    e: LoomServerError, request_id: str, shown: str, page: Callable[[str, str], Response]
 ) -> Response:
     """`page` for a coded error a step past the checks raised: a store that failed, stayed
     busy or ran out of time (5xx) records nothing, and the browser is told so in a page,
@@ -205,7 +203,7 @@ def _bound(request: Request) -> str:
     return rid
 
 
-async def _open(state: str, shown: str = "") -> consent.LinkState | Response:
+async def _open(state: str, request_id: str, shown: str = "") -> consent.LinkState | Response:
     """The link `state` signs, or the page that answers instead."""
     try:
         link = consent.read_link(state, now=datetime.now(UTC))
@@ -214,9 +212,7 @@ async def _open(state: str, shown: str = "") -> consent.LinkState | Response:
     except consent.LinkInvalid:
         return _not_a_link(shown)
     except consent.ConsentUnavailable:
-        return _said(
-            "Not available right now", "Open the link again in a minute.", 503, shown=shown
-        )
+        return _not_now(request_id, shown)
     if not settings.auth_delegation_enabled:
         return _turned_off(shown)
     if not await machines.fleet_at_cached(consent.DELEGATION_CONSENTS_MIGRATION):
@@ -228,8 +224,8 @@ async def _open(state: str, shown: str = "") -> consent.LinkState | Response:
 async def delegate(request: Request, state: str = "") -> Response:
     """Start the person's sign-in for the link `state`: at the identity provider when this
     host has one, else the password form. Writes nothing."""
-    _bound(request)
-    link = await _open(state)
+    rid = _bound(request)
+    link = await _open(state, rid)
     if isinstance(link, Response):
         return link
     connection = await oauth.host_connection()
@@ -267,7 +263,7 @@ async def delegate_password(request: Request) -> Response:
     rid = _bound(request)
     f = await oauth.form_body(request)
     state = f.get("state", "")
-    link = await _open(state)
+    link = await _open(state, rid)
     if isinstance(link, Response):
         return link
     org = password_org(link.org)
@@ -322,7 +318,7 @@ async def consent_page(
         bind_request("delegation.page", rid)
     subject, org = identity[0], identity[1]
     shown = email or subject
-    link = await _open(str(pending.get("link", "")), shown)
+    link = await _open(str(pending.get("link", "")), rid, shown)
     if isinstance(link, Response):
         return link
     now = datetime.now(UTC)
@@ -420,7 +416,7 @@ async def decide(request: Request) -> Response:
         return expired
     identity = ticket["identity"]
     shown = str(ticket.get("email") or identity[0])
-    link = await _open(str(ticket["link"]), shown)
+    link = await _open(str(ticket["link"]), rid, shown)
     if isinstance(link, Response):
         return link
     if f.get("decision") != "approve":
@@ -441,7 +437,7 @@ async def decide(request: Request) -> Response:
             await oauth.pending_connection(sign_in) is None
         )
     except LoomServerError as e:
-        return _failed(e, rid, shown)
+        return _failed(e, rid, shown, _unrecorded)
     if changed:  # the org connection changed since the sign-in: nothing is recorded through it
         await _take(tid)
         return expired
@@ -483,7 +479,7 @@ async def decide(request: Request) -> Response:
         await _take(tid)
         return _maybe_unrecorded(rid, shown)
     except LoomServerError as e:
-        return _failed(e, rid, shown)
+        return _failed(e, rid, shown, _unrecorded)
     await _take(tid)
     metrics.record_delegation(outcome="approved")
     return RedirectResponse(url, 303)

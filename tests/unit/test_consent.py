@@ -5,6 +5,7 @@ consent store's rows, journal records and audit rows, in their order."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -938,29 +939,65 @@ def _two_claims(monkeypatch: pytest.MonkeyPatch) -> MemoryClaims:
 _HELD = {'bot:"helpdesk"', 'consent:["acme", "helpdesk", "ada"]'}
 
 
-async def test_an_approval_cut_off_by_the_bots_claim_after_the_spend_is_not_retryable(
+def _slow_insert(
+    store: Store, claims: MemoryClaims, *, fails: bool = False
+) -> tuple[Callable[..., Awaitable[None]], list[set[str]]]:
+    """An insert that answers 0.5 s after it is sent, past a 0.1 s bound, and the claims
+    held as it answers. With `fails`, it answers with an error and writes nothing."""
+    insert, held = store.insert, []
+
+    async def slow(table: str, rows: list[dict[str, Any]], *a: Any, **k: Any) -> None:
+        await asyncio.sleep(0.5)
+        held.append(set(claims.held))
+        if fails:
+            raise RuntimeError("ClickHouse away")
+        await insert(table, rows, *a, **k)
+
+    return slow, held
+
+
+async def test_an_approval_cut_off_once_its_consent_landed_sends_the_code(
     store: Store, directory: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the bot's claim, cut off at its time bound while the consent is written,
-    answers its retryable 503 past the approval's handler (the link is spent by then, so
-    the resend it invites can only find the link spent), or lets the claims go before the
-    write lands: a disable that took the bot's claim then would read no consent to revoke,
-    and the consent would land live under the disabled bot."""
+    """Fails when a consent write cut off by the bot's claim lets the claims go before it
+    lands (a disable that took the bot's claim then would read no consent to revoke, and
+    the consent would land live under the disabled bot), lands without its widening record
+    or its audit row, or answers the person as though it may not have been recorded."""
     from server.auth import oauth
 
     claims = _two_claims(monkeypatch)
     monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
     monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
     monkeypatch.setattr(grant_claims, "CHANGE_S", 0.1)
-    insert = store.insert
-    held_while_landing: list[set[str]] = []
+    slow, held_while_landing = _slow_insert(store, claims)
+    monkeypatch.setattr(store, "insert", slow)
+    link = consent.read_link(_link(), now=_now())
+    shown = AsyncMock(return_value=[("support", "viewer")])
+    approval = {"person": "ada", "org": "acme", "verified_email": "", "shown": shown}
+    c, url = await consent.approve(link, signed_in_at=_iat(), **approval)
+    assert "code=" in url and [r["consent_id"] for r in store.rows] == [c.consent_id]
+    steps = [step for step, _ in store.log]
+    assert steps == ["write", "widening", "auth.delegation_granted"]
+    # The write ran to its end under both claims, which were let go only after it landed.
+    assert held_while_landing == [_HELD] and claims.held == set()
+    with pytest.raises(consent.LinkSpent):
+        await consent.approve(link, signed_in_at=_iat(), **approval)
 
-    async def slow_insert(table: str, rows: list[dict[str, Any]], *a: Any, **k: Any) -> None:
-        await asyncio.sleep(0.5)  # past the bound: it lands all the same
-        held_while_landing.append(set(claims.held))
-        await insert(table, rows, *a, **k)
 
-    monkeypatch.setattr(store, "insert", slow_insert)
+async def test_an_approval_cut_off_whose_consent_write_fails_is_not_retryable(
+    store: Store, directory: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the bot's claim, cut off at its time bound while the consent is written,
+    answers its retryable 503 past the approval's handler: the link is spent by then, so
+    the resend it invites can only find the link spent."""
+    from server.auth import oauth
+
+    claims = _two_claims(monkeypatch)
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
+    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.1)
+    slow, held_while_failing = _slow_insert(store, claims, fails=True)
+    monkeypatch.setattr(store, "insert", slow)
     link = consent.read_link(_link(), now=_now())
     shown = AsyncMock(return_value=[("support", "viewer")])
     approval = {"person": "ada", "org": "acme", "verified_email": "", "shown": shown}
@@ -971,11 +1008,28 @@ async def test_an_approval_cut_off_by_the_bots_claim_after_the_spend_is_not_retr
     assert detail["outcome_unknown"] is True
     assert "retry_after_s" not in detail and raised.value.headers() is None
     assert "may not have recorded" in str(raised.value)
-    # The write ran to its end under both claims, which were let go only after it landed.
-    assert held_while_landing == [_HELD] and len(store.rows) == 1 and claims.held == set()
-    monkeypatch.setattr(store, "insert", insert)
+    assert held_while_failing == [_HELD] and claims.held == set() and store.rows == []
+    assert "auth.delegation_granted" not in [step for step, _ in store.log]
     with pytest.raises(consent.LinkSpent):
         await consent.approve(link, signed_in_at=_iat(), **approval)
+
+
+async def test_a_revoke_cut_off_once_its_tombstone_landed_is_done_and_audited(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a tombstone cut off by the consent's claim lands without its audit row,
+    or the revoke answers as though it failed."""
+    c = await _grant("acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90)
+    claims = _two_claims(monkeypatch)
+    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.1)
+    slow, held_while_landing = _slow_insert(store, claims)
+    monkeypatch.setattr(store, "insert", slow)
+    del store.log[:]
+    await consent.revoke("acme", _key(c), by="admin", reason="test")
+    steps = [step for step, _ in store.log]
+    assert steps == ["revocation", "restrictive", "write", "auth.delegation_revoked"]
+    assert held_while_landing == [{'consent:["acme", "helpdesk", "ada"]'}]
+    assert store.rows[-1]["revoked"] == 1 and claims.held == set()
 
 
 async def test_a_consent_write_past_the_claims_end_leaves_them_to_expire(

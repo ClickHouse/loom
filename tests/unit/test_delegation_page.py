@@ -435,26 +435,19 @@ def test_an_approval_whose_consent_another_change_holds_answers_the_page_not_jso
     assert store.rows == []
 
 
-def test_a_read_past_its_deadline_shows_the_page_and_saves_no_ticket(
-    site: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a statement that ran past its deadline while the page reads the bot's
-    namespaces escapes as the JSON of BACKEND_TIMEOUT, in place of the page."""
-    timed_out = AsyncMock(side_effect=BackendTimeoutError("read ran past 30 s"))
-    monkeypatch.setattr(machines, "live_roles", timed_out)
-    page = _sign_in(_client(), _link())
-    assert page.status_code == 503 and page.headers["content-type"].startswith("text/html")
-    assert "req-1" in page.text and 'name="ticket"' not in page.text
-
-
-@pytest.mark.parametrize("failing", ["scim_check", "page", "ticket_save"])
-def test_a_store_that_fails_before_the_person_answers_asks_for_a_new_link_only(
+@pytest.mark.parametrize("failing", ["link_read", "scim_check", "page", "ticket_save"])
+def test_a_store_that_fails_before_the_person_answers_says_to_open_the_link_again(
     site: dict[str, Any], monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
-    """Fails when a failure before anything was shown to approve answers "Not recorded"
-    and asks the person to approve again: the SCIM check at the password form, a read
-    while the page is built, and the save of the page's ticket."""
-    if failing == "scim_check":
+    """Fails when a failure before anything was shown to approve escapes as the error's
+    JSON, answers "Not recorded" and asks the person to approve again, or gives advice of
+    its own: the link's read, the SCIM check at the password form, a read past its
+    deadline while the page is built, and the save of the page's ticket. The link is not
+    spent, so it opens again."""
+    if failing == "link_read":
+        unread = Mock(side_effect=consent.ConsentUnavailable("the keyring is not loaded"))
+        monkeypatch.setattr(consent, "read_link", unread)
+    elif failing == "scim_check":
         monkeypatch.setattr(scim, "refuses_subject", AsyncMock(side_effect=login.SignInUnavailable))
     elif failing == "page":
         timed_out = AsyncMock(side_effect=BackendTimeoutError("read ran past 30 s"))
@@ -464,7 +457,7 @@ def test_a_store_that_fails_before_the_person_answers_asks_for_a_new_link_only(
         monkeypatch.setattr(oauth.store, "save_pending", busy)
     page = _sign_in(_client(), _link())
     assert page.status_code == 503 and page.headers["content-type"].startswith("text/html")
-    assert "Not available right now" in page.text and "Ask the bot for a new link." in page.text
+    assert "Not available right now" in page.text and "Open the link again" in page.text
     assert "Not recorded" not in page.text and "approve again" not in page.text
     assert "req-1" in page.text and 'name="ticket"' not in page.text
 

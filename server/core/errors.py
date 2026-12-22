@@ -1768,10 +1768,11 @@ class BackendUnavailableError(LoomServerError):
     was sealed under is not set on this server: an operator fixes the deployment's
     settings, and nothing was written.
     `delegation.grant` answers it with `retryable: false` and no retry hint once it has
-    spent the consent link: `reason: "not_recorded"` when the consent may not have been
-    recorded (a write cut off may still land), and `reason: "bot_not_told"` when it was
-    recorded but no code could be signed for the bot. A resend finds the link spent: ask
-    the bot for a new link, whose approval records or renews the consent.
+    spent the consent link: `reason: "not_recorded"` with `outcome_unknown: true` when the
+    consent may not have been recorded (a write cut off may still land), and `reason:
+    "bot_not_told"` when it was recorded but no code could be signed for the bot. A resend
+    finds the link spent: ask the bot for a new link, whose approval records or renews the
+    consent.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of
