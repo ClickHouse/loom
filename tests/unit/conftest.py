@@ -2427,6 +2427,29 @@ def _budget_shape_left_as_found() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _postgres_wiring_left_as_found() -> Iterator[None]:
+    """Put back the registered security mirrors and ClickHouse statement guards after
+    every test.
+
+    `server.wiring.wire` registers both in Postgres mode only, and every in-process CLI
+    command runs it (`server.cli.dispatch.run_parsed`), as does the first import of
+    `server.main`. A test that runs one under a patched `pg.enabled` would leave the
+    session's ClickHouse-mode wiring in Postgres mode: every later test's publication
+    lanes would start mirror senders that open a Postgres pool with no DSN, and every
+    statement would pass the mirrors' guard. Wiring is product behaviour, not the test's
+    own change, so it is put back here rather than failing the test that ran it.
+    """
+    from server.core import ch, pg_mirrors
+
+    mirrors, guards = pg_mirrors._mirrors, ch._STATEMENT_GUARDS
+    mirrors_before, guards_before = dict(mirrors), list(guards)
+    yield
+    mirrors.clear()
+    mirrors.update(mirrors_before)
+    guards[:] = guards_before
+
+
+@pytest.fixture(autouse=True)
 def _trace_tasks_left_as_found() -> Iterator[None]:
     """Drain `code_common._TRACE_TASKS` after every test.
 
