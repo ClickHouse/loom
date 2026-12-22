@@ -78,33 +78,55 @@ _CAPTURE_COPY = {"codex": RECORD_SESSIONS_COPY, "cursor": CURSOR_RECORD_SESSIONS
 
 def codex_config_path() -> Path:
     """The config.toml `codex mcp add` writes: under $CODEX_HOME, else ~/.codex."""
-    return Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser() / "config.toml"
+    return Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser().absolute() / "config.toml"
 
 
 def claude_settings_path() -> Path:
     """Claude Code's settings.json, following CLAUDE_CONFIG_DIR."""
     from server.cli.doctor_client import claude_dir
 
-    return claude_dir(Path(os.path.expanduser("~")), os.environ) / "settings.json"
+    return claude_dir(Path.home(), os.environ).expanduser().absolute() / "settings.json"
 
 
 def claude_config_path() -> Path:
     """Claude Code's user MCP config (`claude mcp add -s user` writes this)."""
     from server.cli.doctor_client import _claude_config_file
 
-    return _claude_config_file(Path(os.path.expanduser("~")), os.environ, ".claude.json")[0]
+    return _claude_config_file(Path.home(), os.environ, ".claude.json")[0].expanduser().absolute()
 
 
 def loom_config_path() -> Path:
-    return Path(os.path.expanduser("~/.loom/config.json"))
+    return Path("~/.loom/config.json").expanduser().absolute()
+
+
+def object_section(document: dict[str, Any], key: str, path: Path) -> dict[str, Any]:
+    """Missing sections can be created; existing non-objects belong to the user."""
+    value = document.get(key, {})
+    if not isinstance(value, dict):
+        raise ValueError(f"{path}: {key} is not an object; the file was not changed")
+    return value
+
+
+def install_cli_environment(client: str) -> dict[str, str]:
+    """Give external clients the same absolute profile used by the file writer."""
+    env = dict(os.environ)
+    if client == "codex":
+        env["CODEX_HOME"] = str(codex_config_path().parent)
+    elif env.get("CLAUDE_CONFIG_DIR"):
+        env["CLAUDE_CONFIG_DIR"] = str(claude_config_path().parent)
+    return env
 
 
 def resolve_install_path(client: str) -> Path:
     """Map (client, current OS) → expanded config file path."""
     if client == "opencode":
         return _opencode_config_path()
+    if client == "codex":
+        return codex_config_path()
+    if client == "claude-code":
+        return claude_settings_path()
     if client == "copilot" and os.environ.get("COPILOT_HOME"):
-        return Path(os.environ["COPILOT_HOME"]) / "mcp-config.json"
+        return Path(os.environ["COPILOT_HOME"]).expanduser().absolute() / "mcp-config.json"
     spec = INSTALL_CLIENTS[client]
     osname = sys.platform
     # Unknown platforms fall back to the linux convention.
@@ -113,7 +135,7 @@ def resolve_install_path(client: str) -> Path:
     # Expand both ~ (home) and %ENV% (Windows) forms regardless of host OS.
     raw = os.path.expanduser(raw)
     raw = os.path.expandvars(raw)
-    return Path(raw)
+    return Path(raw).absolute()
 
 
 # The files OpenCode's `mcp add --global` looks for in its config directory, in its
@@ -135,7 +157,7 @@ def opencode_config_dir() -> Path:
             os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"),
             "opencode",
         )
-    )
+    ).expanduser().absolute()
 
 
 def _opencode_config_path() -> Path:

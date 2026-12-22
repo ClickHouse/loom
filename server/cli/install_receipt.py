@@ -13,7 +13,7 @@ import json
 import os
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from server import __version__
 from server.cli._paths import write_private
@@ -29,11 +29,150 @@ class ReceiptError(Exception):
 
 def receipt_path(home: Path | None = None) -> Path:
     base = home if home is not None else Path(os.path.expanduser("~"))
-    return base / ".loom" / RECEIPT_NAME
+    return base.expanduser().absolute() / ".loom" / RECEIPT_NAME
 
 
 def empty_receipt() -> dict[str, Any]:
     return {"version": RECEIPT_VERSION, "installs": {}}
+
+
+def _receipt_invalid(location: str, detail: str) -> NoReturn:
+    raise ReceiptError(f"{location}: {detail}; repair the receipt before installing or removing")
+
+
+def _absolute_receipt_path(value: Any, location: str) -> None:
+    if not isinstance(value, str) or not value or "\x00" in value:
+        _receipt_invalid(location, "expected an absolute path")
+    if not Path(value).is_absolute():
+        _receipt_invalid(
+            location,
+            "relative receipt path is ambiguous; recover the original installation directory "
+            "and replace it with the verified absolute path",
+        )
+
+
+def _string_list(value: Any, location: str) -> None:
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        _receipt_invalid(location, "expected a list of strings")
+
+
+def _validate_change_lists(change: dict[str, Any], location: str) -> None:
+    for field in (
+        "key_path",
+        "table_parts",
+        "created_dirs",
+        "nested_fingerprints",
+        "command_fingerprints",
+        "other_fingerprints",
+        "nested_other_fingerprints",
+        "metadata_fingerprints",
+    ):
+        if field in change:
+            _string_list(change[field], f"{location}.{field}")
+    for directory in change.get("created_dirs", []):
+        _absolute_receipt_path(directory, f"{location}.created_dirs")
+        if Path(directory) not in Path(change["path"]).parents:
+            _receipt_invalid(location, "created directory must be an ancestor of its file")
+    sections = change.get("created_sections", [])
+    if not isinstance(sections, list):
+        _receipt_invalid(location, "created_sections must be a list of key paths")
+    for section in sections:
+        _string_list(section, f"{location}.created_sections")
+        if not section:
+            _receipt_invalid(location, "created section must not be empty")
+
+
+def _validate_change(change: Any, location: str) -> None:
+    fields = {
+        "mcp_entry": ("key_path", "name"),
+        "config_key": ("key_path", "key"),
+        "env_key": ("key_path", "key"),
+        "cli_server": ("cli", "server_name", "scope", "installed"),
+        "toml_table": ("table",),
+        "hook_entry": ("event", "role"),
+        "capture_wrapper": (),
+        "plugin_file": (),
+        "bundle_file": (),
+        "bundle": ("version",),
+    }
+    if not isinstance(change, dict) or not isinstance(change.get("kind"), str):
+        _receipt_invalid(location, "expected a change object with a kind")
+    kind = change["kind"]
+    if kind not in fields:
+        _receipt_invalid(location, "unsupported change kind")
+    _absolute_receipt_path(change.get("path"), f"{location}.path")
+    for field in fields[kind]:
+        value = change.get(field)
+        valid = (
+            type(value) is bool if field == "installed" else isinstance(value, str) and bool(value)
+        )
+        if field == "key_path":
+            valid = isinstance(value, list) and bool(value)
+        if not valid:
+            _receipt_invalid(f"{location}.{field}", "missing or invalid required field")
+    for flag in (
+        "file_created",
+        "previous_present",
+        "hooks_present",
+        "event_present",
+        "version_created",
+    ):
+        if flag in change and type(change[flag]) is not bool:
+            _receipt_invalid(f"{location}.{flag}", "expected a boolean")
+    if kind == "cli_server" and (
+        change["cli"] not in ("claude", "codex") or change["scope"] != "user"
+    ):
+        _receipt_invalid(location, "unsupported CLI or scope")
+    if kind == "hook_entry" and change["role"] not in ("code", "capture"):
+        _receipt_invalid(location, "unsupported hook role")
+    if kind != "bundle":
+        _validate_fingerprint(change.get("fingerprint"), f"{location}.fingerprint")
+    _validate_change_lists(change, location)
+    _validate_hook_fingerprints(change, location)
+
+
+def _validate_fingerprint(value: Any, location: str) -> None:
+    if (
+        not isinstance(value, str)
+        or not value.startswith("sha256:")
+        or len(value) != 71
+        or any(char not in "0123456789abcdef" for char in value[7:])
+    ):
+        _receipt_invalid(location, "expected a SHA-256 fingerprint")
+
+
+def _validate_hook_fingerprints(change: dict[str, Any], location: str) -> None:
+    for field in (
+        "nested_fingerprints",
+        "command_fingerprints",
+        "other_fingerprints",
+        "nested_other_fingerprints",
+        "metadata_fingerprints",
+    ):
+        for value in change.get(field, []):
+            _validate_fingerprint(value, f"{location}.{field}")
+    if change.get("group_fingerprint") is not None:
+        _validate_fingerprint(change["group_fingerprint"], f"{location}.group_fingerprint")
+
+
+def _validate_installs(installs: dict[str, Any], target: Path) -> None:
+    from server.cli._install_common import INSTALL_CLIENTS
+
+    for index, (key, entry) in enumerate(installs.items()):
+        location = f"{target}: installs entry {index + 1}"
+        if not isinstance(entry, dict):
+            _receipt_invalid(location, "expected an installation object")
+        for field in ("client", "server_name", "installed_at", "loom_version"):
+            if not isinstance(entry.get(field), str) or not entry[field]:
+                _receipt_invalid(f"{location}.{field}", "expected a nonempty string")
+        if entry["client"] not in INSTALL_CLIENTS:
+            _receipt_invalid(location, "unsupported client")
+        if key != install_key(entry["client"], entry["server_name"]):
+            _receipt_invalid(location, "installation key does not match client and server_name")
+        if not isinstance(entry.get("changes"), list):
+            _receipt_invalid(location, "changes must be a list")
+        for number, change in enumerate(entry["changes"]):
+            _validate_change(change, f"{location}.changes[{number}]")
 
 
 def load_receipt(path: Path | None = None) -> dict[str, Any]:
@@ -49,6 +188,7 @@ def load_receipt(path: Path | None = None) -> dict[str, Any]:
     installs = data.get("installs")
     if not isinstance(installs, dict):
         raise ReceiptError(f"{target} has no installs object")
+    _validate_installs(installs, target)
     return data
 
 
@@ -215,12 +355,65 @@ def _read_text(path: Path) -> str | None:
         return None
 
 
+def hook_metadata(entry: Any) -> dict[str, Any]:
+    if not isinstance(entry, dict):
+        return {}
+    return {
+        key: value
+        for key, value in entry.items()
+        if key not in ("command", "bash", "powershell", "hooks")
+    }
+
+
+def _hook_fingerprints(client: str, entry: Any, entries: list[Any]) -> dict[str, Any]:
+    from server.cli import install_hooks
+
+    nested = entry.get("hooks", []) if client == "gemini" and isinstance(entry, dict) else []
+    owned = [hook for hook in nested if install_hooks._ours(hook, install_hooks._OURS)]
+    commands = owned if client == "gemini" else [entry]
+    return {
+        "nested_fingerprints": [fingerprint(hook) for hook in owned],
+        "metadata_fingerprints": [
+            fingerprint(hook_metadata(command)) for command in commands if hook_metadata(command)
+        ],
+        "command_fingerprints": [
+            fingerprint(command[key])
+            for command in commands
+            if isinstance(command, dict)
+            for key in ("command", "bash", "powershell")
+            if key in command
+        ],
+        "group_fingerprint": (
+            fingerprint({key: value for key, value in entry.items() if key != "hooks"})
+            if client == "gemini" and isinstance(entry, dict)
+            else None
+        ),
+        "other_fingerprints": [fingerprint(other) for other in entries if other is not entry],
+        "nested_other_fingerprints": [fingerprint(hook) for hook in nested if hook not in owned],
+    }
+
+
+def _copy_hook_fingerprints(source: dict[str, Any], target: dict[str, Any]) -> None:
+    for field in (
+        "nested_fingerprints",
+        "command_fingerprints",
+        "group_fingerprint",
+        "other_fingerprints",
+        "nested_other_fingerprints",
+        "metadata_fingerprints",
+    ):
+        if field in source:
+            target[field] = source[field]
+        else:
+            target.pop(field, None)
+
+
 class ReceiptRecorder:
     """Snapshots the files an install touches, then records what changed in the receipt."""
 
     def __init__(self, path: Path | None = None, *, preview: InstallPreview | None = None) -> None:
         self.preview = preview
-        self.path = path or receipt_path()
+        self.path = (path or receipt_path()).expanduser().absolute()
         self.receipt = load_receipt(self.path)
         self._before: dict[Path, bytes | None] = {}
         self._missing_dirs: set[Path] = set()
@@ -359,6 +552,8 @@ class ReceiptRecorder:
     ) -> list[dict[str, Any]]:
         import shutil
 
+        if client in mcp_failed:
+            return []
         if client == "claude-code":
             from server.cli._install_common import claude_config_path
             from server.cli.doctor_client import claude_plugin_installed
@@ -384,7 +579,7 @@ class ReceiptRecorder:
                 "created_sections": self._created_sections(before_doc, key_path),
             }
             record["installed"] = installed and value is not _MISSING
-            if mounted_by_plugin or value is _MISSING:
+            if not installed or value is _MISSING:
                 return []
             return [record]
         if client == "codex":
@@ -515,36 +710,7 @@ class ReceiptRecorder:
                                     list,
                                 ),
                                 "fingerprint": fingerprint(entry),
-                                "nested_fingerprints": (
-                                    [
-                                        fingerprint(hook)
-                                        for hook in entry.get("hooks", [])
-                                        if install_hooks._ours(hook, install_hooks._OURS)
-                                    ]
-                                    if client == "gemini" and isinstance(entry, dict)
-                                    else []
-                                ),
-                                "command_fingerprints": (
-                                    [
-                                        fingerprint(hook.get("command"))
-                                        for hook in entry.get("hooks", [])
-                                        if isinstance(hook, dict)
-                                        and install_hooks._ours(hook, install_hooks._OURS)
-                                    ]
-                                    if client == "gemini" and isinstance(entry, dict)
-                                    else []
-                                ),
-                                "group_fingerprint": (
-                                    fingerprint(
-                                        {
-                                            key: value
-                                            for key, value in entry.items()
-                                            if key != "hooks"
-                                        }
-                                    )
-                                    if client == "gemini" and isinstance(entry, dict)
-                                    else None
-                                ),
+                                **_hook_fingerprints(client, entry, entries),
                                 "version_created": (
                                     _nested(
                                         _parse_client_json("", self._before_text(path)), ["version"]
@@ -636,9 +802,12 @@ class ReceiptRecorder:
             change["previous_present"] = before is not None
         mutated = before is None or fingerprint_text(before) != change["fingerprint"]
         if mutated:
-            if previous is None and before is not None and change["kind"] == "plugin_file":
+            if previous is None and before is not None and change["kind"] in (
+                "plugin_file", "capture_wrapper",
+            ):
                 self.conflicts.append(
-                    f"{change['path']}: conflicting unowned plugin file; "
+                    f"{change['path']}: conflicting unowned "
+                    f"{'plugin file' if change['kind'] == 'plugin_file' else 'capture wrapper'}; "
                     "preserve it before installing"
                 )
             self._mutated.add(identity)
@@ -663,9 +832,7 @@ class ReceiptRecorder:
                 if any(fingerprint(entry) == change["fingerprint"] for entry in entries):
                     if previous is not None:
                         change["fingerprint"] = previous["fingerprint"]
-                        change["nested_fingerprints"] = previous.get("nested_fingerprints", [])
-                        change["group_fingerprint"] = previous.get("group_fingerprint")
-                        change["command_fingerprints"] = previous.get("command_fingerprints", [])
+                        _copy_hook_fingerprints(previous, change)
                     return previous is not None
                 from server.cli import install_hooks
 
@@ -734,10 +901,7 @@ class ReceiptRecorder:
                     if _identity(old) == _identity(change):
                         if old.get("fingerprint") != change.get("fingerprint"):
                             old["fingerprint"] = change.get("fingerprint")
-                            if "nested_fingerprints" in change:
-                                old["nested_fingerprints"] = change["nested_fingerprints"]
-                                old["group_fingerprint"] = change.get("group_fingerprint")
-                                old["command_fingerprints"] = change.get("command_fingerprints", [])
+                            _copy_hook_fingerprints(change, old)
                             changed = True
         return changed
 

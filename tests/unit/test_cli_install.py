@@ -4,6 +4,7 @@ Code capture (settings.json `env`) writer."""
 from __future__ import annotations
 
 import json
+import os
 import sys
 
 import pytest
@@ -23,12 +24,41 @@ def _no_plugin_home(tmp_path_factory, monkeypatch: pytest.MonkeyPatch):
     from pathlib import Path
 
     home = tmp_path_factory.mktemp("home")
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    # Tests may relocate HOME again; Path.home must follow that same location.
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: cls(os.environ["HOME"])))
     # The code hook's files (~/.loom/code-hook, ~/.loom/config.json) follow $HOME.
     monkeypatch.setenv("HOME", str(home))
     for name in ("CLAUDE_CONFIG_DIR", "COPILOT_HOME", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"):
         monkeypatch.delenv(name, raising=False)
     return home
+
+
+@pytest.mark.parametrize("profile", [None, "relative", "absolute"])
+def test_claude_paths_follow_home_changes_and_explicit_profiles(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, profile: str | None
+) -> None:
+    from pathlib import Path
+
+    first = common.claude_settings_path()
+    monkeypatch.setenv("HOME", str(tmp_path / "new-home"))
+    monkeypatch.chdir(tmp_path)
+    home = Path.home()
+    assert home == tmp_path / "new-home"
+    if profile is not None:
+        configured = "profile" if profile == "relative" else str(tmp_path / "profile")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", configured)
+    directory = home / ".claude" if profile is None else tmp_path / "profile"
+    settings = common.claude_settings_path()
+    mcp = common.claude_config_path()
+    assert settings == directory / "settings.json"
+    assert mcp == (home / ".claude.json" if profile is None else directory / ".claude.json")
+    assert settings.is_absolute() and mcp.is_absolute()
+    assert cli._install_claude_code_capture("https://h", "T", dry_run=False)
+    assert json.loads(settings.read_text())["env"]["LOOM_API_KEY"] == "T"
+    assert not first.exists()
+    if profile is not None:
+        assert not (home / ".claude/settings.json").exists()
+        assert common.install_cli_environment("claude")["CLAUDE_CONFIG_DIR"] == str(directory)
 
 
 def test_install_one_url_form_preserves_keys(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:

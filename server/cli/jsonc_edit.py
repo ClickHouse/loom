@@ -126,7 +126,8 @@ def remove_nested_key(
     `upsert_nested_key` added comes out with the sections it added, and with a section
     the user had left empty. When `prune_sections` is given, only those parent paths
     (for example `{("mcp",)}` and `{("mcp", "servers")}`) are pruned, so sections the
-    user already had stay. Taking out a key `upsert_nested_key` added gives the bytes
+    user already had stay. Sections containing comments stay as well.
+    Taking out a key `upsert_nested_key` added gives the bytes
     back when the object it went into ended in a member with no trailing comma, on a
     line before the closing brace. Otherwise the data comes back, the newline the insert
     put before the brace stays (`{}` comes back with one between its braces), and a
@@ -150,6 +151,8 @@ def remove_nested_key(
     while cut > 0 and len(chain[cut][0].members) == 1:
         if prune_sections is not None and tuple(path[:cut]) not in prune_sections:
             break
+        if _parent_comments(text, *chain[cut]):
+            break
         cut -= 1
     updated = _cut_member(text, *chain[cut])
     expected = _to_data(_parse_root(text))
@@ -162,6 +165,25 @@ def remove_nested_key(
     return updated, removed
 
 
+def _parent_comments(text: str, parent: _Object, member: _Member) -> bool:
+    trivia = text[parent.start + 1 : member.key_start] + text[member.value_end : parent.end - 1]
+    tokens = re.finditer(r'"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*.*?\*/', trivia, re.DOTALL)
+    return any(token.group().startswith(("//", "/*")) for token in tokens)
+
+
+def _cut_commented_member(text: str, parent: _Object, member: _Member) -> str:
+    ranges = [(member.key_start, member.value_end)]
+    at = parent.members.index(member)
+    comma = member.comma_at
+    if comma is None and at:
+        comma = parent.members[at - 1].comma_at
+    if comma is not None:
+        ranges.append((comma, comma + 1))
+    for start, end in sorted(ranges, reverse=True):
+        text = text[:start] + text[end:]
+    return text
+
+
 def _cut_member(text: str, parent: _Object, member: _Member) -> str:
     """The text without `member`. A member on a line of its own goes with that line,
     so a comment after the previous member stays; a last member takes the previous
@@ -171,6 +193,8 @@ def _cut_member(text: str, parent: _Object, member: _Member) -> str:
     at = parent.members.index(member)
     line = text.rfind("\n", 0, member.key_start)
     own_line = line >= 0 and not text[line + 1 : member.key_start].strip()
+    if not own_line and _parent_comments(text, parent, member):
+        return _cut_commented_member(text, parent, member)
     if own_line and line > 0 and text[line - 1] == "\r":
         line -= 1
     previous = parent.members[at - 1].comma_at if at else None

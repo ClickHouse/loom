@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,12 +24,14 @@ from server.cli.install_receipt import (
     _identity,
     fingerprint,
     fingerprint_text,
+    hook_metadata,
     install_entries,
     load_receipt,
     merge_changes,
     receipt_path,
     save_receipt,
 )
+from server.cli.install_resources import RESOURCE_KINDS, ResourceError, consumer_texts, referenced
 from server.cli.install_toml import remove_toml_table
 from server.cli.jsonc_edit import JsoncEditError, load_object, remove_nested_key
 
@@ -62,6 +65,50 @@ def _nested(data: Any, key_path: Sequence[str]) -> Any:
             return _MISSING
         value = value[key]
     return value
+
+
+def _hook_matches(entry: Any, change: dict[str, Any], *, nested: bool = False) -> bool:
+    expected = change.get("nested_fingerprints", []) if nested else [change["fingerprint"]]
+    if fingerprint(entry) in expected:
+        return True
+    if not isinstance(entry, dict):
+        return False
+    pattern = install_hooks._CAPTURE if change.get("role") == "capture" else install_hooks._OURS
+    commands = [entry[key] for key in ("command", "bash", "powershell") if key in entry]
+    for command in commands:
+        if fingerprint(command) in change.get("command_fingerprints", []):
+            return True
+        if isinstance(command, str) and pattern.search(command):
+            if change.get("role") == "capture" or not install_hooks._CAPTURE.search(command):
+                return True
+    return nested and entry.get("name") == "loom-code-hook"
+
+
+def _hook_candidates(
+    entries: list[Any], change: dict[str, Any], *, nested: bool = False
+) -> list[int]:
+    known = change.get("nested_other_fingerprints" if nested else "other_fingerprints", [])
+    return [
+        index
+        for index, entry in enumerate(entries)
+        if _hook_matches(entry, change, nested=nested)
+        or (
+            fingerprint(entry) not in known
+            and fingerprint(hook_metadata(entry)) in change.get("metadata_fingerprints", [])
+        )
+    ]
+
+
+def _missing_nested_hook(entry: Any, change: dict[str, Any]) -> bool:
+    return (
+        isinstance(entry, dict)
+        and isinstance(entry.get("hooks"), list)
+        and fingerprint(hook_metadata(entry)) == change.get("group_fingerprint")
+        and not (
+            Counter(map(fingerprint, entry["hooks"]))
+            - Counter(change.get("nested_other_fingerprints", []))
+        )
+    )
 
 
 @dataclass
@@ -101,6 +148,7 @@ class _Run:
         self.plan = _Plan(client)
         self.verb = "would remove" if dry_run else "removed"
         self.message = ""
+        self._consumers: list[str] | None = None
 
     def warn(self, text: str) -> None:
         print(f"WARNING ({self.client}): {text}", file=sys.stderr)
@@ -369,106 +417,89 @@ class _Run:
                 )
             self.plan.texts[path] = updated
 
+    def _keep_hook(self, path: Path, reason: str) -> None:
+        self.plan.kept_hooks = True
+        self.warn(f"{_tilde(path)}: {reason}; left as it is")
+
+    def _select_hook(
+        self, candidates: list[int], entries: list[Any], known: list[str], path: Path, label: str
+    ) -> list[int]:
+        if len(candidates) > 1:
+            self._keep_hook(path, f"multiple {label} match the receipt")
+            return []
+        if not candidates and Counter(map(fingerprint, entries)) - Counter(known):
+            self._keep_hook(path, f"{label} changed or ownership is unresolved")
+        return candidates
+
     def _hook_indexes(self, entries: list[Any], change: dict[str, Any], path: Path) -> list[int]:
-        event = str(change.get("event", ""))
-        fingerprint_target = change.get("fingerprint")
-        indexes = [i for i, entry in enumerate(entries) if fingerprint(entry) == fingerprint_target]
-        if not indexes:
-            role = str(change.get("role", "code"))
-            if role == "capture":
-                indexes = [
-                    i
-                    for i, entry in enumerate(entries)
-                    if install_hooks._ours(entry, install_hooks._CAPTURE)
-                ]
-            else:
-                indexes = [
-                    i
-                    for i, entry in enumerate(entries)
-                    if install_hooks._ours(entry, install_hooks._OURS)
-                    and not install_hooks._ours(entry, install_hooks._CAPTURE)
-                ]
-            if indexes and not self.force:
-                self.plan.kept_hooks = True
-                self.warn(
-                    f"{_tilde(path)}: hook entry in {event} changed since install; left as it is "
-                    "(use --force to remove)"
-                )
-                return []
-            if not indexes:
-                return []
+        candidates = _hook_candidates(entries, change)
+        indexes = self._select_hook(
+            candidates, entries, change.get("other_fingerprints", []), path, "hook entries"
+        )
+        if indexes and not _hook_matches(entries[indexes[0]], change):
+            self._keep_hook(path, "hook command changed and ownership is unresolved")
+            return []
+        if (
+            indexes
+            and not self.force
+            and fingerprint(entries[indexes[0]]) != change["fingerprint"]
+        ):
+            self._keep_hook(path, "hook entry changed since install (use --force to remove)")
+            return []
         return indexes
 
     def _nested_command_indexes(self, entry: dict[str, Any], change: dict[str, Any]) -> list[int]:
-        commands = entry["hooks"]
-        expected = set(change.get("nested_fingerprints", []))
-        group_matches = fingerprint(entry) == change.get("fingerprint")
-        command_fingerprints = set(change.get("command_fingerprints", []))
-        return [
-            index for index, command in enumerate(commands)
-            if isinstance(command, dict) and install_hooks._ours(command, install_hooks._OURS)
-            and (
-                group_matches or fingerprint(command) in expected
-                or fingerprint(command.get("command")) in command_fingerprints
-            )
-        ]
+        return _hook_candidates(entry["hooks"], change, nested=True)
 
     def _gemini_hook_groups(
         self, entries: list[Any], change: dict[str, Any], path: Path
     ) -> list[int]:
         candidates = [
-            (index, entry) for index, entry in enumerate(entries)
-            if isinstance(entry, dict) and isinstance(entry.get("hooks"), list)
-            and self._nested_command_indexes(entry, change)
+            index
+            for index, entry in enumerate(entries)
+            if isinstance(entry, dict)
+            and isinstance(entry.get("hooks"), list)
+            and (
+                self._nested_command_indexes(entry, change)
+                or fingerprint(hook_metadata(entry)) == change.get("group_fingerprint")
+                and not _missing_nested_hook(entry, change)
+            )
         ]
-        exact = [
-            index for index, entry in candidates
-            if fingerprint(entry) == change.get("fingerprint")
-            or fingerprint({key: value for key, value in entry.items() if key != "hooks"})
-            == change.get("group_fingerprint")
-        ]
-        if len(exact) == 1:
-            return exact
-        if len(candidates) > 1:
-            self.plan.kept_hooks = True
-            self.warn(f"{_tilde(path)}: multiple hook groups match the receipt; left as they are")
-            return []
-        return [index for index, _entry in candidates]
+        known = [*change.get("other_fingerprints", [])]
+        known.extend(fingerprint(entry) for entry in entries if _missing_nested_hook(entry, change))
+        return self._select_hook(candidates, entries, known, path, "hook groups")
 
     def _remove_nested_commands(
         self, entry: dict[str, Any], change: dict[str, Any], path: Path
     ) -> bool:
         commands = entry["hooks"]
-        expected = set(change.get("nested_fingerprints", []))
-        group_matches = fingerprint(entry) == change.get("fingerprint")
-        targets = self._nested_command_indexes(entry, change)
+        targets = self._select_hook(
+            self._nested_command_indexes(entry, change),
+            commands,
+            change.get("nested_other_fingerprints", []),
+            path,
+            "hook commands",
+        )
         if not targets:
             return False
+        if not _hook_matches(commands[targets[0]], change, nested=True):
+            self._keep_hook(path, "hook command changed and ownership is unresolved")
+            return False
         metadata = {key: value for key, value in entry.items() if key != "hooks"}
-        if (
-            not self.force
-            and not group_matches
-            and fingerprint(metadata) != change.get("group_fingerprint")
-        ):
-            self.plan.kept_hooks = True
-            self.warn(
-                f"{_tilde(path)}: hook group metadata changed since install; left as it is "
-                "(use --force to remove)"
+        if not self.force and fingerprint(metadata) != change.get("group_fingerprint"):
+            self._keep_hook(
+                path, "hook group metadata changed since install (use --force to remove)"
             )
             return False
-        removed = False
-        for index in reversed(targets):
-            command = commands[index]
-            if not (group_matches or fingerprint(command) in expected or self.force):
-                self.plan.kept_hooks = True
-                self.warn(
-                    f"{_tilde(path)}: hook command changed since install; left as it is "
-                    "(use --force to remove)"
-                )
-                continue
-            del commands[index]
-            removed = True
-        return removed
+        index = targets[0]
+        if (
+            not self.force
+            and fingerprint(commands[index]) not in change.get("nested_fingerprints", [])
+        ):
+            self._keep_hook(path, "hook command changed since install (use --force to remove)")
+            return False
+        del commands[index]
+        return True
 
     def _remove_hook_entries(self, entries: list[Any], change: dict[str, Any], path: Path) -> bool:
         if self.client != "gemini":
@@ -500,10 +531,14 @@ class _Run:
             raise UninstallError(f"{_tilde(path)} top level is not an object")
         hooks = doc.get("hooks")
         if not isinstance(hooks, dict):
+            if "hooks" in doc:
+                self._keep_hook(path, "hooks section changed since install")
             return False
         event = str(change.get("event", ""))
         entries = hooks.get(event)
         if not isinstance(entries, list):
+            if event in hooks:
+                self._keep_hook(path, "hook event changed since install")
             return False
         if not self._remove_hook_entries(entries, change, path):
             return False
@@ -531,12 +566,35 @@ class _Run:
         self._line(str(path), line)
         return True
 
+    def _resource_in_use(self, path: Path, kind: str) -> bool:
+        if self.plan.error:
+            return True
+        try:
+            if self._consumers is None:
+                self._consumers = consumer_texts(
+                    self.receipt, preview=self.preview, overrides=self.plan.texts
+                )
+        except ResourceError as exc:
+            self.plan.error = str(exc)
+            self.warn(f"{exc}; dependencies and receipt ownership were kept")
+            return True
+        if not referenced(path, kind, self._consumers):
+            return False
+        if not self.plan.kept_hooks:
+            self.warn(
+                f"{_tilde(path)} is still referenced; dependencies and receipt ownership were kept"
+            )
+        self.plan.kept_hooks = True
+        return True
+
     def _remove_wrapper(self, change: dict[str, Any]) -> None:
         path = Path(str(change["path"]))
         text = self.plan.texts.get(path)
         if text is None:
             return
-        if self.plan.kept_hooks and not self.force:
+        if self.plan.kept_hooks:
+            return
+        if self._resource_in_use(path, "capture_wrapper"):
             return
         expected = change.get("fingerprint")
         if expected is not None and not self.force and fingerprint_text(text) != expected:
@@ -554,23 +612,8 @@ class _Run:
 
     def _remove_plugin(self, change: dict[str, Any]) -> None:
         path = Path(str(change["path"]))
-        if change["kind"] == "bundle_file":
-            from server.code.domain.clients import HOOK_INSTALL_CLIENTS
-
-            version = path.relative_to(install_hooks.bundles_dir()).parts[0]
-            for client in HOOK_INSTALL_CLIENTS:
-                config = install_hooks.hook_config(client)
-                try:
-                    if config in self.plan.texts:
-                        hook_text = self.plan.texts[config]
-                    elif self.preview is not None:
-                        hook_text = self.preview.read(config)
-                    else:
-                        hook_text = install_hooks._read(config)
-                except (OSError, install_hooks.HookInstallError):
-                    return
-                if version in install_hooks._OURS.findall(hook_text or ""):
-                    return
+        if change["kind"] == "bundle_file" and self._resource_in_use(path, "bundle_file"):
+            return
         text = self.plan.texts.get(path)
         if text is None:
             return
@@ -622,6 +665,8 @@ class _Run:
             self._remove_json(change, f"entry '{name}'", line=line)
         elif kind == "config_key":
             path = Path(str(change["path"]))
+            if self._resource_in_use(path, "config_key"):
+                return
             key = change.get("key", "")
             line = f"✓ {self.client}: {self.verb} Loom key '{key}' from {_tilde(path)}"
             self._remove_json(change, f"key '{key}'", line=line)
@@ -688,10 +733,10 @@ class _Run:
                 self.preview.add(path, original, final, self.client)
             for line in self.plan.lines:
                 self.preview.note(line)
+                if not self.diff:
+                    print(line)
             return
         if not self.dry_run:
-            for path in self.plan.unlinks:
-                path.unlink(missing_ok=True)
             for path, _, final in changed:
                 if final is None:
                     path.unlink(missing_ok=True)
@@ -780,7 +825,7 @@ def _select_entries(
     return entries, requested, selected
 
 
-def _remove_entries(
+def _remove_entry_phase(
     receipt: dict[str, Any],
     selected: list[tuple[str, dict[str, Any]]],
     *,
@@ -788,6 +833,7 @@ def _remove_entries(
     diff: bool,
     force: bool,
     preview: InstallPreview | None,
+    resources: bool,
 ) -> tuple[set[str], bool, bool]:
     complete: set[str] = set()
     drift = False
@@ -813,6 +859,7 @@ def _remove_entries(
             for c in entry.get("changes", [])
             if isinstance(c, dict)
             and c.get("kind") != "config_key"
+            and (c.get("kind") in RESOURCE_KINDS) == resources
             and _identity(c) not in retained
             and _identity(c) not in later
         ]
@@ -837,9 +884,40 @@ def _remove_entries(
             drift = True
         else:
             complete.add(key)
-        if not run.plan.lines and not run.plan.drift and not diff:
+        if not resources and not run.plan.lines and not run.plan.drift and not diff:
             print(f"{client}: nothing to remove")
     return complete, drift, failed
+
+
+def _remove_entries(
+    receipt: dict[str, Any],
+    selected: list[tuple[str, dict[str, Any]]],
+    *,
+    dry_run: bool,
+    diff: bool,
+    force: bool,
+    preview: InstallPreview | None,
+) -> tuple[set[str], bool, bool]:
+    complete, drift, failed = _remove_entry_phase(
+        receipt,
+        selected,
+        dry_run=dry_run,
+        diff=diff,
+        force=force,
+        preview=preview,
+        resources=False,
+    )
+    ready = [(key, entry) for key, entry in selected if key in complete]
+    complete, resource_drift, resource_failed = _remove_entry_phase(
+        receipt,
+        ready,
+        dry_run=dry_run,
+        diff=diff,
+        force=force,
+        preview=preview,
+        resources=True,
+    )
+    return complete, drift or resource_drift, failed or resource_failed
 
 
 def _report_missing(
@@ -924,7 +1002,7 @@ def uninstall(
     remaining = {
         key: entry for key, entry in receipt.get("installs", {}).items() if key not in selected_keys
     }
-    preview = InstallPreview() if diff else None
+    preview = InstallPreview() if dry_run else None
     complete, drift, failed = _remove_entries(
         receipt, selected, dry_run=dry_run, diff=diff, force=force, preview=preview
     )
@@ -932,7 +1010,7 @@ def uninstall(
     receipt_clients = {entry.get("client") for _, entry in entries}
     selected_clients = {entry.get("client") for _, entry in selected}
     _report_missing(requested, receipt_clients, selected_clients)
-    if last or purge_config:
+    if (last or purge_config) and not drift and not failed:
         _, cfg_drift, cfg_message = _clean_config(
             receipt, dry_run=dry_run, diff=diff, force=force, preview=preview
         )

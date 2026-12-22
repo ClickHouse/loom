@@ -35,6 +35,8 @@ from server.cli._install_common import (
     claude_settings_path,
     codex_config_path,
     has_json_comments,
+    install_cli_environment,
+    object_section,
     print_dry_run,
     resolve_install_path,
     write_loom_config,
@@ -228,7 +230,7 @@ def _install_claude_code_mcp(
     if dry_run:
         print(f"would run: {line}")
     elif claude_bin:
-        rc = subprocess.run(argv, check=False).returncode
+        rc = subprocess.run(argv, check=False, env=install_cli_environment("claude")).returncode
         if rc == 0 and _registered_server("claude-code", name, mcp_url):
             print(f"✓ claude-code: registered {name} via `claude mcp add` (user scope)")
         else:
@@ -283,9 +285,7 @@ def _preview_claude_code_config(preview: InstallPreview, *, name: str, mcp_url: 
         raise ValueError("cannot preview the Claude Code config safely") from exc
     if not isinstance(data, dict):
         raise ValueError("cannot preview a non-object Claude Code config")
-    servers = data.get("mcpServers")
-    if not isinstance(servers, dict):
-        servers = {}
+    servers = object_section(data, "mcpServers", path)
     servers[name] = {
         "type": "http",
         "url": mcp_url,
@@ -414,7 +414,7 @@ def _install_codex_mcp(
         print(f"would run: {line}")
         print(f"would append to {path} each of these tables it lacks:\n{tables}")
     elif shutil.which("codex"):
-        rc = subprocess.run(argv, check=False).returncode
+        rc = subprocess.run(argv, check=False, env=install_cli_environment("codex")).returncode
         if rc == 0 and _registered_server("codex", name, mcp_url):
             print(f"✓ codex: registered {name} via `codex mcp add` ({path})")
             _add_codex_tool_limits(path, name)
@@ -655,9 +655,7 @@ def _install_one(
             )
             return False
 
-    section_map = existing.get(section)
-    if not isinstance(section_map, dict):
-        section_map = {}
+    section_map = object_section(existing, section, cfg_path)
     section_map[name] = entry
     existing[section] = section_map
     rendered = _json.dumps(existing, indent=2) + "\n"
@@ -723,9 +721,7 @@ def _install_claude_code_capture(
             )
             return False
 
-    env = existing.get("env")
-    if not isinstance(env, dict):
-        env = {}
+    env = object_section(existing, "env", path)
     env["LOOM_BASE_URL"] = server_url.rstrip("/")
     env["LOOM_API_KEY"] = token
     shown = {"LOOM_BASE_URL": server_shown(env["LOOM_BASE_URL"]), "LOOM_API_KEY": "<token>"}
@@ -903,6 +899,29 @@ def _carried(args: argparse.Namespace, token: str) -> list[str]:
     return [*words, *printed_token(token)]
 
 
+def _validate_parent_sections(clients: list[str]) -> None:
+    """Reject invalid ancestors before any installer can write the shared document."""
+    from server.cli.jsonc_edit import load_object
+
+    for client in clients:
+        if client == "codex":
+            continue
+        paths = (
+            [(claude_config_path(), ("mcpServers",)), (claude_settings_path(), ("env",))]
+            if client == "claude-code"
+            else [(resolve_install_path(client), config_path_keys(client))]
+        )
+        for path, sections in paths:
+            if not path.exists():
+                continue
+            try:
+                document = load_object(path.read_bytes().decode("utf-8"))
+            except JsoncEditError:
+                continue  # The client's reader reports syntax errors without rewriting it.
+            for section in sections:
+                document = object_section(document, section, path)
+
+
 def _check_install_conflicts(
     args: argparse.Namespace,
     *,
@@ -920,6 +939,7 @@ def _check_install_conflicts(
     planned_args.dry_run = True
     planned_args._blocked_mcp = set()
     try:
+        _validate_parent_sections(clients)
         for _attempt in range(2):
             recorder = ReceiptRecorder(preview=InstallPreview())
             recorder.snapshot_paths(clients)
@@ -1210,9 +1230,10 @@ def _cmd_install_diff(args: argparse.Namespace) -> int:
 
     preview = InstallPreview()
     try:
+        _validate_parent_sections(clients)
         recorder = ReceiptRecorder(preview=preview)
         recorder.snapshot_paths(clients)
-    except (OSError, ReceiptError) as exc:
+    except (OSError, ValueError, ReceiptError) as exc:
         print(f"ERROR: could not prepare install receipt ({exc})", file=sys.stderr)
         return 1
     previous_dry_run = args.dry_run

@@ -116,6 +116,22 @@ def _bundle(home: Path, version: str = VERSION) -> Path:
     return home / ".loom" / "code-hook" / version
 
 
+def _move_receipted_bundle(home: Path, version: str) -> None:
+    source, target = _bundle(home), _bundle(home, version)
+    source.rename(target)
+    receipt_path = home / ".loom/install-receipt.json"
+    receipt = json.loads(receipt_path.read_text())
+    for entry in receipt["installs"].values():
+        for change in entry["changes"]:
+            change["path"] = change["path"].replace(str(source), str(target))
+            if "created_dirs" in change:
+                change["created_dirs"] = [
+                    directory.replace(str(source), str(target))
+                    for directory in change["created_dirs"]
+                ]
+    receipt_path.write_text(json.dumps(receipt))
+
+
 def _command(home: Path, node: str, event: str, client: str) -> str:
     return f"'{node}' '{_bundle(home)}/hooks/loom-code-shunt.mjs' {event} {client}"
 
@@ -415,7 +431,7 @@ def test_a_newer_bundle_moves_the_entries_and_prunes_the_old_version(
     assert _install("--client", "copilot") == 0
     path = home / ".copilot" / "hooks" / "loom-code-hook.json"
     old = _bundle(home, "1.2.250")
-    _bundle(home).rename(old)
+    _move_receipted_bundle(home, "1.2.250")
     path.write_text(path.read_text().replace(f"/{VERSION}/", "/1.2.250/"))
     capsys.readouterr()
     assert _install("--client", "copilot") == 0
@@ -433,7 +449,7 @@ def test_capture_moves_to_a_newer_bundle_and_is_not_reported_removed(
     assert _install("--client", "cursor", "--record-sessions") == 0
     path = home / ".cursor" / "hooks.json"
     old = _bundle(home, "1.2.250")
-    _bundle(home).rename(old)
+    _move_receipted_bundle(home, "1.2.250")
     path.write_text(path.read_text().replace(f"/{VERSION}/", "/1.2.250/"))
     capsys.readouterr()
     assert _install("--client", "cursor") == 0
@@ -474,14 +490,37 @@ def test_a_bundle_that_cannot_be_removed_is_named_and_the_run_goes_on(
     removed = _bundle(home, "1.2.251")
     refused.mkdir(parents=True)
     removed.mkdir()
-    original_rmtree = hooks.shutil.rmtree
+    from server.cli.install_receipt import (
+        empty_receipt,
+        fingerprint_text,
+        record_install,
+        save_receipt,
+    )
+
+    receipt = empty_receipt()
+    changes = []
+    for directory in (refused, removed):
+        path = directory / "owned.js"
+        path.write_text("owned")
+        changes.append(
+            {
+                "kind": "bundle_file",
+                "path": str(path),
+                "fingerprint": fingerprint_text("owned"),
+                "file_created": True,
+                "created_dirs": [str(directory)],
+            }
+        )
+    record_install(receipt, "cursor", "loom", changes)
+    save_receipt(receipt)
+    original_unlink = Path.unlink
 
     def refuse(path: Path, **kwargs) -> None:
-        if path == refused:
+        if path.parent == refused:
             raise PermissionError(13, "Permission denied", str(path))
-        original_rmtree(path, **kwargs)
+        original_unlink(path, **kwargs)
 
-    monkeypatch.setattr(hooks.shutil, "rmtree", refuse)
+    monkeypatch.setattr(Path, "unlink", refuse)
     hooks.prune_bundles()
     out = capsys.readouterr()
     assert "could not remove code-hook bundle 1.2.250 ([Errno 13] Permission denied" in out.err

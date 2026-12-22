@@ -1305,3 +1305,774 @@ def test_duplicate_exact_gemini_groups_preserve_ownership_and_dependencies(
     assert "gemini" in json.loads(receipt_path.read_text())["installs"]
     assert config.read_bytes() == config_before
     assert all(dependency.read_bytes() == content for dependency, content in dependencies.items())
+
+
+@pytest.mark.parametrize(
+    "client,variable",
+    [
+        ("copilot", "COPILOT_HOME"),
+        ("opencode", "OPENCODE_CONFIG_DIR"),
+        ("opencode", "XDG_CONFIG_HOME"),
+        ("codex", "CODEX_HOME"),
+        ("claude-code", "CLAUDE_CONFIG_DIR"),
+    ],
+)
+def test_relative_profiles_are_recorded_and_removed_from_the_original_directory(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, client: str, variable: str
+) -> None:
+    _, _, log = _cli_home(home, tmp_path, monkeypatch)
+    directory_a, directory_b = tmp_path / "a", tmp_path / "b"
+    directory_a.mkdir()
+    directory_b.mkdir()
+    monkeypatch.chdir(directory_a)
+    monkeypatch.setenv(variable, "profile")
+    assert _install("--client", client, "--no-hook", "--no-record-sessions") == 0
+    path = cli.claude_config_path() if client == "claude-code" else cli.resolve_install_path(client)
+    assert path.is_absolute() and path.is_relative_to(directory_a)
+    contents = path.read_bytes()
+    copied = directory_b / path.relative_to(directory_a)
+    copied.parent.mkdir(parents=True)
+    copied.write_bytes(contents)
+    receipt = json.loads((home / ".loom/install-receipt.json").read_text())
+    changes = receipt["installs"][client]["changes"]
+    assert all(Path(change["path"]).is_absolute() for change in changes)
+    assert all(Path(d).is_absolute() for change in changes for d in change.get("created_dirs", []))
+    monkeypatch.chdir(directory_b)
+    assert _uninstall("--client", client) == 0
+    assert not path.exists()
+    assert copied.read_bytes() == contents
+    if client in ("claude-code", "codex"):
+        assert "mcp remove loom" in log.read_text()
+
+
+@pytest.mark.parametrize("field", ["path", "created_dirs"])
+@pytest.mark.parametrize("force", [False, True])
+def test_relative_legacy_receipt_paths_are_refused_before_removal(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    field: str,
+    force: bool,
+) -> None:
+    assert _install("--client", "copilot", "--no-hook") == 0
+    receipt_path = home / ".loom/install-receipt.json"
+    receipt = json.loads(receipt_path.read_text())
+    change = receipt["installs"]["copilot"]["changes"][0]
+    change[field] = "profile/mcp-config.json" if field == "path" else ["profile"]
+    receipt_path.write_text(json.dumps(receipt))
+    foreign = tmp_path / "profile/mcp-config.json"
+    foreign.parent.mkdir()
+    foreign.write_bytes(cli.resolve_install_path("copilot").read_bytes())
+    before = _snapshot(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    assert _uninstall("--all", *(["--force"] if force else [])) == 1
+    assert "relative receipt path is ambiguous" in capsys.readouterr().err
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("client,binary_name", [("claude-code", "claude"), ("codex", "codex")])
+@pytest.mark.parametrize("failure", ["missing", "nonzero", "partial"])
+def test_failed_cli_refresh_keeps_registration_ownership_and_fingerprints(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    client: str,
+    binary_name: str,
+    failure: str,
+) -> None:
+    claude, codex, _ = _cli_home(home, tmp_path, monkeypatch)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / "claude-profile"))
+    monkeypatch.setenv("CODEX_HOME", str(home / "codex-profile"))
+    assert _install("--client", client, "--no-hook", "--no-record-sessions") == 0
+    receipt_path = home / ".loom/install-receipt.json"
+    original = json.loads(receipt_path.read_text())["installs"][client]["changes"]
+    registrations = [c for c in original if c["kind"] == "cli_server"]
+    path = cli.claude_config_path() if client == "claude-code" else cli.codex_config_path()
+    if failure == "missing":
+        found = {"node": shutil.which("node"), "loom": shutil.which("loom")}
+        monkeypatch.setattr(shutil, "which", found.get)
+    else:
+        body = "raise SystemExit(1)\n"
+        if failure == "partial":
+            body = (
+                "from pathlib import Path\n"
+                f"path = Path({str(path)!r})\n"
+                "original = path.read_text()\n"
+                "path.write_text(original.replace('https://loom.test', 'https://changed.test'))\n"
+                + body
+            )
+        (claude if binary_name == "claude" else codex).write_text(f"#!{sys.executable}\n{body}")
+    assert _install("--client", client, "--no-hook", "--no-record-sessions") == 1
+    updated = json.loads(receipt_path.read_text())["installs"][client]["changes"]
+    assert [c for c in updated if c["kind"] == "cli_server"] == registrations
+    found = {"node": shutil.which("node"), "loom": shutil.which("loom")}
+    monkeypatch.setattr(shutil, "which", found.get)
+    if failure == "partial":
+        changed = path.read_bytes()
+        assert _uninstall("--client", client) == 1
+        assert path.read_bytes() == changed
+        assert _uninstall("--client", client, "--force") == 0
+    else:
+        assert _uninstall("--client", client) == 0
+    assert not path.exists()
+
+
+def _hook_dependencies(home: Path, client: str) -> dict[Path, bytes]:
+    receipt = json.loads((home / ".loom/install-receipt.json").read_text())
+    return {
+        Path(change["path"]): Path(change["path"]).read_bytes()
+        for entry in receipt["installs"].values()
+        if entry["client"] == client
+        for change in entry["changes"]
+        if change["kind"] in ("capture_wrapper", "bundle_file", "config_key")
+    }
+
+
+def _assert_hook_retained(
+    home: Path, client: str, event: str, entries: list[object], dependencies: dict[Path, bytes]
+) -> None:
+    assert json.loads(hooks.hook_config(client).read_text())["hooks"][event] == entries
+    receipt = json.loads((home / ".loom/install-receipt.json").read_text())
+    assert any(entry["client"] == client for entry in receipt["installs"].values())
+    assert dependencies
+    assert all(path.read_bytes() == content for path, content in dependencies.items())
+
+
+@pytest.mark.parametrize("client", ["cursor", "copilot", "gemini"])
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("edited", [False, True])
+def test_duplicate_hook_candidates_keep_receipt_and_dependencies(
+    home: Path, client: str, force: bool, edited: bool
+) -> None:
+    import copy
+
+    assert _install("--client", client, "--record-sessions") == 0
+    path = hooks.hook_config(client)
+    doc = json.loads(path.read_text())
+    event = hooks._EVENTS[client][0]
+    entries = doc["hooks"][event]
+    entries.append(copy.deepcopy(entries[0]))
+    if edited:
+        entries[0]["timeout"] = 999
+    path.write_text(json.dumps(doc))
+    dependencies = _hook_dependencies(home, client)
+    assert _uninstall("--all", *(["--force"] if force else [])) == 1
+    _assert_hook_retained(home, client, event, entries, dependencies)
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("edited", [False, True])
+def test_duplicate_gemini_commands_preserve_the_whole_group(
+    home: Path, force: bool, edited: bool
+) -> None:
+    import copy
+
+    assert _install("--client", "gemini", "--no-record-sessions") == 0
+    path = hooks.hook_config("gemini")
+    doc = json.loads(path.read_text())
+    entries = doc["hooks"]["BeforeTool"]
+    commands = entries[0]["hooks"]
+    commands.append(copy.deepcopy(commands[0]))
+    commands.append({"type": "command", "name": "mine", "command": "echo mine"})
+    if edited:
+        commands[0]["command"] += " --changed"
+    path.write_text(json.dumps(doc))
+    dependencies = _hook_dependencies(home, "gemini")
+    assert _uninstall("--all", *(["--force"] if force else [])) == 1
+    _assert_hook_retained(home, "gemini", "BeforeTool", entries, dependencies)
+
+
+@pytest.mark.parametrize("client", ["cursor", "copilot", "gemini"])
+@pytest.mark.parametrize("force", [False, True])
+def test_edited_hook_command_preserves_drift_and_force_removes_only_owned_command(
+    home: Path, client: str, force: bool
+) -> None:
+    assert _install("--client", client, "--record-sessions") == 0
+    path = hooks.hook_config(client)
+    doc = json.loads(path.read_text())
+    event = hooks._EVENTS[client][0]
+    entries = doc["hooks"][event]
+    commands = entries[0]["hooks"] if client == "gemini" else entries
+    command_key = "bash" if client == "copilot" else "command"
+    commands[0][command_key] += " --changed"
+    mine = {command_key: "echo mine", "name": "user-hook", "type": "command"}
+    commands.append(mine)
+    path.write_text(json.dumps(doc))
+    dependencies = _hook_dependencies(home, client)
+    assert _uninstall("--all", *(["--force"] if force else [])) == (0 if force else 1)
+    if force:
+        remaining = json.loads(path.read_text())["hooks"][event]
+        assert (remaining[0]["hooks"] if client == "gemini" else remaining) == [mine]
+    else:
+        _assert_hook_retained(home, client, event, entries, dependencies)
+
+
+@pytest.mark.parametrize("client", ["cursor", "copilot", "gemini"])
+@pytest.mark.parametrize("force", [False, True])
+def test_hook_with_all_identity_removed_is_unresolved_not_missing(
+    home: Path, client: str, force: bool
+) -> None:
+    assert _install("--client", client, "--record-sessions") == 0
+    path = hooks.hook_config(client)
+    doc = json.loads(path.read_text())
+    event = hooks._EVENTS[client][0]
+    entries = doc["hooks"][event]
+    if client == "gemini":
+        entries[0]["hooks"] = [{"command": "echo changed"}]
+    else:
+        entries[:] = [{"command": "echo changed"}]
+    path.write_text(json.dumps(doc))
+    dependencies = _hook_dependencies(home, client)
+    assert _uninstall("--all", "--purge-config", *(["--force"] if force else [])) == 1
+    _assert_hook_retained(home, client, event, entries, dependencies)
+
+
+@pytest.mark.parametrize("client", ["cursor", "copilot", "gemini"])
+def test_absent_hook_event_does_not_leave_unresolved_ownership(home: Path, client: str) -> None:
+    assert _install("--client", client, "--no-record-sessions") == 0
+    path = hooks.hook_config(client)
+    doc = json.loads(path.read_text())
+    del doc["hooks"][hooks._EVENTS[client][0]]
+    path.write_text(json.dumps(doc))
+    assert _uninstall("--all") == 0
+    assert not (home / ".loom/install-receipt.json").exists()
+    assert _uninstall("--all") == 0
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_ambiguous_shared_hooks_remain_owned_after_named_client_removal(
+    home: Path, force: bool
+) -> None:
+    import copy
+
+    for name in ("one", "two"):
+        assert _install("--client", "gemini", "--name", name, "--no-record-sessions") == 0
+    path = hooks.hook_config("gemini")
+    doc = json.loads(path.read_text())
+    entries = doc["hooks"]["BeforeTool"]
+    entries.append(copy.deepcopy(entries[0]))
+    path.write_text(json.dumps(doc))
+    dependencies = _hook_dependencies(home, "gemini")
+    assert _uninstall("--client", "gemini", "--name", "one") == 0
+    assert _uninstall("--all", *(["--force"] if force else [])) == 1
+    _assert_hook_retained(home, "gemini", "BeforeTool", entries, dependencies)
+
+
+@pytest.mark.parametrize("mode", [[], ["--force"], ["--diff"], ["--dry-run"]])
+@pytest.mark.parametrize(
+    "corruption",
+    [
+        "entry", "changes-null", "change", "unknown-kind", "missing-path", "key-path",
+        "created-dirs", "created-sections", "fingerprint", "boolean", "client",
+    ],
+)
+def test_malformed_later_receipt_entry_blocks_all_mutation(
+    home: Path, capsys: pytest.CaptureFixture[str], mode: list[str], corruption: str
+) -> None:
+    assert _install("--client", "cursor", "zed", "--no-hook") == 0
+    path = home / ".loom/install-receipt.json"
+    receipt = json.loads(path.read_text())
+    entry = receipt["installs"]["zed"]
+    change = entry["changes"][0]
+    if corruption == "entry":
+        receipt["installs"]["zed"] = None
+    elif corruption == "changes-null":
+        entry["changes"] = None
+    elif corruption == "change":
+        entry["changes"][0] = []
+    elif corruption == "unknown-kind":
+        change["kind"] = "unknown"
+    elif corruption == "missing-path":
+        del change["path"]
+    elif corruption == "key-path":
+        change["key_path"] = ["context_servers", []]
+    elif corruption == "created-dirs":
+        change["created_dirs"] = None
+    elif corruption == "created-sections":
+        change["created_sections"] = [[{}]]
+    elif corruption == "fingerprint":
+        change["fingerprint"] = {}
+    elif corruption == "boolean":
+        change["previous_present"] = "false"
+    else:
+        entry["client"] = []
+    path.write_text(json.dumps(receipt))
+    before = _snapshot(home)
+    assert _uninstall("--all", *mode) == 1
+    assert "repair the receipt" in capsys.readouterr().err
+    assert _snapshot(home) == before
+    assert _install("--client", "copilot", "--no-hook") == 1
+    assert _snapshot(home) == before
+
+
+@pytest.mark.parametrize("client", ["cursor", "gemini"])
+def test_missing_hook_is_distinguished_from_recorded_unowned_siblings(home: Path, client: str) -> None:
+    path = hooks.hook_config(client)
+    event = hooks._EVENTS[client][0]
+    mine: dict[str, object] = {"command": "echo mine", "matcher": "mine"}
+    if client == "gemini":
+        mine = {"matcher": "mine", "hooks": [{"command": "echo mine"}]}
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"hooks": {event: [mine]}}))
+    assert _install("--client", client, "--no-record-sessions") == 0
+    doc = json.loads(path.read_text())
+    doc["hooks"][event] = [mine]
+    path.write_text(json.dumps(doc))
+    assert _uninstall("--all") == 0
+    assert json.loads(path.read_text())["hooks"][event] == [mine]
+    assert not (home / ".loom/install-receipt.json").exists()
+
+
+@pytest.mark.parametrize("client", ["cursor", "copilot", "gemini"])
+@pytest.mark.parametrize("force", [False, True])
+def test_changed_hook_shape_keeps_receipt_and_dependencies(
+    home: Path, client: str, force: bool
+) -> None:
+    assert _install("--client", client, "--record-sessions") == 0
+    path = hooks.hook_config(client)
+    doc = json.loads(path.read_text())
+    event = hooks._EVENTS[client][0]
+    doc["hooks"][event] = {"command": "echo changed"}
+    path.write_text(json.dumps(doc))
+    dependencies = _hook_dependencies(home, client)
+    assert _uninstall("--all", *(["--force"] if force else [])) == 1
+    assert json.loads(path.read_text())["hooks"][event] == doc["hooks"][event]
+    assert (home / ".loom/install-receipt.json").exists()
+    assert all(path.read_bytes() == content for path, content in dependencies.items())
+
+
+@pytest.mark.parametrize("field", ["nested_fingerprints", "command_fingerprints", "group_fingerprint"])
+def test_invalid_hook_receipt_metadata_blocks_external_cli_removal(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    _, _, log = _cli_home(home, tmp_path, monkeypatch)
+    assert _install("--client", "claude-code", "gemini", "--no-record-sessions") == 0
+    receipt_path = home / ".loom/install-receipt.json"
+    receipt = json.loads(receipt_path.read_text())
+    change = next(
+        c for c in receipt["installs"]["gemini"]["changes"] if c["kind"] == "hook_entry"
+    )
+    change[field] = {"invalid": True}
+    receipt_path.write_text(json.dumps(receipt))
+    before = _snapshot(home)
+    log_before = log.read_bytes()
+    assert _uninstall("--client", "claude-code", "--force") == 1
+    assert _snapshot(home) == before
+    assert log.read_bytes() == log_before
+
+
+@pytest.mark.parametrize("client,binary_name", [("claude-code", "claude"), ("codex", "codex")])
+def test_failed_named_registration_refresh_does_not_rewrite_other_owners(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    client: str,
+    binary_name: str,
+) -> None:
+    _cli_home(home, tmp_path, monkeypatch)
+    for name in ("one", "two"):
+        assert _install("--client", client, "--name", name, "--no-hook", "--no-record-sessions") == 0
+    receipt_path = home / ".loom/install-receipt.json"
+    before = json.loads(receipt_path.read_text())
+    found = {name: shutil.which(name) for name in ("node", "loom", "claude", "codex")}
+    found.pop(binary_name)
+    monkeypatch.setattr(shutil, "which", found.get)
+    assert _install("--client", client, "--name", "two", "--no-hook", "--no-record-sessions") == 1
+    assert json.loads(receipt_path.read_text()) == before
+    assert _uninstall("--client", client, "--name", "two") == 0
+    receipt = json.loads(receipt_path.read_text())
+    assert set(receipt["installs"]) == {f"{client}/one"}
+    assert _uninstall("--all") == 0
+
+
+@pytest.mark.parametrize("mode", ["--dry-run", "--diff"])
+def test_ambiguous_hook_preview_retains_receipt_and_dependencies(home: Path, mode: str) -> None:
+    import copy
+
+    assert _install("--client", "cursor", "--record-sessions") == 0
+    path = hooks.hook_config("cursor")
+    doc = json.loads(path.read_text())
+    entries = doc["hooks"]["preToolUse"]
+    entries.append(copy.deepcopy(entries[0]))
+    path.write_text(json.dumps(doc))
+    before = _snapshot(home)
+    dependencies = _hook_dependencies(home, "cursor")
+    assert _uninstall("--all", "--force", mode) == 1
+    assert _snapshot(home) == before
+    _assert_hook_retained(home, "cursor", "preToolUse", entries, dependencies)
+
+
+@pytest.mark.parametrize("scenario", ["same-command", "changed-command", "changed-both"])
+@pytest.mark.parametrize("force", [False, True])
+def test_gemini_ambiguous_groups_can_be_retried_after_manual_disambiguation(
+    home: Path, capsys: pytest.CaptureFixture[str], scenario: str, force: bool
+) -> None:
+    import copy
+
+    assert _install("--client", "gemini", "--no-record-sessions") == 0
+    receipt_path = home / ".loom/install-receipt.json"
+    receipt_before = json.loads(receipt_path.read_text())
+    path = hooks.hook_config("gemini")
+    doc = json.loads(path.read_text())
+    tracked = doc["hooks"]["BeforeTool"][0]
+    other = copy.deepcopy(tracked)
+    tracked["hooks"][0]["timeout"] = 999
+    if scenario != "same-command":
+        tracked["timeout"] = 999
+        other["hooks"][0]["command"] += " --user-owned"
+    if scenario != "changed-command":
+        other["matcher"] = "user-matcher"
+    doc["hooks"]["BeforeTool"].append(other)
+    path.write_text(json.dumps(doc))
+    dependencies = _hook_dependencies(home, "gemini")
+    assert _uninstall("--all", *(["--force"] if force else [])) == 1
+    assert "multiple hook groups match the receipt" in capsys.readouterr().err
+    _assert_hook_retained(home, "gemini", "BeforeTool", [tracked, other], dependencies)
+    assert json.loads(receipt_path.read_text()) == receipt_before
+
+    # The user removes the extra copy; the remaining edited hook still requires force.
+    doc = json.loads(path.read_text())
+    mine = {"matcher": "mine", "hooks": [{"name": "mine", "command": "echo mine"}]}
+    doc["hooks"]["BeforeTool"] = [tracked, mine]
+    path.write_text(json.dumps(doc))
+    assert _uninstall("--all") == 1
+    _assert_hook_retained(home, "gemini", "BeforeTool", [tracked, mine], dependencies)
+    assert json.loads(receipt_path.read_text()) == receipt_before
+    assert _uninstall("--all", "--force") == 0
+    assert json.loads(path.read_text())["hooks"]["BeforeTool"] == [mine]
+    assert not receipt_path.exists()
+    assert all(not dependency.exists() for dependency in dependencies)
+
+
+def _complete_snapshot(root: Path) -> dict[str, bytes]:
+    return {
+        str(path.relative_to(root)): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize("client", ["zed", "opencode"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("comment", ["// user comment", "/* user comment */"])
+def test_removal_keeps_commented_created_jsonc_sections(
+    home: Path, client: str, newline: str, comment: str
+) -> None:
+    assert _install("--client", client, "--no-hook") == 0
+    path = cli.resolve_install_path(client)
+    text = path.read_bytes().decode()
+    section = '"context_servers": {' if client == "zed" else '"servers": {'
+    text = text.replace(section, section + "\n      " + comment)
+    text = text.replace("\n", newline)
+    path.write_bytes(text.encode())
+    before = _complete_snapshot(home)
+    assert _uninstall("--all", "--diff") == 0
+    assert _complete_snapshot(home) == before
+    assert _uninstall("--all") == 0
+    remaining = path.read_bytes().decode()
+    assert comment in remaining
+    assert section in remaining
+    if newline == "\r\n":
+        assert "\n" not in remaining.replace("\r\n", "")
+    from server.cli.jsonc_edit import load_object
+
+    assert load_object(remaining) == (
+        {"context_servers": {}} if client == "zed" else {"mcp": {"servers": {}}}
+    )
+
+
+@pytest.mark.parametrize(
+    "client", ["cursor", "gemini", "vscode", "zed", "opencode", "claude-code"]
+)
+@pytest.mark.parametrize("value", [None, [], "user-value", 17])
+@pytest.mark.parametrize("mode", [[], ["--dry-run"], ["--diff"]])
+def test_invalid_mcp_parent_is_refused_without_any_writes(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    client: str,
+    value: object,
+    mode: list[str],
+) -> None:
+    _, _, log = _cli_home(home, tmp_path, monkeypatch)
+    path = cli.claude_config_path() if client == "claude-code" else cli.resolve_install_path(client)
+    section = {"vscode": "servers", "zed": "context_servers", "opencode": "mcp"}.get(
+        client, "mcpServers"
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({section: value, "mine": True}))
+    before = _complete_snapshot(home)
+    assert _install("--client", client, "--no-record-sessions", *mode) == 1
+    assert _complete_snapshot(home) == before
+    assert not log.exists()
+
+
+@pytest.mark.parametrize("section", ["env", "nested-opencode"])
+@pytest.mark.parametrize("value", [None, [], "user-value"])
+def test_invalid_nested_parent_is_refused_before_cli_or_hook_writes(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    section: str,
+    value: object,
+) -> None:
+    _, _, log = _cli_home(home, tmp_path, monkeypatch)
+    client = "claude-code" if section == "env" else "opencode"
+    path = cli.claude_settings_path() if section == "env" else cli.resolve_install_path(client)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"env": value} if section == "env" else {"mcp": {"servers": value}}))
+    before = _complete_snapshot(home)
+    assert _install("--client", client, "--no-record-sessions") == 1
+    assert _complete_snapshot(home) == before
+    assert not log.exists()
+
+
+@pytest.mark.parametrize("mode", [[], ["--dry-run"], ["--diff"]])
+def test_unowned_capture_wrapper_conflict_is_refused_before_writes(
+    home: Path, mode: list[str]
+) -> None:
+    wrapper = hooks.bundles_dir() / hooks.bundle_version() / hooks._WRAPPER
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text("#!/bin/sh\necho user-owned\n")
+    before = _complete_snapshot(home)
+    assert _install("--client", "cursor", "--record-sessions", *mode) == 1
+    assert _complete_snapshot(home) == before
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_copilot_install_and_removal_preserve_user_commands_and_root_settings(
+    home: Path, force: bool
+) -> None:
+    path = hooks.hook_config("copilot")
+    path.parent.mkdir(parents=True)
+    mine = {"type": "command", "bash": "echo mine"}
+    original = {"version": 7, "custom": {"keep": True}, "hooks": {"preToolUse": [mine]}}
+    path.write_text(json.dumps(original))
+    before = _complete_snapshot(home)
+    assert _install("--client", "copilot", "--diff") == 0
+    assert _complete_snapshot(home) == before
+    assert _install("--client", "copilot") == 0
+    installed = json.loads(path.read_text())
+    assert installed["version"] == 7 and installed["custom"] == original["custom"]
+    assert mine in installed["hooks"]["preToolUse"]
+    assert _uninstall("--all", *(["--force"] if force else [])) == 0
+    assert json.loads(path.read_text()) == original
+
+
+@pytest.mark.parametrize("failure", ["write", "unlink"])
+@pytest.mark.parametrize("force", [False, True])
+def test_config_commit_failure_keeps_dependencies_and_retryable_receipt(
+    home: Path, monkeypatch: pytest.MonkeyPatch, failure: str, force: bool
+) -> None:
+    import server.cli.uninstall as removal
+
+    assert _install("--client", "cursor", "--record-sessions") == 0
+    path = hooks.hook_config("cursor")
+    if failure == "write":
+        doc = json.loads(path.read_text())
+        doc["mine"] = True
+        path.write_text(json.dumps(doc))
+    before = path.read_bytes()
+    dependencies = _hook_dependencies(home, "cursor")
+    receipt_path = home / ".loom/install-receipt.json"
+    receipt = json.loads(receipt_path.read_text())
+    write, unlink = removal.write_private, Path.unlink
+
+    def refuse_write(target: Path, *args, **kwargs):
+        if target == path:
+            raise PermissionError("config write refused")
+        return write(target, *args, **kwargs)
+
+    def refuse_unlink(target: Path, *args, **kwargs):
+        if target == path:
+            raise PermissionError("config removal refused")
+        return unlink(target, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(removal, "write_private", refuse_write)
+        patch.setattr(Path, "unlink", refuse_unlink)
+        assert _uninstall("--all", *(["--force"] if force else [])) == 1
+    assert path.read_bytes() == before
+    assert json.loads(receipt_path.read_text()) == receipt
+    assert all(path.read_bytes() == data for path, data in dependencies.items())
+    assert _uninstall("--all", *(["--force"] if force else [])) == 0
+    assert not receipt_path.exists()
+    assert all(not path.exists() for path in dependencies)
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("mode", [[], ["--dry-run"], ["--diff"]])
+def test_untracked_cross_client_hook_keeps_wrapper_bundle_config_and_ownership(
+    home: Path, force: bool, mode: list[str]
+) -> None:
+    assert _install("--client", "cursor", "--record-sessions") == 0
+    wrapper = hooks.bundles_dir() / hooks.bundle_version() / hooks._WRAPPER
+    gemini = hooks.hook_config("gemini")
+    gemini.parent.mkdir(parents=True)
+    doc = {"hooks": {"BeforeTool": [{"hooks": [{"command": str(wrapper)}]}]}}
+    gemini.write_text(json.dumps(doc))
+    dependencies = _hook_dependencies(home, "cursor")
+    before = _complete_snapshot(home)
+    assert _uninstall("--all", *(["--force"] if force else []), *mode) == 1
+    if mode:
+        assert _complete_snapshot(home) == before
+    assert json.loads(gemini.read_text()) == doc
+    assert all(path.read_bytes() == data for path, data in dependencies.items())
+    assert "cursor" in json.loads((home / ".loom/install-receipt.json").read_text())["installs"]
+    gemini.unlink()
+    assert _uninstall("--all", *(["--force"] if force else [])) == 0
+    assert all(not path.exists() for path in dependencies)
+
+
+@pytest.mark.parametrize("order", [("cursor", "gemini"), ("gemini", "cursor")])
+def test_cross_client_removal_commits_all_references_before_bundle_deletion(
+    home: Path, monkeypatch: pytest.MonkeyPatch, order: tuple[str, str]
+) -> None:
+    assert _install("--client", *order, "--record-sessions") == 0
+    unlink = Path.unlink
+    deleted = []
+    root = hooks.bundles_dir()
+
+    def observe(path: Path, *args, **kwargs):
+        if path.is_relative_to(root):
+            for client in order:
+                config = hooks.hook_config(client)
+                assert not config.exists() or not hooks._OURS.search(config.read_text())
+            deleted.append(path)
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", observe)
+    assert _uninstall("--client", *order) == 0
+    assert deleted
+
+
+def test_install_preserves_untracked_old_bundle_files_and_preview_agrees(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mine = hooks.bundles_dir() / "0.0.1/mine.txt"
+    mine.parent.mkdir(parents=True)
+    mine.write_bytes(b"user-owned\x00bytes")
+    before = _complete_snapshot(home)
+    capsys.readouterr()
+    assert _install("--client", "opencode", "--diff") == 0
+    preview = capsys.readouterr().out
+    assert _complete_snapshot(home) == before
+    assert f"--- {mine}" not in preview
+    assert _install("--client", "opencode") == 0
+    assert mine.read_bytes() == before[str(mine.relative_to(home))]
+
+
+def test_bundle_pruning_previews_only_unchanged_owned_files(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with monkeypatch.context() as patch:
+        patch.setattr(hooks, "bundle_version", lambda: "0.0.1")
+        assert _install("--client", "opencode") == 0
+    old = hooks.bundles_dir() / "0.0.1"
+    mine = old / "mine.txt"
+    mine.write_text("mine")
+    modified = old / "code-hook.json"
+    modified.write_bytes(modified.read_bytes() + b"\n")
+    before = _complete_snapshot(home)
+    capsys.readouterr()
+    assert _install("--client", "opencode", "--diff") == 0
+    preview = capsys.readouterr().out
+    assert _complete_snapshot(home) == before
+    assert _install("--client", "opencode") == 0
+    after = _complete_snapshot(home)
+    removed = set(before) - set(after)
+    assert removed
+    for name in removed:
+        assert f"--- {home / name}\n+++ /dev/null" in preview
+    for path in (mine, modified):
+        assert path.read_bytes() == before[str(path.relative_to(home))]
+        assert f"--- {path}\n+++ /dev/null" not in preview
+    receipt = json.loads((home / ".loom/install-receipt.json").read_text())
+    assert any(
+        change["path"] == str(modified)
+        for entry in receipt["installs"].values()
+        for change in entry["changes"]
+    )
+
+
+@pytest.mark.parametrize("modified", [False, True])
+def test_same_version_bundle_update_preserves_extras_and_refuses_drift(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, modified: bool
+) -> None:
+    assert _install("--client", "opencode") == 0
+    target = hooks.bundles_dir() / hooks.bundle_version()
+    extra = target / "user/keep.bin"
+    extra.parent.mkdir()
+    extra.write_bytes(b"untracked\xff")
+    source = tmp_path / "shipped"
+    shutil.copytree(hooks.BUNDLE, source)
+    manifest = source / "code-hook.json"
+    manifest.write_bytes(manifest.read_bytes() + b"\n")
+    installed = target / "code-hook.json"
+    if modified:
+        installed.write_bytes(installed.read_bytes() + b"  \n")
+    monkeypatch.setattr(hooks, "BUNDLE", source)
+    before = _complete_snapshot(home)
+    assert _install("--client", "opencode", "--diff") == (1 if modified else 0)
+    assert _complete_snapshot(home) == before
+    assert _install("--client", "opencode") == (1 if modified else 0)
+    assert extra.read_bytes() == before[str(extra.relative_to(home))]
+    if modified:
+        assert _complete_snapshot(home) == before
+    else:
+        assert installed.read_bytes() == manifest.read_bytes()
+
+
+def test_bundle_pruning_preserves_unowned_source_path_collisions(home: Path) -> None:
+    path = hooks.bundles_dir() / hooks.bundle_version() / "code-hook.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("user content")
+    before = _complete_snapshot(home)
+    with pytest.raises(hooks.HookInstallError, match="unowned or modified"):
+        hooks.install_bundle(dry_run=False)
+    assert _complete_snapshot(home) == before
+
+
+def test_install_capture_disable_keeps_wrapper_referenced_by_another_client(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _install("--client", "cursor", "--record-sessions") == 0
+    wrapper = hooks.bundles_dir() / hooks.bundle_version() / hooks._WRAPPER
+    before_wrapper = wrapper.read_bytes()
+    config = hooks.hook_config("gemini")
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        json.dumps({"hooks": {"BeforeTool": [{"hooks": [{"command": str(wrapper)}]}]}})
+    )
+    before = _complete_snapshot(home)
+    capsys.readouterr()
+    assert _install("--client", "cursor", "--no-record-sessions", "--diff") == 0
+    preview = capsys.readouterr().out
+    assert _complete_snapshot(home) == before
+    assert f"--- {wrapper}\n+++ /dev/null" not in preview
+    assert _install("--client", "cursor", "--no-record-sessions") == 0
+    assert wrapper.read_bytes() == before_wrapper
+    receipt = json.loads((home / ".loom/install-receipt.json").read_text())
+    assert any(c["path"] == str(wrapper) for c in receipt["installs"]["cursor"]["changes"])
+
+
+@pytest.mark.parametrize("client", ["zed", "opencode"])
+def test_inline_parent_comments_and_unrelated_jsonc_bytes_survive_removal(
+    home: Path, client: str
+) -> None:
+    from server.cli.jsonc_edit import load_object
+
+    assert _install("--client", client, "--no-hook") == 0
+    path = cli.resolve_install_path(client)
+    doc = load_object(path.read_text())
+    if client == "zed":
+        member = '"loom":' + json.dumps(doc["context_servers"]["loom"])
+        prefix = '{"context_servers":{/* keep parent */'
+    else:
+        member = '"servers":' + json.dumps(doc["mcp"]["servers"])
+        prefix = '{"mcp":{/* keep parent */'
+    suffix = '}, "mine" : true}\r\n'
+    path.write_bytes((prefix + member + suffix).encode())
+    assert _uninstall("--all") == 0
+    assert path.read_bytes() == (prefix + suffix).encode()
