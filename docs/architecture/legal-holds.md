@@ -464,8 +464,8 @@ after its hold is released, until an erasure requested after the release reaches
 Another writer's head that names the user since before is recorded whenever its text
 was written, and the release leg stands `<erased>` in for the name and leaves the text.
 Another writer's head that does not name the user is recorded, whatever its times, where
-ClickHouse stores a row of the user's at its address, or Postgres a delivery of the
-user's that is not yet settled: the release erases the user's
+ClickHouse stores a row of the user's at its address, or Postgres a delivery not yet
+settled that the user wrote or that names the user: the release erases the user's
 rows there and leaves the head.
 The cases with no row are for addresses the restored ClickHouse does not list. A
 document it lists is recorded whatever its head's times, and the release then erases at
@@ -558,7 +558,10 @@ while a held document names it, whoever wrote the document: at a head committed 
 Postgres and not yet published, or in any version ClickHouse stores at the held
 document's address, the head or an older version whose row is still stored, whether
 ClickHouse stores the held head or the document is held only through a head committed
-in Postgres and not yet published. It erases every other original of the user's
+in Postgres and not yet published. At the address of a document held only through such
+a head it also keeps an original that a delivery not yet settled there names, any
+writer's: a version committed in Postgres that ClickHouse does not store yet. It erases
+every other original of the user's
 own in a held namespace as it does anywhere else, bytes, catalog row and upload record:
 an original of a document no hold covers, replaced or not, and one no stored version
 names. It reads them from the user's upload records and the stored versions of the
@@ -569,7 +572,7 @@ the originals its documents name, only erasable ones, and leaves out the address
 held document whose head is committed in Postgres and not yet published: for a
 namespace's scope every such head, for a user's scope one the user wrote or that names
 the user, and any other writer's at whose address ClickHouse stores a row of the user's,
-or Postgres a delivery of the user's that is not yet settled.
+or Postgres a delivery not yet settled that the user wrote or that names the user.
 A kept original has no wait row of its own: the held document's row stands for
 it, and the release leg erases it with the document where the held document holds a row
 of the user's and a version stored at the release names the original. The release leg
@@ -601,7 +604,8 @@ run does, and the catalog rows of a held namespace.
 
 The step and the census read the kept originals with one statement
 (`originals_sql(held=True, stored=True)`), and the versions stored at the addresses of
-the held heads not yet published with one more read (`_stored_at`). Under the Postgres
+the held heads not yet published with one more read, after a Postgres read of the
+deliveries not yet settled at those addresses (`_stored_at`). Under the Postgres
 authority each statement
 on the user's upload records binds a list of its own:
 
@@ -627,7 +631,8 @@ for the Postgres count. The ClickHouse count of `loom.blob_uploads` leaves out t
 records of the same kept originals: those the stored versions name by that statement,
 and those the held heads not yet published name by a list the census reads from Postgres
 before its counts and binds whole (`bind_held`). That list also holds the originals
-the versions stored at those heads' addresses name. A
+the versions stored at those heads' addresses name, and those the deliveries not yet
+settled there name. A
 namespace's erasure keeps every original of a held namespace but those an erasable head
 names and no held head does. It also keeps an original that the head ClickHouse stores
 at the address of a held head not yet published names, whether or not an erasable head

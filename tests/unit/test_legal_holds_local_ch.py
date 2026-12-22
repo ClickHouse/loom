@@ -832,7 +832,7 @@ def _owed_world(
         user = bool(spellings)
         heads = [
             {**own, "mine": True, "theirs": False},
-            {**other, "mine": not user, "theirs": user, "owed": False},
+            {**other, "mine": not user, "theirs": user, "users_delivery": False},
         ]
         if state["later"]:
             assert before is not None
@@ -1094,10 +1094,17 @@ def test_a_namespace_erasure_keeps_a_stored_heads_original_that_an_erasable_head
 
     ch, _ = _owed_world(tmp_path, monkeypatch)
     asyncio.run(ch.execute(_OWED_SHARED))
-    erasable_heads = asyncio.run(
-        ch.query_all(steps_held.originals_sql(held=False), d.held_params(ORG, ["team"], owners={}))
+    # The heads of the documents ClickHouse does not list as held that name those bytes:
+    # the one stored at the held address, and the one of the document no hold covers.
+    naming = asyncio.run(
+        ch.query_all(
+            "SELECT source_uri FROM loom.documents FINAL WHERE org = {org:String} "
+            "AND namespace IN {held_ns:Array(String)} AND blob_path = {sha:String} "
+            f"AND (namespace, source_uri) NOT IN ({d.HELD_DOCUMENTS_SQL}) ORDER BY source_uri",
+            {**d.held_params(ORG, ["team"], owners={}), "sha": _o("m")},
+        )
     )
-    assert ("team", _o("m")) in {(r["namespace"], r["sha"]) for r in erasable_heads}
+    assert [r["source_uri"] for r in naming] == ["docs://free-copy", "docs://owed-own"]
 
     held = asyncio.run(steps_held.held_scope(ORG, "namespace", "team", ch=ch))  # type: ignore[arg-type]
     assert held.erasable_blobs == _team("f")

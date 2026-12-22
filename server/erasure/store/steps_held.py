@@ -4,7 +4,7 @@ erasable pages of a held namespace past one filter, and a release runner's keys.
 user's scope reads originals from every stored version of a document, a namespace's from
 the heads. A document held only through a head committed in Postgres and not yet
 published is read from Postgres, and what ClickHouse stores at its address is read by
-that address.
+that address, as are for a user's scope the deliveries not yet settled there.
 
 SELECTs only, so they carry the hold subqueries a mutation cannot (`HELD_DOCUMENTS_SQL`).
 Every read is sequentially consistent and a decision read (`ch.decision_reads`: a short
@@ -274,10 +274,10 @@ async def bind_held(
     also binds the originals the held heads not yet published name, any writer's, read
     here, before the counts, as `held_scope` reads them before the stored versions, and
     returns the term that reads them, `held_exclusion`'s `unpublished`. The list also
-    holds the originals the versions ClickHouse stores at those heads' addresses name
-    (`_stored_at`), read after the heads. The list is bound
-    whole, in as many parameters as it needs (`one_of`). '' with no held namespace, for
-    a namespace's scope and without `uploads`."""
+    holds the originals the versions ClickHouse stores at those heads' addresses name,
+    and those the deliveries not yet settled there name (`_stored_at`), read after the
+    heads. The list is bound whole, in as many parameters as it needs (`one_of`). ''
+    with no held namespace, for a namespace's scope and without `uploads`."""
     held, owners = await scope_holders(org, scope_type, scope, ch=ch)
     if not held:
         return ""
@@ -402,13 +402,13 @@ class Unpublished(NamedTuple):
     # replay's bound, of those only the heads its erasure covered. For a user also
     # another writer's head that does not name them, whatever its times, where a row of
     # the user's is stored at its address: a row in ClickHouse, or in Postgres a
-    # delivery of the user's not yet settled.
+    # delivery not yet settled that the user wrote or that names the user.
     mine: list[_Head]
     # The rest: for a user the other writers' that do not name the user, at an address
     # with no row of the user's, and under a replay's bound the heads its erasure did
     # not cover. None of the scope's documents: the originals they name are kept all the
     # same, and so are those the head ClickHouse stores at their addresses names, and
-    # for a user those every version stored there names.
+    # for a user those every version stored there, or not yet settled there, names.
     others: list[_Head]
 
 
@@ -451,9 +451,10 @@ async def _unpublished(
     bound, only the ones its erasure covered. The two lists are its rows split by that.
     For a user, another writer's head that does not name them (the read's `theirs`) is
     the scope's too where a row of the user's is stored at its address: in Postgres a
-    delivery of the user's not yet settled (the read's `owed`), or a row in ClickHouse
-    (`_users_rows_at`, asked only about such heads with no such delivery). The user's
-    steps skip the rows there, and the release of the document's wait row erases them.
+    delivery not yet settled that the user wrote or that names the user (the read's
+    `users_delivery`), or a row in ClickHouse (`_users_rows_at`, asked only about such
+    heads with no such delivery). The user's steps skip the rows there, and the release
+    of the document's wait row erases them.
     `sets`: the `held_sets` of `held_ns`, when the caller read them."""
     if not pg.enabled() or not held_ns:
         return Unpublished([], [])
@@ -479,8 +480,8 @@ async def _unpublished(
     except Exception as e:  # an unread head may be held
         raise HoldsUnreadable(type(e).__name__) from e
     out = Unpublished([], [])
-    theirs: set[tuple[str, str]] = set()
-    owed: set[tuple[str, str]] = set()
+    theirs: set[tuple[str, str]] = set()  # asked of ClickHouse
+    with_delivery: set[tuple[str, str]] = set()
     for r in rows:
         ns, uri, head_tags = str(r["namespace"]), str(r["source_uri"]), list(r["tags"] or [])
         held = sets.get(ns)
@@ -495,10 +496,11 @@ async def _unpublished(
                 )
             )
             if r["theirs"]:
-                (owed if r["owed"] else theirs).add((ns, uri))
-    if not (spellings and (theirs or owed)):
+                (with_delivery if r["users_delivery"] else theirs).add((ns, uri))
+    if not (spellings and (theirs or with_delivery)):
         return out
-    at = owed | await _users_rows_at(org, held_ns, spellings, theirs, owners=owners, ch=ch)
+    stored = await _users_rows_at(org, held_ns, spellings, theirs, owners=owners, ch=ch)
+    at = with_delivery | stored
     return Unpublished(
         [*out.mine, *(h for h in out.others if h[:2] in at)],
         [h for h in out.others if h[:2] not in at],
@@ -511,7 +513,7 @@ def held_rows_sql(kind: Kind, *, user: bool = False, unpublished: str = "") -> s
     `source_uri = ''`, and only `version_id` ties it to a document. An original's row of
     a user's scope only where a stored version of a held document names the original,
     or with `unpublished`, the term `bind_held` answers, a held head not yet published
-    or a version stored at such a head's address
+    or a version stored or not yet settled at such a head's address
     does: the originals the user's step keeps, so the count holds every other upload
     record of the user's in a held namespace; of a namespace's scope, every row but
     those only erasable heads name."""
@@ -558,12 +560,24 @@ async def _stored_at(
     the `_unpublished` heads name, the scope's and the rest: a document held only through
     such a head is not among the documents ClickHouse lists, so `originals_sql` reads
     none of them. For a user's scope every stored version, the head ClickHouse stores
-    there and each older one whose row is still stored; for a namespace's that head
-    alone. Read after the heads, as `held_scope` orders its reads, with one statement
-    per 64 KiB of addresses and none with no such head. HoldsUnreadable when a read
-    fails."""
+    there and each older one whose row is still stored, and with them those the
+    deliveries not yet settled there name, any writer's
+    (`steps_pg.unsettled_originals_at`): versions Postgres holds that ClickHouse does
+    not store yet, read first, so one published in between is stored at the second
+    read. For a namespace's the head ClickHouse stores alone. Read after the heads, as
+    `held_scope` orders its reads, with one ClickHouse statement per 64 KiB of
+    addresses and no read with no such head. HoldsUnreadable when a read fails."""
     heads = (*unpublished.mine, *unpublished.others)
-    return await _originals_at(org, sorted({h[:2] for h in heads}), final=not user, ch=ch)
+    pairs = sorted({h[:2] for h in heads})
+    unsettled: list[dict[str, Any]] = []
+    if user and pairs:
+        from server.erasure.store import steps_pg
+
+        try:
+            unsettled = await steps_pg.unsettled_originals_at(org, pairs)
+        except Exception as e:  # an unread delivery may name an original the hold keeps
+            raise HoldsUnreadable(type(e).__name__) from e
+    return [*await _originals_at(org, pairs, final=not user, ch=ch), *unsettled]
 
 
 def _named_originals(
@@ -648,8 +662,8 @@ async def held_addresses(
     whose upload records the user's step keeps. The user's records are read
     first, and the originals the stored versions of any writer's held documents name,
     with the statement `held_scope` reads them with, only for a user who has one, and
-    with them those of the versions stored at the addresses of the heads not yet
-    published (`_stored_at`). A
+    with them those of the versions stored, or not yet settled, at the addresses of the
+    heads not yet published (`_stored_at`). A
     namespace's count uses neither, and reads neither. HoldsUnreadable when a read
     fails, that of the upload records too."""
     held_ns, owners = await scope_holders(org, scope_type, scope, ch=ch)
@@ -692,10 +706,11 @@ async def held_scope(
     list a replay's delete of the user's upload records binds (`_held_uploads`). A
     document held only through a head not yet published keeps, beside what that head
     names, what ClickHouse stores at its address names (`_stored_at`): for a user every
-    stored version there, for a namespace the head stored there, kept also where an
-    erasable head names the same bytes. For a user, another writer's such head that does
-    not name them is a held document of the scope where ClickHouse stores a row of the
-    user's at its address, or Postgres a delivery of the user's not yet settled
+    stored version there and every delivery not yet settled there, for a namespace the
+    head stored there, kept also where an erasable head names the same bytes. For a
+    user, another writer's such head that does not name them is a held document of the
+    scope where ClickHouse stores a row of the user's at its address, or Postgres a
+    delivery not yet settled that the user wrote or that names the user
     (`_unpublished`). A
     user's scope names the user: TypeError with no `user_id`, as with no spellings.
     `holders`: the scope's `scope_holders`, when the caller already read them.
@@ -786,8 +801,8 @@ async def held_scope(
         version_ids=tuple(sorted(set(version_ids))),
         held_uploads=tuple(_held_uploads(kept, uploaded)),
         # Less the kept ones: an unpublished held head's original, those of the versions
-        # stored at its address, and the Postgres records of the originals the statement
-        # left out.
+        # stored or not yet settled at its address, and the Postgres records of the
+        # originals the statement left out.
         erasable_blobs=tuple(sorted(candidates - kept)),
     )
 

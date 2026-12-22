@@ -335,7 +335,7 @@ def test_a_users_unpublished_held_heads_are_read_with_every_other_writers(
                 "blob_path": "b" * 64,
                 "mine": False,
                 "theirs": True,
-                "owed": False,
+                "users_delivery": False,
             },
         ]
 
@@ -358,15 +358,16 @@ def test_a_users_unpublished_held_heads_are_read_with_every_other_writers(
 def _under_postgres(
     monkeypatch: pytest.MonkeyPatch, uploaded: list[tuple[str, str]]
 ) -> list[tuple[Any, ...]]:
-    """The Postgres authority with no mirror in its registry, where the user's upload
-    records name `uploaded`: the calls of that read, as (org, user id, namespaces)."""
+    """The Postgres authority with no mirror in its registry and no delivery not yet
+    settled, where the user's upload records name `uploaded`: the calls of that read, as
+    (org, user id, namespaces)."""
     from server.core import pg
     from server.erasure.store import steps_pg
 
     asked: list[tuple[Any, ...]] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-        assert "loom.knowledge_mirrors" in sql
+        assert "loom.knowledge_mirrors" in sql or "FROM loom.knowledge_deliveries" in sql
         return []
 
     async def uploaded_by(org: str, user_id: str, *, namespaces: Any = None) -> list[Any]:
@@ -913,7 +914,8 @@ def test_under_postgres_a_users_erasable_originals_include_their_postgres_record
     asked: list[tuple[Any, ...]] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-        assert "loom.knowledge_mirrors" in sql
+        # No mirror in the registry, and no delivery not yet settled at the head's address.
+        assert "loom.knowledge_mirrors" in sql or "FROM loom.knowledge_deliveries" in sql
         return []
 
     async def uploaded_by(org: str, user_id: str, *, namespaces: Any = None) -> list[Any]:
@@ -1273,7 +1275,7 @@ def _other_writers_heads(
     async def owed(org: str, namespaces: Any, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
         assert (org, list(namespaces)) == (ORG, [NS])
         head = {"namespace": NS, "tags": ["source:plans"], "artifact_sha256": ""}
-        answered = {"mine": not theirs, "theirs": theirs, "owed": False}
+        answered = {"mine": not theirs, "theirs": theirs, "users_delivery": False}
         return [{**head, "source_uri": u, "blob_path": _sha(u), **answered} for u in uris]
 
     async def held_sets(org: str, namespaces: Any, **_: Any) -> dict[str, HeldSet]:
@@ -1459,18 +1461,20 @@ def test_another_writers_unpublished_held_head_is_a_users_where_their_delivery_i
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The read of the held heads not yet published says, for a user, at which of them a
-    delivery not yet settled is the user's: a column the statement computes from the
-    deliveries at the head's address under the user's spellings, in no condition on the
-    rows, the same with a replay's bound and without, and `false` with no user. Another
-    writer's head that names nobody of the user's is a held document of the user's scope
-    where that column is true, and ClickHouse is asked only about the other such heads."""
+    delivery not yet settled is the user's, one the user wrote or that names the user in
+    a person column: a column the statement computes from the deliveries at the head's
+    address under the user's spellings, in no condition on the rows, the same with a
+    replay's bound and without, and `false` with no user. Another writer's head that
+    names nobody of the user's is a held document of the user's scope where that column
+    is true, and ClickHouse is asked only about the other such heads."""
     from datetime import datetime
 
     from server.core import pg
+    from server.erasure.domain.scopes import PERSON_COLUMNS
     from server.erasure.store import steps_pg
     from server.knowledge.domain.legal_holds import HeldSet
 
-    owed, bare = "doc://owed.md", "doc://bare.md"
+    with_delivery, bare = "doc://delivery.md", "doc://bare.md"
     sent: list[str] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -1478,8 +1482,8 @@ def test_another_writers_unpublished_held_head_is_a_users_where_their_delivery_i
         head = {"namespace": NS, "tags": ["source:plans"], "blob_path": "", "artifact_sha256": ""}
         head |= {"mine": False, "theirs": True}
         return [
-            {**head, "source_uri": owed, "owed": True},
-            {**head, "source_uri": bare, "owed": False},
+            {**head, "source_uri": with_delivery, "users_delivery": True},
+            {**head, "source_uri": bare, "users_delivery": False},
         ]
 
     async def held_sets(org: str, namespaces: Any, **_: Any) -> dict[str, HeldSet]:
@@ -1490,25 +1494,109 @@ def test_another_writers_unpublished_held_head_is_a_users_where_their_delivery_i
     monkeypatch.setattr(steps_held, "held_sets", held_sets)
     ch = _Recording(lambda _sql, _params: [])  # ClickHouse stores no row of the user's
     found = asyncio.run(steps_held._unpublished(ORG, [NS], ["Ana"], owners={}, ch=ch))  # type: ignore[arg-type]
-    assert found == ([(NS, owed, "plans", "", "")], [(NS, bare, "plans", "", "")])
+    assert found == ([(NS, with_delivery, "plans", "", "")], [(NS, bare, "plans", "", "")])
     [(sql, params)] = ch.statements
     assert sql == steps_held.scope_addresses_sql(user=True, among=True)
     assert params["pairs"] == [(NS, bare)]
 
     def column(statement: str) -> str:
         select, where = statement.split(" FROM loom.knowledge_heads h WHERE ")
-        assert " AS owed" not in where
-        return select.split(" AS theirs, ")[1].split(" AS owed, ")[0]
+        assert " AS users_delivery" not in where
+        return select.split(" AS theirs, ")[1].split(" AS users_delivery, ")[0]
 
     of_user = column(sent[0])
+    # The writer of the delivery, or a name in one of its person columns: what the
+    # Postgres steps delete by and rewrite by.
+    names = [steps_pg._pg_names_user(key, "$6", "u.row") for key in PERSON_COLUMNS]
     assert of_user == (
         "EXISTS (SELECT 1 FROM loom.knowledge_deliveries u WHERE u.org = h.org "
         "AND u.namespace = h.namespace AND u.source_uri = h.source_uri AND NOT u.settled "
-        "AND lower(u.user_id) = ANY($6::text[]))"
+        f"AND (lower(u.user_id) = ANY($6::text[]) OR {' OR '.join(names)}))"
     )
+    for key in PERSON_COLUMNS:
+        assert of_user.count(f"u.row->>'{key}'") == 1
+    assert of_user.count(" = ANY($6::text[])") == 1 + len(PERSON_COLUMNS)
     read = steps_pg.held_unpublished_heads
     asyncio.run(
         read(ORG, [NS], ["source:plans"], [], [], spellings=["ana"], before=datetime(2026, 3, 1))
     )
     asyncio.run(read(ORG, [NS], ["source:plans"], [], []))
     assert [column(statement) for statement in sent[1:]] == [of_user, "false"]
+
+
+@pytest.mark.legal_holds
+def test_the_originals_of_deliveries_not_settled_at_an_unpublished_held_heads_address_are_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user's held scope, a census's held addresses and the list a count of a user's
+    upload records binds each keep the originals and artifacts that the deliveries not
+    yet settled at the addresses of the held heads not yet published name, any writer's:
+    versions Postgres holds that ClickHouse does not store yet. One Postgres statement
+    reads them by exactly those addresses, after the read of the heads and before the
+    read of the versions ClickHouse stores there, so a delivery published in between is
+    read at the second. One the user's upload record names is among the held uploads and
+    not among the erasable originals. A namespace's held scope sends no such read, and a
+    read that fails is one of holds that cannot be read."""
+    from server.core import pg
+    from server.knowledge.domain.owed_originals import OWED_SHAS
+
+    owed, original, delivered = "doc://owed.md", "a" * 64, "c" * 64
+    order: list[str] = []
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    state = {"unread": False}
+
+    async def unpublished(*_: Any, **__: Any) -> steps_held.Unpublished:
+        order.append("unpublished")
+        return steps_held.Unpublished([(NS, owed, "plans", original, "")], [])
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "FROM loom.knowledge_deliveries" not in sql:
+            return []  # the mirror registry
+        if state["unread"]:
+            raise ConnectionError("connection reset")
+        order.append("deliveries")
+        sent.append((sql, args))
+        return [{"namespace": NS, "sha": delivered}]
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if sql.startswith(_STORED_AT):
+            order.append("stored at")
+        return _one_held_namespace(sql, params)
+
+    _under_postgres(monkeypatch, [(NS, delivered)])
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
+
+    def read(run: Callable[[_Recording], Any]) -> Any:
+        order.clear()
+        sent.clear()
+        return asyncio.run(run(_Recording(answer)))
+
+    user: dict[str, Any] = {"spellings": ["ana"]}
+    held = read(
+        lambda ch: steps_held.held_scope(ORG, "user_id", "ana", user_id="ana", ch=ch, **user)  # type: ignore[arg-type]
+    )
+    assert held.held_uploads == ((NS, delivered),) and held.erasable_blobs == ()
+    assert order == ["unpublished", "deliveries", "stored at"]
+    [(sql, args)] = sent
+    assert sql == (
+        f"SELECT DISTINCT namespace, sha FROM loom.knowledge_deliveries, {OWED_SHAS} AS sha "
+        "WHERE org = $1 AND NOT settled AND (namespace, source_uri) IN "
+        "(SELECT * FROM unnest($2::text[], $3::text[]))"
+    )
+    assert args == (ORG, [NS], [owed])
+    _, _, counted = read(
+        lambda ch: steps_held.held_addresses(ORG, "user_id", "ana", ch=ch, **user)  # type: ignore[arg-type]
+    )
+    assert counted == [(NS, delivered)] and order == ["unpublished", "deliveries", "stored at"]
+    bound: dict[str, Any] = {}
+    read(lambda ch: steps_held.bind_held(bound, ORG, "user_id", "ana", uploads=True, ch=ch))  # type: ignore[arg-type]
+    assert bound["held_unpublished"] == [(NS, original), (NS, delivered)]
+    assert order == ["unpublished", "deliveries", "stored at"]
+
+    read(lambda ch: steps_held.held_scope(ORG, "namespace", NS, ch=ch))  # type: ignore[arg-type]
+    assert order == ["unpublished", "stored at"] and sent == []
+
+    state["unread"] = True
+    with pytest.raises(steps_held.HoldsUnreadable):
+        _user_scope(_Recording(answer))
