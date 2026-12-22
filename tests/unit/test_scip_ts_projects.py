@@ -2358,14 +2358,15 @@ def test_an_entry_its_own_package_exports_reads_the_json_beside_a_js_ts_or_d_ts_
         _write(tmp_path, name, json.dumps({"compilerOptions": {"paths": {}}}))
     project = "app/tsconfig.json" if where == "app" else "tsconfig.json"
     _write(tmp_path, project, json.dumps({"extends": "app/cfg"}))
-    _git(tmp_path, "init", "-q")
-    _git(tmp_path, "add", "-A")
+    # an edit, as the window's diff reads it: `app`'s own files can import `app/cfg` by
+    # the package's name, and a config check without a base reads each path as added
+    base = _commit(tmp_path, "base")
     assert _extended_config(tmp_path / project, "app/cfg") == tmp_path / read
     extended = _MOD.extended_configs(tmp_path)
     projects = ["apps/web", "apps/admin"]
     for changed, rebuilt in ((read, projects), (unread, [])):
         assert select_projects_for_delta(projects, [changed], extended) == rebuilt, changed
-        out = _run("has-config", tmp_path, changed)
+        out = _run("has-config", tmp_path, changed, "--base", base)
         assert out.returncode == (0 if rebuilt else 1), (changed, out.stderr)
 
 
@@ -3486,8 +3487,10 @@ def test_sources_moved_reads_only_the_packages_another_config_takes_aliases_of(
 ) -> None:
     """The rewrite gives a config the aliases of each package but the innermost one holding
     it, so a single package's `./*` export is written into no config: adding `src/new.ts`
-    moves no alias, and the config check does not count it. A member outside the package,
-    which no package holds, takes its aliases."""
+    moves no alias. The package's own files import it by its name, by that export
+    (`_self_named`), so the config check counts the window, as the member filter, which
+    selects the package's own projects in their place, does not (`by_name`). A member
+    outside the package, which no package holds, takes its aliases."""
     exports = {"./*": "./dist/*.js"}
     _write(tmp_path, "package.json", json.dumps({"name": "solo", "exports": exports}))
     _write(tmp_path, "tsconfig.json", json.dumps({"include": ["src"]}))
@@ -3496,9 +3499,10 @@ def test_sources_moved_reads_only_the_packages_another_config_takes_aliases_of(
     _write(tmp_path, "src/new.ts", "export const n = 1;\n")
     _commit(tmp_path, "new")
     added = ["src/new.ts"]
-    assert _MOD.sources_moved(tmp_path, base, added, []) is False
+    assert _MOD.sources_moved(tmp_path, base, added, [], by_name=False) is False
+    assert _MOD.sources_moved(tmp_path, base, added, []) is True
     rewrite = ("--workspace-paths", "--base", base)
-    assert _run("has-config", tmp_path, added[0], *rewrite).returncode == 1
+    assert _run("has-config", tmp_path, added[0], *rewrite).returncode == 0
     lib = tmp_path / "packages/lib"
     _write(lib, "package.json", json.dumps({"name": "@x/lib", "exports": exports}))
     _write(lib, "src/a.ts", "export const a = 1;\n")
@@ -3506,8 +3510,9 @@ def test_sources_moved_reads_only_the_packages_another_config_takes_aliases_of(
     _write(lib, "src/new.ts", "export const n = 1;\n")
     _commit(tmp_path, "lib new")
     added = ["packages/lib/src/new.ts"]
-    assert _MOD.sources_moved(tmp_path, base, added, [], ["packages/lib"]) is False
-    assert _MOD.sources_moved(tmp_path, base, added, [], ["tools", "packages/lib"]) is True
+    members = ["tools", "packages/lib"]
+    assert _MOD.sources_moved(tmp_path, base, added, [], members[1:], by_name=False) is False
+    assert _MOD.sources_moved(tmp_path, base, added, [], members, by_name=False) is True
 
 
 @pytest.mark.parametrize("own_config", [False, True])
@@ -3519,7 +3524,9 @@ def test_sources_moved_reads_the_owner_a_stub_package_gives_a_member(
     (`index_workspace`), which makes the member the owner of that config: so
     `packages/lib/examples`, inside `@x/lib`, takes the aliases of `@x/lib`, and moving
     `src/index.ts` to `src/index/index.ts` moves one. With a `tsconfig.json` of its own
-    there, `@x/lib` holds that config and gives it none."""
+    there, `@x/lib` holds that config and gives it none: its files import `@x/lib` by its
+    name (`_self_named`), as `lib`'s own do, which the member filter leaves to the
+    package's own projects (`by_name`)."""
     lib = tmp_path / "packages/lib"
     data = {"name": "@x/lib", "exports": {".": "./dist/index.js"}}
     _write(lib, "package.json", json.dumps(data))
@@ -3534,7 +3541,8 @@ def test_sources_moved_reads_the_owner_a_stub_package_gives_a_member(
     _commit(tmp_path, "move")
     moved = ["packages/lib/src/index/index.ts"], ["packages/lib/src/index.ts"]
     members = ["packages/lib", "packages/lib/examples"]
-    assert _MOD.sources_moved(tmp_path, base, *moved, members) is not own_config
+    assert _MOD.sources_moved(tmp_path, base, *moved, members, by_name=False) is not own_config
+    assert _MOD.sources_moved(tmp_path, base, *moved, members) is True
 
 
 def test_filter_and_config_check_fail_when_the_base_tree_cannot_be_read(
@@ -4186,6 +4194,81 @@ def test_sources_moved_under_the_rewrite_reads_a_link_only_for_a_config_it_leads
     _commit(tmp_path, "head")
     added = ["packages/lib/src/index.native.ts"]
     assert _MOD.sources_moved(tmp_path, base, added, [], [], paths=True) is aliased
+
+
+@pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
+@pytest.mark.parametrize("entry", ["exports", "main"])
+@pytest.mark.parametrize("project", ["packages/lib", "packages/app"], ids=["own", "inside"])
+def test_sources_moved_takes_the_exports_a_package_s_own_files_import_it_by(
+    tmp_path: Path, rewrite: bool, entry: str, project: str
+) -> None:
+    """`@x/lib`'s own `src/use.ts` imports `@x/lib`, and the project is `lib`, or `app`,
+    which holds `lib` in its directory and includes its sources. The compiler resolves
+    the name of the package nearest above the importing file by that package's
+    `exports`, with no link, and the rewrite writes no alias of a config's own package.
+    The project sets `[".native", ""]`, so adding `src/index.native.ts` moves that import
+    of `./src/index.js`, with the rewrite or without it. A package with no `exports`
+    resolves no import of its own name so, though `app`'s alias of it, under the rewrite,
+    takes the file, and a file of a suffix the project does not set moves nothing."""
+    lib = f"{project}/lib" if project == "packages/app" else project
+    target: Any = {".": "./src/index.js"} if entry == "exports" else "./src/index.js"
+    _write(tmp_path, f"{lib}/package.json", json.dumps({"name": "@x/lib", entry: target}))
+    if project == "packages/app":
+        _write(tmp_path, f"{project}/package.json", json.dumps({"name": "@x/app"}))
+    config = {"compilerOptions": _NATIVE, "include": ["src", "lib/src"]}
+    _write(tmp_path, f"{project}/tsconfig.json", json.dumps(config))
+    _write(tmp_path, f"{lib}/src/index.ts", "export const f = 1;\n")
+    _write(tmp_path, f"{lib}/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, f"{lib}/src/index.native.ts", "export const f = 2;\n")
+    head = _commit(tmp_path, "native")
+    added = [f"{lib}/src/index.native.ts"]
+    moved = _MOD.sources_moved(tmp_path, base, added, [], [project], paths=rewrite)
+    assert moved is (entry == "exports" or (rewrite and project == "packages/app"))
+    _write(tmp_path, f"{lib}/src/index.web.ts", "export const f = 3;\n")
+    _commit(tmp_path, "web")
+    added = [f"{lib}/src/index.web.ts"]
+    assert not _MOD.sources_moved(tmp_path, head, added, [], [project], paths=rewrite)
+
+
+def test_self_named_projects_are_those_a_touched_package_with_exports_holds(
+    tmp_path: Path,
+) -> None:
+    """A window that adds a file to `@x/lib` can move an import of `@x/lib` by its own name
+    (`_self_named`) in each project the package holds innermost: `packages/lib`, and
+    `packages/lib/test`, whose directory does not hold the file. Not `app`, nor
+    `lib/examples`, which the harness indexes through a stub `package.json`, nor a project
+    of `@x/plain`, which has no `exports`; the member filter selects them. A window that
+    only edits the file adds none."""
+    exports = {".": "./src/index.js"}
+    _write(
+        tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib", "exports": exports})
+    )
+    _write(tmp_path, "packages/plain/package.json", json.dumps({"name": "@x/plain"}))
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    for project in ("packages/lib", "packages/lib/test", "packages/plain", "packages/app"):
+        _write(tmp_path, f"{project}/tsconfig.json", json.dumps({"include": ["."]}))
+    _write(tmp_path, "packages/lib/examples/main.ts", "export const m = 1;\n")
+    base = _commit(tmp_path, "base")
+    added = ["packages/lib/src/new.ts", "packages/plain/src/new.ts"]
+    for path in added:
+        _write(tmp_path, path, "export const n = 1;\n")
+    head = _commit(tmp_path, "new")
+    projects = [
+        "packages/app",
+        "packages/lib",
+        "packages/lib/examples",
+        "packages/lib/test",
+        "packages/plain",
+    ]
+    got = _MOD.self_named_projects(tmp_path, base, added, [], projects)
+    assert got == ["packages/lib", "packages/lib/test"]
+    # the member filter selects them, `test` beside the project that holds the file
+    assert _selected(tmp_path, projects, added[0], base=base) == got
+    for path in added:
+        _write(tmp_path, path, "export const n = 2;\n")
+    _commit(tmp_path, "edit")
+    assert _MOD.self_named_projects(tmp_path, head, added, [], projects) == []
 
 
 def _config_package(root: Path) -> None:

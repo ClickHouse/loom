@@ -519,7 +519,7 @@ def _matched(spec: str, keys: Iterable[str]) -> bool:
     return False
 
 
-def _owner(cfg_dir: Path, packages: list[tuple[str, Path, dict[str, Any]]]) -> Path | None:
+def owner(cfg_dir: Path, packages: list[tuple[str, Path, dict[str, Any]]]) -> Path | None:
     """The directory of the innermost workspace package holding a config."""
     holders = [d for _n, d, _ in packages if cfg_dir == d or d in cfg_dir.parents]
     return max(holders, key=lambda d: len(d.parts), default=None)
@@ -529,10 +529,10 @@ def received(
     cfg_dir: Path, packages: list[tuple[str, Path, dict[str, Any]]]
 ) -> list[tuple[str, Path, dict[str, Any]]]:
     """The packages whose exports a config in `cfg_dir` is given aliases for: each but the
-    innermost one holding it (`_owner`). The aliases an alias in effect already matches
+    innermost one holding it (`owner`). The aliases an alias in effect already matches
     are left out later, per specifier (`_patch`)."""
-    owner = _owner(cfg_dir, packages)
-    return [p for p in packages if p[1] != owner]
+    own = owner(cfg_dir, packages)
+    return [p for p in packages if p[1] != own]
 
 
 def _patch(

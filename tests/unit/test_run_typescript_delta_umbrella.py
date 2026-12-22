@@ -446,6 +446,42 @@ def test_an_added_suffixed_source_of_an_export_rebuilds_every_member(
 
 
 @pytest.mark.parametrize("rewrite", ["0", "1"], ids=["linked", "rewrite"])
+@pytest.mark.parametrize("umbrella", [True, False], ids=["members", "workspace"])
+def test_an_added_suffixed_source_of_its_own_export_converts_a_package_whole(
+    tmp_path: Path, rewrite: str, umbrella: bool
+) -> None:
+    """`@x/lib`, an ES module under NodeNext with `moduleSuffixes: [".native", ""]`, imports
+    its own name in `src/use.ts`, which the compiler resolves by the package's `exports`
+    with no link and no alias: `./src/index.js` reads as `src/index.native.ts` before
+    `src/index.ts`. Adding `src/index.native.ts` moves that import, though `use.ts` did
+    not change: the window converts `lib`'s index whole, not the files it changed alone,
+    and rebuilds no other member, as no other imports `lib` by that name. An added file of
+    a suffix `lib` does not set converts the files the window changed."""
+    repo = _lib_workspace(tmp_path, {"index.ts": "export const b = 1;\n"}, umbrella=umbrella)
+    lib = repo / "packages/lib"
+    manifest = {"name": "@x/lib", "type": "module", "exports": {".": "./src/index.js"}}
+    (lib / "package.json").write_text(json.dumps(manifest))
+    native = {"module": "NodeNext", "moduleResolution": "NodeNext"}
+    config = {"compilerOptions": {**native, "moduleSuffixes": [".native", ""]}, "include": ["src"]}
+    (lib / "tsconfig.json").write_text(json.dumps(config))
+    (lib / "src/use.ts").write_text('import { b } from "@x/lib";\nexport const u = b;\n')
+    base = _commit(repo, "a package that imports its own name")
+    (lib / "src/index.native.ts").write_text("export const b = 2;\n")
+    head = _commit(repo, "a suffixed source")
+    env = {"SCIP_TS_PATHS": rewrite}
+    log = _run(tmp_path, repo, base, head, env)
+    if umbrella:
+        assert _targets(_runs(log)) == ["packages/lib"]
+    assert "--changed-files" not in _convert_args(log)
+    (lib / "src/index.web.ts").write_text("export const b = 3;\n")
+    web = _commit(repo, "a suffix lib does not set")
+    log = _run(tmp_path, repo, head, web, env)
+    if umbrella:
+        assert _targets(_runs(log)) == ["packages/lib"]
+    assert "--changed-files" in _convert_args(log)
+
+
+@pytest.mark.parametrize("rewrite", ["0", "1"], ids=["linked", "rewrite"])
 @pytest.mark.parametrize("missed", ["project-alias", "no-empty-suffix"])
 def test_an_added_suffixed_source_rebuilds_a_member_whose_alias_resolves_to_no_file(
     tmp_path: Path, rewrite: str, missed: str
@@ -660,7 +696,10 @@ def test_a_window_that_moves_the_source_of_a_package_export_rebuilds_every_membe
     window changes no file of `app` and no manifest: it rebuilds and converts every
     member, `app` through the new alias. An added file the export reaches after the one it
     takes, an edit of the file it takes and a file it does not reach rebuild `lib` alone,
-    as does the move on a pass without the rewrite."""
+    as does the move on a pass without the rewrite. `lib`'s own files can import `@x/lib`
+    by its name, by the export (`_self_named`), which the config check reads under each
+    form the export can be emitted from, so the added file after the one it takes
+    converts `lib` whole."""
     repo = _lib_workspace(tmp_path, {"index.ts": "export const b = 1;\n"})
     base = _git(repo, "rev-parse", "HEAD")
     src = repo / "packages/lib/src"
@@ -675,16 +714,16 @@ def test_a_window_that_moves_the_source_of_a_package_export_rebuilds_every_membe
     assert "--full" in _convert_args(log)
     log = _run(tmp_path, repo, base, head, {"SCIP_TS_PATHS": "0"})
     assert _targets(_runs(log)) == ["packages/lib"]
-    for name, text in (
-        ("index/index.tsx", "export const b = 2;\n"),
-        ("index/index.ts", "export const b = 3;\n"),
-        ("helper.ts", "export const h = 1;\n"),
+    for name, text, whole in (
+        ("index/index.tsx", "export const b = 2;\n", True),
+        ("index/index.ts", "export const b = 3;\n", False),
+        ("helper.ts", "export const h = 1;\n", False),
     ):
         (src / name).write_text(text)
         window = _commit(repo, name)
         log = _run(tmp_path, repo, head, window)
         assert _targets(_runs(log)) == ["packages/lib"], name
-        assert "--changed-files" in _convert_args(log), name
+        assert ("--changed-files" not in _convert_args(log)) is whole, name
         head = window
 
 
