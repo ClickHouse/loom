@@ -16,7 +16,15 @@ from types import SimpleNamespace
 from typing import Annotated, Any, TypedDict
 
 import pytest
-from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, RootModel
+from pydantic import (
+    AliasChoices,
+    AliasPath,
+    BaseModel,
+    ConfigDict,
+    Field,
+    RootModel,
+    ValidationError,
+)
 
 from server.core import ch as ch_core
 from server.core.credential_fields import carries_credential
@@ -284,6 +292,83 @@ def test_a_value_nothing_reads_under_a_key_of_any_op_is_left_out(
     own = _BODIES[op_name]
     short, longer = (stored(op_name, {**own, key: sent(s)}) for s in (SHORT, LONG))
     assert short == longer == stored(op_name, own) and "_sha256" in short
+
+
+# A key the transports read, with an op that declares it and the rest of a call of the op.
+# The two ops that declare `traffic_class` keep no argument in their row.
+_DECLARED: list[tuple[str, str, dict[str, Any]]] = [
+    ("memory.search", "explain", {"query": "q"}),
+    ("task.create", "idempotency_key", {"title": "t"}),
+    ("code.search", "consumer", {"query": "q"}),
+]
+
+
+_SHAPES_NOTHING_READS = pytest.mark.parametrize(
+    "shape", [lambda s: {"credential": s}, lambda s: [s]], ids=["object", "list"]
+)
+
+
+@pytest.mark.parametrize(
+    ("op_name", "key", "rest"), _DECLARED, ids=[f"{op}:{key}" for op, key, _ in _DECLARED]
+)
+@_SHAPES_NOTHING_READS
+def test_a_value_nothing_reads_under_a_key_of_any_op_the_op_declares_is_left_out(
+    stored: Callable[[str, dict[str, Any]], dict[str, str]],
+    op_name: str,
+    key: str,
+    rest: dict[str, Any],
+    shape: Callable[[str], Any],
+) -> None:
+    """Fails when the row of a call changes with an object or a list under a key the
+    transports read that the op declares: the input model reads none there, and a whole
+    call, credential and all, can be sent as one."""
+    assert key in OPERATIONS_BY_NAME[op_name].input_model.model_fields
+    own = {"org": "acme", "namespace": "team", **rest}
+    short, longer = (stored(op_name, {**own, key: shape(s)}) for s in (SHORT, LONG))
+    assert short == longer == stored(op_name, own) and "_sha256" in short
+
+
+@pytest.mark.parametrize("key", ["org", "namespace", "agent", "user_id", "session_id"])
+@_SHAPES_NOTHING_READS
+def test_the_row_of_a_dry_run_keeps_no_object_under_an_identity_key_of_the_call_it_judges(
+    stored: Callable[[str, dict[str, Any]], dict[str, str]],
+    key: str,
+    shape: Callable[[str], Any],
+) -> None:
+    """Fails when the row of a `policy.check` call changes with an object or a list its
+    `args` hold under an identity key the judged op declares: the identity keys of the
+    judged call are no columns of this row, so they are part of its digest, and a whole
+    call can be sent as the value of one. Text there stays in the digest."""
+    op_name = "memory.search"
+    assert key in OPERATIONS_BY_NAME[op_name].input_model.model_fields
+
+    def row(held: dict[str, Any]) -> dict[str, str]:
+        body = {"org": "acme", "namespace": "team", "operation": op_name, "args": held}
+        return stored("policy.check", body)
+
+    rest = {"query": "q"}
+    sent = ({key: shape(SHORT)}, {key: shape(LONG)}, {})
+    short, longer, none = (row({**rest, **held}) for held in sent)
+    assert short == longer == none and "_sha256" in none
+    assert row({**rest, key: "other"})["_sha256"] != none["_sha256"]
+
+
+def test_every_input_refuses_an_object_and_a_list_under_a_key_of_any_op_it_declares() -> None:
+    """Fails when an input model reads an object or a list under an identity key or a key
+    the transports read: the map leaves such a value out whatever the op declares, so the
+    digest of a call that model accepts would no longer cover it."""
+    read = []
+    for op in ALL_OPERATIONS:
+        model = op.input_model
+        for key in sorted(event_args._ANY_OP_KEYS & set(model.model_fields) if model else ()):
+            for value in ({"k": "v"}, ["v"]):
+                try:
+                    model.model_validate({key: value})
+                except ValidationError as refused:
+                    if any(e["loc"][:1] == (key,) for e in refused.errors()):
+                        continue
+                read.append(f"{op.name}:{key}:{type(value).__name__}")
+    assert not read
 
 
 def test_the_mark_of_a_restricted_namespace_stays_in_the_map_as_the_server_writes_it() -> None:
