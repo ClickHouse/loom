@@ -153,8 +153,9 @@ def test_a_report_that_names_no_value_for_the_field_arm_is_refused(
         pair.reverse()
     with pytest.raises(SystemExit, match=f"^{side}: no {arm} value; run again with --param"):
         gate(*pair, arm_field=arm)
+    report = _report(_scores(300, 0.5), params=unnamed)
     with pytest.raises(SystemExit, match=f"^baseline and treatment: no {arm} value"):
-        gate(*[_report(_scores(300, 0.5), params=unnamed)] * 2, arm_field=arm)
+        gate(report, report, arm_field=arm)
 
 
 @pytest.mark.parametrize(

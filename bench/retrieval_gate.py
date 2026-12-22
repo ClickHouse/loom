@@ -137,16 +137,17 @@ def check_pair(
         if differ:
             raise SystemExit(f"the arms differ in more than their arm: on {', '.join(differ)}")
     one, other = arm_values(baseline, treatment, arm_field=arm_field, arm_setting=arm_setting)
-    if arm_field is not None and (missing := _sides(_unnamed(one), _unnamed(other))):
-        raise SystemExit(
-            f"{missing}: no {arm_field} value; run again with --param {arm_field}=VALUE,"
-            " since a knob left out, blank or null runs at the op's default"
+    if arm_field is not None:
+        missing = _sides(_unnamed(one), _unnamed(other))
+        why = (
+            f"no {arm_field} value; run again with --param {arm_field}=VALUE, since a knob"
+            " left out, blank or null runs at the op's default"
         )
-    unrecorded = [arm_setting not in r.get("settings", {}) for r in (baseline, treatment)]
-    if arm_setting is not None and (missing := _sides(*unrecorded)):
-        raise SystemExit(
-            f"{missing}: no recorded {arm_setting}; run again with --setting {arm_setting}"
-        )
+    else:
+        missing = _sides(*(arm_setting not in r.get("settings", {}) for r in (baseline, treatment)))
+        why = f"no recorded {arm_setting}; run again with --setting {arm_setting}"
+    if missing:
+        raise SystemExit(f"{missing}: {why}")
     if _as_served(one) == _as_served(other):
         raise SystemExit(f"the arms do not differ in {arm_field or arm_setting}")
 
