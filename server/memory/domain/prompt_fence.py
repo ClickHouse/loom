@@ -181,19 +181,22 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
 # frontmatter properties, and a memory's value. Not a locator's keys (`line_start`,
 # `authors`), which Loom names.
 UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value"})
-# The fields of `UNTRUSTED_TEXT_FIELDS` fenced exactly as written, their links kept: a
-# repository path, a file a memory matched and an uploaded file's name name the file a
-# writer changes or a reader opens, and with a link written as text they would name
-# another.
+# The fields fenced exactly as written, their links kept: a repository path, a file a
+# memory matched, an uploaded file's name and a fresh read's permalink name the file a
+# writer changes or the page a reader opens, and with a link written as text they would
+# name another.
 UNTRUSTED_EXACT_FIELDS: Final = frozenset(
-    {"repo_path", "matched_files", "local_path", "original_filename"}
+    {"repo_path", "matched_files", "local_path", "original_filename", "permalink"}
 )
 # The fields fenced only on a record held under one key: the display name and email of a
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
-# any text up to 320 characters. Not every `name`: a source's, a coverage note's or a code
-# place's name is Loom's.
+# any text up to 320 characters; and the revision stamp and permalink a fresh read serves
+# of a copied item (`server.core.fresh.Fresh`), which its upstream sets, up to 256 and
+# 4096 characters. Not every `name` or `revision`: a source's, a coverage note's or a code
+# place's name is Loom's, and so is a document's revision number.
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "participants": frozenset({"name", "email"}),
+    "fresh": frozenset({"revision", "permalink"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key:
 # the title of an outline's entry, which is the section's heading, held as written in its

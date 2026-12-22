@@ -677,9 +677,9 @@ def test_a_key_outage_at_the_group_check_answers_503_and_keeps_the_token(
 def test_an_sso_refresh_that_cannot_seal_the_idps_next_token_spends_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the IdP rotates a session's token while the sealing root is the target and
-    the key manager has not unwrapped it: neither the next grant nor a put-back could keep
-    the IdP's next token, and a later take-over would send the IdP the spent one."""
+    """Fails when the IdP rotates a session's token while the key manager has not unwrapped
+    the sealing root: neither the next grant nor a put-back could keep the IdP's next
+    token, and a later take-over would send the IdP the spent one."""
     from server.auth import oidc
     from server.core import secrets_at_rest
     from server.settings import settings
@@ -694,8 +694,11 @@ def test_an_sso_refresh_that_cannot_seal_the_idps_next_token_spends_nothing(
     rt = _refresh_token(c, upstream_refresh=seal(UPSTREAM_PURPOSE, "idp-1"))
     monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
     monkeypatch.setattr(oauth, "_ask_identity_provider", upstream)
+    # The session's token opens under the root it was sealed with, now the previous one.
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "")
     monkeypatch.setattr(settings, "sealing_kms_key", "wrapped-root")
-    monkeypatch.setattr(secrets_at_rest, "_seal_under_root", True)
+    monkeypatch.setattr(secrets_at_rest, "_unwrapped", "")
     held = dict(oauth.store.keeper)
     r = _refresh(c, rt)
     assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable")
@@ -731,15 +734,16 @@ async def test_an_sso_callback_that_could_not_keep_the_idps_token_leaves_its_cod
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a sign-in that keeps an IdP refresh token exchanges its code while the
-    sealing root is the target and the key manager has not unwrapped it: the IdP's token
-    would have nowhere to be kept, and would stay live at the IdP."""
+    key manager has not unwrapped the sealing root: the IdP's token would have nowhere to
+    be kept, and would stay live at the IdP."""
     from server.core import secrets_at_rest
     from server.settings import settings
 
     exchanged = AsyncMock()
     monkeypatch.setattr(oauth, "_exchange_at_idp", exchanged)
+    monkeypatch.setattr(settings, "sealing_secret", "")
     monkeypatch.setattr(settings, "sealing_kms_key", "wrapped-root")
-    monkeypatch.setattr(secrets_at_rest, "_seal_under_root", True)
+    monkeypatch.setattr(secrets_at_rest, "_unwrapped", "")
     page = await oauth.oidc_callback(_SsoCallback())  # type: ignore[arg-type]
     assert page.status_code == 503 and b"Start again" in page.body
     exchanged.assert_not_awaited()
@@ -749,13 +753,13 @@ async def test_an_sso_sign_in_that_cannot_keep_the_idps_token_revokes_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a sign-in whose IdP token cannot be sealed leaves that token live at the
-    IdP with nobody holding it: here the fleet gate opens while the code is exchanged, and
-    the key manager has not unwrapped the sealing root."""
+    IdP with nobody holding it: here the key manager's root is lost while the code is
+    exchanged (its next unwrap failed)."""
     from server.core import secrets_at_rest
     from server.settings import settings
 
     async def exchange(*_a: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-        monkeypatch.setattr(secrets_at_rest, "_seal_under_root", True)
+        monkeypatch.setattr(secrets_at_rest, "_unwrapped", "")
         return {"refresh_token": "idp-refresh"}, {
             "email": "alice@example.com",
             "email_verified": True,
@@ -770,7 +774,9 @@ async def test_an_sso_sign_in_that_cannot_keep_the_idps_token_revokes_it(
     monkeypatch.setattr(oauth, "revoke_at", revoked)
     monkeypatch.setattr(oauth.scim, "refuses_subject", AsyncMock(return_value=False))
     monkeypatch.setattr(oauth.sso_links, "attest_domain", AsyncMock())
+    monkeypatch.setattr(settings, "sealing_secret", "")
     monkeypatch.setattr(settings, "sealing_kms_key", "wrapped-root")
+    monkeypatch.setattr(secrets_at_rest, "_unwrapped", "r" * 40)
     await oauth.store.save_client("loom-test", ["http://127.0.0.1:9999/cb"], "Test client")
     page = await oauth.oidc_callback(_SsoCallback())  # type: ignore[arg-type]
     assert page.status_code == 503 and b"Start again" in page.body

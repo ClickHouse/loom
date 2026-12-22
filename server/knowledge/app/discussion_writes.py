@@ -165,19 +165,21 @@ async def write_item(
     permissions: access_list.AccessList = access_list.UNREAD,
     description: str | None = None,
     modified_at: datetime | None = None,
+    kind_tags: Sequence[str] = (),
 ) -> bool:
-    """Write one meeting or chat item of a sync pass at `item.meta.address` with its turn
-    map (`source_sync.write_document`): titled `item.title`, dated `modified_at` when given
-    (when a meeting's transcript completed), else by the item's time (the listing's
-    `modifiedTime` when the item has none), and carrying `item.metadata`. `f`
-    stays the listing item, so its revision key is kept byte for byte; its `createdTime`
-    (else the meeting's start) and `author` are stamped with the item's type, the author
-    only while their turns survive the speaker suppression. A meeting map then reads each
-    person on the namespace's attribution opt-out list as `Participant` (`turn_optout`):
-    after the suppression, so an erased person's words go rather than being relabelled.
-    `description`, when given, is stored instead of one taken from the text. False,
-    writing nothing, as `write_document` answers; its exceptions go on, HoldsUnreadable as
-    `_turn_held` and OptOutUnreadable as `turn_optout`."""
+    """Write one meeting, chat or issue item of a sync pass at `item.meta.address` with its
+    turn map (`source_sync.write_document`): titled `item.title`, dated `modified_at` when
+    given (when a meeting's transcript completed), else by the item's time (the listing's
+    `modifiedTime` when the item has none), carrying `item.metadata` and tagged with its
+    kind's own tags (`kind_tags`). `f` stays the listing item, so its revision key is kept
+    byte for byte; its `createdTime` (else the meeting's start) and `author` are stamped
+    with the item's type, the author only while their turns survive the speaker
+    suppression. A meeting map then reads each person on the namespace's attribution
+    opt-out list as `Participant` (`turn_optout`): after the suppression, so an erased
+    person's words go rather than being relabelled. `description`, when given, is stored
+    instead of one taken from the text. False, writing nothing, as `write_document`
+    answers; its exceptions go on, HoldsUnreadable as `_turn_held` and OptOutUnreadable as
+    `turn_optout`."""
     # source_sync imports writes, which imports this module; source_gate reaches writes
     from server.knowledge.app import source_gate, source_sync
 
@@ -218,6 +220,7 @@ async def write_item(
         source_date=when.isoformat() if when is not None else None,
         description=description,
         item_meta=item.meta,
+        kind_tags=kind_tags,
         suppressor=suppress,
     )
     if written:

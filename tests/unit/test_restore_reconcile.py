@@ -2702,7 +2702,8 @@ def test_a_clickhouse_replay_bounds_the_name_rewrite_alone_by_the_second_after_t
 ) -> None:
     """Fails when a replay runs the name rewrite with no bound, with another bound than
     the second after the one the erasure it runs again completed in (a ledger row copied
-    from ClickHouse keeps whole seconds), or bounds another step."""
+    from ClickHouse keeps whole seconds), or bounds another step. The documents step
+    takes its own keyword and no bound."""
     from server.core import namespace_write_marks
     from server.erasure.app import saga_steps
 
@@ -2726,6 +2727,7 @@ def test_a_clickhouse_replay_bounds_the_name_rewrite_alone_by_the_second_after_t
     completed = _completed(completed_at=datetime(2026, 1, 2, 0, 0, 0, 700_000))
     asyncio.run(replay.replay(completed, "clickhouse", _now()))
     assert bounds.pop("document_people.scrub") == {"before": datetime(2026, 1, 2, 0, 0, 1)}
+    assert bounds.pop("documents.tombstone") == {"rows_only": True}
     assert bounds and not any(bounds.values())
 
 
@@ -2932,6 +2934,81 @@ def test_the_replay_runs_each_step_over_the_scope_its_saga_did(
     assert seen and all(s == scope for s, _ in seen)
     # And at the time its saga did: the code-index purge refuses on work begun before it.
     assert recorded == {entry["requested_at"].replace(tzinfo=UTC)}
+
+
+@pytest.mark.parametrize(
+    "scope_type, scope_value",
+    [("namespace", "n"), ("namespace_list", '{"namespaces":["a","b"]}')],
+)
+def test_a_clickhouse_replay_of_a_namespace_erasure_runs_the_documents_step_on_the_restored_rows(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str
+) -> None:
+    """Fails when the replay of a namespace erasure after a ClickHouse restore runs the
+    documents step without the keyword that keeps it to the restored ClickHouse rows
+    (the bucket was not restored, and holds what was uploaded since), or gives another
+    step a keyword."""
+    from server.core import namespace_write_marks
+    from server.erasure.app import saga_steps
+
+    bound: dict[str, dict[str, Any]] = {}
+
+    def step(name: str) -> Any:
+        async def run(org: str, scope: Any, **kw: Any) -> int:
+            bound[name] = kw
+            return 0
+
+        return run
+
+    async def none(*a: Any, **kw: Any) -> None:
+        return None
+
+    fakes = tuple((n, step(n)) for n, _ in saga_steps.NAMESPACE_STEPS)
+    monkeypatch.setattr(saga_steps, "NAMESPACE_STEPS", fakes)
+    monkeypatch.setattr(replay, "checkpoint", none)
+    monkeypatch.setattr(replay.audit, "emit", none)
+    monkeypatch.setattr(namespace_write_marks, "bump", none)
+    entry = _completed(scope_type=scope_type, scope_value=scope_value)
+    asyncio.run(replay.replay(entry, "clickhouse", _now()))
+    assert bound.pop("documents.tombstone") == {"rows_only": True}
+    assert bound and not any(bound.values())
+
+
+@pytest.mark.parametrize("bound, sent", [({"rows_only": True}, True), ({}, False)])
+def test_the_documents_steps_hand_the_erasure_of_originals_the_keyword_they_run_with(
+    monkeypatch: pytest.MonkeyPatch, bound: dict[str, bool], sent: bool
+) -> None:
+    """Fails when the documents step of a user erasure or of a namespace erasure runs
+    the store's erasure of originals with another `rows_only` than the step runs with:
+    the one a replay after a ClickHouse restore binds, and false with none bound."""
+    from server.erasure.app import saga_steps
+
+    got: dict[str, bool] = {}
+
+    def originals(name: str) -> Any:
+        async def run(org: str, scope: Any, *, rows_only: bool = False) -> int:
+            got[name] = rows_only
+            return 0
+
+        return run
+
+    async def nothing(org: str, scope: Any) -> int:
+        return 0
+
+    stores = saga_steps.memory_steps
+    for name in ("erase_blobs_by_user", "delete_document_blobs_by_namespace"):
+        monkeypatch.setattr(stores, name, originals(name))
+    for name in (
+        "delete_ingestions_by_user",
+        "delete_documents_by_user",
+        "stamp_blobs_erased",
+        "delete_blob_uploads_by_namespace",
+        "delete_ingestions_by_namespace",
+        "delete_documents_by_namespace",
+    ):
+        monkeypatch.setattr(stores, name, nothing)
+    asyncio.run(saga_steps._step_delete_documents_by_user("org-a", "u1", **bound))
+    asyncio.run(saga_steps._step_delete_documents_by_ns("org-a", ["a", "b"], **bound))
+    assert got == {"erase_blobs_by_user": sent, "delete_document_blobs_by_namespace": sent}
 
 
 # ---- a replay beside legal holds ----

@@ -311,8 +311,8 @@ def _register_add(ssub: Any) -> None:
     p_add.add_argument("--name", required=True, help="The source's name in the namespace")
     p_add.add_argument(
         "--kind",
-        help="The source kind: gdrive, linear, notion, recording or slack; recording when "
-        "--config is given and --kind is not",
+        help="The source kind: gdrive, github, linear, notion, recording or slack; recording "
+        "when --config is given and --kind is not",
     )
     _items(p_add)
     _include(p_add, "default docs, slides, pdf, pptx")
@@ -344,11 +344,11 @@ def _register_add(ssub: Any) -> None:
         action="store_false",
         help="Citations carry no Zoom link (the default)",
     )
-    p_add.add_argument(
-        "--credential-file",
-        required=True,
-        help="The file holding the source's read-only credential (slack: the app's xoxb- bot "
-        "token, bare or as JSON); - reads it from stdin",
+    _credential(
+        p_add,
+        "The file holding the source's read-only credential (slack: the app's xoxb- bot "
+        'token, bare or as JSON; github: {"app_id", "installation_id", "private_key"} as '
+        "JSON, or the App flags instead); - reads it from stdin",
     )
     p_add.add_argument(
         "--retention-days",
@@ -414,20 +414,77 @@ def _private_channels(p: argparse.ArgumentParser) -> None:
 
 
 def _private_options(args: argparse.Namespace) -> dict[str, Any]:
-    """The `kind_options` the private-channel flags give."""
+    """The `kind_options` the private-channel and private-repository flags give."""
     out: dict[str, Any] = {}
     if access := getattr(args, "private_channels", None):
         out["private_channels"] = {"access": access}
     if getattr(args, "audience_attested", False):
         out["audience_attested"] = True
+    if getattr(args, "private_repositories_attested", None):
+        out["private_repositories_attested"] = True
     return out
 
 
 def _private_flags(args: argparse.Namespace) -> list[str]:
-    """The run's private-channel flags, for a command that runs it again."""
+    """The run's private-channel and private-repository flags, for a command that runs it
+    again."""
     access = getattr(args, "private_channels", None)
     flags = option("--private-channels", access) if access else []
-    return [*flags, "--audience-attested"] if getattr(args, "audience_attested", False) else flags
+    if getattr(args, "audience_attested", False):
+        flags.append("--audience-attested")
+    if getattr(args, "private_repositories_attested", None):
+        flags.append("--private-repositories-attested")
+    return flags
+
+
+def _credential(p: argparse.ArgumentParser, help: str) -> None:
+    """`--credential-file`, or a GitHub App's key file with its id and installation, one of
+    the two required."""
+    given = p.add_mutually_exclusive_group(required=True)
+    given.add_argument("--credential-file", help=help)
+    given.add_argument(
+        "--app-key-file",
+        help="github: the file that holds the GitHub App's private key; with --app-id and "
+        "--installation-id it makes the credential; - reads it from stdin",
+    )
+    p.add_argument("--app-id", help="github, with --app-key-file: the GitHub App's id or client id")
+    p.add_argument(
+        "--installation-id",
+        type=int,
+        help="github, with --app-key-file: the id of the App's installation that holds the "
+        "repositories",
+    )
+
+
+def _credential_text(args: argparse.Namespace) -> str | None:
+    """The credential a run gives: `--credential-file`'s text, or the JSON the GitHub App
+    flags make; None with the reason printed."""
+    app = (args.app_id, args.installation_id)
+    if args.app_key_file is None:
+        if app != (None, None):
+            print("--app-id and --installation-id go with --app-key-file", file=sys.stderr)
+            return None
+        return _text_file(args.credential_file, "--credential-file")
+    if None in app:
+        print("--app-key-file: give --app-id and --installation-id with it", file=sys.stderr)
+        return None
+    key = _text_file(args.app_key_file, "--app-key-file")
+    if key is None:
+        return None
+    return json.dumps(
+        {"app_id": args.app_id, "installation_id": args.installation_id, "private_key": key}
+    )
+
+
+def _credential_flags(args: argparse.Namespace) -> list[str]:
+    """The run's credential flags, for a command that runs it again."""
+    if args.app_key_file is None:
+        return ["--credential-file", args.credential_file]
+    return [
+        *option("--app-id", args.app_id),
+        *option("--installation-id", str(args.installation_id)),
+        *option("--app-key-file", args.app_key_file),
+    ]
 
 
 def _register_rotate(ssub: Any) -> None:
@@ -438,11 +495,10 @@ def _register_rotate(ssub: Any) -> None:
     )
     _common(p_rotate)
     p_rotate.add_argument("--name", required=True, help="The source's name in the namespace")
-    p_rotate.add_argument(
-        "--credential-file",
-        required=True,
-        help="The file holding the replacement credential, of the same form as add's; - reads "
-        "it from stdin",
+    _credential(
+        p_rotate,
+        "The file holding the replacement credential, of the same form as add's; - reads it "
+        "from stdin",
     )
     p_rotate.set_defaults(func=_cmd_rotate)
 
@@ -823,6 +879,13 @@ def _attesting(p: argparse.ArgumentParser) -> None:
         help="recording: say you told the people whose meetings the source reads that Loom "
         "copies them; without it a config that reads named people prints the notice and "
         "writes nothing, and a dry run prints it either way",
+    )
+    p.add_argument(
+        "--private-repositories-attested",
+        action="store_true",
+        default=None,
+        help="github: state that the namespace's readers are the intended audience of the "
+        "source's private repositories, which are read only with it; only a person gives it",
     )
 
 
@@ -1972,7 +2035,7 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
     fields = _add_items(args)
     if fields is None:
         return None
-    credential = _text_file(args.credential_file, "--credential-file")
+    credential = _credential_text(args)
     if credential is None:
         return None
     body: dict[str, Any] = {
@@ -2106,7 +2169,7 @@ def _notice_free_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
 
 
 def _cmd_rotate(args: argparse.Namespace) -> int:
-    credential = _text_file(args.credential_file, "--credential-file")
+    credential = _credential_text(args)
     if credential is None:
         return 2
     body = {"name": args.name, "credential": credential}
@@ -2238,7 +2301,7 @@ def _replayed_flags(
     if args.config is not None:
         flags += option("--config", "<file>" if args.config == "-" else args.config)
     flags += [*_option_flags(args), *_private_flags(args)]
-    flags += ["--credential-file", args.credential_file]
+    flags += _credential_flags(args)
     for kind in args.include or []:
         flags += option("--include", kind)
     if args.no_mining:
@@ -2655,6 +2718,7 @@ _UPDATE_CHANGES = (
     "notice_sha256",
     "mining",
     "members_notified",
+    "private_repositories_attested",
     "kind_option",
     "rolling_days",
     "config",
@@ -2959,6 +3023,11 @@ def _cmd_update(args: argparse.Namespace) -> int:
         if config is None:
             return 2
         body["config"] = config
+    if args.private_repositories_attested:
+        body["kind_options"] = {
+            **body.get("kind_options", {}),
+            "private_repositories_attested": True,
+        }
     check = _AppliedCheck(body)
     code = _call(
         args, "knowledge.source.update", body, show=check, refused=_update_refusal, whole=True

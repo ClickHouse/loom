@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 
+from server.core import secrets_at_rest
 from server.core.background import TaskSet
 from server.core.embedding_space import fingerprint as embedding_space_fingerprint
 from server.core.model_work_gate import ModelWorkGate
@@ -529,6 +530,9 @@ async def test_unrelated_commit_cannot_reopen_an_unfinished_transition(monkeypat
 
 @pytest.mark.asyncio
 async def test_unreadable_configuration_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the refusal leaks the envelope's detail, or sends the operator to the
+    signing root, which opens no stored value, in place of the sealing root."""
+    monkeypatch.setattr(secrets_at_rest.settings, "sealing_kms_key", "")
     monkeypatch.setattr(
         runtime,
         "configurations",
@@ -539,7 +543,10 @@ async def test_unreadable_configuration_fails_closed(monkeypatch: pytest.MonkeyP
     )
     with pytest.raises(RuntimeError) as error:
         await runtime.load_active_configuration()
-    assert "secret detail" not in str(error.value)
+    message = str(error.value)
+    assert "secret detail" not in message and "signing" not in message
+    assert "as LOOM_SEALING_SECRET or LOOM_SEALING_SECRET_PREVIOUS" in message
+    assert "run `loom secrets reseal` on the release that saved them" in message
 
 
 def _behind_the_gateway(settings) -> None:
