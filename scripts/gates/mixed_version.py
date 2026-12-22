@@ -214,6 +214,19 @@ Then it writes from each build and reads from the other, and checks:
   `ignored_args`, N then holds the copy at that revision and searchable, so the
   worker's next turn puts nothing for it, and N stores both with the next revision
   (skipped where N-1 lists `put_dates` or serves no worker turn);
+- a worker turn N claimed lists `link_patterns`; its last commit, carrying a report, the
+  spec's link pattern and the check of it, served by a base build, is answered `ok` with
+  both link fields in `ignored_args` and the report stored, after which N shows no link
+  pattern, and N stores both from the next qualifying turn and shows the pattern proven
+  (skipped where N-1 lists `link_patterns`, stores no report or serves no worker turn);
+- a revision of a spec waits on N: a base build's claim listing `qualify_revision` binds
+  the assigned spec; the last commit of the turn N bound to the revision, served by a
+  base build, is refused 422 `UNKNOWN_ARGUMENT` when it carries `revision_contract`, a
+  close match of `contract`, after which N shows the revision with no report, and sent
+  without it is served as a turn of the assigned spec, `other_digest`, after which N's
+  next claim binds the revision again and N records the report its last commit carries
+  (skipped where N-1 lists `link_patterns` or not `contract_declared`, or serves no
+  worker turn);
 - `cost.summary` grouped by `model` on N books the ledger row of an op each build
   served, which named no model, under `''`, and splits a row written with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op
@@ -796,6 +809,8 @@ class Scenario:
         self.declared_contract_across()
         self.access_probe_across()
         self.put_dates_across()
+        self.link_pattern_across()
+        self.revision_turn_across()
         self.links_by_fact_maintained()
         self.cost_by_model_across()
         self.cost_turns_across()
@@ -3910,6 +3925,218 @@ class Scenario:
             with contextlib.suppress(AssertionError):
                 self.call(
                     "N", "knowledge.source.remove", {**source, "confirm": "gate-dates"}, admin
+                )
+
+    def link_pattern_across(self) -> None:
+        """A worker turn N claimed lists `link_patterns`. Its last commit, carrying a report,
+        the link pattern the spec declares and the harness's check of it, served by a base
+        build that stores reports and knows neither link field, is answered `ok` with both
+        in `ignored_args` and the report stored, so N shows no link pattern: none is
+        stored for the assigned digest. The next qualifying turn's last commit, served by
+        N, stores both, and N shows the pattern proven. A base build that lists
+        `link_patterns`, stores no report or serves no worker turn is not checked."""
+        scope = {"org": self.org, "namespace": "mixed-links"}
+        admin = mint(self.org, scope["namespace"])
+        subject = "sa:mixed-version-linker"
+        worker = mint(self.org, scope["namespace"], "writer", subject=subject)
+        digest = hashlib.sha256(b"mixed-version link pattern").hexdigest()
+        source = {**scope, "name": "gate-links"}
+        poll = {"org": self.org, "readers": ["pages"], "profile_digests": [digest]}
+        claim, commit = "knowledge.source.worker.claim", "knowledge.source.worker.commit"
+        pattern = "https://pages.example.com/p/{id}"
+
+        def shown() -> Any:
+            inspected = self.call("N", "knowledge.source.inspect", source, admin)
+            return (inspected.get("contract") or {}).get("link_pattern")
+
+        try:
+            features = self.base_worker_features(poll, worker)
+            if features is None or "contract_v2" not in features:
+                print("  skip  link pattern: N-1 stores no report or serves no worker turn")
+                return
+            if "link_patterns" in features:
+                print("  skip  link pattern: N-1 lists link_patterns and stores them")
+                return
+            assign = {
+                **source,
+                "worker_subject": subject,
+                "reader": "pages",
+                "ref": "gate-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}],
+            }
+            self.call("N", "knowledge.source.worker_assign", assign, admin)
+            turn = self.call("N", claim, poll, worker)
+            self.check(
+                "link_patterns" in (turn.get("server_features") or []),
+                "N's claim lists link_patterns, so the worker sends the pattern and its check",
+            )
+            report = {
+                "spec_digest": digest,
+                "stage": "live",
+                "results": [{"word": "listing", "outcome": "proven"}],
+                "ran_at": datetime.now(UTC).isoformat(),
+            }
+            last = {**source, "seq": 1, "done": True, "listing": "complete"}
+            last |= {
+                "qualification": report,
+                "link_pattern": pattern,
+                "link_pattern_check": {"outcome": "passed"},
+            }
+            ended = self.call("N-1", commit, {**last, "claim": turn.get("claim", "")}, worker)
+            self.check(
+                ended.get("status") == "ok"
+                and {"link_pattern", "link_pattern_check"} <= set(ended.get("ignored_args") or [])
+                and ended.get("qualification") == "stored",
+                "N-1 stores the report of a last commit carrying a link pattern and its check "
+                "and names both in ignored_args",
+            )
+            self.check(
+                shown() is None, "N shows no link pattern for the digest after N-1 dropped it"
+            )
+            self.call("N", "knowledge.source.sync_now", {**source, "qualify": True}, admin)
+            again = self.call("N", claim, poll, worker)
+            stored = self.call("N", commit, {**last, "claim": again.get("claim", "")}, worker)
+            self.check(
+                stored.get("qualification") == "stored"
+                and not {"link_pattern", "link_pattern_check"}
+                & set(stored.get("ignored_args") or []),
+                "N stores the link pattern and its check the next last commit carries",
+            )
+            proven = shown() or {}
+            self.check(
+                (proven.get("pattern"), proven.get("proven")) == (pattern, True),
+                f"N shows the pattern proven once it stored its check ({proven})",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build serves a last commit carrying a link pattern")
+        finally:
+            with contextlib.suppress(AssertionError):
+                self.call(
+                    "N", "knowledge.source.remove", {**source, "confirm": "gate-links"}, admin
+                )
+
+    def revision_turn_across(self) -> None:
+        """A namespace admin asks N to qualify a revision of a source's spec. A base build
+        ignores the claim's `qualify_revision` and binds the turn to the assigned spec.
+        The last commit of the turn N binds to the revision, served by a base build that
+        declares `contract` and knows no revision, is refused 422 `UNKNOWN_ARGUMENT` when
+        it carries `revision_contract`, a close match of `contract`, and writes nothing,
+        so N shows the revision with no report. Sent without that field, as a revision
+        that declares no contract sends it, that build serves it as a turn of the assigned
+        spec whose report is of another digest, so it records no report of the revision,
+        whose try N recorded at the claim; once the admin asks again, N's next claim binds
+        the revision again and N records the report that turn's last commit carries. A
+        base build that lists `link_patterns` knows revisions, and one that does not list
+        `contract_declared` or serves no worker turn is not checked."""
+        scope = {"org": self.org, "namespace": "mixed-revision"}
+        admin = mint(self.org, scope["namespace"])
+        subject = "sa:mixed-version-reviser"
+        worker = mint(self.org, scope["namespace"], "writer", subject=subject)
+        digest = hashlib.sha256(b"mixed-version assigned spec").hexdigest()
+        revision = hashlib.sha256(b"mixed-version revision").hexdigest()
+        source = {**scope, "name": "gate-revision"}
+        poll = {
+            "org": self.org,
+            "readers": ["pages"],
+            "profile_digests": [digest, revision],
+            "features": ["qualify_revision"],
+        }
+        claim, commit = "knowledge.source.worker.claim", "knowledge.source.worker.commit"
+
+        def bound(turn: dict[str, Any]) -> tuple[Any, Any]:
+            source_of = turn.get("source") or {}
+            return source_of.get("profile_digest"), (source_of.get("qualify") or {}).get("revision")
+
+        try:
+            features = self.base_worker_features(poll, worker)
+            if features is None:
+                print("  skip  revision turn: N-1 serves no worker turn")
+                return
+            if "link_patterns" in features or "contract_declared" not in features:
+                print("  skip  revision turn: N-1 lists link_patterns, or no contract_declared")
+                return
+            assign = {
+                **source,
+                "worker_subject": subject,
+                "reader": "pages",
+                "ref": "gate-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}],
+            }
+            self.call("N", "knowledge.source.worker_assign", assign, admin)
+            asked = {**source, "qualify": True, "profile_digest": revision}
+            self.call("N", "knowledge.source.sync_now", asked, admin)
+            base = self.call("N-1", claim, poll, worker)
+            self.check(
+                bound(base) == (digest, None),
+                f"N-1 binds a claim listing qualify_revision to the assigned spec ({bound(base)})",
+            )
+            ended = {**source, "seq": 1, "done": True, "listing": "complete"}
+            self.call("N-1", commit, {**ended, "claim": base.get("claim", "")}, worker)
+            self.call("N", "knowledge.source.sync_now", source, admin)
+            turn = self.call("N", claim, poll, worker)
+            self.check(
+                bound(turn) == (revision, True),
+                f"N binds the turn to the revision ({bound(turn)})",
+            )
+            report = {
+                "spec_digest": revision,
+                "stage": "live",
+                "results": [{"word": "listing", "outcome": "proven"}],
+                "ran_at": datetime.now(UTC).isoformat(),
+            }
+            last = {**source, "claim": turn.get("claim", ""), "seq": 1, "done": True}
+            last |= {"listing": "partial", "qualification": report}
+            declared = {"revision_contract": {"data_sets": [{"name": "pages"}]}}
+            try:
+                self.call("N-1", commit, last | declared, worker)
+                refused = False
+            except AssertionError as refusal:
+                first = str(refusal).partition("\n")[0]
+                refused = f"{commit}: 422 " in first and "UNKNOWN_ARGUMENT" in first
+            self.check(
+                refused,
+                "N-1 refuses a last commit carrying revision_contract as a close match of contract",
+            )
+            inspected = self.call("N", "knowledge.source.inspect", source, admin)
+            waiting = (inspected.get("contract") or {}).get("revision") or {}
+            self.check(
+                waiting.get("spec_digest") == revision and waiting.get("qualification") is None,
+                f"N shows the revision with no report after N-1 refused its last commit "
+                f"({waiting.get('qualification')})",
+            )
+            served = self.call("N-1", commit, last, worker)
+            self.check(
+                served.get("status") == "ok" and served.get("qualification") == "other_digest",
+                "N-1 serves the revision turn's last commit without revision_contract as a "
+                f"turn of the assigned spec ({served.get('qualification')})",
+            )
+            self.call("N", "knowledge.source.sync_now", asked, admin)
+            again = self.call("N", claim, poll, worker)
+            self.check(
+                bound(again) == (revision, True),
+                f"N binds the next turn to the revision again ({bound(again)})",
+            )
+            recorded = self.call(
+                "N", commit, last | declared | {"claim": again.get("claim", "")}, worker
+            )
+            self.check(
+                recorded.get("qualification") == "stored_revision",
+                f"N records the revision's report ({recorded.get('qualification')})",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build serves a revision turn's claim and last commit")
+        finally:
+            with contextlib.suppress(AssertionError):
+                self.call(
+                    "N", "knowledge.source.remove", {**source, "confirm": "gate-revision"}, admin
                 )
 
     def links_by_fact_maintained(self) -> None:

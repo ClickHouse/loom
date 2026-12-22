@@ -8303,7 +8303,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "tags": "card",
         "discover_org_wide": "",
     },
-    "knowledge.source.sync_now": {"qualify": ""},
+    "knowledge.source.sync_now": {"qualify": "", "profile_digest": ""},
     "knowledge.source.update": {
         "repo": "",
         "members_notified": "",
@@ -18936,6 +18936,8 @@ class ContractView(TypedDict, total=False):
     deletion_lag_action: NotRequired[Literal["flag", "withhold"]]
     qualification: NotRequired[Optional["QualificationView"]]
     qualify_requested_at: NotRequired[Optional[str]]
+    link_pattern: NotRequired[Optional["LinkPatternView"]]
+    revision: NotRequired[Optional["RevisionView"]]
 
 
 class LagBoundsView(TypedDict, total=False):
@@ -18956,6 +18958,23 @@ class QualificationView(TypedDict, total=False):
     api_version: NotRequired[str]
     ran_at: Required[str]  # date-time as ISO-8601 text
     requalify: NotRequired[bool]
+
+
+class LinkPatternView(TypedDict, total=False):
+    pattern: Required[str]
+    proven: Required[bool]
+    proven_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
+
+
+class RevisionView(TypedDict, total=False):
+    spec_digest: Required[str]
+    requested_at: Required[str]  # date-time as ISO-8601 text
+    words: NotRequired[dict[str, "WordView"]]
+    link_pattern: NotRequired[Optional["LinkPatternView"]]
+    qualification: NotRequired[Optional["QualificationView"]]
+    approvable: NotRequired[bool]
+    refusal: NotRequired[str]
 
 
 class CatalogItem(TypedDict, total=False):
@@ -20282,6 +20301,9 @@ class KnowledgeGetOutput(TypedDict, total=False):
     content_sha256: NotRequired[Optional[str]]
     source_link: NotRequired[Optional[str]]
     source_modified_at: NotRequired[Optional[str]]
+    created_at: NotRequired[Optional[str]]
+    authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
+    synced_from: NotRequired[Optional["SyncedFrom"]]
     properties: NotRequired[Optional[dict[str, str]]]
     text_owner: NotRequired[Optional["TextOwner"]]
     write_note: NotRequired[Optional[str]]
@@ -20327,6 +20349,16 @@ class TextRange(TypedDict, total=False):
     char_end: Required[int]
     line_start: NotRequired[Optional[int]]
     line_end: NotRequired[Optional[int]]
+
+
+class SyncedFrom(TypedDict, total=False):
+    "Where a hit's copy came from: the source that wrote it, read once per page."
+
+    name: NotRequired[str]
+    kind: NotRequired[str]
+    document_id: NotRequired[str]
+    synced_at: NotRequired[str]
+    uploaded_by: NotRequired[str]
 
 
 class RestsOnOut(TypedDict, total=False):
@@ -22721,16 +22753,6 @@ class Alternate(TypedDict, total=False):
     why: Required[Literal["same_text", "same_link", "replaced"]]
 
 
-class SyncedFrom(TypedDict, total=False):
-    "Where a hit's copy came from: the source that wrote it, read once per page."
-
-    name: NotRequired[str]
-    kind: NotRequired[str]
-    document_id: NotRequired[str]
-    synced_at: NotRequired[str]
-    uploaded_by: NotRequired[str]
-
-
 class CodeLink(TypedDict, total=False):
     "A memory's link to code."
 
@@ -24046,6 +24068,7 @@ class KnowledgeSourceSyncNowInput(TypedDict, total=False):
     full: NotRequired[bool]
     accept_absent: NotRequired[bool]
     qualify: NotRequired[bool]
+    profile_digest: NotRequired[str]
 
 
 class KnowledgeSourceSyncNowBody(TypedDict, total=False):
@@ -24057,6 +24080,7 @@ class KnowledgeSourceSyncNowBody(TypedDict, total=False):
     full: NotRequired[bool]
     accept_absent: NotRequired[bool]
     qualify: NotRequired[bool]
+    profile_digest: NotRequired[str]
 
 
 class KnowledgeSourceSyncNowOutput(TypedDict, total=False):
@@ -24272,6 +24296,7 @@ class KnowledgeSourceWorkerQualify(TypedDict, total=False):
     stage: NotRequired[Literal["live"]]
     reason: Required[Literal["first", "retry", "request", "nightly"]]
     canary: NotRequired[Optional["KnowledgeSourceWorkerCanary"]]
+    revision: NotRequired[bool]
 
 
 class KnowledgeSourceWorkerCanary(TypedDict, total=False):
@@ -24324,6 +24349,9 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     qualification: NotRequired[Optional["KnowledgeSourceWorkerQualification"]]
     contract: NotRequired[Optional["DeclaredContract"]]
     canary_put: NotRequired[bool]
+    link_pattern: NotRequired[Optional[str]]
+    link_pattern_check: NotRequired[Optional["KnowledgeSourceWorkerLinkPatternCheck"]]
+    revision_contract: NotRequired[Optional["DeclaredContract"]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -24416,6 +24444,14 @@ class DeclaredDataSet(TypedDict, total=False):
     words: NotRequired[list[str]]
 
 
+class KnowledgeSourceWorkerLinkPatternCheck(TypedDict, total=False):
+    "The harness's check of the link pattern a spec declares on its recorded fixtures:"
+
+    outcome: Required[Literal["passed", "failed"]]
+    reason: NotRequired[str]
+    fixture: NotRequired[str]
+
+
 class KnowledgeSourceWorkerRateLimitAnswer(TypedDict, total=False):
     "One upstream answer that limited the turn's calls: its status and its rate-limit"
 
@@ -24447,6 +24483,9 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     qualification: NotRequired[Optional["KnowledgeSourceWorkerQualification"]]
     contract: NotRequired[Optional["DeclaredContract"]]
     canary_put: NotRequired[bool]
+    link_pattern: NotRequired[Optional[str]]
+    link_pattern_check: NotRequired[Optional["KnowledgeSourceWorkerLinkPatternCheck"]]
+    revision_contract: NotRequired[Optional["DeclaredContract"]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -24457,7 +24496,9 @@ class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):
     source_id: NotRequired[str]
     retired: NotRequired[int]
     absent_held: NotRequired[int]
-    qualification: NotRequired[Literal["", "stored", "other_digest", "not_last_commit"]]
+    qualification: NotRequired[
+        Literal["", "stored", "stored_revision", "other_digest", "not_last_commit"]
+    ]
     budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
 
 

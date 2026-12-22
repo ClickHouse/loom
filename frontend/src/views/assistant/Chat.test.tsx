@@ -872,7 +872,14 @@ describe("AssistantChat", () => {
 describe("an answer's cost and time", () => {
   const ran = { duration_ms: 4100, queue_ms: 3, steps: 2, tool_calls: 1, run_id: "msg-1", outcome: "ok" };
   const done = (completion: object) => `data: ${JSON.stringify({ object: "loom.done", id: "msg-1", completion })}\n\n`;
-  const step = { op: "memory.search", text: "Searched memories", ok: true };
+  const step = {
+    op: "memory.search",
+    ok: true,
+    origin: "host_context",
+    duration_ms: 3,
+    phase: "searching",
+    label: "Searching memories",
+  };
 
   /** One answered turn whose stream carries `events` after its text. */
   async function answered(...events: string[]) {
@@ -918,6 +925,79 @@ describe("an answer's cost and time", () => {
     await answered(citationsEvent([], "none"));
     expect(lastAnswer()).not.toHaveTextContent("Cost");
     expect(useChat.getState().turns.at(-1)?.completion).toBeUndefined();
+  });
+});
+
+describe("an answer's steps", () => {
+  /** One step as the stream carries it. */
+  const step = (op: string, label: string, extra: object = {}) => ({
+    op,
+    ok: true,
+    origin: "model_tool",
+    duration_ms: 3,
+    phase: "searching",
+    label,
+    ...extra,
+  });
+  const steps = (...listed: object[]) =>
+    `data: ${JSON.stringify({ object: "loom.step", id: "msg-1", choices: [], steps: listed })}\n\n`;
+
+  it("shows each step's label as the working line, then lists what the answer read", async () => {
+    const s = sse();
+    answers.push(() => s);
+    const { container } = render(<AssistantChat namespace="team" blocked={null} />);
+    await ask("When do deploys freeze?");
+    const searching = step("knowledge.search", "Searching Issues, Wiki");
+    await act(async () => s.raw(steps(searching)));
+    expect(await screen.findByText("Searching Issues, Wiki")).toBeInTheDocument();
+    const writing = {
+      op: "",
+      ok: true,
+      origin: "host",
+      duration_ms: 0,
+      phase: "answering",
+      label: "Writing the answer",
+    };
+    await act(async () => {
+      s.raw(steps(searching, writing));
+      s.text("On Fridays.");
+    });
+    expect(await screen.findByText("Writing the answer")).toBeInTheDocument();
+    const failed = step("knowledge.get", "A read failed", { ok: false, phase: "reading" });
+    await act(async () => {
+      s.raw(
+        `data: ${JSON.stringify({ object: "loom.citations", id: "msg-1", choices: [], citations: [], support: "none", steps: [searching, failed, writing] })}\n\n`,
+      );
+      s.done();
+    });
+    await waitFor(() => expect(useChat.getState().answering).toBe(false));
+    // The server's own step is no read: the list holds the answer's calls.
+    await userEvent.click(screen.getByRole("button", { name: "What it read (2)" }));
+    const list = screen.getByTestId("assistant-steps");
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["Searching Issues, Wiki", "A read failed"]);
+    expect(within(list).getByText("A read failed")).toHaveClass("text-text-muted");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("shows no step from a server whose steps carry no label", async () => {
+    const s = sse();
+    answers.push(() => s);
+    render(<AssistantChat namespace="team" blocked={null} />);
+    await ask("When?");
+    await act(async () => s.raw(steps({ op: "memory.search", text: "Searched memories", ok: true })));
+    expect(screen.getByText("Answering…")).toBeInTheDocument();
+    expect(screen.queryByText("Searched memories")).toBeNull();
+    await act(async () => {
+      s.text("On Fridays.");
+      s.raw(citationsEvent([], "none"));
+      s.done();
+    });
+    await waitFor(() => expect(useChat.getState().answering).toBe(false));
+    expect(screen.queryByRole("button", { name: /^What it read/ })).toBeNull();
   });
 });
 

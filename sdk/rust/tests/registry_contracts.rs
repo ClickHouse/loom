@@ -4944,6 +4944,21 @@ fn knowledge_get() {
         "knowledge.get:source_modified_at"
     );
     assert_eq!(
+        encoded["created_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:created_at"
+    );
+    assert_eq!(
+        encoded["authority"],
+        serde_json::from_str::<serde_json::Value>("\"unrated\"").unwrap(),
+        "knowledge.get:authority"
+    );
+    assert_eq!(
+        encoded["synced_from"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:synced_from"
+    );
+    assert_eq!(
         encoded["properties"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:properties"

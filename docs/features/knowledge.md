@@ -4458,9 +4458,9 @@ loom call knowledge.list since=2024-03-01T00:00:00Z until=2024-03-31T23:59:59Z
 ```
 
 The dashboard's Documents page offers the same filters: a date range on the documents list,
-under its **Dates** button, and on **Find a passage** one row with the date range, every
-tag, the order by date, every word and an exact text
-([the Documents page's filters](dashboard.md#the-pages)).
+under its **Dates** button, and on **Find a passage** one row with the date range and the
+date it compares, every tag, the sources, the order by date, every word and an exact text,
+whole or not ([the Documents page's filters](dashboard.md#the-pages)).
 
 ### Leaving tagged documents out of a search
 
@@ -5712,14 +5712,18 @@ loom docs search 'token validation' --folder docs/ --top-k 5
   `--order ingested|recent` lists every document under the folder, at any depth, newest
   first, with no subfolder.
 - `loom docs search <query>` prints the passages that answer the query, best first, each
-  hit a block (the address, date and title; where the passage sits; its first lines),
-  then a `ranked by:` line. It takes `--top-k` (5 by default), `--folder`, `--exact`,
-  `--tag` or `--all-tags`, `--since`, `--until`, `--order relevance|recent` with
+  hit a block (the address, date and title; where the passage sits, when the item was
+  created at its source, where a copy was synced from and its source's grade unless
+  `unrated`; its first lines), then a `ranked by:` line. It takes `--top-k` (5 by
+  default), `--folder`, `--exact` with `--whole` (the text only as a whole identifier),
+  `--source` (repeatable), `--tag` or `--all-tags`, `--since`, `--until`,
+  `--date modified|created` (the date the two compare), `--order relevance|recent` with
   `more: --cursor <cursor>` on a page ordered by date,
   `--machine-authored demote|include|exclude` for the passages bots and agents wrote,
   and `--explain`, and any other field of `knowledge.search` as `name=value` after the
-  query. It exits 0 when a passage was printed, 1 when none matched and 2 when the
-  search could not run.
+  query. When the answer's coverage is not complete, its gaps and its sentence go to
+  stderr, with `--json` too. It exits 0 when a passage was printed, 1 when none matched
+  and 2 when the search could not run.
 - `loom docs cat <address>` prints a document as stored; `--lines A:B` (or `A:` to the
   end, or `A` alone) prints a range, and `-n` prints each line as `path:line:text`.
 - `loom docs grep <pattern> [<prefix> ...]` prints each matching line as

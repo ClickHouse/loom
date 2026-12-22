@@ -487,6 +487,9 @@ class _Backend:
     def declared_contract(self, binding: SyncBinding) -> None:
         return None
 
+    def link_pattern(self, binding: SyncBinding) -> str:
+        return ""
+
 
 async def _turn(
     server: _Server,

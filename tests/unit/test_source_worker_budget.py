@@ -121,6 +121,7 @@ def test_every_claim_answers_the_servers_features(world: _World) -> None:
         "contract_v2",
         "put_dates",
         "contract_declared",
+        "link_patterns",
     )
     world.assign()
     claimed = _claim()

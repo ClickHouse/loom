@@ -35,7 +35,7 @@ from server.core.errors import (
     ReplyBudgetTooSmallError,
     ValidationError,
 )
-from server.core.evidence import TextRange
+from server.core.evidence import Authority, SyncedFrom, TextRange, clean_iso
 from server.core.read_envelope import Cut, NextCall, ReplyBudget, current_budget
 from server.core.tag_sql import list_tag_filter
 from server.embedding import get_embedder
@@ -62,11 +62,13 @@ from server.knowledge.app import (
     drafts,
     hidden_reads,
     legal_holds,
+    lifecycle,
     links_read,
     list_living,
     marks_read,
     pg_serving,
     source_publication,
+    synced_from,
 )
 from server.knowledge.app.code_readers import readable_repo, repo_display_names
 from server.knowledge.app.document_rules import ReaderDoc, text_owner_of
@@ -1080,15 +1082,18 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         # A stale cursor is refused here, before any read the gather starts.
         start = discussion_hits.turns_start(row, input.turns_cursor) if row is not None else 0
         reads = None if mirrored else await _draft_reads(drafts_task)  # a copy holds none
-        # The turn map is read beside the marks or the replacers, not after them.
+        # The turn map is read beside the marks or the replacers, and a live document's
+        # source evidence beside the marks, not after them.
         if row is not None and row.superseded_at is None:
             stored = (row.namespace, row.source_uri)  # a mirrored copy's marks are its own
             here = row.namespace == input.namespace
-            page, rules, (output.discussion, turn_map) = await asyncio.gather(
+            page, rules, (output.discussion, turn_map), evidence = await asyncio.gather(
                 _page_marks(input.org, stored, marks_task if stored == key else None),
                 _review_rules(input.org, row.namespace, rules_task if here else None),
                 _discussion(input, row, start),
+                _source_evidence(input, row, output.metadata or {}, mirrored=mirrored),
             )
+            output.synced_from, output.authority = evidence
             _without_machine_text(input, output, row, turn_map)  # before the marks' lines
             _living(output, row, page, rules, reads)
         else:  # a deleted address names its replacer, as after a rename; it has no marks
@@ -1147,6 +1152,25 @@ async def _fetched(
     return row, output, True
 
 
+async def _source_evidence(
+    input: KnowledgeGetInput, row: DocumentRow, metadata: dict[str, Any], *, mirrored: bool
+) -> tuple[SyncedFrom | None, Authority]:
+    """Where the copy the live `row` holds came from, with `metadata` its parsed metadata,
+    and how the admin of the namespace it is read in (a mirrored copy's too) graded that
+    source, as a search hit of the document says them (`synced_from.of_document`,
+    `lifecycle.read_source_grade`). A document no source wrote reads nothing more, nor does
+    a repository's file, whose `repo:` name no source can carry: both are `unrated`."""
+    found = await synced_from.of_document(
+        input.org, input.namespace, input.source_uri, row, metadata, mirrored=mirrored
+    )
+    if found is None or not found.name or found.kind == source_fields.REPO_FILE_KIND:
+        return found, "unrated"
+    grade = await lifecycle.read_source_grade(
+        input.org, input.namespace, found.name, op="knowledge.get"
+    )
+    return found, grade
+
+
 def _without_machine_text(
     input: KnowledgeGetInput,
     output: KnowledgeGetOutput,
@@ -1199,9 +1223,9 @@ async def _drafts(
     if reads is None:
         return
     owner = output.text_owner
-    synced_from = owner.source_name if owner is not None and owner.kind == "source" else ""
+    source = owner.source_name if owner is not None and owner.kind == "source" else ""
     try:
-        served = await reads.served(org, row, synced_from=synced_from)
+        served = await reads.served(org, row, synced_from=source)
     except Exception as e:  # noqa: BLE001 — a failed drafts read leaves the drafts out, never fails the get
         degradations.partial("knowledge.get", "drafts_unread", error_summary(e))
         return
@@ -1532,6 +1556,7 @@ def _get_output(
         content_sha256=row.content_sha256 or None,
         source_link=link,
         source_modified_at=date,
+        created_at=clean_iso(metadata.get(source_fields.CREATED_KEY)),
         hidden_omitted=s.omitted,
         hidden_note=mark_notes.hidden_omitted_note(s.omitted),
         bidi_controls=0 if paged else len(invisible_chars.BIDI.findall(s.text)),

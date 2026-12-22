@@ -92,7 +92,8 @@ func TestAssistantStreamDeliversTextBeforeCompletion(t *testing.T) {
 		_, _ = io.WriteString(w, frame[at:])
 		_, _ = io.WriteString(w, "data: {\"object\":\"chat.completion.chunk\",\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":5,\"total_tokens\":17}}\n\n")
 		_, _ = io.WriteString(w, "data: {\"object\":\"loom.text_done\"}\n\n")
-		_, _ = io.WriteString(w, "data: {\"object\":\"loom.citations\",\"id\":\"answer-1\",\"citations\":[{\"kind\":\"document\",\"text\":\"release runbook\",\"verified\":true}],\"support\":\"supported\",\"unknown_names\":[],\"steps\":[{\"op\":\"knowledge.search\",\"text\":\"Searched documents\",\"ok\":true}]}\n\n")
+		// The second step, as an older server sends it, has no label and is left out.
+		_, _ = io.WriteString(w, "data: {\"object\":\"loom.citations\",\"id\":\"answer-1\",\"citations\":[{\"kind\":\"document\",\"text\":\"release runbook\",\"verified\":true}],\"support\":\"supported\",\"unknown_names\":[],\"steps\":[{\"op\":\"knowledge.search\",\"ok\":true,\"origin\":\"host_context\",\"duration_ms\":12,\"phase\":\"searching\",\"label\":\"Searching Handbook\"},{\"op\":\"knowledge.get\",\"text\":\"Read a document\",\"ok\":true}]}\n\n")
 		_, _ = io.WriteString(w, "data: [DONE]\r\r")
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
@@ -123,7 +124,9 @@ func TestAssistantStreamDeliversTextBeforeCompletion(t *testing.T) {
 	want := &AssistantAnswer{
 		Text: "hello 世界", RunID: "answer-1", Model: "test-model", Support: "supported",
 		Citations:    []AssistantCitation{{Kind: "document", Text: "release runbook", Verified: Ptr(true)}},
-		UnknownNames: []string{}, Steps: []AssistantStep{{Op: "knowledge.search", Text: "Searched documents", OK: true}},
+		UnknownNames: []string{}, Steps: []AssistantStep{{
+			Op: "knowledge.search", OK: true, Origin: "host_context", DurationMs: 12, Phase: "searching", Label: "Searching Handbook",
+		}},
 		Usage: &AssistantUsage{PromptTokens: 12, CompletionTokens: 5, TotalTokens: 17},
 	}
 	if event := stream.Event(); event.Text != "" || !reflect.DeepEqual(event.Answer, want) {

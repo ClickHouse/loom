@@ -26,9 +26,11 @@ _OPS = "knowledge.source.worker."
 MAX_RATE_WAIT_S = 60
 # How long `HttpLoom` waits for one answer: a put embeds its document before it answers.
 REQUEST_TIMEOUT_S = 120.0
-# The word a claim's `features` sends: a qualification turn of a mirrored source puts the
-# access probe its `qualify` names.
+# The words a claim's `features` sends: a qualification turn of a mirrored source puts the
+# access probe its `qualify` names, and one may qualify a revision of a spec the worker
+# holds beside the assigned one.
 QUALIFY_CANARY = "qualify_canary"
+QUALIFY_REVISION = "qualify_revision"
 _CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 
 
@@ -133,12 +135,13 @@ class _Ops(ABC):
         # The source, and with it whether its reader is paced, comes with the answer: a
         # claim asks for the least share, and a server without shares ignores the field.
         # `features`: a qualification turn of a mirrored source puts the access probe it
-        # names; a server that does not read the field names it ignored.
+        # names, and a turn may qualify a revision of a spec this worker holds; a server
+        # that does not read the field names it ignored.
         arguments = {
             "readers": readers,
             "profile_digests": digests,
             "budget_want_rps": WANT_FLOOR,
-            "features": [QUALIFY_CANARY],
+            "features": [QUALIFY_CANARY, QUALIFY_REVISION],
         }
         return await self._call("claim", arguments)
 

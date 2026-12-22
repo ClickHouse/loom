@@ -34,9 +34,9 @@ ToolAnswer = Callable[[str, dict[str, Any]], "dict[str, Any] | Response"]
 
 @dataclass
 class Turn:
-    """One model turn: answer text, or tool calls as `(tool, arguments)`, or `frames`, a
-    provider stream with citations, after `stall` seconds; `raise_` is raised before
-    anything streams."""
+    """One model turn: answer text, or tool calls as `(tool, arguments)` after any `text`
+    streamed before them, or `frames`, a provider stream with citations, after `stall`
+    seconds; `raise_` is raised before anything streams."""
 
     text: str = ""
     calls: Sequence[tuple[str, Mapping[str, Any]]] = ()
@@ -82,6 +82,9 @@ class ScriptedModel:
         turn.sent = turn.usage_complete = True
         turn.usage = step.usage
         if step.calls:
+            if step.text:
+                turn.text = step.text
+                yield step.text
             turn.stop = "tool_calls"
             turn.calls = [
                 model.ToolCall(f"call-{len(self.requests)}-{i}", name, json.dumps(dict(args)))

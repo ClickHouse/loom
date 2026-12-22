@@ -77,13 +77,18 @@ class AssistantCitation:
 
 @dataclass(frozen=True)
 class AssistantStep:
-    """One tool call the answer made, as its ledger row shows it: the op, a line saying what
-    it did (such as "Couldn't search memories" when the call failed or was refused), and
-    whether it succeeded."""
+    """One step of the answer: the op it called ("" for a step the server took itself,
+    such as starting the answer's text), whether it succeeded, who started it (`origin`:
+    `host_context`, `model_tool` or `host`), how long it took (`duration_ms`), its `phase`
+    (such as `searching`, `reading` or `answering`), and its `label`, one line of at most
+    80 characters such as "Searching Issues, Wiki" or "A read failed"."""
 
     op: str
-    text: str
     ok: bool
+    origin: str
+    duration_ms: int
+    phase: str
+    label: str
 
 
 @dataclass(frozen=True)
@@ -137,9 +142,11 @@ class AssistantAnswer:
     or none from an older server, reads as `unchecked`; and the op and LOOM_* names it
     wrote that the server neither serves nor documents (`unknown_names`).
 
-    `steps`: what it read, oldest first, on a streamed answer; empty when the run made no
-    call, when the server could not read the run, or from an older server. `steps_cut`: the
-    run held more than 200 ledger rows, so `steps` lists its first ones.
+    `steps`: what it did, oldest first, each with its label (`AssistantStep`): every
+    step, the server's own (`origin` `host`) included, so a streamed answer that made no
+    call still has its answering step. Empty only from an older server, whose steps carry
+    no label. Keep those with `origin != "host"` for the calls alone. `steps_cut`: `steps`
+    lists only the run's first steps.
 
     `searched`: what its searches covered, one entry per distinct set of filters, such as
     "all sources" or "team-wiki (kind wiki; created since 2026-01-01)". `coverage`: the
@@ -246,10 +253,18 @@ def _citations(raw: Any) -> tuple[AssistantCitation, ...]:
 
 
 def _steps(raw: Any) -> tuple[AssistantStep, ...]:
+    """The steps with a label; an older server's carry none, and are left out."""
     return tuple(
-        AssistantStep(str(s.get("op", "")), str(s.get("text", "")), s.get("ok") is True)
+        AssistantStep(
+            str(s.get("op", "")),
+            s.get("ok") is True,
+            str(s.get("origin", "")),
+            _int(s.get("duration_ms")),
+            str(s.get("phase", "")),
+            s["label"],
+        )
         for s in (raw if isinstance(raw, list) else [])
-        if isinstance(s, dict)
+        if isinstance(s, dict) and isinstance(s.get("label"), str)
     )
 
 
