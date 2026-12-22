@@ -245,6 +245,7 @@ CHUNK_COLUMNS = {
     "hidden_passage": "''",
     "hidden": "0",
     "embed_last_error": "''",
+    "author_kind": "''",
 }
 
 
