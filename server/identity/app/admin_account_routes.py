@@ -472,7 +472,8 @@ class _OrgRead(NamedTuple):
 
 
 # Orgs whose reads one listing runs at once; each reads its view, then its mappings and its
-# use together. Not a setting: one request's fan-out; the ClickHouse pool bounds the total.
+# use together.
+# not a setting: one request's fan-out; the ClickHouse pool bounds the total.
 _ORG_READS_AT_ONCE = 8
 
 
