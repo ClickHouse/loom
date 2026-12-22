@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -4465,6 +4466,52 @@ def test_a_package_directory_named_with_a_newline_still_names_its_package(tmp_pa
     _commit(tmp_path, "native")
     added = [f"{lib}/src/index.native.ts"]
     assert _MOD.sources_moved(tmp_path, base, added, [], [lib], paths=False)
+
+
+# a user's git config that colours `git grep`'s output, writes each match's line and
+# column and each path from the repository's top, and reads a pattern as Perl's
+_GIT_CONFIG_HAZARDS = (
+    "[color]\n\tui = always\n"
+    "[grep]\n\tlineNumber = true\n\tcolumn = true\n\tfullName = true\n\tpatternType = perl\n"
+)
+
+
+def test_the_own_name_grep_reads_past_the_user_s_git_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user's git config sets `color.ui`, `grep.lineNumber`, `grep.column`,
+    `grep.fullName` and `grep.patternType`. The own-name grep sets each back, so
+    `src/use.ts`'s import of `@x/lib` still counts: adding `src/index.native.ts` under
+    `[".native", ""]` moves it, and a read from the package's own directory, below the
+    repository's top, finds it by the path from there."""
+    repo, lib = tmp_path / "repo", (tmp_path / "repo/packages/lib").resolve()
+    _write(repo, "packages/lib/package.json", json.dumps(_LIB_INDEX))
+    _write(repo, "packages/lib/tsconfig.json", json.dumps({"compilerOptions": _NATIVE}))
+    _write(repo, "packages/lib/src/index.ts", "export const f = 1;\n")
+    _write(repo, "packages/lib/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    base = _commit(repo, "base")
+    _write(repo, "packages/lib/src/index.native.ts", "export const f = 2;\n")
+    _commit(repo, "native")
+    (tmp_path / "gitconfig").write_text(_GIT_CONFIG_HAZARDS)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    added = "packages/lib/src/index.native.ts"
+    out = _run("has-config", repo, added, "--base", base, "packages/lib")
+    assert out.returncode == 0, out.stderr
+    rewrite = _MOD._rewrite()
+    scopes = rewrite.package_scopes(lib)
+    assert _MOD._naming_themselves(lib, rewrite, scopes, scopes) == {lib}
+
+
+def test_the_own_name_pattern_reads_a_literal_whole_whichever_alternative_matches() -> None:
+    """The grep reads each name after a quote, and each literal holding a backslash, in
+    one alternation (`_own_name_pattern`): git's engine takes the longest match, a
+    backtracking one the first alternative that matches. Each match runs on to the
+    literal's next quote either way, so Python's engine, which takes the first, reads
+    `"@x/lib-extra"` whole beside `@x/lib`, and an escaped literal too."""
+    pattern = re.compile(_MOD._own_name_pattern(["@x/lib", "@x/lib-extra", "#"]))
+    line = r"""import "@x/lib-extra"; import '@x/lib\u002dextra'; import(`#a/b`); f("\n");"""
+    found = [match.group() for match in pattern.finditer(line)]
+    assert found == ['"@x/lib-extra', r"'@x/lib\u002dextra", "`#a/b", r'"\n']
 
 
 @pytest.mark.parametrize("known", [True, False], ids=["node16", "unknown-options"])

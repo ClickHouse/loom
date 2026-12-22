@@ -2626,7 +2626,8 @@ def _naming_themselves(
     `package.json` is another imports it. A literal's escapes spell its characters as the
     compiler reads them (`_literal_value`), anywhere in it. One `git grep` of the checkout
     `root` reads each name after a quote and each literal holding a backslash
-    (`_ESCAPED_LITERAL`), binary files as text and each directory as a literal path. A
+    (`_own_name_pattern`), binary files as text, each directory as a literal path and the
+    output as written, whatever the user's git config sets (`_GREP_AS_WRITTEN`). A
     name in a comment, one that begins another package's, or one a literal begins to
     spell where the grep's text of it ends inside an escape or at a line continuation,
     counts too, which rebuilds more, never less."""
@@ -2638,12 +2639,10 @@ def _naming_themselves(
     if not specs:
         return set()
     tops = sorted({os.path.relpath(pkg_dir, root) for _name, pkg_dir, _data in packages})
-    # one alternation, which git matches in one pass over each file where it reads several
-    # patterns one after another; no line holds a newline, so a name spells its first line
-    names = [_ERE_SPECIAL.sub(r"\\\g<0>", spec.partition("\n")[0]) for spec in sorted(specs)]
-    pattern = f"[{_QUOTES}]({'|'.join([*names, _ESCAPED_LITERAL])})"
+    pattern = _own_name_pattern(specs)
     proc = subprocess.run(
         ["git", "-C", str(root), "--literal-pathspecs", "grep", "-a", "-o", "-z", "-E", "-f", "-"]
+        + _GREP_AS_WRITTEN
         + ["--", *tops],
         input=pattern.encode(),
         capture_output=True,
@@ -2681,17 +2680,32 @@ def _naming_themselves(
     return found
 
 
+def _own_name_pattern(specs: Iterable[str]) -> str:
+    """The expression `_naming_themselves` greps for: after a quote, one of the names
+    `specs` or a backslash before the next quote (`_ESCAPED_LITERAL`), then the rest of
+    the literal up to a quote of any kind or the line's end. Each match runs on there
+    whichever alternative it takes, so its text does not hang on the engine, which can
+    take the longest match, as git's does, or the first alternative that matches. A match
+    holds no quote but its first, so it never takes in the quote of a later literal, and
+    the scan, which goes on after each match, starts one at each literal that can spell a
+    name."""
+    # one alternation, which git matches in one pass over each file where it reads several
+    # patterns one after another; no line holds a newline, so a name spells its first line
+    names = [_ERE_SPECIAL.sub(r"\\\g<0>", spec.partition("\n")[0]) for spec in sorted(specs)]
+    return f"[{_QUOTES}]({'|'.join([*names, _ESCAPED_LITERAL])})[^{_QUOTES}]*"
+
+
+# what `git grep` writes as it is, whatever the user's config sets: no colour, no line or
+# column, each path from the directory it runs in; `-E` sets the pattern type itself
+_GREP_AS_WRITTEN = ["--no-color", "--no-line-number", "--no-column", "--no-full-name"]
 # the quotes a string literal opens with, a template's among them
 _QUOTES = "\"'`"
-# the characters of a name the grep's text of an escaped literal ends at
+# the characters of a name the grep's text of a literal ends at
 _ODD = frozenset(f"{_QUOTES}\n")
 # what `git grep -E` reads as more than the character itself
 _ERE_SPECIAL = re.compile(r"[.\[\](){}*+?^$|\\]")
-# after a quote, the rest of a literal up to a quote of any kind or the line's end, where
-# it holds a backslash before either: the text of each literal whose escapes can spell a
-# name. A match holds no quote but its first, so it never takes in the quote of a later
-# literal, and the scan, which goes on after each match, starts one at each such literal.
-_ESCAPED_LITERAL = f"[^{_QUOTES}]*\\\\[^{_QUOTES}]*"
+# after a quote, the text of a literal up to a backslash: one whose escapes can spell a name
+_ESCAPED_LITERAL = f"[^{_QUOTES}]*\\\\"
 # an escape, as the compiler's scanner reads one in a string or a template
 # (`scanEscapeSequence`): a code point, a legacy octal escape, a line continuation, which
 # stands for nothing, or a character; none (no group) for a `u` or `x` that begins no
