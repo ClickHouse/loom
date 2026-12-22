@@ -3364,9 +3364,10 @@ async def _retract_links(src: KnowledgeSource) -> None:
     own, tombstoned. A failure a retry may pass (`retry_may_pass`) answers 503 and
     leaves the source active; the pages of items the retraction finished read
     `retracted` and the rest `pending`, so the retry starts where it stopped. Until then
-    every sync turn of the source takes up the `pending` records left
-    (`item_links_write.catch_up`). Any other error, such as a refused statement, raises
-    as it is: no retry would pass it."""
+    every sync turn the server runs for the source takes up the `pending` records left
+    (`item_links_write.catch_up`); a source assigned to a worker subject runs none, and
+    its items wait for their next write. Any other error, such as a refused statement,
+    raises as it is: no retry would pass it."""
     try:
         await item_links_write.retract_source(src)
     except Exception as e:  # re-raised unless a retry may pass it; the source stays active
@@ -3384,9 +3385,10 @@ async def _links_left(reached: Sequence[KnowledgeSource]) -> None:
     """A removal refused or failed once its retraction may have run: every `current`
     record of each source it reached marked `pending`
     (`item_links_write.mark_source_pending`). A wave that wrote one while the retraction
-    ran may hold it over tombstoned rows, and a pending record reads behind, so the
-    source's next syncs derive the item again. A failure is logged: the removal's own
-    error answers."""
+    ran may hold it over tombstoned rows, and a pending record reads behind, so the next
+    sync turns the server runs for the source derive the item again; a source assigned
+    to a worker subject runs none, and its items wait for their next write. A failure is
+    logged: the removal's own error answers."""
     for src in reached:
         try:
             await item_links_write.mark_source_pending(src)

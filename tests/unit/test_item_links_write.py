@@ -1612,10 +1612,11 @@ WIKI = KnowledgeSource(
 
 
 class _States:
-    """Sync states as `store.write_state` writes them and `store.read_states` reads them
-    back, a state written for another source id being none as in Postgres, or with
-    `by_id` off read by name alone as on ClickHouse; `reads` holds the namespace of each
-    read. The namespace's sources lease is always free."""
+    """Sync states as `store.write_state` writes them and `store.read_states` and
+    `store.read_states_of` read them back, a state written for another source id being
+    none as in Postgres, or with `by_id` off read by name alone as on ClickHouse; `reads`
+    holds the namespace of each namespace's read and the org of each org's. The
+    namespace's sources lease is always free."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.rows: dict[tuple[str, str, str], dict[str, str]] = {}
@@ -1627,18 +1628,34 @@ class _States:
             yield
 
         monkeypatch.setattr(source_ops.store, "read_states", self.read)
+        monkeypatch.setattr(source_ops.store, "read_states_of", self.read_of)
         monkeypatch.setattr(source_ops.store, "write_state", self.write)
         monkeypatch.setattr(source_ops, "sources_lease", free)
+
+    def _state(self, org: str, namespace: str, name: str, sid: str) -> dict[str, str] | None:
+        row = self.rows.get((org, namespace, name))
+        if row is None or (self.by_id and row["source_id"] != sid):
+            return None
+        return {"state_value": row["state_value"], "detail": row["detail"]}
 
     async def read(
         self, org: str, namespace: str, sources: Any, **_: Any
     ) -> dict[str, dict[str, str]]:
         self.reads.append(namespace)
         return {
-            name: {"state_value": row["state_value"], "detail": row["detail"]}
+            name: state
             for name, sid in sources.items()
-            if (row := self.rows.get((org, namespace, name)))
-            and (row["source_id"] == sid or not self.by_id)
+            if (state := self._state(org, namespace, name, sid)) is not None
+        }
+
+    async def read_of(
+        self, org: str, sources: Any, **_: Any
+    ) -> dict[tuple[str, str], dict[str, str]]:
+        self.reads.append(org)
+        return {
+            (namespace, name): state
+            for (namespace, name), sid in sources.items()
+            if (state := self._state(org, namespace, name, sid)) is not None
         }
 
     async def write(
@@ -1770,7 +1787,7 @@ async def test_a_governance_pass_retracts_what_a_racing_wave_left_under_a_remove
     write, read = links.mark(), len(states.reads)
     again = await _governance_pass()
     assert (links.since(write), again.retired_links, taken[1:], probed[1:]) == ([], 0, [], [])
-    assert states.reads[read:] == [NS]  # one keyed read of the namespace's marks
+    assert states.reads[read:] == [ORG]  # one keyed read of the org's marks
 
 
 async def test_a_removed_source_that_holds_nothing_is_marked_done_after_one_probe(
@@ -1852,17 +1869,17 @@ async def test_the_oldest_removal_is_repaired_first(
 async def test_the_marks_are_read_within_the_pass_budget(
     links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch, states: _States
 ) -> None:
-    """Each namespace's marks are one keyed read, counted against the budget as a source
-    is: a budget that ends before every namespace is read takes no lease and marks the
-    pass behind."""
+    """Each org's marks are one keyed read, counted against the budget as a source is: a
+    budget that ends before every org is read takes no lease and marks the pass
+    behind."""
     row = doc("kb://docs/d.md", refs=["kb://docs/x.md"])
     await on_wave([stored(row)])
     elsewhere = KnowledgeSource(
-        org=ORG, namespace="zz", name="decks", kind="web", source_id=WIKI.source_id
+        org="zz", namespace=NS, name="decks", kind="web", source_id=WIKI.source_id
     )
     taken = await _retired(monkeypatch, states, _source(), elsewhere)
     tally = await _governance_pass(_budget(False, True))
-    assert (tally.retired_links, tally.behind, taken, states.reads) == (0, True, [], [NS])
+    assert (tally.retired_links, tally.behind, taken, states.reads) == (0, True, [], [ORG])
     assert list(links.live(row.source_uri)) == [("field:refs", "references", "kb://docs/x.md")]
 
 
@@ -2020,7 +2037,7 @@ async def test_a_source_retired_with_its_namespace_keeps_its_links(
     tally = await _governance_pass()
     assert list(links.live(wiki.source_uri)) == [("field:refs", "references", "kb://docs/x.md")]
     assert (tally.retired_links, tally.behind, taken, probed) == (0, False, [], [])
-    assert states.reads == ([NS] if retired == "with its namespace, registered again" else [])
+    assert states.reads == ([ORG] if retired == "with its namespace, registered again" else [])
 
 
 @pytest.mark.parametrize("opened", ["before the pass", "under the lease"])
@@ -2063,17 +2080,17 @@ async def test_the_removal_mark_is_read_again_under_the_turn_lease(
     await on_wave([stored(row)])
     taken = await _retired(monkeypatch, states, _source())
     probed = _probes(monkeypatch)
-    read = states.read
+    read = states.read_of
 
-    async def then_rewritten(org: str, namespace: str, sources: Any, **kw: Any) -> Any:
-        found = await read(org, namespace, sources, **kw)
+    async def then_rewritten(org: str, sources: Any, **kw: Any) -> Any:
+        found = await read(org, sources, **kw)
         states.rows.clear()  # a state written after this read, with no mark
         return found
 
-    monkeypatch.setattr(source_governance.store, "read_states", then_rewritten)
+    monkeypatch.setattr(source_governance.store, "read_states_of", then_rewritten)
     tally = await _governance_pass()
     assert list(links.live(row.source_uri)) == [("field:refs", "references", "kb://docs/x.md")]
-    assert (tally.retired_links, tally.behind, states.reads, probed) == (0, False, [NS, NS], [])
+    assert (tally.retired_links, tally.behind, states.reads, probed) == (0, False, [ORG, NS], [])
     assert taken == [turn_lease_name(ORG, NS, "docs")]
 
 

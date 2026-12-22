@@ -1173,6 +1173,13 @@ def json_object(raw: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+# The sync state's mark of a source `knowledge.source.remove` retired: its id and when, as
+# {"source_id": ..., "at": ISO time}, and "done_at" once the governance pass's link repair
+# (`source_governance._retired_links`) left the source holding no item. Only a removal
+# writes it, so the repair reaches no other retirement.
+REMOVAL_MARK = "removal"
+
+
 class RemovalMark(NamedTuple):
     """A removal's mark as a sync state holds it (`REMOVAL_MARK`)."""
 
@@ -1235,12 +1242,6 @@ PASSED_STATUSES = ("", "ok", "provider_removed", BUDGET_UNAVAILABLE)
 CHECKS_HELD_RECORDED = 500  # not a setting: it bounds one source's stored sync state
 # The held files a source's status lists, by address; `checks_held_total` counts all.
 CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely on
-
-# The sync state's mark of a source `knowledge.source.remove` retired: its id and when, as
-# {"source_id": ..., "at": ISO time}, and "done_at" once the governance pass's link repair
-# (`source_governance._retired_links`) left the source holding no item. Only a removal
-# writes it, so the repair reaches no other retirement.
-REMOVAL_MARK = "removal"
 
 # The parts of a stored sync state a reader sees, with their types. The rest (`full`,
 # `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,

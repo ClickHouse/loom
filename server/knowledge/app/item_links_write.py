@@ -978,9 +978,10 @@ async def retract_source(src: KnowledgeSource) -> int:
 async def mark_source_pending(src: KnowledgeSource) -> int:
     """Mark `pending` every `current` record of the source's items, once a removal is
     refused after `retract_source` ran: a wave that wrote one while the retraction ran
-    may hold it over tombstoned rows, and a pending record reads behind, so the source's
-    next turn derives the item again. 0 when no row may exist. The rows written; raises
-    on a store error."""
+    may hold it over tombstoned rows, and a pending record reads behind, so the next
+    sync turn the server runs for the source derives the item again; a source assigned
+    to a worker subject runs none, and its items wait for their next write. 0 when no
+    row may exist. The rows written; raises on a store error."""
     if (records := await _records_of(src)) is None:
         return 0
     with query_tag("knowledge.links.retract_source"):

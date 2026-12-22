@@ -505,13 +505,13 @@ raced the removal wrote when the removal's last retraction failed or was cut. It
 at most a tenth of the leg's time, so a backlog of sources never starves it. Only a
 source whose sync state carries the removal's mark is taken: any other retirement (with
 its namespace, for its owner, a disconnected account) is left alone. The marks cost one
-keyed read per namespace, counted against the tenth; those not done are taken oldest
-removal first, each under its turn lease, where the source's items are probed and, when
-any is held, retracted, cut at the end of that tenth. A cut lets the lease expire rather
-than releasing it. Once the source holds nothing its mark records the repair done, and
-later passes skip it; a busy lease, a cut retraction or a mark the tenth did not reach
-marks the pass behind ([links](links.md#writing-links)). After the sources, the leg
-settles the governance rows of removed sources.
+keyed read per org, counted against the tenth; those not done are taken oldest removal
+first, each under its turn lease, where the source's items are probed and, when any is
+held, retracted, cut at the end of that tenth. A cut lets the lease expire rather than
+releasing it. Once the source holds nothing its mark records the repair done, and later
+passes skip it; a busy lease, a cut retraction or a mark the tenth did not reach marks
+the pass behind ([links](links.md#writing-links)). After the sources, the leg settles
+the governance rows of removed sources.
 
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
 pass's public counts are `removed`, `deferred`, `shortened`, `candidates_cancelled`,

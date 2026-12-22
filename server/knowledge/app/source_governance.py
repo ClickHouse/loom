@@ -1493,11 +1493,11 @@ async def _retired_links(budget: PassBudget, tally: Tally, reads: PassReads) -> 
     or that an open erasure may cover, is left too: those rows are the namespace
     collector's or the erasure's to delete.
 
-    The marks cost one keyed state read per namespace, each counted against the budget.
-    A mark the repair has finished (`done`) is skipped; the others are taken oldest
-    removal first, so each is reached once the ones removed before it are done, since
-    every attempt keeps the pages it finished. Each is repaired under its turn lease
-    (`_repair_removed`). A namespace or source not reached, a busy turn or a cut
+    The marks cost one keyed read of each org's sync states, each counted against the
+    budget. A mark the repair has finished (`done`) is skipped; the others are taken
+    oldest removal first, so each is reached once the ones removed before it are done,
+    since every attempt keeps the pages it finished. Each is repaired under its turn
+    lease (`_repair_removed`). An org or source not reached, a busy turn or a cut
     retraction marks the pass behind; a failure is noted, and the next pass tries
     again."""
     if not await item_links_write.may_hold_rows():
@@ -1510,7 +1510,7 @@ async def _retired_links(budget: PassBudget, tally: Tally, reads: PassReads) -> 
             [s for s in retired if (s.org, s.namespace) not in inactive], since, budget
         )
         if removed is None:
-            tally.behind = True  # the budget ended before every namespace's marks were read
+            tally.behind = True  # the budget ended before every org's marks were read
             return
         erasures = {
             org: await ledger_reads.open_namespace_erasures(org)
@@ -1558,7 +1558,8 @@ async def _repair_removed(
         with sequential_reads():
             if await store.get_source(src.org, src.namespace, src.name) is not None:
                 return  # added again under the name: the new source's turns own it
-            if not await _marks(src.org, src.namespace, [src], since):
+            states = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
+            if _open_mark(states.get(src.name), src, since) is None:
                 return  # the state no longer carries an open mark of this source
             if _erasure_may_cover(
                 await ledger_reads.open_namespace_erasures(src.org), src.namespace
@@ -1583,32 +1584,32 @@ async def _open_removals(
     sources: Sequence[KnowledgeSource], since: datetime, budget: PassBudget
 ) -> list[KnowledgeSource] | None:
     """Those of `sources` whose removal's mark since `since` is not done, oldest removal
-    first; None when the budget ended before every namespace was read."""
-    by_namespace: dict[tuple[str, str], list[KnowledgeSource]] = {}
+    first: one keyed read of each org's sync states (`store.read_states_of`), each
+    counted against the budget; None when the budget ended before every org was read."""
+    by_org: dict[str, list[KnowledgeSource]] = {}
     for src in sources:
-        by_namespace.setdefault((src.org, src.namespace), []).append(src)
+        by_org.setdefault(src.org, []).append(src)
     found: list[tuple[datetime, KnowledgeSource]] = []
-    for (org, namespace), group in sorted(by_namespace.items()):
+    for org, group in sorted(by_org.items()):
         if budget.exhausted():
             return None
-        found += await _marks(org, namespace, group, since)
+        states = await store.read_states_of(
+            org, {(s.namespace, s.name): s.source_id for s in group}
+        )
+        for src in group:
+            if (at := _open_mark(states.get((src.namespace, src.name)), src, since)) is not None:
+                found.append((at, src))
     found.sort(key=lambda f: (f[0], f[1].org, f[1].namespace, f[1].name))
     return [src for _, src in found]
 
 
-async def _marks(
-    org: str, namespace: str, sources: Sequence[KnowledgeSource], since: datetime
-) -> list[tuple[datetime, KnowledgeSource]]:
-    """Those of `sources`, all of one namespace, whose sync state carries a removal's mark
-    since `since` that is not done (`domain.removal_mark`), each with its removal's
-    time: one keyed read."""
-    states = await store.read_states(org, namespace, {s.name: s.source_id for s in sources})
-    found = []
-    for src in sources:
-        mark = domain.removal_mark(states.get(src.name, {}).get("detail", ""), src.source_id)
-        if mark is not None and mark.at >= since and not mark.done:
-            found.append((mark.at, src))
-    return found
+def _open_mark(
+    state: Mapping[str, str] | None, src: KnowledgeSource, since: datetime
+) -> datetime | None:
+    """When `src` was removed, while the sync state `state` carries its removal's mark
+    since `since` and the repair has not finished it (`domain.removal_mark`)."""
+    mark = domain.removal_mark((state or {}).get("detail", ""), src.source_id)
+    return mark.at if mark is not None and mark.at >= since and not mark.done else None
 
 
 def _erasure_may_cover(erasures: list[dict[str, Any]], namespace: str) -> bool:

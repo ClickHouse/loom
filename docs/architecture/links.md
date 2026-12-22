@@ -506,12 +506,12 @@ write it follows: a failed wave is logged and counted (`loom.links.derive_deferr
 and its items' records read `pending`. The next sync turn the server runs for the source
 that wrote an item takes its `pending` record up again (`catch_up`, below): it derives a
 live item from its stored text and retracts a deleted one by its record. A source
-assigned to a worker subject has no such turn: its turns run through the worker's ops
-(`source_worker_turns`), which take up no `pending` record: its live item is derived
-again at its next write, and a deleted one keeps its rows until its address is written
-again or purged. A document no source wrote gets its lookup alias and record at its next
-write; one deleted in a failed wave, like a deleted document whose `pending` mark failed
-too, keeps its rows until its address is written again or purged.
+assigned to a worker subject has no such turn, since its turns run through the worker's
+ops (`source_worker_turns`). Its live item is derived again at its next write, and a
+deleted one keeps its rows until its address is written again or purged. A document no
+source wrote gets its lookup alias and record at its next write; one deleted in a failed
+wave, like a deleted document whose `pending` mark failed too, keeps its rows until its
+address is written again or purged.
 
 A written document that no source sync wrote takes the unsourced route: it owns its
 lookup alias and loses every link and alias a derive wrote. When it has a derivation
@@ -589,32 +589,32 @@ because its owner's authority is gone, whose links stay with its copies until ea
 deleted; and one whose connected account was disconnected. A marked source whose
 namespace reads inactive, or that an open erasure may cover, is left to the namespace's
 collector or the erasure. The pass runs first in its sources leg, within a tenth of the
-leg's time. It reads the marks with one keyed read of the sync state for each active
-namespace that has a source retired in the last day, each counted against the tenth, and
-takes the marks not done, oldest removal first, so each is reached once those removed
-before it are done: every attempt keeps the pages it finished. Each is taken under the
-source's turn lease, which every turn of the source holds, so no turn that raced the
-removal still writes, once the reads under the lease find no active source of the name,
-the mark still there and not done, and no erasure opened since that may cover the
-namespace. The pass then reads the namespace's derivation records, filtered by the
+leg's time. It reads the marks with one keyed read of the sync states for each org that
+has a source retired in the last day in an active namespace, each counted against the
+tenth, and takes the marks not done, oldest removal first, so each is reached once those
+removed before it are done: every attempt keeps the pages it finished. Each is taken
+under the source's turn lease, which every turn of the source holds, so no turn that
+raced the removal still writes, once the reads under the lease find no active source of
+the name, the mark still there and not done, and no erasure opened since that may cover
+the namespace. The pass then reads the namespace's derivation records, filtered by the
 source, and retracts the source when one of its items has a record that reads `pending`
 or `current`, cut at the end of the tenth. Once the source holds nothing, the mark
-records the repair done (`done_at`), and later passes skip it for the cost of its
-namespace's keyed read. A cut or failed retraction leaves the mark open and lets the
-lease expire by its two-minute TTL rather than release it: a statement already sent runs
-on to its deadline, within the TTL, and an erasure's first step (`retire_sources_of`)
-waits for the lease, so the erasure's later deletes run after that statement has ended.
-A busy lease, a cut retraction, or a namespace or source the pass did not reach marks
-the pass behind, and a later pass that day takes it up. What holds: within the day, a
-removed source whose namespace stays active and that no erasure may cover holds no live
-link once a pass has finished it, and each removal costs one probe under its lease while
-nothing interrupts it; a source no pass finished within the day keeps what is left until
-each item is written again or purged. A mirrored source added again under its name gets
-a new id, and its row replaces the removed one's: the removed id's leftovers are not
-read again, and stay until each item is written again or purged.
-A declarer's links survive the removal; only their item's deletion removes them. A
-moved item's live links and aliases are written again under its new address at new
-versions with their `asserted_at` kept, before the old address's tombstone retracts
+records the repair done (`done_at`), and later passes skip it for the cost of its org's
+keyed read. A cut or failed retraction leaves the mark open and lets the lease expire by
+its two-minute TTL rather than release it: a statement already sent runs on to its
+deadline, within the TTL, and an erasure's first step (`retire_sources_of`) waits for
+the lease, so the erasure's later deletes run after that statement has ended. A busy
+lease, a cut retraction, a sources lease too busy for the done write, or an org or
+source the pass did not reach marks the pass behind, and a later pass that day takes it
+up. What holds: within the day, a removed source whose namespace stays active and that
+no erasure may cover holds no live link once a pass has finished it, and each removal
+costs one probe under its lease while nothing interrupts it; a source no pass finished
+within the day keeps what is left until each item is written again or purged. A mirrored
+source added again under its name gets a new id, and its row replaces the removed one's:
+the removed id's leftovers are not read again, and stay until each item is written again
+or purged. A declarer's links survive the removal; only their item's deletion removes
+them. A moved item's live links and aliases are written again under its new address at
+new versions with their `asserted_at` kept, before the old address's tombstone retracts
 them (`carry_on_move`); a failed carry is logged and the move stands.
 
 A sync turn of a `gdrive`, `notion` or `recording` source, unless the source is mirrored
