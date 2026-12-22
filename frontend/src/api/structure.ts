@@ -347,7 +347,9 @@ export async function listOntology(id: Scope, opts: RequestOpts = {}): Promise<O
 /** The namespace's stored terms of every status and kind whose name or alias the server
  *  folds as one of `names` (case, `-`, `_`, spaces, CamelCase and plurals). A seed relation
  *  the namespace never stored is left out: a register's fold check compares a new name with
- *  stored terms only, so an entity type `Block` registers beside the seed `blocks`. (A new
+ *  stored terms only, so an entity type `Block` registers beside the seed `blocks`. Both
+ *  compare a term's aliases as the list serves them: a stored relation that follows the seed
+ *  has the seed's, so `RelatedTo` is refused once `references` is stored. (A new
  *  relation's own spelling check, which does compare the seed, runs in TermDialog from the
  *  page's list.) A server that ignores `names` would answer every term: that answer throws
  *  NotAppliedError instead. */

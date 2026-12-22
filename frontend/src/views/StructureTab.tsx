@@ -796,7 +796,8 @@ function DraftFromCode() {
  * at once, a retire or a reject with an Undo. A possibly stale row shows what changed behind
  * a disclosure, open under its filter, where Still accurate confirms it; the confirmation is
  * said in the list's status line and in the row, and the list is read again only at the
- * person's next action. A worklist link (`?term=<kind>/<name>`) opens at its row in a list
+ * person's next action, or at once, said in the status line alone, when the answer comes
+ * after its panel closed. A worklist link (`?term=<kind>/<name>`) opens at its row in a list
  * read after the link, with the focus on it, and the address then drops the term
  * (`useTermLink`). When a row leaves the list under the focus, the focus goes to the row
  * after it, else the one before, else the heading (the filter, under Possibly stale). The

@@ -249,13 +249,16 @@ export function TryPrompt({
   const prompted = prompt.trim() !== "";
   const filePath = repos.length ? path.trim() : "";
   const repo = repos.length === 1 ? `repo:${repos[0].id}` : chosen && `repo:${chosen}`;
-  // With no readable ref File path is off, and says whether refs exist in repositories the
-  // reader cannot read, or a degraded read could not name, as the rows' "+N" line does.
+  // With no readable ref File path is off, and says why: the listing could not read every
+  // repository or grant (the refs it hid may be readable), the refs are in repositories the
+  // reader cannot read, or no term has one.
   const pathHint: DocsTextKey = repos.length
     ? "ui.structure.try.path_hint"
-    : entries.some((e) => e.code_refs_hidden > 0)
-      ? "ui.structure.try.path_hidden"
-      : "ui.structure.try.path_none";
+    : entries.some((e) => e.code_refs_unread)
+      ? "ui.structure.try.path_unread"
+      : entries.some((e) => e.code_refs_hidden > 0)
+        ? "ui.structure.try.path_hidden"
+        : "ui.structure.try.path_none";
   const run = async () => {
     if (busy || (!prompted && !filePath)) return;
     setBusy(true);

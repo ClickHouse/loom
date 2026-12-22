@@ -814,6 +814,7 @@ export const DOCS_TEXT = {
   "ui.structure.try.path_hint": "A repository-relative path an agent opens",
   "ui.structure.try.path_none": "No term has code refs yet.",
   "ui.structure.try.path_hidden": "No term has code refs in a repository you can read.",
+  "ui.structure.try.path_unread": "The server could not read every term's code refs. Reload the page to try again.",
   "ui.structure.try.repo": "Repository",
   "ui.structure.try.repo_choose": "Choose a repository",
   "ui.structure.try.repo_required": "Choose the repository of this file.",
