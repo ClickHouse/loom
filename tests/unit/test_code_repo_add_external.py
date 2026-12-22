@@ -111,6 +111,21 @@ async def test_a_blank_namespace_is_the_one_a_local_add_gets(receiving: Any) -> 
     assert out.namespace == "code-widgets"
 
 
+async def test_an_external_add_keeps_the_brackets_of_a_host_written_in_brackets(
+    receiving: Any,
+) -> None:
+    """Fails when an external add, which reads no remote, stores a URL on an IPv6 address
+    without the brackets of its host: the stored remote would parse as no remote, and the
+    row would be keyed by its name and not by the key the indexer's entry of the same URL
+    has, so no shipment would fit it."""
+    url = "https://[2001:db8::1]:8443/acme/api.git"
+    await admin.handle_code_repo_add(_external(repo=url, index_namespace="api-main"))
+    (row,) = _registered(receiving)
+    assert (row["repo"], row["git_remote"]) == ("[2001:db8::1]/acme/api", url)
+    (cfg,) = [c for c in repos.configured_repos() if c.namespace == "api-main"]
+    assert path_snapshot.shape_of(cfg)["repo"] == json.dumps("[2001:db8::1]:8443/acme/api")
+
+
 async def test_the_ingest_pass_starts_no_git_for_the_added_entry(
     receiving: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

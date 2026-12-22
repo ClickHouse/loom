@@ -13626,11 +13626,16 @@ in ClickHouse as before.
      in brackets with the brackets. `https://[2001:db8::1]:8443/owner/name.git` and
      `ssh://git@[2001:db8::1]:2222/owner/name.git` are stored as written and named
      `[2001:db8::1]/owner/name`. N-1, the build before this rule, registers no
-     repository on such a host: its `code.repo.add` and its
-     `code.repo.remote_branches` refuse the URL before any remote job. So the
-     registry holds no row of such a host without its brackets, and no row is
-     rewritten. While both builds serve, a replica of N takes the add a replica of
-     N-1 refuses, and both read the row N stored: its remote is the URL as written,
+     repository it clones on such a host: its `code.repo.add` and its
+     `code.repo.remote_branches` refuse the URL before any remote job. Its
+     `code.repo.add` of an entry another Loom instance indexes
+     (`indexer: external`) reads no remote and stores such a URL without the
+     brackets, a remote neither build parses, under the name
+     `2001:db8::1/owner/name`. Both builds key that row by its name, so a shipment
+     built to the key N derives for the URL does not fit it: the entry is removed
+     and added again on N. No row is rewritten. While both builds serve, a replica
+     of N takes the add a replica of N-1 refuses or stores without the brackets,
+     and both read the row N stored: its remote is the URL as written,
      which git reads; `code.repo.add_branch` on either build copies the name and the
      remote as stored; and the entry's id is derived at each read from the remote by
      the reduction both builds hold (the rule "A host in brackets, a login that holds
