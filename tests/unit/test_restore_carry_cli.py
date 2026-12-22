@@ -1364,7 +1364,7 @@ def test_a_resumed_speaker_erasure_keeps_the_counts_its_done_steps_saved(
     the copy does not run again to count them: the rerun past those steps starts from the
     trusted row's detail, and status reports its counts once the saga verifies. A rerun
     of every step starts its own."""
-    from server.erasure.app.handlers import _detail_counts
+    from server.erasure.app.handlers import _detail_counts, _detail_of
     from server.erasure.app.speaker_saga import SPEAKER_STEP_NAMES
 
     detail = json.dumps({"counts": {"turns_removed": 1}, "suppressed_at": _iso(BEFORE)})
@@ -1383,7 +1383,7 @@ def test_a_resumed_speaker_erasure_keeps_the_counts_its_done_steps_saved(
     row = kwargs["row"]
     if resumed:
         assert set(SPEAKER_STEP_NAMES) <= kwargs["previously_completed"]
-        assert row["detail"] == detail and _detail_counts(row["detail"])["turns_removed"] == 1
+        assert row["detail"] == detail and _detail_counts(_detail_of(row))["turns_removed"] == 1
     else:
         assert row["detail"] == ""
 
