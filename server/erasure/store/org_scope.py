@@ -34,7 +34,7 @@ from server.erasure.store.mutations import (
     run_lightweight_delete,
     run_mutation,
 )
-from server.erasure.store.steps_ledgers import RECEIPT_TABLES
+from server.insights.domain.audit_chain import RECEIPT_TABLES
 from server.settings import settings
 
 # The org-keyed ClickHouse tables whose rows the deletion keeps, and why.
@@ -511,7 +511,7 @@ async def delete_orgs(
     where = f"org IN {{orgs:Array(String)}} AND {_MARK}"
     params = {"orgs": list(orgs)}
     if table in RECEIPT_TABLES:
-        await removal_markers.mark_erased(table, where=where, params=params, ch=ch)
+        await removal_markers.mark_erased(table, where, params, ch=ch)
     with pg_mirrors.publishing():
         if engine == "KeeperMap":
             await run_keeper_delete(table, where=where, params=params, ch=ch)

@@ -12,8 +12,9 @@ a record of the range. The window just closed lies in the newest, small parts, s
 reads little; once merges have joined a month's parts, the table's key scatters any
 window over the whole month, and each statement reads the receipts of the months its
 windows touch. A seal is one statement (one per hash bucket after a window sealed past
-`ONE_PASS_MAX`) and a recount one per run, so a pass reads such a month once per
-statement (`tests/unit/test_audit_receipt_stats.py` measures it).
+`ONE_PASS_MAX`) and a recount one per run, at most `RECOUNT_MAX_RUNS` runs a verifier
+pass, so a pass reads such a month a bounded number of times
+(`tests/unit/test_audit_receipt_stats.py` measures it).
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import logging
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import Any
 
 from server.core.datetimes import to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
@@ -32,10 +33,6 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-MARKERS: Final = "loom.audit_removal_markers"
-# Both receipt stores, as literals: an insights store may not import the memory store. A
-# unit test ties them to `read_receipts.TABLE` and `read_receipts.PRIVATE_TABLE`.
-RECEIPT_TABLES: Final = ("loom.read_receipts", "loom.read_receipts_private")
 _ERASED = "stream = 'receipts' AND reason = 'erased'"
 _IN_RANGE = "ts >= {ws:DateTime} AND ts < {we:DateTime}"
 _MARKER_IN_RANGE = "record_ts >= {ws:DateTime} AND record_ts < {we:DateTime}"
@@ -46,10 +43,10 @@ _RECORDS = " UNION ALL ".join(
         *(
             "SELECT arrayFirstIndex(e -> ts < e, {ends:Array(DateTime)}) AS w, "
             f"{chain.RECEIPT_HASH_SQL} AS h, 1 AS live FROM {table} PREWHERE {_IN_RANGE}"
-            for table in RECEIPT_TABLES
+            for table in chain.RECEIPT_TABLES
         ),
         "SELECT arrayFirstIndex(e -> record_ts < e, {ends:Array(DateTime)}) AS w, "
-        f"record_hash AS h, 0 AS live FROM {MARKERS} WHERE {_ERASED} AND {_MARKER_IN_RANGE}",
+        f"record_hash AS h, 0 AS live FROM {chain.MARKERS} WHERE {_ERASED} AND {_MARKER_IN_RANGE}",
     ]
 )
 
@@ -105,16 +102,19 @@ async def receipt_seal(
 
 
 async def receipt_stats_many(
-    windows: Sequence[Checkpoint], *, ch: _CHClient | None = None
+    windows: Sequence[Checkpoint], *, max_runs: int | None = None, ch: _CHClient | None = None
 ) -> dict[datetime, chain.ReceiptObs]:
     """The receipt stream of each receipt-sealed window of `windows` (sorted), by window
     start, with each window's figures equal to `receipt_seal`'s: one statement per run of
     contiguous windows whose sealed counts fit `ONE_PASS_MAX` (`chain.runs`), so each
-    record is hashed once; a window sealed past it alone, per hash bucket."""
+    record is hashed once; a window sealed past it alone, per hash bucket. With `max_runs`,
+    the newest runs alone: a window before them is left out."""
     ch = ch or _default_client()
     bound = chain.ONE_PASS_MAX
+    sealed = [cp for cp in windows if cp.receipts_digest]
     out: dict[datetime, chain.ReceiptObs] = {}
-    for run in chain.runs(windows, bound, lambda cp: cp.receipt_count):
+    runs = chain.runs(sealed, bound, lambda cp: cp.receipt_count)
+    for run in runs if max_runs is None else runs[-max_runs:]:
         params = {
             "ws": run[0].window_start,
             "we": run[-1].window_end,
@@ -136,14 +136,13 @@ async def receipts_from(*, ch: _CHClient | None = None) -> datetime | None:
     except Exception as e:  # noqa: BLE001 — an unread ledger seals no receipts this pass
         log.warning("audit chain: the migration ledger read failed: %s", type(e).__name__)
         return None
-    at = (row or {}).get("applied_at")
-    return to_naive_utc(at) if isinstance(at, datetime) else None
+    return chain.stream_start(row)
 
 
 async def expiry_coverage(*, ch: _CHClient | None = None) -> dict[str, datetime | None]:
     """Each stream's expiry coverage: the newest expired marker's time, None for none."""
     rows = await (ch or _default_client()).query_all(
-        f"SELECT stream, max(record_ts) AS through FROM {MARKERS} "
+        f"SELECT stream, max(record_ts) AS through FROM {chain.MARKERS} "
         "WHERE stream IN {streams:Array(String)} AND reason = 'expired' GROUP BY stream",
         params={"streams": list(chain.STREAMS)},
     )
@@ -157,29 +156,53 @@ async def write_expired(
     coverage: Mapping[str, datetime | None],
     *,
     ch: _CHClient | None = None,
-) -> list[str]:
+) -> dict[str, datetime]:
     """Advance each stream's expiry coverage, the streams whose retention is set, to the
     last sealed window end at or before `EXPIRY_LEAD` past its retention's cut, at most one
-    row per stream and pass (`expiry_due`); the streams written."""
+    row per stream and pass (`expiry_due`); the coverage written, by stream."""
     days = {
         "audit": int(settings.retention_audit_log_days),
         "receipts": int(settings.retention_read_receipts_days),
     }
     cuts = {s: now - timedelta(days=d) + chain.EXPIRY_LEAD for s, d in days.items() if d > 0}
     if not cuts:
-        return []
+        return {}
     ch = ch or _default_client()
     ends = ", ".join(
         f"maxOrNullIf(window_end, window_end <= {{{s}:DateTime}}) AS {s}" for s in cuts
     )
     row = await ch.query_one(f"SELECT {ends} FROM loom.audit_checkpoints", params=cuts) or {}
-    throughs = {stream: to_naive_utc(row.get(stream)) for stream in cuts}
-    due = {
-        stream: through
-        for stream, through in throughs.items()
-        if chain.expiry_due(through, coverage.get(stream), window_seconds)
-    }
+    due: dict[str, datetime] = {}
+    for stream in cuts:
+        through = row.get(stream)
+        if not isinstance(through, datetime):
+            continue  # no sealed window ends at or before the cut
+        through = to_naive_utc(through)
+        if chain.expiry_due(through, coverage.get(stream), window_seconds):
+            due[stream] = through
     if due:
         rows = [{"stream": s, "reason": "expired", "record_ts": t} for s, t in due.items()]
-        await ch.insert(MARKERS, rows)
-    return list(due)
+        await ch.insert(chain.MARKERS, rows)
+    return due
+
+
+async def drop_covered_erased(through: datetime, *, ch: _CHClient | None = None) -> int:
+    """Delete the erased markers of the windows the receipt stream's expiry coverage has
+    reached (`through`, a sealed window end): a recount there reads fewer records as lawful
+    without them, so each is kept only until then, not for its TTL. A lightweight delete,
+    sent only when there is one (a read by the table's key); the markers counted."""
+    ch = ch or _default_client()
+    where = f"{_ERASED} AND record_ts < {{through:DateTime64(3)}}"
+    params = {"through": through}
+    row = await ch.query_one(
+        f"SELECT count() AS n FROM {chain.MARKERS} WHERE {where}", params=params
+    )
+    n = int((row or {}).get("n") or 0)
+    if n:
+        # The table is named in the statement, where the mutation inventory's scan reads it.
+        await ch.execute(
+            f"DELETE FROM loom.audit_removal_markers WHERE {where} "
+            "SETTINGS lightweight_deletes_sync = 0",
+            params=params,
+        )
+    return n

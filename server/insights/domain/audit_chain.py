@@ -21,14 +21,25 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any, Final, Literal
 
+from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.insights.domain.audit_checkpoints import EMPTY_DIGEST, Checkpoint, checkpoint_hash
 
 AUDIT_CHAIN_MIGRATION: Final = 335
+# Both receipt stores, which the chain seals and every erasure step deletes from, and the
+# removal markers' table. Literals: neither the erasure nor the insights store may import
+# the memory store; a unit test ties them to `read_receipts.TABLE` and `PRIVATE_TABLE`.
+RECEIPT_TABLES: Final = ("loom.read_receipts", "loom.read_receipts_private")
+MARKERS: Final = "loom.audit_removal_markers"
 # Every column both receipt tables hold, in this order (a unit test compares the tuple to
-# both tables in schemas/schema.sql): a change to any of them changes the record's hash.
+# both tables in schemas/schema.sql). The record hash leaves out a field holding its type's
+# zero value ('', 0, [], the zero UUID), so a column added to both tables, and here, with
+# that value as its default keeps every stored receipt's hash and every sealed digest (a
+# unit test holds the other columns to the defaults they have). Builds that do and do not
+# list a column hash a row holding another value apart: none is written until every live
+# process lists it.
 RECEIPT_COLUMNS: Final = (
     "receipt_id",
     "ts",
@@ -67,35 +78,52 @@ _AS_TEXT: Final = {
     "ts": "toString(toUnixTimestamp(ts))",
     "audience": "arrayStringConcat(arrayMap(a -> concat(toString(length(a)), ':', a), audience))",
 }
+# The text of a column's zero value where it is not '' (a string's, an empty list's).
+_ZERO_TEXT: Final = {
+    "receipt_id": "00000000-0000-0000-0000-000000000000",
+    **dict.fromkeys(
+        ("ts", "version", "doc_version", "chunk_idx", "as_of_ns", "rows", "bytes"), "0"
+    ),
+}
 
 
 def _hash_sql() -> str:
     fields = []
     for column in RECEIPT_COLUMNS:
         value = _AS_TEXT.get(column, f"toString({column})")
-        fields.append(f"toString(length({value})), ':', {value}")
+        zero = _ZERO_TEXT.get(column, "")
+        fields.append(
+            f"if({value} = '{zero}', '', "
+            f"concat('{column}:', toString(length({value})), ':', {value}))"
+        )
     return f"lower(hex(SHA256(concat({', '.join(fields)}))))"
 
 
-# A receipt's record hash in ClickHouse: SHA-256 over every column's text, each prefixed by
-# its byte length, so no value can move a field boundary. `receipt_hash` is its mirror.
+# A receipt's record hash in ClickHouse: SHA-256 over each field that does not hold its zero
+# value, as its name, its text's byte length and its text, so no value can move a field
+# boundary and a field left out cannot be mistaken for another. `receipt_hash` is its mirror.
 RECEIPT_HASH_SQL: Final = _hash_sql()
-# When the receipt stream starts: the time the ledger recorded this migration (the
-# migrator records a file once), no row (NULL) until it is applied. No window before it is
-# receipt-sealed and no marker is written for it.
+# When the receipt stream starts: the time the ledger recorded this migration, NULL until it
+# is applied. The latest row, the one a merge of the ledger keeps should the file ever be
+# recorded twice. No window before it is receipt-sealed and no marker is written for it.
 RECEIPTS_FROM_SQL: Final = (
-    "SELECT applied_at FROM loom._migrations "
-    f"WHERE startsWith(filename, '{AUDIT_CHAIN_MIGRATION:03d}_') ORDER BY applied_at LIMIT 1"
+    "SELECT maxOrNull(applied_at) AS applied_at FROM loom._migrations "
+    f"WHERE startsWith(filename, '{AUDIT_CHAIN_MIGRATION:03d}_')"
 )
 # not a setting: the record hashes one grouped statement holds in memory, some 330 bytes
 # each (about 650 MB at the bound); a receipt window sealed past it is read one hash bucket
 # at a time
 ONE_PASS_MAX: Final = 2_000_000
+# not a setting: the receipt runs (`runs`) one verifier pass recounts, the newest first, so a
+# pass reads a merged month at most this many times (16 for a window sealed past
+# ONE_PASS_MAX, read by hash bucket); `loom compliance verify-chain` recounts the rest
+RECOUNT_MAX_RUNS: Final = 4
 # not a setting: an expired marker is written this long before retention may drop the
 # window's first part, so coverage always precedes the drop
 EXPIRY_LEAD: Final = timedelta(days=1)
-# not a setting: an erased marker outlives the longest receipt retention the setting
-# accepts by this much, past the expired marker that covers its window
+# not a setting: an erased marker's TTL outlives the longest receipt retention the setting
+# accepts by this much, past the expired marker that covers its window; the verifier
+# drops it sooner, once that marker is written (`audit_markers.drop_covered_erased`)
 ERASED_KEEP_MARGIN: Final = timedelta(days=2)
 # The hash buckets a receipt digest is built from: a record's bucket is its hash's first
 # hex digit.
@@ -118,9 +146,16 @@ Removal = Literal["erased", "expired"]
 BREAK_STATES: Final = frozenset({"deletion", "modification", "late_insert", "chain", "signature"})
 
 
+def stream_start(row: Mapping[str, Any] | None) -> datetime | None:
+    """When the receipt stream starts, from the row `RECEIPTS_FROM_SQL` answers: None when
+    the ledger holds no row for the migration."""
+    at = (row or {}).get("applied_at")
+    return to_naive_utc(at) if isinstance(at, datetime) else None
+
+
 def epoch(ts: datetime) -> int:
     """Unix seconds of `ts`, a naive one read as UTC."""
-    return int((ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts).timestamp())
+    return int(as_aware_utc(ts).timestamp())
 
 
 def _text(column: str, value: Any) -> str:
@@ -135,8 +170,10 @@ def receipt_hash(row: Mapping[str, Any]) -> str:
     """The Python mirror of `RECEIPT_HASH_SQL` over a receipt row (`RECEIPT_COLUMNS`)."""
     data = bytearray()
     for column in RECEIPT_COLUMNS:
-        text = _text(column, row[column]).encode()
-        data += b"%d:%s" % (len(text), text)
+        text = _text(column, row[column])
+        if text != _ZERO_TEXT.get(column, ""):
+            value = text.encode()
+            data += b"%s:%d:%s" % (column.encode(), len(value), value)
     return hashlib.sha256(data).hexdigest()
 
 

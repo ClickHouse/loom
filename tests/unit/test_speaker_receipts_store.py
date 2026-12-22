@@ -25,7 +25,8 @@ from server.erasure.domain.person_hash import person_hash
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_ledgers, steps_memory
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, migration
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -80,8 +81,16 @@ def _spend(*rows: tuple[str, str, str]) -> str:
 
 @pytest.fixture
 def ch(tmp_path: Path) -> KeptCH:
-    client = KeptCH(tmp_path, *(ddl(t) for t in TABLES))
+    # The receipt step marks what it deletes for the audit chain, from the stream's start.
+    client = KeptCH(
+        tmp_path,
+        *(ddl(t) for t in TABLES),
+        ddl("audit_removal_markers"),
+        *migration("000_migrations.sql"),
+    )
     client.create(
+        "INSERT INTO loom._migrations (filename, checksum, applied_at) VALUES "
+        f"('{AUDIT_CHAIN_MIGRATION}_audit_chain_receipts.sql', '{'0' * 64}', '2020-01-01')",
         _receipt("read_receipts", "f", "a", person="unmapped:U0ACME42", actor="tc"),
         # A trusted caller's call acting for Fay: its receipt names her as the subject only.
         _receipt("read_receipts", "f-acted-for", "a", actor="FAY@example.com"),
@@ -156,6 +165,8 @@ async def test_the_step_takes_the_persons_rows_of_its_namespaces_only(
         "loom.agent_spend_hourly": 1,
     }
     assert await steps_ledgers.delete_speaker_receipts("acme", ns, SP, ch=ch) == 4  # type: ignore[arg-type]
+    marked = await ch.query_all("SELECT count() AS n FROM loom.audit_removal_markers")
+    assert marked == [{"n": 4}]
     assert await steps_memory.scrub_speaker_events("acme", ns, SP, ch=ch) == 6  # type: ignore[arg-type]
     assert await steps_ledgers.count_speaker_rows("acme", ns, SP, ch=ch) == {}  # type: ignore[arg-type]
     kept = await ch.query_all("SELECT item_key FROM loom.read_receipts ORDER BY item_key")

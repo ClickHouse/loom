@@ -195,9 +195,16 @@ def _chain(n: int) -> list[svc.Checkpoint]:
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The chain as the store answers it: `cps` in the range, `ahead` after it, the audit
-    rows each window recounts and the rows the walk finds altered."""
+    rows each window recounts (`stats` by window start, one row of digest `d` by default)
+    and the rows the walk finds altered."""
     private, vkey = _signer()
-    state: dict[str, Any] = {"cps": [], "ahead": [], "altered": [], "private": private}
+    state: dict[str, Any] = {
+        "cps": [],
+        "ahead": [],
+        "altered": [],
+        "stats": {},
+        "private": private,
+    }
 
     async def _between(start: datetime, end: datetime | None, **_: Any) -> list[Any]:
         return state["cps"] if end is not None else state["ahead"]
@@ -209,7 +216,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return 1
 
     async def _stats(windows: list[svc.Checkpoint], **_: Any) -> dict[datetime, tuple[int, str]]:
-        return {cp.window_start: (1, "d") for cp in windows}
+        return {cp.window_start: state["stats"].get(cp.window_start, (1, "d")) for cp in windows}
 
     async def _receipts(windows: list[svc.Checkpoint], **_: Any) -> dict[datetime, Any]:
         return {
@@ -290,3 +297,47 @@ async def test_a_bad_note_a_broken_link_and_a_rewritten_row_are_breaks(
         }
     ]
     assert await _states(store) == [("unsigned", ""), ("modification", "audit"), ("unsigned", "")]
+
+
+@pytest.mark.asyncio
+async def test_a_rewrite_with_its_checkpoints_recomputed_fails_as_signature(
+    store: dict[str, Any],
+) -> None:
+    """A writer with database access rewrites a row with its hash, then recomputes its
+    window's checkpoint and every later one so each link holds: no note can be signed
+    again without the audit key, so each recomputed window fails as `signature`."""
+    a, b, c = (_sign(cp, i, store["private"]) for i, cp in enumerate(_chain(3), 1))
+    store["cps"] = [a, b, c]
+    assert await _states(store) == [("verified", "")] * 3
+    rewritten = svc.seal(b.window_start, b.window_end, 1, "d2", a.checkpoint_hash)
+    b2 = replace(rewritten, note=b.note, key_id=b.key_id)
+    c2 = replace(
+        svc.seal(c.window_start, c.window_end, 1, "d", b2.checkpoint_hash),
+        note=c.note,
+        key_id=c.key_id,
+    )
+    store["cps"], store["stats"] = [a, b2, c2], {b.window_start: (1, "d2")}
+    assert await _states(store) == [("verified", ""), ("signature", ""), ("signature", "")]
+
+
+def test_an_sdk_compliance_command_keeps_the_server_parser(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Once the SDK names `compliance`, `compliance verify-chain` still runs here and its
+    other words go to the SDK, and every command still builds its parser: the SDK's entry
+    of the name is skipped, the server's parser listed."""
+    from server.cli import app, login
+
+    monkeypatch.setitem(login.SDK_COMMANDS, "compliance", "An SDK compliance command.")
+    sent: list[list[str]] = []
+    monkeypatch.setattr(app, "run_sdk_command", lambda argv: sent.append(argv) or 0)
+    assert _run(monkeypatch, [_w(0, "verified")]) == 0
+    assert app.main(["compliance", "export", "--out", "pack.zip"]) == 0
+    assert sent == [["compliance", "export", "--out", "pack.zip"]]
+    capsys.readouterr()
+    for argv in (["--help"], ["doctor", "--help"]):
+        with pytest.raises(SystemExit) as done:
+            app.main(argv)
+        assert done.value.code == 0
+    out = capsys.readouterr().out
+    assert "An SDK compliance command." not in out and "(verify-chain)" in out

@@ -22,6 +22,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from server.core.datetimes import as_aware_utc
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.insights.domain import audit_chain
@@ -299,7 +300,7 @@ def row_key(r: Mapping[str, Any]) -> list[Any]:
         str(r["org"]),
         str(r["namespace"]),
         str(r["event_type"]),
-        round((ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts).timestamp() * 1000),
+        round(as_aware_utc(ts).timestamp() * 1000),
         str(r["request_id"]),
         hash_text(r["row_hash"]),
     ]

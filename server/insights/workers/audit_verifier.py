@@ -31,10 +31,11 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core import pg
 from server.core.ch import sequential_reads
@@ -45,6 +46,10 @@ from server.observability.audit import row_matches_hash
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
+
+if TYPE_CHECKING:
+    from server.insights.domain.audit_chain import ReceiptObs
+    from server.insights.domain.audit_checkpoints import Checkpoint
 
 log = logging.getLogger(__name__)
 
@@ -98,6 +103,10 @@ class AuditVerifierResult:
     notes_unchecked: int = 0
     receipts_sealed: int = 0
     receipt_seals_failed: int = 0
+    # Receipt-sealed windows recounted on their audit rows alone: their receipts could not
+    # be read, or lay past the runs one pass recounts (`RECOUNT_MAX_RUNS`).
+    receipt_recounts_failed: int = 0
+    receipt_recounts_skipped: int = 0
     # Start of the oldest window the walk verified rows of.
     oldest_verified: int | None = None
 
@@ -125,11 +134,14 @@ async def run_checkpoints(
 
     Once every live process runs the chain's migration, no build that deletes receipts
     without marking them is left: a window from the receipt stream's start then seals its
-    receipts too, and, with the audit key loaded, carries a signed note. A window whose
-    receipts cannot be read is sealed on its audit rows alone, so the receipt stream never
-    stalls the audit chain. Each pass also advances the expiry coverage of both streams
-    (`audit_markers.write_expired`). The chain's gauges are set from the recount this leg
-    made, and stand between the passes that skip it."""
+    receipts too, and, with the audit key loaded, carries a signed note. The receipt
+    stream never stalls the audit chain: a window whose receipts cannot be read is sealed
+    on its audit rows alone, and a failed receipt recount leaves the recounted windows
+    classified on theirs. A pass recounts the receipts of the newest `RECOUNT_MAX_RUNS`
+    runs of windows. Each pass also advances the expiry coverage of both streams
+    (`audit_markers.write_expired`) and drops the erased markers the receipt stream's
+    coverage has reached. The chain's gauges are set from the recount this leg made, and
+    stand between the passes that skip it."""
     from server.auth import machines
     from server.core import audit_keys
     from server.core.ch import get_client
@@ -151,7 +163,8 @@ async def run_checkpoints(
     for brk in svc.chain_breaks(chain):
         result.checkpoint_breaks.append({**brk, "kind": "chain"})
     first = await audit_repo.chain_position(chain[0].window_start, **kw) if chain else 1
-    recounted = await chain_app.recount(chain, first, keys, coverage, **kw)
+    recounted_receipts = await _recount_receipts(chain, result, **kw)
+    recounted = await chain_app.recount(chain, first, keys, coverage, recounted_receipts, **kw)
     for r in recounted:
         result.windows_verified += 1
         result.recounts[int(_epoch(r.cp.window_start))] = r.audit_count
@@ -214,7 +227,39 @@ async def run_checkpoints(
         )
         prev_hash, seq = cp.checkpoint_hash, seq + 1
         result.windows_sealed += 1
-    await audit_markers.write_expired(now, cfg.window_seconds, coverage, **kw)
+    expired = await audit_markers.write_expired(now, cfg.window_seconds, coverage, **kw)
+    if "receipts" in expired:
+        try:
+            await audit_markers.drop_covered_erased(expired["receipts"], **kw)
+        except Exception as e:  # noqa: BLE001 — the next advance drops them, their TTL at last
+            log.warning("audit chain: the covered erased markers were not dropped: %s", e)
+            pass_context.note_failure(e, "erased marker drop")
+
+
+async def _recount_receipts(
+    checkpoints: Sequence[Checkpoint], result: AuditVerifierResult, *, ch: Any = None
+) -> dict[datetime, ReceiptObs]:
+    """The receipt stream of the newest `RECOUNT_MAX_RUNS` runs of the receipt-sealed
+    windows of `checkpoints`; none when the read fails, which is logged and counted, so the
+    windows are classified on their audit rows and the pass goes on to seal."""
+    from server.insights.domain import audit_chain as chain_mod
+    from server.insights.store import audit_markers
+
+    sealed = [cp for cp in checkpoints if cp.receipts_digest]
+    if not sealed:
+        return {}
+    kw = {"ch": ch} if ch is not None else {}
+    try:
+        found = await audit_markers.receipt_stats_many(
+            sealed, max_runs=chain_mod.RECOUNT_MAX_RUNS, **kw
+        )
+    except Exception as e:  # noqa: BLE001 — a receipt read never stalls the audit chain
+        log.warning("audit chain: the receipt recount failed: %s", type(e).__name__)
+        pass_context.note_failure(e, "receipt recount")
+        result.receipt_recounts_failed += len(sealed)
+        return {}
+    result.receipt_recounts_skipped += len(sealed) - len(found)
+    return found
 
 
 def break_key(b: dict[str, Any]) -> str:
@@ -490,6 +535,8 @@ async def run_pass(
             "notes_unchecked": result.notes_unchecked,
             "receipts_sealed": result.receipts_sealed,
             "receipt_seals_failed": result.receipt_seals_failed,
+            "receipt_recounts_failed": result.receipt_recounts_failed,
+            "receipt_recounts_skipped": result.receipt_recounts_skipped,
         }
 
     if result.breaks:

@@ -130,5 +130,10 @@ def run_sdk_command(argv: list[str]) -> int:
 
 
 def add_login_parsers(sub: Any) -> None:
+    """A parser per SDK command, for `loom --help`. A name a server parser registered first
+    keeps that parser: argparse refuses a second one, which would stop every command from
+    building its parser."""
     for name, help_text in SDK_COMMANDS.items():
+        if name in sub.choices:
+            continue
         sub.add_parser(name, help=help_text, add_help=False)

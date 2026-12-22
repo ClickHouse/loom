@@ -324,11 +324,12 @@ def _add_sso_parsers(sub: Any) -> None:
 
 # Every subcommand `main` registers, in `loom --help` order (the order the
 # parsers are added is the order argparse lists them).
-# The SDK's commands (`SDK_COMMANDS`) come first in `loom --help`; the server package's
-# client and operator commands follow.
+# The server's `compliance` family comes first, so an SDK command of that name keeps the
+# server's parser (`add_login_parsers` skips it); the SDK's commands (`SDK_COMMANDS`)
+# follow, then the server package's client and operator commands.
 _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
-    add_login_parsers,
     _add_compliance_parser,
+    add_login_parsers,
     _add_module_parsers,
     _add_reembed_parser,
     *_SPLIT_PARSERS,
@@ -379,9 +380,9 @@ def main(argv: list[str] | None = None) -> int:
         return run_sdk_command(raw)
     parser = argparse.ArgumentParser(
         prog="loom",
-        description="Loom — vendor-neutral agent memory plane on ClickHouse. The SDK's "
-        "commands, from `login`, come first; the server package's client and operator "
-        "commands follow.",
+        description="Loom — vendor-neutral agent memory plane on ClickHouse. `compliance` "
+        "and the SDK's commands, from `login`, come first; the server package's client and "
+        "operator commands follow.",
     )
     parser.add_argument("--version", action="version", version=f"loom {_version()}")
     sub = parser.add_subparsers(dest="cmd", required=True, metavar="COMMAND")

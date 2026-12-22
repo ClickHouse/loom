@@ -82,6 +82,8 @@ class _TraceCH:
     async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
         if "system.tables" in sql:
             return {"engine": "KeeperMap"}
+        if "loom._migrations" in sql:  # the receipt stream's start, which the markers need
+            return {"applied_at": datetime(2026, 1, 1)}
         if "groupArray((token, started_at, finished))" in sql:  # no graph projection in flight
             return {"now": datetime(2026, 12, 1), "keys": []}
         if " AS keys" in sql:
@@ -144,6 +146,8 @@ class _TraceCH:
         if (m := _KEY_READ.search(sql)) and m.group(1) in _KEYS:
             key = _KEYS[m.group(1)]
             return [{"k": [1 if t.startswith("UInt") else "x" for t in key.types]}]
+        if "toYYYYMM(ts) AS m" in sql:  # one month holds the receipts to mark
+            return [{"m": 202612}]
         if sql.startswith(("SELECT DISTINCT", "SELECT namespace,", "SELECT cityHash64")):
             return [_AnyRow()]
         if sql.startswith("SELECT _partition_id"):  # one partition holds the scope's rows

@@ -11,6 +11,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
+from functools import partial
 from typing import Any
 from uuid import UUID
 
@@ -71,6 +72,7 @@ from server.erasure.store.steps_pg import (
 )
 from server.identity.domain import transfer_jobs
 from server.identity.domain.instance_map import DELETED_VERSION
+from server.insights.domain.audit_chain import RECEIPT_TABLES as RECEIPT_TABLES
 from server.knowledge.domain.corrections import (
     writer_lease_name as correction_writer_lease_name,
 )
@@ -479,25 +481,27 @@ async def delete_memory_exposures_by_user(
 # receipt written after the erasure stays, and its count reads the same predicate. Each
 # step covers both stores: the ordinary one and the private one, which holds the receipts
 # of mirrored and reserved items and of reads made while diagnostics were private. Every
-# delete writes the audit chain's erased markers first (`_delete_receipts`). The erasure
-# store may not import the memory store: the names are literals, which a unit test ties to
-# `read_receipts.TABLE` and `read_receipts.PRIVATE_TABLE`.
-RECEIPT_TABLES = ("loom.read_receipts", "loom.read_receipts_private")
+# delete writes the audit chain's erased markers first (`_delete_receipts`). The names are
+# the audit chain's (`audit_chain.RECEIPT_TABLES`).
 
 
 async def _delete_receipts(
     org: str, where: str, params: dict[str, Any], ch: _CHClient | None
 ) -> int:
-    """Each receipt table's rows of the org that `where` takes, deleted after the audit
-    chain's erased markers for them are written (`removal_markers.mark_erased`), so a
-    recount of a sealed window reads the removal as an erasure. A failed marker insert
-    raises before the delete."""
+    """Each receipt table's rows of the org that `where` takes, deleted once the audit
+    chain's erased markers for them are written (`removal_markers.mark_erased`, run only
+    when the count finds a row), so a recount of a sealed window reads the removal as an
+    erasure. A failed marker insert raises before the delete."""
     total = 0
     for table in RECEIPT_TABLES:
-        await removal_markers.mark_erased(
-            table, where=f"org = {{org:String}} AND {where}", params={"org": org, **params}, ch=ch
+        total += await delete_scoped(
+            table,
+            org=org,
+            scope_where=where,
+            params=params,
+            ch=ch,
+            before_delete=partial(removal_markers.mark_erased, table, ch=ch),
         )
-        total += await delete_scoped(table, org=org, scope_where=where, params=params, ch=ch)
     return total
 
 

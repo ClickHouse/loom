@@ -15,7 +15,6 @@ from server.core.repo_base import _CHClient
 from server.insights.domain import audit_chain as chain
 from server.insights.domain.audit_checkpoints import Checkpoint
 from server.insights.store import audit as audit_repo
-from server.insights.store import audit_markers
 
 log = logging.getLogger(__name__)
 
@@ -77,17 +76,16 @@ async def recount(
     first_seq: int,
     keys: Mapping[str, str] | None,
     coverage: Mapping[str, datetime | None],
+    receipts: Mapping[datetime, chain.ReceiptObs],
     *,
     ch: _CHClient | None = None,
 ) -> list[Recounted]:
     """Each of `checkpoints` (in window order, the first at chain position `first_seq`)
-    recounted: its audit rows, its receipt stream when it was sealed (each stream one
-    statement per run of windows, `window_stats_many` and `receipt_stats_many`) and its
-    note."""
+    recounted: its audit rows (one statement per run of windows, `window_stats_many`), its
+    receipt stream as `receipts` read it (`audit_markers.receipt_stats_many`) and its note.
+    A receipt-sealed window `receipts` does not hold is classified on its audit rows."""
     kw = {"ch": ch} if ch is not None else {}
     audit = await audit_repo.window_stats_many(checkpoints, **kw)
-    sealed = [cp for cp in checkpoints if cp.receipts_digest]
-    receipts = await audit_markers.receipt_stats_many(sealed, **kw) if sealed else {}
     out = []
     for cp, seq in zip(checkpoints, chain.positions(checkpoints, first_seq), strict=True):
         audit_obs = audit[cp.window_start]

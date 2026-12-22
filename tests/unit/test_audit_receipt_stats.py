@@ -145,6 +145,26 @@ async def test_windows_apart_take_a_statement_each(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_bounded_recount_reads_the_newest_runs_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The runs one verifier pass recounts are bounded: the newest are read, a statement
+    each, the windows before them are left out, and so is a window with no receipt seal."""
+    ch = _Counted(tmp_path)
+    await _fill(ch)
+    cps = await _sealed(ch, [0, 1, 2, 3])
+    unsealed = svc.seal(_at(4), _at(5), 0, "", "")
+    monkeypatch.setattr(chain, "ONE_PASS_MAX", 2)  # runs: [0], [1, 2], [3]
+    ch.reads = 0
+    many = await audit_markers.receipt_stats_many([*cps, unsealed], max_runs=2, ch=ch)
+    assert ch.reads == 2
+    assert sorted(many) == [_at(1), _at(2), _at(3)]
+    assert [many[cp.window_start].digest for cp in cps[1:]] == [
+        cp.receipts_digest for cp in cps[1:]
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_window_past_the_bound_reads_the_same_by_hash_bucket(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

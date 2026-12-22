@@ -14907,7 +14907,10 @@ in ClickHouse as before.
      windows checkable, but every receipt N-1 then deletes from a sealed window has no
      marker, so a recount by N, or `loom compliance verify-chain`, reports that window's
      receipt stream as a `deletion` until it ages out of the recount; an erasure run under
-     N-1 is the cause to look for. `tests/unit/test_audit_chain.py` checks the record hash,
+     N-1 is the cause to look for. A later receipt column keeps every stored record hash
+     only with its type's zero value as its default, and a build writes another value in
+     it only once every live process hashes it
+     ([read receipts](read-receipts.md#the-audit-chain)). `tests/unit/test_audit_chain.py` checks the record hash,
      the note and the verdicts, `tests/unit/test_audit_chain_markers.py` that every
      receipt delete marks first; the mixed-version gate does not check this rule.
 

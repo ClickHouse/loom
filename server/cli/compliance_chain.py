@@ -179,7 +179,8 @@ async def check(start: datetime, end: datetime, ch: _CHClient) -> list[WindowRep
     before = await audit_repo.latest_checkpoints(1, before=checkpoints[0].window_start, ch=ch)
     coverage = await audit_markers.expiry_coverage(ch=ch)
     first = await audit_repo.chain_position(checkpoints[0].window_start, ch=ch)
-    recounted = await chain_app.recount(checkpoints, first, keys, coverage, ch=ch)
+    receipts = await audit_markers.receipt_stats_many(checkpoints, ch=ch)
+    recounted = await chain_app.recount(checkpoints, first, keys, coverage, receipts, ch=ch)
     sigs = [r.signature for r in recounted]
     covered = [False] * len(checkpoints)
     if any(r.verdict.state == "unsigned" for r in recounted):

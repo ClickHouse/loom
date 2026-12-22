@@ -1588,7 +1588,7 @@ answers are private and their rows are in `loom.read_receipts_private`.
 ## Erasure
 
 A namespace erasure and a user erasure each take both stores in one `read_receipts.delete`
-step over `RECEIPT_TABLES` (`server/erasure/store/steps_ledgers.py`), and each store has a
+step over `RECEIPT_TABLES` (`server/insights/domain/audit_chain.py`), and each store has a
 census row in each scope. Every receipt delete writes the audit chain's erased markers
 first ([the audit chain](#the-audit-chain)). A person erasure takes its receipts in
 `speaker.receipts` ([a person erasure](#a-person-erasure)). A user erasure:
@@ -1782,11 +1782,19 @@ receipt removed, altered or moved across windows after its window closed is a br
 
 - **The record hash** (`RECEIPT_HASH_SQL` in `server/insights/domain/audit_chain.py`,
   `receipt_hash` its mirror) is a SHA-256 over every column both stores hold
-  (`RECEIPT_COLUMNS`), each value's text prefixed by its byte length so no value can move
-  a field boundary: `ts` as Unix seconds, never in the server's time zone, each audience
-  entry length-prefixed too, a number in decimal. `receipt_id` is a random UUID, and a
-  row an older build inserted gets its deterministic default over columns that include
-  the request id and token id, so a hash cannot be used to test a guessed reader or item.
+  (`RECEIPT_COLUMNS`), each value's text after its column's name and its byte length so no
+  value can move a field boundary: `ts` as Unix seconds, never in the server's time zone,
+  each audience entry length-prefixed too, a number in decimal. A value holding its type's
+  zero (`''`, `0`, an empty list, the zero UUID) is left out. `receipt_id` is a random
+  UUID, and a row an older build inserted gets its deterministic default over columns that
+  include the request id and token id, so a hash cannot be used to test a guessed reader
+  or item.
+- **A new receipt column** joins both stores and `RECEIPT_COLUMNS` with its type's zero
+  value as its default: the receipts stored before it hold that value, which the hash
+  leaves out, so every sealed window recounts as sealed (`tests/unit/test_audit_chain.py`
+  holds the other columns to the defaults they have). A build that does not list the
+  column hashes a row holding another value without it, so no row is written with one
+  until every live process lists it.
 - **The seal** (`audit_markers.receipt_seal`) is, per hash bucket (the hash's first hex
   digit), the number and a SHA-256 over the sorted distinct hashes of the window's
   receipts in both stores together with the window's erased markers; the window's digest
@@ -1797,23 +1805,29 @@ receipt removed, altered or moved across windows after its window closed is a br
   one statement per run of contiguous windows whose sealed counts fit that bound, so a
   pass hashes each record once.
 - **What they read.** Neither statement names an org: each prunes by the monthly
-  partition, by each part's `ts` range and by `ts_minmax_idx`, with the `ts` bounds in
-  PREWHERE. The window just closed lies in the newest, small parts, so a seal reads
-  little. Once merges have joined a month's parts, the table's key scatters every window
-  over the month, and each statement reads that month's receipts: a recount of the last
-  `audit_checkpoint_verify_windows` windows reads it once per run, which is once while
-  those windows hold at most 2,000,000 receipts (`tests/unit/test_audit_receipt_stats.py`
-  measures it on a merged month).
+  partition, by each part's `ts` range and, in the ordinary table, by `ts_minmax_idx`, with
+  the `ts` bounds in PREWHERE. The window just closed lies in the newest, small parts, so a
+  seal reads little. Once merges have joined a month's parts, the table's key scatters
+  every window over the month, and each statement reads that month's receipts: a recount
+  of the last `audit_checkpoint_verify_windows` windows reads it once per run, which is
+  once while those windows hold at most 2,000,000 receipts, and a verifier pass recounts
+  the newest four runs (`RECOUNT_MAX_RUNS`), so it reads the month at most four times
+  (`tests/unit/test_audit_receipt_stats.py` measures it on a merged month).
 - **Erased markers before every delete.** A namespace's, a user's, a person's
   (`speaker.receipts`) and an org's receipt delete each first writes one `erased` marker
   per receipt it removes into `loom.audit_removal_markers`, with the delete's own
-  predicate and parameters, as a quorum insert under the delete's deadline class
-  (`server/erasure/store/removal_markers.py`); the predicates compare lower-cased columns
+  predicate and parameters (`server/erasure/store/removal_markers.py`). A step writes them
+  between its count and its delete, only when the count finds a receipt, so a bounded
+  re-verify that finds none reads nothing more. The markers are one quorum insert per
+  month that holds such receipts, each under the delete's deadline class, so marking a
+  large scope is bounded by its largest month; the predicates compare lower-cased columns
   with `IN`, so the marker's select uses the same `_lc` indexes as the delete. A failed
-  insert fails the step before the delete. Only receipts from the receipt stream's start
-  (migration 335's apply time) are marked, and a marker drops by TTL two days past the
-  longest retention `retention_read_receipts_days` accepts, so an `expired` marker covers
-  its window first whatever the retention is later raised to.
+  insert, or a ledger that names no start for the receipt stream, fails the step before
+  the delete. Only receipts from the receipt stream's start (migration 335's apply time,
+  bound as a value) are marked. The verifier deletes a marker once the `expired` marker
+  covers its window; its TTL, two days past the longest retention
+  `retention_read_receipts_days` accepts, is the outer bound, so the `expired` marker
+  covers its window first whatever the retention is later raised to.
 
 ## Rolling upgrades
 
@@ -2000,8 +2014,8 @@ and the rows an older build wrote stay as they are.
 - `server/auth/unmapped_person.py` (`X-Loom-Unmapped-Person`) and
   `server/transport/_common.py` (`ledger_identity`, which files the ledger row under it)
 - `server/erasure/store/predicates.py` (`RECEIPT_READER`, `SPEAKER_RECEIPT_SQL`,
-  `SPEAKER_EVENT_SQL`), `server/erasure/store/steps_ledgers.py` (`RECEIPT_TABLES`, the
-  receipt steps, `speaker_values`), `server/erasure/store/removal_markers.py`
+  `SPEAKER_EVENT_SQL`), `server/erasure/store/steps_ledgers.py` (the receipt steps,
+  `speaker_values`), `server/erasure/store/removal_markers.py`
   (`mark_erased`) and `server/erasure/app/speaker_saga.py`
   (`step_receipts`), with `aliases.held_by_loom_principal` in `server/auth/aliases.py`
 - `server/memory/store/read_receipts.py` (`insert_cursor` and `cursor_watermark`, with
@@ -2014,8 +2028,8 @@ and the rows an older build wrote stay as they are.
   of a namespace, for the `pin` section of `curator.status`) and
   `server/memory/app/receipt_reads.py`, which serves them to another handler
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers)
-- `server/insights/domain/audit_chain.py` (the record hash, the seal's digest,
-  `classify_window`) and `server/insights/store/audit_markers.py` (the seal, the recount,
+- `server/insights/domain/audit_chain.py` (`RECEIPT_TABLES`, the record hash, the seal's
+  digest, `classify_window`) and `server/insights/store/audit_markers.py` (the seal, the recount,
   the expiry coverage): the receipts in the audit chain
 - `server/transport/mcp_runs.py` (`_LABELLED_READS`, `session_label`) and
   `server/tasks/domain/session_runs.py` (`session_run_of`): the run an MCP read is filed

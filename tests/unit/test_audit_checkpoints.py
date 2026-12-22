@@ -271,7 +271,7 @@ def test_a_receipt_stream_break_is_reported_apart_from_the_audit_streams() -> No
 @pytest.mark.parametrize(
     ("kind", "tamper"), [("signature", True), ("chain", True), ("late_insert", False)]
 )
-async def test_run_pass_reports_a_bad_note_as_tamper(
+async def test_run_pass_reports_signature_and_chain_breaks_as_tamper_and_late_inserts_not(
     monkeypatch: pytest.MonkeyPatch, kind: str, tamper: bool
 ) -> None:
     from server.insights.workers import audit_verifier as mod
@@ -465,6 +465,64 @@ async def test_a_failed_receipt_seal_seals_the_window_on_its_audit_rows(
     assert [c["row_count"] for c in ch.checkpoints] == [1, 1, 1, 1]
     assert asked == [None, 5, None, 5]
     assert ctx.count == 1 and ctx.first() == ("receipt seal", "TimeoutError", "")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_receipt_recount_classifies_on_the_audit_rows_and_still_seals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A receipt recount that fails, a slow read of a merged month, never stalls the audit
+    chain: the recounted windows are classified on their audit rows, the failure is
+    logged and counted, and the windows closed since are sealed. A pass that reads only
+    the newest runs counts the windows it left."""
+    from server.auth import machines
+    from server.core import audit_keys
+    from server.insights.domain import audit_chain as chain
+    from server.insights.store import audit_markers
+    from server.insights.workers.audit_verifier import AuditVerifierResult, run_checkpoints
+
+    async def _true(*_: Any, **__: Any) -> bool:
+        return True
+
+    async def _false(*_: Any, **__: Any) -> bool:
+        return False
+
+    async def _from(**_: Any) -> datetime:
+        return T0
+
+    async def _seal(*_: Any, **__: Any) -> chain.ReceiptObs:
+        return chain.ReceiptObs(2, "e" * 64)
+
+    async def _timeout(*_: Any, **__: Any) -> Any:
+        raise TimeoutError()
+
+    monkeypatch.setattr(machines, "fleet_at", _true)
+    monkeypatch.setattr(audit_keys, "ready", _false)
+    monkeypatch.setattr(audit_markers, "receipts_from", _from)
+    monkeypatch.setattr(audit_markers, "receipt_seal", _seal)
+    monkeypatch.setattr(audit_markers, "receipt_stats_many", _timeout)
+    ch = _CH([(T0 + timedelta(minutes=m), _hash(m)) for m in (1, 61, 125, 190)])
+    await run_checkpoints(
+        _cfg(), AuditVerifierResult(), ch=ch, now=T0 + timedelta(hours=2, minutes=20)
+    )
+    assert len(ch.checkpoints) == 2
+    res = AuditVerifierResult()
+    with pass_context.ensure_pass("audit_verifier") as ctx:
+        await run_checkpoints(_cfg(), res, ch=ch, now=T0 + timedelta(hours=4, minutes=20))
+    assert (res.windows_verified, res.checkpoint_breaks) == (2, [])
+    assert (res.receipt_recounts_failed, res.receipt_recounts_skipped) == (2, 0)
+    assert res.windows_sealed == 2 and len(ch.checkpoints) == 4
+    assert ctx.count == 1 and ctx.first() == ("receipt recount", "TimeoutError", "")
+
+    async def _newest(windows: Any, *, max_runs: int, **_: Any) -> Any:
+        assert max_runs == chain.RECOUNT_MAX_RUNS
+        return {windows[-1].window_start: chain.ReceiptObs(2, "e" * 64)}
+
+    monkeypatch.setattr(audit_markers, "receipt_stats_many", _newest)
+    bounded = AuditVerifierResult()
+    await run_checkpoints(_cfg(), bounded, ch=ch, now=T0 + timedelta(hours=4, minutes=20))
+    assert (bounded.receipt_recounts_failed, bounded.receipt_recounts_skipped) == (0, 3)
+    assert bounded.checkpoint_breaks == []
 
 
 @pytest.mark.asyncio

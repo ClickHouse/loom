@@ -133,7 +133,10 @@ design is in [security architecture](../../architecture/security.md)):
    both receipt tables, as a count and a digest over each receipt's record hash, and
    carries a note signed with the deployment's audit key.
 3. Every pass recounts the last `LOOM_AUDIT_CHECKPOINT_VERIFY_WINDOWS` (24) sealed windows
-   and re-checks the links and the notes.
+   and re-checks the links and the notes. Their receipts are recounted in runs of contiguous
+   windows holding up to 2,000,000 receipts, the newest four runs a pass; at a higher
+   receipt rate the older windows are recounted on their audit rows alone and counted in
+   `receipt_recounts_skipped`, and `loom compliance verify-chain` checks every window.
 
 One worker seals, so the chain has a single writer and the request path pays nothing. A
 deletion shows only after its window is sealed, and only while the window is recounted.
@@ -141,13 +144,16 @@ deletion shows only after its window is sealed, and only while the window is rec
 ### The receipt stream
 
 A receipt's record hash is a SHA-256 over every column both receipt tables hold, each
-value prefixed by its length, its time as Unix seconds
-(`server/insights/domain/audit_chain.py`). The receipt stream starts at the window after
-migration `335_audit_chain_receipts.sql` was applied, and only once every live process
-runs it: no older build is left that deletes a receipt without the marker below. A window
-sealed before then has no receipt seal (`receipts_digest` is empty) and is recounted on
-its audit rows alone. So is a window whose receipts could not be read when it was sealed
-(the pass counts it in `receipt_seals_failed` and logs it as a failure): the receipt
+value named and prefixed by its length, its time as Unix seconds; a value holding its
+type's zero (`''`, `0`, an empty list) is left out, so a column added with that default
+leaves every stored receipt's hash as it was (`server/insights/domain/audit_chain.py`).
+The receipt stream starts at the window after migration `335_audit_chain_receipts.sql`
+was applied, and only once every live process runs it: no older build is left that
+deletes a receipt without the marker below. A window sealed before then has no receipt
+seal (`receipts_digest` is empty) and is recounted on its audit rows alone. So is a
+window whose receipts could not be read when it was sealed (the pass counts it in
+`receipt_seals_failed`), and a recounted window whose receipts could not be read
+(`receipt_recounts_failed`); each failure is logged as one of the pass: the receipt
 stream never holds up the audit chain.
 
 Receipts leave lawfully in two ways, and each leaves a marker in
@@ -155,18 +161,23 @@ Receipts leave lawfully in two ways, and each leaves a marker in
 
 - **`erased`**: every statement that deletes receipts (a namespace's, a user's, a
   person's, an org's) first writes one marker per receipt it removes, with the receipt's
-  time and record hash. The seal and the recount read the live receipts and those hashes
-  as one set, so an erasure leaves the window's figures as they were sealed. A failed
-  marker insert fails the step before anything is deleted.
+  time and record hash, one insert per month that holds such receipts, after the step's
+  count found any. The seal and the recount read the live receipts and those hashes as
+  one set, so an erasure leaves the window's figures as they were sealed. A failed
+  marker insert, or a migration ledger that names no start for the receipt stream, fails
+  the step before anything is deleted.
 - **`expired`**: each pass writes, per stream whose retention is set
   (`LOOM_RETENTION_AUDIT_LOG_DAYS`, `retention_read_receipts_days`), a marker at the last
   sealed window end at or before one day past its retention's cut. A window ending at or
   before the newest one is covered: retention may drop its records, so a recount that
   finds fewer reads as lawful.
 
-An erased marker is kept for the longest retention `retention_read_receipts_days`
-accepts, plus two days, so expiry covers its window before it drops whatever the
-retention is later raised to; an expired marker is kept.
+The verifier deletes the erased markers of the windows the receipt stream's expiry
+coverage has reached, as it advances the coverage: a recount there reads fewer records as
+lawful without them. A marker's TTL, the longest retention `retention_read_receipts_days`
+accepts plus two days, is the outer bound. A marker is one row of some 100 bytes per
+erased receipt, kept about as long as the receipt would have been. An expired marker is
+kept.
 
 ### Signed checkpoints
 
@@ -241,7 +252,8 @@ the watermark passed it.
 
 The pass outcome (`rows_checked`, `breaks`, `windows_sealed`, `windows_verified`,
 `windows_closed`, `checkpoint_breaks`, `new_breaks`, `behind`, `windows_unsigned`,
-`notes_unchecked`, `receipts_sealed`, `receipt_seals_failed`) is recorded in
+`notes_unchecked`, `receipts_sealed`, `receipt_seals_failed`, `receipt_recounts_failed`,
+`receipt_recounts_skipped`) is recorded in
 `loom.worker_status` like every worker's, with `lag_seconds`, `pending_windows` and
 `windows_closed` kept on a private pass too; see [workers](../../reference/workers.md).
 

@@ -34,6 +34,8 @@ class _StubCH:
 
     async def query_one(self, sql, params=None):
         self.counts.append((sql, params or {}))
+        if "loom._migrations" in sql:  # the receipt stream's start, which the markers need
+            return {"applied_at": datetime(2026, 1, 1)}
         # count=0 also stands for "no Keeper": the claims table is absent.
         return {"n": self.count, "engine": "KeeperMap" if self.count else ""}
 
@@ -41,6 +43,8 @@ class _StubCH:
         self.commands.append((sql, params or {}))
 
     async def query_all(self, sql, params=None):
+        if "toYYYYMM(ts) AS m" in sql:  # one month holds the receipts to mark
+            return [{"m": 202612}]
         return [{"mutation_id": "m", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}]
 
 
@@ -63,7 +67,9 @@ def _receipt_deletes(ch: _StubCH) -> list[tuple[str, dict[str, Any]]]:
         tag = erasure_mutations._MUTATION_TAG_PARAM
         where = " ".join(sql.split()).split(" WHERE ", 1)[1]
         where = where.split(f" AND ({{{tag}:String}}")[0].split(" SETTINGS ")[0]
-        assert f"WHERE {where} AND ts >= (" in " ".join(mark_sql.split())
+        assert f"WHERE {where} AND ts >= {{marker_from:DateTime}} AND " in " ".join(
+            mark_sql.split()
+        )
         assert {k: v for k, v in params.items() if k != tag}.items() <= mark_params.items()
         deletes.append((sql, params))
     return deletes

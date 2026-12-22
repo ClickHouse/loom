@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import struct
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -24,13 +25,17 @@ from server.insights.domain import audit_chain as chain
 from server.insights.domain import audit_checkpoints as svc
 from server.settings import settings
 from tests.unit import clickhouse_local
-from tests.unit.schema_ddl import column_names
-from tests.unit.test_audit_keys import REFRESH_S, SEALING, Table
-from tests.unit.test_audit_keys import table as table  # the fixture
+from tests.unit._audit_key_table import REFRESH_S, SEALING, Table, audit_key_table
+from tests.unit.schema_ddl import column_names, columns
 
 H = 3600
 T0 = datetime(2026, 12, 1, 10, 0, 0)
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+
+
+@pytest.fixture
+def table(monkeypatch: pytest.MonkeyPatch) -> Iterator[Table]:
+    yield from audit_key_table(monkeypatch)
 
 
 def _receipt(**kw: Any) -> dict[str, Any]:
@@ -92,8 +97,9 @@ def test_the_migration_constant_names_its_file() -> None:
 
 
 def test_no_value_can_move_a_field_boundary() -> None:
-    """Every value is length-prefixed, audience entries too, so two rows whose texts
-    concatenate alike hash apart."""
+    """Every value is named and length-prefixed, audience entries too, so two rows whose
+    texts concatenate alike hash apart, and a value moved to a field left out as zero
+    is another field's."""
     base = chain.receipt_hash(_receipt())
     assert chain.receipt_hash(_receipt(audience=["ab"])) != chain.receipt_hash(
         _receipt(audience=["a", "b"])
@@ -104,26 +110,89 @@ def test_no_value_can_move_a_field_boundary() -> None:
     assert chain.receipt_hash(_receipt(ts=datetime(2026, 12, 1, 10, 15, 31))) != base
     # a naive time is UTC: the server's zone never enters the hash
     assert chain.receipt_hash(_receipt(ts=1796120130)) == base
+    # a field holding its zero value is left out, but a change to or from it is seen
+    assert chain.receipt_hash(_receipt(bot="0")) != base
+    assert chain.receipt_hash(_receipt(rows=1)) != base
+    assert chain.receipt_hash(_receipt(version=0)) != base
+
+
+# The columns whose default is not their type's zero value. A column added later defaults
+# to its zero value, so the receipts stored before it keep their hashes.
+_NONZERO_DEFAULTS = {
+    "ts",
+    "receipt_id",
+    "chunk_idx",
+    "run_id",
+    "agent",
+    "user_id",
+    "session_id",
+    "leg",
+}
+
+
+def _zero_text(column_type: str) -> str:
+    base = column_type.removeprefix("LowCardinality(")
+    if base.startswith("UUID"):
+        return "00000000-0000-0000-0000-000000000000"
+    return "0" if base.startswith(("UInt", "Int", "DateTime")) else ""
+
+
+def test_each_column_leaves_the_hash_at_its_types_zero_and_only_old_ones_default_past_it() -> None:
+    for name in ("read_receipts", "read_receipts_private"):
+        for column, spec in columns(name).items():
+            column_type, _, default = spec.partition(" DEFAULT ")
+            assert chain._ZERO_TEXT.get(column, "") == _zero_text(column_type), (name, column)
+            if default and column not in _NONZERO_DEFAULTS:
+                assert default in ("''", "0", "[]"), (name, column, default)
+
+
+_ROWS = [
+    _receipt(),
+    _receipt(audience=["ab", "c"], person="Zoë", bot="helper", rows=7, bytes=1024),
+    _receipt(item_key="ключ", chunk_idx=4, doc_version=2, audience=[""]),
+    # zero values, and a string holding a number's zero text
+    _receipt(receipt_id="00000000-0000-0000-0000-000000000000", version=0, chunk_idx=0, bot="0"),
+]
+
+
+def _setup(name: str, rows: list[dict[str, Any]]) -> list[str]:
+    return [
+        clickhouse_local.ddl(name),
+        *(
+            f"INSERT INTO loom.{name} ({', '.join(r)}) SELECT {', '.join(r)} "
+            f"FROM format(JSONEachRow, $${_json(r)}$$)"
+            for r in rows
+        ),
+    ]
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
 def test_the_record_hash_in_sql_is_the_python_one() -> None:
-    rows = [
-        _receipt(),
-        _receipt(audience=["ab", "c"], person="Zoë", bot="helper", rows=7, bytes=1024),
-        _receipt(item_key="ключ", chunk_idx=4, doc_version=2, audience=[""]),
-    ]
     for name in ("read_receipts", "read_receipts_private"):
-        setup = [clickhouse_local.ddl(name)]
-        for r in rows:
-            setup.append(
-                f"INSERT INTO loom.{name} ({', '.join(r)}) SELECT {', '.join(r)} "
-                f"FROM format(JSONEachRow, $${_json(r)}$$)"
-            )
         got = clickhouse_local.run(
-            setup, f"SELECT item_key, {chain.RECEIPT_HASH_SQL} AS h FROM loom.{name}"
+            _setup(name, _ROWS), f"SELECT item_key, {chain.RECEIPT_HASH_SQL} AS h FROM loom.{name}"
         )
-        assert sorted(g["h"] for g in got) == sorted(chain.receipt_hash(r) for r in rows), name
+        assert sorted(g["h"] for g in got) == sorted(chain.receipt_hash(r) for r in _ROWS), name
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
+def test_a_column_added_with_its_zero_default_keeps_every_stored_hash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The receipts stored before a column was added read its default, its type's zero
+    value, which the hash leaves out: every sealed digest still recounts."""
+    before = sorted(chain.receipt_hash(r) for r in _ROWS)
+    monkeypatch.setattr(chain, "RECEIPT_COLUMNS", (*chain.RECEIPT_COLUMNS, "note", "hops"))
+    monkeypatch.setitem(chain._ZERO_TEXT, "hops", "0")  # a number's zero
+    setup = [
+        *_setup("read_receipts", _ROWS),
+        "ALTER TABLE loom.read_receipts ADD COLUMN note String DEFAULT '', "
+        "ADD COLUMN hops UInt32 DEFAULT 0",
+    ]
+    got = clickhouse_local.run(setup, f"SELECT {chain._hash_sql()} AS h FROM loom.read_receipts")
+    assert sorted(g["h"] for g in got) == before
+    assert sorted(chain.receipt_hash({**r, "note": "", "hops": 0}) for r in _ROWS) == before
+    assert chain.receipt_hash({**_ROWS[0], "note": "x", "hops": 0}) not in before
 
 
 def _json(r: dict[str, Any]) -> str:
@@ -403,3 +472,45 @@ def test_notes_verify_after_a_reseal_restore_and_a_rotation(
     keys = _fresh(chain_app.public_keys())
     assert keys is not None and list(keys) == [first, second]
     assert [chain_app.signature(cp, seq, keys) for seq, cp in enumerate((a, b, c), 1)] == ["ok"] * 3
+
+
+def _c2sp_verify(note: str, vkey: str) -> bool:
+    """A signed note checked as the signed-note format reads it, with nothing of
+    `server.core.audit_keys`: the verifier key's name, key hash and Ed25519 key; the text up
+    to the last blank line; a signature line by that name whose first four bytes are the
+    key hash, then the signature over the text."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    name, key_hash, encoded = vkey.split("+", 2)
+    key = base64.b64decode(encoded)
+    assert key[0] == 1  # the Ed25519 algorithm byte
+    assert hashlib.sha256(name.encode() + b"\n" + key).digest()[:4].hex() == key_hash
+    text, blank, block = note.rpartition("\n\n")
+    if not blank:
+        return False
+    for line in block.splitlines():
+        signer, _, sig = line.removeprefix("\u2014 ").partition(" ")
+        raw = base64.b64decode(sig)
+        if signer == name and raw[:4].hex() == key_hash:
+            try:
+                Ed25519PublicKey.from_public_bytes(key[1:]).verify(raw[4:], (text + "\n").encode())
+            except InvalidSignature:
+                return False
+            return True
+    return False
+
+
+@pytest.mark.parametrize("digest", ["", "e" * 64])
+def test_a_checkpoint_note_verifies_under_an_independent_signed_note_verifier(
+    table: Table, digest: str
+) -> None:
+    _fresh(audit_keys.ensure())
+    cp = _cp(T0, receipts=4 if digest else 0, digest=digest)
+    signed = _fresh(chain_app.sign(cp, 5))
+    keys = _fresh(chain_app.public_keys())
+    assert keys is not None
+    assert _c2sp_verify(signed.note, keys[signed.key_id])
+    assert signed.note.startswith(chain.note_text(cp, 5) + "\n")
+    altered = signed.note.replace(f"\n5\n{cp.checkpoint_hash}", f"\n6\n{cp.checkpoint_hash}")
+    assert altered != signed.note and not _c2sp_verify(altered, keys[signed.key_id])

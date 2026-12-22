@@ -14,7 +14,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -665,19 +665,9 @@ def namespaces_of(namespace: str | Sequence[str]) -> list[str]:
     return [namespace] if isinstance(namespace, str) else [str(x) for x in namespace]
 
 
-def scoped_where(table: str, where: str, params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """`where` and `params` as a step's statement on `table` runs them: a list of namespaces
-    in `ns` is the same predicate, once, over every namespace of the scope (one mutation
-    per table for the whole list instead of one saga per namespace), and the block's
-    legal-hold filter (`doc_filter_sql`) is appended."""
-    if isinstance(params.get("ns"), (list, tuple)):
-        where = ns_list_predicate(where)
-        params = {**params, "ns": [str(x) for x in params["ns"]]}
-    held_sql, held_params = doc_filter_sql(table)
-    if held_sql:
-        where = f"({where}){held_sql}"
-        params = {**params, **held_params}
-    return where, params
+# Run between a step's count and its mutation, when the count is above zero, with the
+# mutation's WHERE and parameters as the statement runs them.
+BeforeMutation = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 
 async def count_then_mutate(
@@ -689,6 +679,7 @@ async def count_then_mutate(
     params: dict[str, Any],
     final: bool = True,
     set_now_param: str = "now",
+    before_mutation: BeforeMutation | None = None,
     ch: _CHClient | None = None,
 ) -> int:
     """Generic erasure step: count, then ALTER UPDATE/DELETE.
@@ -697,11 +688,22 @@ async def count_then_mutate(
     `UPDATE tombstoned_at = {now:DateTime}` or `DELETE`. Adds `now` to
     params automatically if `set_now_param` is referenced. Returns row count.
     A `DELETE` of a table in `LIGHTWEIGHT_PURGE_TABLES` is a lightweight delete. Both
-    WHEREs carry the legal-hold filter of the block (`doc_filter_sql`).
+    WHEREs carry the legal-hold filter of the block (`doc_filter_sql`). With rows to
+    change, `before_mutation` runs first, and an error it raises stops the step.
     """
     ch = ch or _default_client()
-    count_where, _ = scoped_where(table, count_where, params)
-    mutation_where, params = scoped_where(table, mutation_where, params)
+    # A list of namespaces in `ns`: the same predicate, once, over every
+    # namespace of the scope — one mutation per table for the whole list
+    # instead of one saga per namespace.
+    if isinstance(params.get("ns"), (list, tuple)):
+        count_where = ns_list_predicate(count_where)
+        mutation_where = ns_list_predicate(mutation_where)
+        params = {**params, "ns": [str(x) for x in params["ns"]]}
+    held_sql, held_params = doc_filter_sql(table)
+    if held_sql:
+        count_where = f"({count_where}){held_sql}"
+        mutation_where = f"({mutation_where}){held_sql}"
+        params = {**params, **held_params}
     final_clause = "FINAL" if final else ""
     row = await ch.query_one(
         f"""
@@ -713,6 +715,8 @@ async def count_then_mutate(
     n = int(row["n"]) if row else 0
     if n == 0:
         return 0
+    if before_mutation is not None:
+        await before_mutation(mutation_where, params)
     if mutation == "DELETE" and table in LIGHTWEIGHT_PURGE_TABLES:
         await run_lightweight_delete(table, where=mutation_where, params=params, ch=ch)
     else:
@@ -768,9 +772,11 @@ async def delete_scoped(
     params: dict[str, Any],
     ch: _CHClient | None,
     tombstoned_by: datetime | None = None,
+    before_delete: BeforeMutation | None = None,
 ) -> int:
     """Delete every row of the scope, a tombstoned one too: counted without FINAL, as
-    the census counts them. With `tombstoned_by`, only the rows tombstoned by then."""
+    the census counts them. With `tombstoned_by`, only the rows tombstoned by then;
+    `before_delete` runs between the count and the delete (`count_then_mutate`)."""
     where = f"org = {{org:String}} AND {scope_where}"
     if tombstoned_by is not None:
         where += f" AND {TOMBSTONED_BY}"
@@ -782,5 +788,6 @@ async def delete_scoped(
         mutation_where=where,
         params={"org": org, **params},
         final=False,
+        before_mutation=before_delete,
         ch=ch,
     )
