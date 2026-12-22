@@ -13,7 +13,7 @@ import inspect
 import json
 import logging
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Literal
@@ -83,7 +83,8 @@ class _Docs:
     it; and the copies whose delivery to ClickHouse is owed under the Postgres
     authority (`documents.copies_owed`)."""
 
-    def __init__(self) -> None:
+    def __init__(self, journal_path: Callable[[], str]) -> None:
+        self.journal_path = journal_path
         self.rows: dict[str, dict[str, str]] = {}
         self.heads: dict[str, document_state.HeadFacts] = {}
         self.maps: dict[tuple[str, int], TurnMap] = {}
@@ -97,6 +98,8 @@ class _Docs:
         # The cause and the mechanism of each privacy removal and each page retired.
         self.decided: list[tuple[str, str]] = []
         self.purges: list[dict[str, Any]] = []
+        # The journal path each purge ran inside.
+        self.paths: list[str] = []
         # The addresses whose removal a hold deferred, as `deferred_uris` reads them.
         self.deferred: set[str] = set()
         self.deferred_reads = 0
@@ -215,10 +218,12 @@ class _Docs:
         removed_at: Mapping[str, datetime] | None = None,
         vectors: Literal["now", "window"],
         due_by: datetime | None = None,
+        rewrite_keys: bool = True,
         ch: Any = None,
     ) -> PurgeResult:
         """`document_purge.purge_documents`, keyword for keyword: each version below an
         address's floor goes, or every version of an address purged whole."""
+        self.paths.append(self.journal_path())
         if self.purge_error is not None:
             raise self.purge_error
         asked = {
@@ -274,8 +279,8 @@ def _archived(docs: _Docs, *uris: str) -> None:
 
 
 @pytest.fixture
-def docs(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Docs:
-    d = _Docs()
+def docs(world: _World, monkeypatch: pytest.MonkeyPatch, journal_path: Callable[[], str]) -> _Docs:
+    d = _Docs(journal_path)
     world.store.every_copy = d.every_copy  # type: ignore[attr-defined]
     world.slack.users[ANA] = {"id": ANA, "real_name": "Ana Lima", "profile": {"email": "a@x.io"}}
     world.slack.users[BEN] = {"id": BEN, "real_name": "Ben Ode", "profile": {}}
@@ -516,6 +521,7 @@ def test_a_deleted_reply_rewrites_the_thread_and_purges_its_older_versions_an_ho
     world.advance(3601)
     _turn(world, src, monkeypatch)
     assert docs.purges == [{"uris": [uri], "below_revision": {uri: 2}, "vectors": "window"}]
+    assert docs.paths == ["knowledge.rewrite_purge"]
     detail = json.loads(world.store.states["eng-slack"]["detail"])
     assert detail["slack_purge_below"] == {}
 
@@ -549,6 +555,7 @@ def test_a_day_whose_only_message_moved_into_a_thread_is_retired_and_purged_whol
     assert purge["uris"] == [day] and purge["removed_doc_ids"] == {day: {doc_id}}
     assert purge["vectors"] == "window" and "below_revision" not in purge
     assert purge["removed_at"][day].tzinfo is None
+    assert docs.paths == ["knowledge.document_purge"]
 
 
 def test_a_day_that_lost_a_message_with_no_thread_in_its_span_is_removed(

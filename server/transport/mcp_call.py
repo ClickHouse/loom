@@ -23,7 +23,15 @@ from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.common import schedule_code_trace_validation_failure
 from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
-from server.core import idempotency, llm_free, ratelimit, read_envelope, request_work, tenant_slots
+from server.core import (
+    idempotency,
+    llm_free,
+    per_item_scope,
+    ratelimit,
+    read_envelope,
+    request_work,
+    tenant_slots,
+)
 from server.core.errors import (
     ORG_REFUSED,
     BackendUnavailableError,
@@ -40,6 +48,7 @@ from server.core.listed_names import quoted_name, shown_name
 from server.core.logging_config import log_value
 from server.core.naming import named, present
 from server.core.nesting import MAX_NESTING, nests_past
+from server.core.read_envelope import Applied
 from server.core.request_ids import bind_request
 from server.core.ttl_cache import TtlCache
 from server.identity.app.caller_home import home_namespace, search_home
@@ -142,7 +151,7 @@ from server.transport.next_render import (
     mcp_listing,
     render_nexts,
 )
-from server.transport.reply_budget import connection_chars, reply_budget
+from server.transport.reply_budget import connection_chars, parked_refs, reply_budget
 
 if TYPE_CHECKING:
     from server.core.idempotency import Scope
@@ -191,7 +200,7 @@ MCP_TASK_LIST_FIELDS: tuple[str, ...] = (
 
 def _scope_arguments(
     op_name: str, arguments: dict[str, Any], defaults: dict[str, Any] | None, explicit_agent: bool
-) -> None:
+) -> list[Applied]:
     """The identity adjustments after the defaults fill. A call that names no agent, or
     the connection's own, is recorded under the connection's agent whatever the op
     (`request_work.note_connection_agent`): noted here, before the rewrites below and
@@ -202,7 +211,10 @@ def _scope_arguments(
     only an explicit agent narrows.
     The connection may name the checkout's code namespace
     (X-Loom-Code-Scope, from the plugin's headers helper); a code.* call that
-    names none is scoped to it, explicit values win, authz runs on it."""
+    names none is scoped to it, explicit values win, authz runs on it.
+    The arguments clamped to what the op accepts (`loom_search`'s `top_k`) are
+    returned, each as the reply's `applied` entry."""
+    clamps: list[Applied] = []
     connection_agent = (defaults or {}).get("agent")
     if connection_agent and (not explicit_agent or arguments.get("agent") == connection_agent):
         request_work.note_connection_agent(connection_agent)
@@ -226,10 +238,11 @@ def _scope_arguments(
             arguments["fields"] = list(MCP_TASK_LIST_FIELDS)
         arguments.setdefault("newest_first", True)
     if op_name == SEARCH_OP:
-        coerce_search_arguments(arguments)
+        clamps = coerce_search_arguments(arguments)
     if op_name == "code.read":
         coerce_read_arguments(arguments)
     apply_code_scope(op_name, arguments, current_code_scope())
+    return clamps
 
 
 async def _tag_session_repository(op: Operation, arguments: dict[str, Any], auth: Any) -> None:
@@ -374,10 +387,12 @@ async def forbidden_result(
     """A role-check refusal. On a code/tracker index it says how to get in
     and that retrying elsewhere will not help. A tool that is no op (`loom_activate`, an
     unknown name) has no op to name: the gate's words alone."""
-    from server.auth import authz
+    from server.auth import authz, bot_flags
 
-    # A refused subject names its reason on every tool, as on HTTP.
-    subject = {"reason": err.reason} if isinstance(err, authz.ActedForRefused) else {}
+    # A refused subject, and a grants-only bot's op, name their reason on every tool, as
+    # on HTTP.
+    reason = err.reason if isinstance(err, authz.ActedForRefused) else bot_flags.said_reason(err)
+    subject = {"reason": reason} if reason else {}
     if op is None:
         said = {"error": str(err), "code": gates.ROLE_REFUSAL_CODE, **subject}
         return {
@@ -385,8 +400,8 @@ async def forbidden_result(
             "isError": True,
             "structuredContent": said,
         }
-    # A refused subject is no index's refusal, as on HTTP.
-    if ar.is_plane_op(op.name) and ns and not isinstance(err, authz.ActedForRefused):
+    # Neither is an index's refusal, as on HTTP.
+    if ar.is_plane_op(op.name) and ns and not reason:
         # One answer whether or not the check ran, as the namespace screen gives. Above
         # viewer the gate's note is told where the caller reads the index, as on HTTP.
         refused = err if isinstance(err, PermissionError) else None
@@ -596,12 +611,13 @@ async def _handled_within_budget(
             rl_ns=call.rl_ns,
             rl_org=call.rl_org,
             elapsed_ms=elapsed_ms,
+            listing=call.listing,
         )
 
     # Timed from the request's start, so the gates before the handler count.
     began = request_work.request_began()
     budget = reply_budget(getattr(input_obj, "reply_chars", None), connection_chars(), mcp=True)
-    with read_envelope.bind_budget(budget), read_receipts.deferring():
+    with read_envelope.bind_budget(budget), read_receipts.deferring(), parked_refs(op.name, budget):
         try:
             with (
                 _handler_starts(op, input_obj),
@@ -611,6 +627,7 @@ async def _handled_within_budget(
                 result = await gates.handled(op, auth, call.target, input_obj, transport="mcp")
         except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error
             return failed(await gates.handler_refusal(op, e, auth), request_work.ms_since(began))
+        _with_argument_clamps(result)
         elapsed_ms = request_work.ms_since(began)
         mentor_hint = _mentor_hint(op.name, arguments, result, call.mcp_session_id, namer)
         try:
@@ -620,6 +637,15 @@ async def _handled_within_budget(
     _record_success_telemetry(call, result)
     _emit_success(op, arguments, elapsed_ms, request_id, result)
     return response
+
+
+def _with_argument_clamps(result: Any) -> None:
+    """Name the arguments the transport clamped before validation first in `result`'s
+    `applied`, for an answer that has one."""
+    clamps = request_work.argument_clamps()
+    held = getattr(result, "applied", None)
+    if clamps and isinstance(held, list):
+        result.applied = [*clamps, *held]
 
 
 def _hold_tenant_slot(call: _AdmittedCall, slots: ExitStack) -> dict[str, Any] | None:
@@ -988,6 +1014,7 @@ async def _bind_caller_identity(
     # (`server.auth.single_user`), whatever HTTP request it runs inside.
     bind_http_peer("")
     clear_request_read_filters()
+    per_item_scope.clear()
     # The consumer column — the call's own `consumer`, else
     # the token's subject class — published for the event, audit and budget
     # writers of this call.
@@ -1032,7 +1059,9 @@ async def _bind_caller_identity(
     if op.name == SEARCH_OP and defaults and not defaults["namespace"] and takes_default_ns:
         filled_ns = _address_first_claim(arguments, defaults.get("readable") or [])
     note_default_namespace(filled_ns, str(arguments.get("namespace") or ""), auth)
-    _scope_arguments(op.name, arguments, defaults, explicit_agent)
+    for clamp in _scope_arguments(op.name, arguments, defaults, explicit_agent):
+        # Named first in the reply's `applied` (`_with_argument_clamps`).
+        request_work.note_argument_clamp(clamp)
     if (
         defaults
         and defaults["namespace"]
@@ -1451,9 +1480,9 @@ class _AdmittedCall:
 async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
     """Phase 6 of `_call_tool`: the traffic class, the namespace rate tier, what an
     admitted call leaves (`gates.admitted`), the read scope (which may rewrite
-    `call.input_obj`), then the history policy gate — HTTP's order after
-    authorization. Returns the refusal response, or None to run the handler. The
-    classifier and the limiter FAIL OPEN (gates); the policy gate turns only
+    `call.input_obj`) and the per-item scope, then the history policy gate — HTTP's
+    order after authorization. Returns the refusal response, or None to run the
+    handler. The classifier and the limiter FAIL OPEN (gates); the policy gate turns only
     PolicyForbiddenError, and the read-scope gate only AuthInsufficientError and
     IdentityIncompleteError, into a refusal."""
     req_id, op, input_obj, arguments = call.req_id, call.op, call.input_obj, call.arguments
@@ -1481,6 +1510,7 @@ async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
     except (AuthInsufficientError, IdentityIncompleteError) as e:
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id)
         return _ok(req_id, refusal_result(e))
+    gates.per_item(op, auth, call.input_obj, transport="mcp")
 
     # History policy, at parity with HTTP: after authz, before the handler.
     # Off → no-op; shadow → records; enforce → structured denial.

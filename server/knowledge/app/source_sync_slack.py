@@ -53,6 +53,18 @@ message became a thread parent is retired, not removed. A rewrite that lost cont
 queues a purge of the older versions within the hour. The turn's Slack calls use at
 most `SLACK_TURN_SHARE` of the pass's start window; one channel's failure ends only its
 legs, and the turn's state is written however it ends.
+
+A source of private channels reads the private channels the app is in, with a token of
+the private scopes; a channel that turns public, is shared outside the organisation or
+is a group direct message is stopped and its copies removed. Slack shows a private
+channel the app is not in as deleted, so such a source takes a deleted channel as one
+the app left: stopped, its copies kept. With member access its copies, and its sync
+state, live in the namespace's mirror (`_mirrored_turn`): each reading channel's members
+are read before its history (`_member_lists`), each copy's access list holds the
+confirmed emails of the channel's human members (`_identities`), and the listing row
+vouches for the lists once every one is written. When a list is kept, unread or holds
+the listing back is set out in docs/architecture/document-sources.md ("Private
+channels").
 """
 
 from __future__ import annotations
@@ -60,18 +72,20 @@ from __future__ import annotations
 import bisect
 import functools
 import hashlib
+import itertools
+import json
 import logging
 import math
 import time
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 
 from server.auth.machines import fleet_at_cached
 from server.clients import slack
 from server.code.app.index.pass_budget import PassBudget
-from server.core import ifc, leases
+from server.core import governance_journal, ifc, leases
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
@@ -80,15 +94,18 @@ from server.knowledge.app import (
     discussion_writes,
     document_removals,
     document_state,
+    mirrors,
+    private_sync,
     slack_sources,
     source_gate,
     source_revocation,
+    source_sync_mirror,
 )
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain import access_list, slack_follow
 from server.knowledge.domain import slack as slack_domain
-from server.knowledge.domain import slack_follow
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
 from server.knowledge.domain.removals import MECHANISM_OF_CAUSE
@@ -103,11 +120,15 @@ from server.knowledge.domain.sources import (
     follow_item,
     home,
     json_object,
+    mirror_uri_suffix,
+    private_slack,
+    slack_mirrored,
 )
 from server.knowledge.store import discussion_turns, document_purge, documents, slack_removals
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import sources as store
 from server.settings import settings
+from server.workers.status import set_worker_identity
 
 log = logging.getLogger("loom.knowledge.source_sync")
 
@@ -117,6 +138,20 @@ FOLLOW_LOOKUPS = 50  # not a setting: missing followed channels a turn looks up
 HISTORY_PAGES_PER_CHANNEL = 20  # not a setting: one listing of one channel (≈ 20,000 messages)
 SLACK_TURN_SHARE = 0.25  # not a setting: share of the pass's start window a turn's calls use
 RECENT_SHARE_LEFT = 0.5  # not a setting: channel check and leg 1 stop with half the share left
+MEMBERS_SHARE_LEFT = 0.75  # not a setting: member reads stop with three quarters of the share left
+# not a setting: identities due a read that are read one by one (users.info), about what
+# the member reads' share holds; more are read from the workspace's directory when cheaper
+IDENTITY_LOOKUPS = 15
+# not a setting: directory members read in the time of one users.info (users.list hands out
+# 1000 a page at a fifth of users.info's tier)
+DIRECTORY_COST = 200
+# not a setting: member identities one process keeps unless LOOM_PROCESS_CACHE_ENTRIES
+# names `knowledge.slack_member_identities`; a directory read stops once past the cache's
+# bound (`_IDENTITIES.maxsize`), since reading on would evict the identities it just kept
+IDENTITY_CACHE_MAX = 50_000
+# not a setting: how long a process keeps where a workspace directory's read stands and its
+# size, so a directory past the identity cache's bound is read again at most this often
+DIRECTORY_TTL_S = 24 * 3600
 WALK_SHARE_LEFT = 0.25  # not a setting: the rotation stops with a quarter left for the walks
 RECHECK_PER_TURN = 60  # not a setting: thread re-reads a turn (72 s paced)
 RECENT_S = 7 * 86400  # not a setting: a thread with a younger last message is recent
@@ -136,6 +171,8 @@ REMOVAL_SLICE = 500  # not a setting: addresses one privacy_remove call of a flu
 RETURNS_ROUND_S = 7 * 86400  # not a setting: every retention-removed day probed once a round
 RETURNS_PER_TURN = 20  # not a setting: retention-removed day reads a turn at most (24 s paced)
 SKIPPED_TYPES_KEPT = 50  # not a setting: block types one turn's figure names at most
+# What a turn notes when a member list left out a member whose identity is not read yet.
+IDENTITIES_PENDING = "members: a list leaves out members whose identity a later turn reads"
 # Older than any message a workspace holds: a probe for older history lists from it.
 _EARLIEST_TS = "1000000000.000000"  # not a setting
 
@@ -170,6 +207,35 @@ _ROUND_KEYS: dict[str, Any] = {
 # in for one with it, nor the reverse.
 _CACHE: TtlCache[tuple[str, str, bool], Person] = TtlCache(
     USER_CACHE_TTL_S, name="knowledge.slack_people", maxsize=USER_CACHE_MAX
+)
+# The member identities a private source's access lists are built from: (team, member)
+# -> the identity and when it was read (monotonic), by `users.info` or from the
+# workspace's directory. One lives knowledge_source_acl_stale_seconds, so no list rests on
+# an identity older than the permission lag, and is due a read once half of that passed,
+# so a list does not narrow while its members are read again. A channel's membership is
+# read on every turn, never kept.
+_IDENTITIES: TtlCache[tuple[str, str], tuple[slack_domain.MemberIdentity, float]] = TtlCache(
+    lambda: float(settings.knowledge_source_acl_stale_seconds),
+    name="knowledge.slack_member_identities",
+    maxsize=IDENTITY_CACHE_MAX,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _Directory:
+    """Where this process's read of one workspace's member directory stands: the cursor
+    its next page starts from ('' at the start), the members read since the start, and
+    how many the last read that reached the end held, or that stopped past the identity
+    cache's bound (0 before one)."""
+
+    cursor: str = ""
+    read: int = 0
+    size: int = 0
+
+
+# Each workspace's directory read, by team.
+_DIRECTORIES: TtlCache[str, _Directory] = TtlCache(
+    DIRECTORY_TTL_S, name="knowledge.slack_member_directories", maxsize=1024
 )
 
 
@@ -300,8 +366,12 @@ class _Turn:
     excluded: set[str] = field(default_factory=set)
     # Addresses a legal hold keeps: never handed to a removal again, nor rewritten.
     deferred: set[str] = field(default_factory=set)
-    # Channels whose legs ended on a Slack error this turn.
+    # Channels whose legs end this turn: on a Slack error, or with their members not read
+    # (`_member_lists`).
     unreadable: set[str] = field(default_factory=set)
+    # Followed channels this turn's lookups found the app left (`_look_up_missing`): their
+    # copies admit nobody at once, as a channel item's the app left.
+    left: set[str] = field(default_factory=set)
     removals: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     # Addresses this turn handed to removal or retired: never asked about again.
     gone: set[str] = field(default_factory=set)
@@ -315,10 +385,34 @@ class _Turn:
     windows: dict[str, _Window] = field(default_factory=dict)
     beyond: set[str] = field(default_factory=set)
     stopped: bool = False
+    # A member-access source: where its member reads stand across turns, the access list
+    # of each channel whose members this turn read, and the start the listing row may
+    # carry once its lists are written (`_member_lists`), None when it may not.
+    cycle: source_sync_mirror.ListsCycle = source_sync_mirror.ListsCycle("", "")
+    acls: dict[str, access_list.AccessList] = field(default_factory=dict)
+    vouched: datetime | None = None
 
     @property
     def ns(self) -> str:
         return home(self.src)[0]
+
+    @property
+    def private(self) -> bool:
+        """Whether the source reads private channels."""
+        return private_slack(self.src)
+
+    def uri(self, address: str) -> str:
+        """`address` as this source's copy of it is stored: a mirrored copy's with its
+        source's suffix."""
+        return sync.bound_source_uri(self.src, address)
+
+    def lists(self, cid: str) -> dict[str, access_list.AccessList]:
+        """The access list a mirrored copy of `cid` is written with, as a write's
+        `permissions`: its members' this turn, unread when they were not read. A
+        namespace-access source's copies take none."""
+        if not slack_mirrored(self.src):
+            return {}
+        return {"permissions": self.acls.get(cid, access_list.UNREAD)}
 
     def name(self, cid: str) -> str:
         return str(self.entries.get(cid, {}).get("name") or cid)
@@ -364,8 +458,15 @@ class _Listed:
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
     """One turn: the token and channels checked, then the legs; each channel's entry
-    written as the sync state keeps it (`slack_domain.stored_entry`)."""
-    result = await _turn(src, state, run)
+    written as the sync state keeps it (`slack_domain.stored_entry`). A member-access
+    source's runs in its namespace's mirror (`_mirrored_turn`)."""
+    if slack_mirrored(src):
+        return await _mirrored_turn(src, state, run)
+    result, _ = await _turn(src, state, run)
+    return _kept(result)
+
+
+def _kept(result: sync.TurnResult) -> sync.TurnResult:
     entries = result.kind_state.get("slack_channels")
     if isinstance(entries, dict):
         stored = {cid: slack_domain.stored_entry(e) for cid, e in entries.items()}
@@ -373,7 +474,36 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     return result
 
 
-async def _turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
+async def _mirrored_turn(
+    src: KnowledgeSource, state: dict[str, str], run: sync.Pass
+) -> sync.TurnResult:
+    """A member-access source's turn in its namespace's mirror, where its copies and its
+    own state live; `state` is the namespace row, which holds only its request. The
+    listing row that `source_access.ReadPlan` requires of every copy is written with the
+    start `_member_lists` vouches for, and only with no publication owed."""
+    await sync.require_current(src)
+    mirror = await mirrors.ensure_mirror(
+        src.org, src.namespace, still_current=functools.partial(sync.require_current, src)
+    )
+    detail = await source_sync_mirror.own_state(src, mirror, json_object(state.get("detail", "")))
+    src = replace(src, mirror=mirror)
+    async with private_sync.mirror_costs(src.org, mirror, sync.WORKER, source_id=src.source_id):
+        set_worker_identity(sync.WORKER, org=src.org, namespace=mirror)
+        # A head whose row ClickHouse does not have yet is not among the copies the turn
+        # reads, so one owed then leaves the listing vouching for nothing.
+        owed = await documents.publications_owed(src.org, mirror, mirror_uri_suffix(src.source_id))
+        result, t = await _turn(src, {"detail": json.dumps(detail), "state_value": ""}, run)
+        result.mirror = mirror
+        if t is not None:
+            await source_sync_mirror.write_listing(
+                t.src, t.cycle, result, owed=owed, vouched=t.vouched
+            )
+    return _kept(result)
+
+
+async def _turn(
+    src: KnowledgeSource, state: dict[str, str], run: sync.Pass
+) -> tuple[sync.TurnResult, _Turn | None]:
     detail = json_object(state.get("detail", ""))
     result = sync.TurnResult()
     sync.start_waits(result, detail)
@@ -391,32 +521,32 @@ async def _turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> 
     if gate is None:
         # `_sync_turn` binds one for every served source: never read ungoverned.
         result.fail("failed", "gate_missing")
-        return result
+        return result, None
     credential = source_ops.credential_of(src)
     if not credential:
         # Fail closed: a credential that no longer opens is never read as "no auth".
         result.fail("credential_invalid", "the stored credential no longer opens; rotate it")
-        return result
+        return result, None
     try:
         token = slack.parse_credential(credential)
-        auth = await slack.auth_test(token)
+        auth = await slack.auth_test(token, private=private_slack(src))
         team = str(config.get("team_id") or "") or await _team_of_documents(src)
     except slack.Throttled:
         _limited(result)
-        return result
+        return result, None
     except slack.CredentialRefused as e:
         await _refused(src, detail, result, e, now=now, run=run, held=gate.held)
-        return result
+        return result, None
     except slack.VendorError as e:
         result.fail("failed", sync.client_error(e))
-        return result
+        return result, None
     result.kind_state.update(source_revocation.note_turn(detail, refused_code=None, now=now))
     if team and team != auth.team_id:
         result.fail("credential_invalid", "the token belongs to another workspace; rotate it")
-        return result
+        return result, None
     if _reaction_unreadable(gate, auth):
         result.fail("credential_invalid", REACTIONS_LOST)
-        return result
+        return result, None
     config = {**config, "team_id": auth.team_id}
     result.kind_state["slack_config"] = slack_sources.config_copy(config)
     excluded = await _excluded_authors(gate)
@@ -437,7 +567,7 @@ async def _turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> 
             len(t.beyond),
         )
     result.complete = not _stop_now(t) and _request_served(t)
-    return result
+    return result, t
 
 
 async def _refused(
@@ -527,6 +657,7 @@ def _turn_of(
         confirmed=slack_follow.confirmations(detail.get("follow_confirmed")),
         lookup_cursor=str(detail.get("follow_lookup_cursor") or ""),
         items={i["id"]: i for i in channel_items(src.items)},
+        cycle=source_sync_mirror.ListsCycle.of(detail),
     )
 
 
@@ -548,6 +679,8 @@ async def _legs(t: _Turn) -> None:
     try:
         await _read_channels(t)
         await _remove_stopped(t)
+        if slack_mirrored(t.src):
+            await _member_lists(t)
         await _recent_legs(t)
         await _flush_removals(t)
         await _recheck(t)
@@ -767,14 +900,14 @@ def _raise_unless_channel(e: slack.VendorError) -> None:
 
 
 async def _app_channels(
-    token: str, *, pages: int = APP_CHANNEL_PAGES
+    token: str, *, pages: int = APP_CHANNEL_PAGES, private: bool = False
 ) -> tuple[dict[str, slack.ChannelInfo], bool]:
-    """The public channels the app is in, by id, from at most `pages` pages, and whether
-    the last page was reached."""
+    """The public channels the app is in (the private ones with `private`), by id, from
+    at most `pages` pages, and whether the last page was reached."""
     found: dict[str, slack.ChannelInfo] = {}
     cursor = ""
     for _ in range(pages):
-        page, cursor = await slack.app_channels(token, cursor=cursor)
+        page, cursor = await slack.app_channels(token, cursor=cursor, private=private)
         found.update((c.id, c) for c in page)
         if not cursor:
             return found, True
@@ -793,7 +926,7 @@ async def _probe_channels(t: _Turn, known: dict[str, slack.ChannelInfo] | None) 
     elif known is not None:
         listed = known
     else:
-        listed, _ = await _app_channels(t.token)
+        listed, _ = await _app_channels(t.token, private=t.private)
     stopped_at = slack_domain.iso_second(t.now)
     for channel in t.items:
         entry = t.entries[channel]
@@ -826,7 +959,7 @@ async def _status_of(
     except slack.ChannelNotFound:
         return await _channel_gone(t, channel), ""
     except slack.MissingScope as e:
-        if not e.needed.startswith("groups:"):
+        if t.private or not e.needed.startswith("groups:"):
             raise
         return "channel_private", ""
     status = slack_domain.channel_status(
@@ -834,20 +967,25 @@ async def _status_of(
         external=info.is_external,
         archived=info.is_archived,
         member=info.is_member,
+        private_source=t.private,
+        mpim=info.is_mpim,
     )
     return status, info.name
 
 
 async def _channel_gone(t: _Turn, channel: str) -> str | None:
     """Whether a channel Slack's lookup did not find is deleted (`channel_not_found`)
-    or turned private, by one history read; None for any other answer."""
+    or turned private, by one history read; None for any other answer. Slack hides a
+    private channel from an app that is not in it as if it were deleted, so a source of
+    private channels takes that answer as the app removed (`not_in_channel`), which
+    removes no copy."""
     oldest = slack_domain.ts_of(t.floor(channel))
     try:
         await slack.history(t.token, channel, oldest=oldest, limit=1)
     except slack.ChannelNotFound:
-        return "channel_not_found"
+        return "not_in_channel" if t.private else "channel_not_found"
     except slack.MissingScope as e:
-        if not e.needed.startswith("groups:"):
+        if t.private or not e.needed.startswith("groups:"):
             raise
         return "channel_private"
     except (slack.Throttled, slack.CredentialRefused):
@@ -856,6 +994,260 @@ async def _channel_gone(t: _Turn, channel: str) -> str | None:
         return None
     # The history answers: the lookup's answer was not the channel's state.
     return None
+
+
+# ---- member lists -----------------------------------------------------------------------
+
+
+async def _member_lists(t: _Turn) -> None:
+    """Each reading channel's access list, from its members read now (`_member_list`),
+    in the cycle's order (`_Turn.cycle`) until MEMBERS_SHARE_LEFT of the turn's share is
+    left, then every stored copy's list brought to its channel's (`_rewrite_lists`). A
+    channel whose change this turn is not known keeps its copies' lists while it holds
+    the listing back (`_holds_listing`) and is unread otherwise; one the reads did not
+    reach keeps them too. No history of either is read this turn, and the cycle goes on
+    from the first of them. The listing may vouch for the cycle's start once every
+    changed list is written (`_Turn.vouched`), and for nothing while a failed members
+    read holds it back."""
+    # Whether these changed is not known: their check failed, or no listing showed them
+    # and no lookup found the app left them.
+    unchecked = t.unreadable | {
+        cid
+        for cid, e in t.entries.items()
+        if e["follow"] == "reading" and cid not in t.items and cid not in t.left
+    }
+    reading = sorted(
+        cid
+        for cid in t.items.keys() | unchecked
+        if t.entries[cid]["status"] not in slack_domain.STOPPED
+    )
+    phase = t.budget.phase(MEMBERS_SHARE_LEFT)
+    stopped_at: str | None = None
+    held = False
+    for cid in t.cycle.rotated(reading, str):
+        if cid in unchecked:
+            if _holds_listing(t, cid):
+                stopped_at = stopped_at or cid
+            else:
+                t.acls[cid] = access_list.UNREAD
+                t.entries[cid]["acl_state"] = "unread"
+        elif phase.exhausted():
+            stopped_at = stopped_at or cid
+        elif await _member_list(t, cid, phase) == "unread":
+            held = _holds_listing(t, cid) or held
+    unreached = set(reading) - t.acls.keys()
+    written = await _rewrite_lists(t, kept=unreached)
+    t.unreadable |= unreached
+    if written:
+        vouched = t.cycle.advance(t.now, stopped_at, t.result)
+        t.vouched = None if held else vouched
+
+
+def _holds_listing(t: _Turn, cid: str) -> bool:
+    """Whether `cid`, unchecked this turn or whose members read failed, holds the
+    listing back: only while its last members read is under half of
+    knowledge_source_acl_stale_seconds old and found it within
+    knowledge_source_acl_max_entries, so the listing it holds back stays within that
+    bound. Otherwise its copies are left admitting nobody, which the listing vouches for."""
+    entry = t.entries[cid]
+    read_at = parse_iso_aware(entry["members_read_at"])
+    hold = timedelta(seconds=settings.knowledge_source_acl_stale_seconds / 2)
+    count = entry["members_count"]
+    listed = count.isdecimal() and int(count) <= settings.knowledge_source_acl_max_entries
+    return listed and read_at is not None and t.now - read_at < hold
+
+
+async def _member_list(t: _Turn, cid: str, phase: PassBudget) -> str:
+    """One channel's access list (`_member_lists`), into `t.acls` and its entry; its
+    list state (`slack_domain.ACL_STATES`)."""
+    members = await _channel_members(t, cid)
+    if members is None:
+        acl, state = access_list.UNREAD, "unread"
+    elif len(members) > settings.knowledge_source_acl_max_entries:
+        acl, state = access_list.UNREAD, "members_over_limit"
+    else:
+        ids = await _identities(t, members, phase)
+        acl, state = slack_domain.member_access(members, ids), "ok"
+        if len(ids) < len(members):
+            source_sync_mirror.note(t.result, IDENTITIES_PENDING)
+    t.acls[cid] = acl
+    entry = t.entries[cid]
+    entry["acl_state"] = state
+    if members is not None:
+        entry["members_read_at"] = slack_domain.iso_second(t.now)
+        entry["members_count"] = str(len(members))
+    log.info(
+        "knowledge_source_sync: %s channel %s members=%d acl=%s",
+        t.src.source_id,
+        cid,
+        len(members or ()),
+        state,
+    )
+    if state != "ok":
+        # No history is read under a list that admits nobody, and the turn says why.
+        t.unreadable.add(cid)
+        t.result.fail("failed", f"{state}: #{cid}")
+    return state
+
+
+async def _rewrite_lists(t: _Turn, *, kept: set[str]) -> bool:
+    """Bring each stored copy's list, searchable or not, to its channel's this turn:
+    the list `_member_list` made of a channel whose members it read, unread for any
+    other channel (stopped, past the follow limit, or no longer read), except the
+    channels in `kept`, whose copies keep theirs, and the copies this turn handed to
+    removal. A dropped channel's copies are rewritten too: the pass's document bound may
+    leave them for later turns to retire. A list is compared with the one the storage
+    authority holds, a batch at a time; whether every changed list was written."""
+    wanted: dict[str, tuple[str, access_list.AccessList]] = {}
+    for copy in t.all:
+        uri = copy["source_uri"]
+        a = slack_domain.parse_address(uri)
+        cid = a.channel_id if a is not None else ""
+        if cid not in kept and uri not in t.gone:
+            wanted[uri] = (copy["access_json"], t.acls.get(cid, access_list.UNREAD))
+    written = True
+    for batch in itertools.batched(wanted, source_sync_mirror.REWRITE_BATCH):
+        held = await documents.committed_lists(t.src.org, t.ns, list(batch))
+        changed: dict[str, access_list.AccessList] = {}
+        for uri in batch:
+            stored, access = wanted[uri]
+            if access_list.from_json(held.get(uri, stored)) != access:
+                changed[uri] = access
+        if changed and (unwritten := await source_sync_mirror.write_lists(t.src, changed)):
+            # The listing must not vouch for a list it could not write: read again next turn.
+            source_sync_mirror.note(t.result, source_sync_mirror.unwritten_note(unwritten))
+            written = False
+    return written
+
+
+async def _channel_members(t: _Turn, cid: str) -> list[str] | None:
+    """Every member id of `cid`, from all its pages; None when a page failed. A rate
+    limit and a refused token end the turn."""
+    members: list[str] = []
+    cursor = ""
+    try:
+        while True:
+            page, cursor = await slack.channel_members(t.token, cid, cursor=cursor)
+            members.extend(page)
+            if not cursor:
+                return list(dict.fromkeys(members))
+    except (slack.Throttled, slack.CredentialRefused):
+        raise
+    except slack.VendorError as e:
+        log.warning(
+            "knowledge_source_sync: %s channel %s members unread: %s",
+            t.src.source_id,
+            cid,
+            type(e).__name__,
+        )
+        return None
+
+
+async def _identities(
+    t: _Turn, members: list[str], phase: PassBudget
+) -> dict[str, slack_domain.MemberIdentity]:
+    """The identity of each member that the process keeps or reads before `phase` ends
+    (`_IDENTITIES`). Those due a read are read one `users.info` each. With more due than
+    one turn reads one by one (IDENTITY_LOOKUPS), the workspace's directory is read first
+    (`_read_directory`) unless it is known to cost more (`_directory_first`). A member
+    whose identity is not read in time, or whose read failed, is left out, which narrows
+    the list; a later turn reads it."""
+    team = t.auth.team_id
+    found, due = _kept_identities(team, members)
+    at = _DIRECTORIES.get(team) or _Directory()
+    if len(due) > IDENTITY_LOOKUPS and _directory_first(at, len(due)):
+        await _read_directory(t, phase)
+        found, due = _kept_identities(team, members)
+    for member in due:
+        if phase.exhausted():
+            break
+        try:
+            user = await slack.user_info(t.token, member)
+        except (slack.Throttled, slack.CredentialRefused):
+            raise
+        except slack.VendorError:
+            continue
+        found[member] = _keep_identity(team, user, time.monotonic())
+    return found
+
+
+def _directory_first(at: _Directory, due: int) -> bool:
+    """Whether `due` identities, more than one turn reads one by one, are read from the
+    workspace's directory first: while a read of it is under way, when its size is not
+    known yet (the read learns it, and stops past the identity cache's bound), or when
+    reading it whole costs less than they do (DIRECTORY_COST) by its size at its last
+    read; never a directory past that bound (`_IDENTITIES.maxsize`)."""
+    if at.cursor or not at.size:
+        return True
+    return at.size <= _IDENTITIES.maxsize and due > at.size // DIRECTORY_COST
+
+
+def _kept_identities(
+    team: str, members: list[str]
+) -> tuple[dict[str, slack_domain.MemberIdentity], list[str]]:
+    """The members' identities the process keeps, and the members due a read: those it
+    keeps none for, then those read half of knowledge_source_acl_stale_seconds ago or
+    more, the oldest read first: reads one by one that stop before the end add the
+    members a list leaves out before they read again the ones it holds."""
+    due_s = settings.knowledge_source_acl_stale_seconds / 2
+    now = time.monotonic()
+    found: dict[str, slack_domain.MemberIdentity] = {}
+    missing: list[str] = []
+    aging: list[tuple[float, str]] = []
+    for member in members:
+        hit = _IDENTITIES.get((team, member))
+        if hit is None:
+            missing.append(member)
+            continue
+        found[member] = hit[0]
+        if now - hit[1] >= due_s:
+            aging.append((hit[1], member))
+    return found, missing + [member for _, member in sorted(aging)]
+
+
+def _keep_identity(team: str, user: slack.SlackUser, read_at: float) -> slack_domain.MemberIdentity:
+    """`user`'s identity for an access list, kept as read at `read_at`: its email only
+    when Slack says it is confirmed, and human unless a bot, an app's user or
+    deactivated."""
+    who = slack_domain.MemberIdentity(
+        email=user.email if user.email_confirmed else "",
+        human=not (user.is_bot or user.is_app_user or user.deleted),
+    )
+    _IDENTITIES.put((team, user.id), (who, read_at))
+    return who
+
+
+async def _read_directory(t: _Turn, phase: PassBudget) -> None:
+    """Read the workspace's member directory (`users.list`) on from where this process
+    stopped, a page at a time while `phase` lasts, keeping each member's identity. The
+    read stops at the directory's end, and the next one starts over, as it does after a
+    page Slack failed; it also stops once past the identity cache's bound
+    (`_IDENTITIES.maxsize`), a size that keeps the directory from being read again for
+    DIRECTORY_TTL_S (`_directory_first`)."""
+    team = t.auth.team_id
+    at = _DIRECTORIES.get(team) or _Directory()
+    while not phase.exhausted():
+        try:
+            users, cursor = await slack.workspace_members(t.token, cursor=at.cursor)
+        except (slack.Throttled, slack.CredentialRefused):
+            raise
+        except slack.VendorError as e:
+            log.warning(
+                "knowledge_source_sync: %s member directory unread: %s",
+                t.src.source_id,
+                type(e).__name__,
+            )
+            _DIRECTORIES.put(team, _Directory(size=at.size))
+            return
+        read_at = time.monotonic()
+        for user in users:
+            _keep_identity(team, user, read_at)
+        read = at.read + len(users)
+        more = bool(cursor) and read <= _IDENTITIES.maxsize
+        at = _Directory(cursor, read, at.size) if more else _Directory(size=read)
+        _DIRECTORIES.put(team, at)
+        if not more:
+            return
 
 
 # ---- the follow item --------------------------------------------------------------------
@@ -877,7 +1269,9 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
         return None
     where = (t.src.namespace, t.src.name)
     try:
-        listed, complete = await _app_channels(t.token, pages=FOLLOW_CHANNEL_PAGES)
+        listed, complete = await _app_channels(
+            t.token, pages=FOLLOW_CHANNEL_PAGES, private=t.private
+        )
     except (slack.Throttled, slack.CredentialRefused):
         raise
     except slack.VendorError as e:
@@ -908,7 +1302,7 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
         claimed=claimed or frozenset(),
         cap=settings.knowledge_source_follow_max_channels,
         notice_sha256=digest,
-        private_allowed=False,
+        private_allowed=t.private,
         looked_up=looked_up,
         confirmed=t.confirmed,
         now=slack_domain.iso_second(t.now),
@@ -928,15 +1322,18 @@ def _record_resolution(
 ) -> None:
     """The follow item's state keys: how the listing ended, and after a complete one when
     it was resolved, the names past the follow limit, and how many channels wait for their
-    notice with the one waiting longest (`slack_follow.pending_summary`), for a reader of
-    the sync state alone; `confirm_channels` writes the last two again. A failed read keeps
-    the ones stored. The answers, which build the notice, count the waiting channels
-    themselves (`slack_sources.follow_answer`), so a notice changed since shows at once."""
+    notice with the one waiting longest (`slack_follow.pending_summary`, by its waiting
+    time alone for a source of private channels), for a reader of the sync state alone;
+    `confirm_channels` writes the last two again. A failed read keeps the ones stored. The
+    answers, which build the notice, count the waiting channels themselves
+    (`slack_sources.follow_answer`), so a notice changed since shows at once."""
     state = t.result.kind_state
     state["follow_read"] = "ok" if res.read else "failed"
     if not res.read:
         return  # `_resolve_follow` logged why
-    waiting, oldest = slack_follow.pending_summary(res.entries, t.confirmed, follow, notice_sha256)
+    waiting, oldest = slack_follow.pending_summary(
+        res.entries, t.confirmed, follow, notice_sha256, named=not t.private
+    )
     state["follow_resolved_at"] = slack_domain.iso_second(t.now)
     state["follow_skipped"] = list(res.capped)
     state["follow_skipped_count"] = res.capped_count
@@ -960,13 +1357,14 @@ def _record_resolution(
 
 async def _look_up_missing(t: _Turn, listed: Mapping[str, slack.ChannelInfo]) -> dict[str, str]:
     """Each followed channel whose copies the source holds (`holds_copies`) that the
-    listing, complete or cut short, missed: the app left it, it turned private, shared or
-    was deleted (its entry's status set as the channel check sets it, so the privacy
-    removal takes its copies), or nothing settled it. One a lookup already stopped answers
-    as it did. At most FOLLOW_LOOKUPS others are asked, in id order from after the last one
-    asked, so a listing that keeps missing more of them than that cannot keep the later
-    ones from ever being asked; the rest are unsettled. A channel whose copies are not held
-    is counted missing by a complete listing alone, with no lookup."""
+    listing, complete or cut short, missed: the app left it (`_Turn.left`), it turned
+    private, shared or was deleted (its entry's status set as the channel check sets it,
+    so the privacy removal takes its copies), or nothing settled it. One a lookup already
+    stopped answers as it did. At most FOLLOW_LOOKUPS others are asked, in id order from
+    after the last one asked, so a listing that keeps missing more of them than that
+    cannot keep the later ones from ever being asked; the rest are unsettled. A channel
+    whose copies are not held is counted missing by a complete listing alone, with no
+    lookup."""
     answers: dict[str, str] = {}
     missing = []
     for cid, entry in t.entries.items():
@@ -989,6 +1387,7 @@ async def _look_up_missing(t: _Turn, listed: Mapping[str, slack.ChannelInfo]) ->
             status, name = None, ""
         if status == "not_in_channel":
             answers[cid] = slack_follow.NOT_IN_CHANNEL
+            t.left.add(cid)
         elif status in slack_domain.REMOVAL_CAUSE:
             t.entries[cid] = slack_domain.checked_entry(t.entries[cid], status, name, at)
             answers[cid] = slack_follow.GONE
@@ -1148,6 +1547,7 @@ async def _privacy_remove(t: _Turn, uris: list[str], *, cause: str, rule_id: str
     )
     t.result.removed += len(res.removed)
     t.result.deferred += len(res.deferred)
+    t.gone.update(res.removed)
 
 
 async def _flush_removals(t: _Turn) -> None:
@@ -1667,7 +2067,7 @@ async def _thread(
     its listing (`sync_item(meta=…)`); False when the turn must stop listing."""
     ts = str(parent["ts"])
     at = slack_domain.parse_ts(ts)
-    uri = slack_domain.thread_address(t.auth.team_id, cid, ts)
+    uri = t.uri(slack_domain.thread_address(t.auth.team_id, cid, ts))
     prior = t.stored.get(f"{cid}/{ts}")
     if at is None or uri in t.deferred or (at < t.floor(cid) and prior is None):
         return True
@@ -2057,7 +2457,7 @@ async def _day_item(
     opt-out reaction or a rule drops; a stored copy whose first message is older than all
     Slack returned is written again only to leave out a later message, or on Slack's word
     that older history exists (`_day_held`). False when the turn must stop listing."""
-    uri = slack_domain.day_address(t.auth.team_id, cid, d)
+    uri = t.uri(slack_domain.day_address(t.auth.team_id, cid, d))
     fid = f"{cid}/day/{d.isoformat()}"
     if uri in t.deferred or fid in t.handled:
         return True
@@ -2655,6 +3055,7 @@ async def _write(
             item,
             ingested_format="slack",
             description=f"{kind} in #{t.name(a.channel_id)}",
+            **t.lists(a.channel_id),
         )
     except ChecksRequiredError as e:
         return sync.hold_for_checks(f, t.result, e)
@@ -2963,7 +3364,7 @@ def _returned(t: _Turn, cid: str, m: Mapping[str, Any], cutoff: datetime) -> boo
     last = slack_domain.parse_ts(str(m.get("latest_reply") or ""))
     if last is None or last < cutoff:
         return False
-    uri = slack_domain.thread_address(t.auth.team_id, cid, str(m["ts"]))
+    uri = t.uri(slack_domain.thread_address(t.auth.team_id, cid, str(m["ts"])))
     file_id = f"{cid}/{m['ts']}"
     if file_id in t.stored or file_id in t.fetched:
         return False
@@ -3136,13 +3537,14 @@ async def _purge_below(t: _Turn) -> None:
     if not uris:
         return
     try:
-        res = await document_purge.purge_documents(
-            t.src.org,
-            t.ns,
-            uris,
-            below_revision={u: int(t.purge_below[u][0]) for u in uris},
-            vectors="window",
-        )
+        with governance_journal.not_journalled("knowledge.rewrite_purge"):
+            res = await document_purge.purge_documents(
+                t.src.org,
+                t.ns,
+                uris,
+                below_revision={u: int(t.purge_below[u][0]) for u in uris},
+                vectors="window",
+            )
     except Exception as e:  # noqa: BLE001 — a failed purge must not lose the turn's listing state; the queue stays
         log.warning("slack purge of older versions failed: %s", type(e).__name__)
         return
@@ -3160,14 +3562,16 @@ async def _purge_whole(t: _Turn, held: HeldSet) -> None:
         for u in uris
     }
     try:
-        res = await document_purge.purge_documents(
-            t.src.org,
-            t.ns,
-            uris,
-            removed_doc_ids={u: {str(t.purge_whole[u][0])} for u in uris},
-            removed_at=removed_at,
-            vectors="window",
-        )
+        # Each day's retire (`_retire_moved`) recorded its removal.
+        with governance_journal.not_journalled("knowledge.document_purge"):
+            res = await document_purge.purge_documents(
+                t.src.org,
+                t.ns,
+                uris,
+                removed_doc_ids={u: {str(t.purge_whole[u][0])} for u in uris},
+                removed_at=removed_at,
+                vectors="window",
+            )
     except Exception as e:  # noqa: BLE001 — a failed purge must not lose the turn's listing state; the queue stays
         log.warning("slack purge of moved days failed: %s", type(e).__name__)
         return

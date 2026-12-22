@@ -57,6 +57,8 @@ from server.identity.api.models_collections import CollectionSettingsSetInput
 from server.identity.api.models_grants import (
     GrantsApproveInput,
     GrantsApproveOutput,
+    GrantsListInput,
+    GrantsListOutput,
     GrantsPendingForMeInput,
     GrantsPendingForMeOutput,
     _PendingForMeEntry,
@@ -91,6 +93,7 @@ REGISTER_ONTOLOGY = cli_namespace.REGISTER_ONTOLOGY_OP
 MARK_SEEN, LIST = cli_namespace.MARK_SEEN_OP, cli_namespace.OP
 JOIN = cli_namespace.JOIN_OP
 PENDING, DECIDE = cli_namespace.PENDING_OP, cli_namespace.DECIDE_OP
+GRANTS = "grants.list"
 MANUAL = {"mode": "manual", "min_passes": 2, "max_fails": 0, "reject_after_fails": 0}
 # A registered namespace, as the fields of the `namespace.get` answer.
 STORED: dict[str, Any] = {
@@ -315,6 +318,9 @@ class _Server:
         self.rows: list[dict[str, Any]] = []
         self.joined: dict[str, Any] = {"joined": True, "status": "active"}
         self.pending: list[dict[str, Any]] = []
+        # The namespace's grants, as `grants.list` answers its rows, and whether more follow.
+        self.grants: list[dict[str, Any]] = []
+        self.more_grants = False
         # The role a decided request has; None when no request of the subject waits.
         self.decided: str | None = "writer"
         self.refusals: dict[str, tuple[int, dict[str, Any]]] = {}
@@ -371,6 +377,10 @@ class _Server:
                 role=role,
                 decided_at=SEEN_AT,
             )
+        if op == GRANTS:
+            listed = GrantsListInput.model_validate(body)
+            assert listed.fields == ["status"]
+            return GrantsListOutput(rows=self.grants[: listed.limit], truncated=self.more_grants)
         assert op == LIST, op
         NamespaceListMineInput.model_validate(body)
         return NamespaceListMineOutput(rows=self.rows)
@@ -1204,6 +1214,110 @@ def test_set_sends_protected_prefixes_only_from_a_persons_terminal(
     assert _run(capsys, "set", "support", *prefixes, "--apply")[0] == 0
     assert server.calls[-1][0] == REGISTER
     assert server.calls[-1][1]["protected_prefixes"] == ["policies/"]
+
+
+def _grant(subject: str, status: str = "active") -> dict[str, Any]:
+    return {
+        "subject": subject,
+        "role": "admin" if subject.startswith("alice") else "viewer",
+        "status": status,
+        "granted_at": READ_AT,
+        "granted_by": "alice@example.com",
+    }
+
+
+RESTRICT = ("classification=restricted",)
+RESTRICT_LINES = [
+    "restricting support is permanent: no command or op returns it to standard",
+    "after it, a read or write needs a token that names support and a direct grant of the "
+    "caller's own: 2 people hold a direct grant here",
+    "grants that are not direct (group or inherited), tokens whose namespace claim is `*` "
+    "and org-readable rules stop reaching it",
+    "visibility becomes private, and the join policy approval unless it is closed or approval",
+]
+
+
+def test_restricting_prints_what_it_does_and_sends_nothing_without_apply(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The dry run counts the active direct grants on one page and says what stops reaching
+    the namespace; past one page the count is 500 or more."""
+    server.row["classification"] = "standard"
+    server.grants = [
+        _grant("alice@example.com"),
+        _grant("bob@example.com"),
+        _grant("cy", "pending"),
+    ]
+
+    code, out, err = _run(capsys, "set", "support", *RESTRICT)
+
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "would send namespace.register for support:",
+        "  classification  standard -> restricted",
+        *RESTRICT_LINES,
+        APPLY_HINT,
+        "",
+    ]
+    assert server.ops() == [GET, GRANTS]
+    server.more_grants = True
+    _, out, _ = _run(capsys, "set", "support", *RESTRICT)
+    assert "caller's own: 500 or more people hold a direct grant here" in out
+    assert REGISTER not in server.ops()
+
+
+def test_restricting_is_sent_only_when_the_person_types_the_namespace_name(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Without a terminal nothing is sent (exit 2); on one, the effect is printed again and
+    any answer but the namespace's exact name sends nothing (exit 1)."""
+    server.row["classification"] = "standard"
+    server.grants = [_grant("alice@example.com"), _grant("bob@example.com")]
+    apply = ["namespace", "set", "support", *RESTRICT, "--apply", "--org", "acme"]
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(apply)
+    assert stopped.value.code == 2
+    assert "it sets classification" in capsys.readouterr().err
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    prompts: list[str] = []
+
+    def answer(text: str) -> Any:
+        def typed(prompt: str) -> str:
+            prompts.append(prompt)
+            return text
+
+        return typed
+
+    for wrong in ("y", "yes", "Support", "support-x"):
+        monkeypatch.setattr("builtins.input", answer(wrong))
+        with pytest.raises(SystemExit) as stopped:
+            cli.main(apply)
+        assert stopped.value.code == 1
+    err = capsys.readouterr().err
+    assert all(text in err for text in RESTRICT_LINES)
+    assert prompts[-1].endswith("Type support to send it as you: ")
+    assert REGISTER not in server.ops()
+    monkeypatch.setattr("builtins.input", answer("support"))
+    server.registered["classification"] = "restricted"
+
+    code, out, _ = _run(capsys, "set", "support", *RESTRICT, "--apply")
+
+    assert code == 0 and "  classification  standard -> restricted" in out
+    owner = {"owner_email": "alice@example.com", "tags": ["team"]}
+    assert server.calls[-1] == (REGISTER, {**SUPPORT, **owner, "classification": "restricted"})
+
+
+def test_a_restricted_namespace_is_not_sent_again(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.row["classification"] = "restricted"
+
+    code, out, _ = _run(capsys, "set", "support", *RESTRICT, "--apply")
+
+    assert (code, out) == (0, "no change: support already holds every value given\n")
+    assert server.ops() == [GET]
 
 
 def test_a_refused_register_exits_1(server: _Server, capsys: pytest.CaptureFixture[str]) -> None:

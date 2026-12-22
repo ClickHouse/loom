@@ -112,6 +112,8 @@ def test_auth_refusal_reasons_come_from_where_the_token_was_refused() -> None:
     cases = {
         None: "missing",
         AuthUnavailable("revocation list not loaded"): "unavailable",
+        AuthUnavailable("provisioning not read yet", reason="provisioning"): "unavailable",
+        TokenError("not provisioned", reason="provisioning"): "invalid",
         TokenError("bad header", reason="malformed"): "malformed",
         TokenError("token expired: Signature has expired", reason="expired"): "expired",
         TokenError("token jti 'x' is revoked", reason="revoked"): "revoked",
@@ -1254,8 +1256,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     caller did not scope, or another way in already admits the caller.
     Marking is the default, so a new call site counts an outage; this pins
     the opt-outs by file and function, and whether each is unconditional. A
-    direct `row_reach` or `restricted_verdict` call outside `authz` marks nothing
-    unless its function calls `note_answered_unverified`, on some path."""
+    direct `row_reach`, `restricted_verdict` or `readable_among` call outside `authz`
+    marks nothing unless its function calls `note_answered_unverified`, on some path."""
     import ast
 
     from server.core.paths import REPO_ROOT
@@ -1274,7 +1276,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
             marks = any(_name(c) == "note_answered_unverified" for c in calls)
             for call in calls:
                 name = _name(call)
-                if name in {"row_reach", "restricted_verdict"}:
+                if name in {"row_reach", "restricted_verdict", "readable_among"}:
                     if rel != "server/auth/authz.py":  # where they are defined and wrapped
                         unmarked.add((rel, fn.name, "conditional" if marks else "never"))
                     continue
@@ -1309,6 +1311,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # (`identity: <gate>_unverified`, no namespace).
         ("server/code/app/search_fanout.py", "readable_subset", never),
         ("server/memory/app/code_link_reads.py", "readable_namespaces", never),
+        ("server/memory/app/entity_read.py", "_readable", never),
         # (the merge times of a run's pull requests, from its repository's code namespace:
         # `run_links: merges_unread`)
         ("server/code/app/run_links.py", "_merge_times", never),
@@ -1347,7 +1350,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # unless the caller named the tracker's item or the namespace, which marks.
         ("server/tracker/app/binding.py", "_gated", cond),
         ("server/tracker/app/dupcheck_fanout.py", "_may_read_tracker", cond),
-        ("server/tracker/app/dupcheck_fanout.py", "readable_tracker_namespaces", never),
+        # (the gate of each tracker Loom adds, the listing's and a parked page's records,
+        # which the page withholds and counts: `_added_gate` and the gate it returns)
+        ("server/tracker/app/dupcheck_fanout.py", "_added_gate", never),
+        ("server/tracker/app/dupcheck_fanout.py", "may_read", never),
         ("server/tracker/app/common.py", "linked_trackers", never),
         ("server/code/app/bisect_scan.py", "_linked_scan", never),
         ("server/code/app/blame.py", "_tracker_side", never),
@@ -1411,6 +1417,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A repository group is listed either way; this picks whether its maintainer
         # flag is set.
         ("server/code/app/repo_groups.py", "handle_code_repo_group_list", never),
+        # A source is listed in the org's health either way; this picks whether its
+        # retry flag is set.
+        ("server/knowledge/app/source_health.py", "_synced_page", never),
         # The code namespaces of an org a caller reads, each checked for admin without
         # the caller naming it: an unread check counts as not admin and is named in
         # `degraded` (`identity: code_reach_unverified`, no namespace).
@@ -1479,6 +1488,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A vocabulary term's refs are listed either way; this picks whether a ref whose
         # code could not be found reads unresolved, which only an admin is told.
         ("server/identity/app/namespace_ontology.py", "handle_namespace_list_ontology", never),
+        # The vocabulary a pack or a try delivers is served either way; this picks whether
+        # a pack reports its count of possibly stale entries, which only an admin is told.
+        ("server/identity/app/vocabulary.py", "reader_view", never),
         # The restricted namespaces a platform admin's diagnostic leaves out of a listing
         # the caller did not scope; an unread restricted set answers a 503.
         ("server/insights/app/admin_routes.py", "hidden_namespaces", never),

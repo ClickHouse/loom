@@ -45,6 +45,7 @@ Report what in a namespace needs a person and what its sessions start with.
 | `limit` | `int` | `20` | Findings returned per section, 1 to 50 (default 20); the `opinions` section returns that many opinions and that many withheld entries. |
 | `memory_ids` | `list[str]` | *(computed)* | The proposals whose opinions the `opinions` section returns, at most 100: every one of them that has an opinion or a withheld one, whatever `limit` is. |
 | `candidate_ids` | `list[str]` | *(computed)* | The review candidates the `drafts` section lists, at most 100: those of them that are drafted answers waiting for review. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

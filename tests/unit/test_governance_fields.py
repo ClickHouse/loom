@@ -16,6 +16,7 @@ from typing import Any, get_args
 
 import pytest
 
+from server.auth import bot_flags
 from server.code.app import repo_admin
 from server.core import governance_fields as gf
 from server.core import pg_grants
@@ -716,6 +717,8 @@ def _written() -> dict[tuple[str, str], Collection[str]]:
         ),
         # the entry store's own words (server/erasure/store/speaker_suppressions.py)
         ("loom.speaker_suppressions", "state"): ("active", "removed"),
+        ("loom.machine_identities", "acting_for"): tuple(bot_flags._ACTING_FOR),
+        ("loom.machine_identities", "delegation"): get_args(bot_flags.Delegation),
     }
 
 

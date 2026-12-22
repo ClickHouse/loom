@@ -29,6 +29,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from server.core.datetimes import parse_iso_aware
 from server.core.hashing import sha256_text
+from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.discussion import AuthorKind, ItemMeta, Participant, Turn, TurnMap
 from server.memory.domain.lineage import item_time_of
 
@@ -45,15 +46,37 @@ CHANNEL_STATUSES = (
     "archived",
     "not_in_channel",
     "channel_not_found",
+    "channel_public",
+    "not_a_channel",
 )
 # Statuses a turn never looks up again: only Read again starts the channel over.
-STOPPED = frozenset({"channel_private", "channel_external", "not_in_channel", "channel_not_found"})
-# The privacy removal cause of a stopped channel's documents; the others keep theirs.
+STOPPED = frozenset(
+    {
+        "channel_private",
+        "channel_external",
+        "not_in_channel",
+        "channel_not_found",
+        "channel_public",
+        "not_a_channel",
+    }
+)
+# The privacy removal cause of a stopped channel's documents; the others keep theirs. A
+# private source's channel that turns public, or that is a group direct message, changes
+# its audience as a public one that turns private does.
 REMOVAL_CAUSE = {
     "channel_private": "channel_change",
     "channel_external": "channel_change",
+    "channel_public": "channel_change",
+    "not_a_channel": "channel_change",
     "channel_not_found": "store_deleted",
 }
+# Who can find a channel's copies, which the notice names: every reader of the namespace
+# for a public channel, the channel's current members, or every reader of the namespace
+# for a private channel whose readers a person attested.
+NOTICE_AUDIENCES = ("public", "members", "namespace")
+# A private source's member list state of one channel: written, unread (any members page
+# failed, so every copy admits nobody), or past `knowledge_source_acl_max_entries`.
+ACL_STATES = ("ok", "unread", "members_over_limit")
 # The message subtypes written; joins, topic changes and every other one are left out.
 WRITTEN_SUBTYPES = frozenset({"", "bot_message", "file_share", "thread_broadcast", "me_message"})
 TITLE_SEPARATOR = " · "
@@ -70,7 +93,9 @@ TITLE_SEPARATOR = " · "
 # when the follow item first matched it (`followed_since`), when it began to wait for its
 # notice (`pending_since`), the confirmation it is read under (`confirmed_at` and the
 # notice's `notice_sha256`), and how many complete resolutions in a row missed it
-# (`absent_resolutions`, decimal).
+# (`absent_resolutions`, decimal). A private source's channel also holds when its members
+# were last read (`members_read_at`) and how many (`members_count`, decimal), and its
+# member list state (`acl_state`, one of ACL_STATES).
 ENTRY_DEFAULTS = {
     "read_from": "",
     "name": "",
@@ -91,6 +116,9 @@ ENTRY_DEFAULTS = {
     "confirmed_at": "",
     "notice_sha256": "",
     "absent_resolutions": "0",
+    "members_read_at": "",
+    "members_count": "",
+    "acl_state": "",
 }
 # A followed channel's states: waiting for its notice to be confirmed, read, stopped (the
 # app left it or a pattern no longer matches; its copies retired), past the follow limit
@@ -112,6 +140,7 @@ _FOLLOW_KEYS = frozenset(
 _WALKLESS_KEYS = frozenset(
     {"name", "status", "removal", "follow", "followed_since", "pending_since", "absent_resolutions"}
 )
+_ACL_KEYS = frozenset({"members_read_at", "members_count", "acl_state"})
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _MAX_LABEL = 80  # not a setting: a speaker label fits one line
 _FIRST_LINE = 200  # not a setting: ItemMeta.first_line's bound
@@ -139,6 +168,8 @@ _TEAM_ID_RE = re.compile(r"T[A-Z0-9]{6,20}")
 _LINK_TEAM_RE = re.compile(r"[TE][A-Z0-9]{1,20}")
 # A conversation's id: a channel's, a private group's or a direct message's.
 CONVERSATION_RE = re.compile(r"[CDG][A-Z0-9]{6,20}")
+# A mirrored copy's address ends in `#<source id>` (`mirror_uri`), which names no part.
+_SOURCE_SUFFIX_RE = re.compile(r"#[0-9a-f-]{36}$")
 SLACKBOT = "USLACKBOT"  # Slackbot's member id: its posts are never written
 # The message metadata event type that marks a post as an answer read from Loom, and the
 # `exclude_authors` entry that leaves every post so marked out of a source's copies (the
@@ -182,9 +213,11 @@ def day_address(team_id: str, channel_id: str, day: date) -> str:
 
 
 def parse_address(uri: str) -> SlackAddress | None:
-    """The parts of a Slack document's address, or None for any other address."""
+    """The parts of a Slack document's address, a mirrored copy's `#<source id>` left
+    out, or None for any other address."""
     if not uri.startswith(ADDRESS_PREFIX):
         return None
+    uri = _SOURCE_SUFFIX_RE.sub("", uri)
     parts = uri.removeprefix(ADDRESS_PREFIX).split("/")
     if len(parts) < 3 or not _TEAM_ID_RE.fullmatch(parts[0]):
         return None
@@ -243,9 +276,24 @@ def channel_floor(read_from: str, backfill_days: int, cutoff: datetime | None) -
     return utc_day(max(floor, cutoff) if cutoff is not None else floor)
 
 
-def channel_status(*, private: bool, external: bool, archived: bool, member: bool) -> str:
-    """A channel's status from what Slack answered, the first that holds."""
-    if private:
+def channel_status(
+    *,
+    private: bool,
+    external: bool,
+    archived: bool,
+    member: bool,
+    private_source: bool = False,
+    mpim: bool = False,
+) -> str:
+    """A channel's status from what Slack answered, the first that holds. A private
+    source reads private channels only, never a group direct message (`mpim`); a public
+    source public ones only."""
+    if private_source:
+        if mpim:
+            return "not_a_channel"
+        if not private:
+            return "channel_public"
+    elif private:
         return "channel_private"
     if external:
         return "channel_external"
@@ -266,9 +314,10 @@ def channel_entry(stored: Mapping[str, Any] | None = None, **fields: str) -> dic
 
 def checked_entry(entry: Mapping[str, Any], status: str, name: str, at: str) -> dict[str, Any]:
     """A channel's entry with the status and name a check read (the stored name when it
-    read none); one seen private or shared is stopped `at`, ISO UTC to the second."""
+    read none); one whose audience changed (turned private, public or shared) is
+    stopped `at`, ISO UTC to the second."""
     changes = {"status": status, "name": name or entry["name"]}
-    if status in ("channel_private", "channel_external"):
+    if REMOVAL_CAUSE.get(status) == "channel_change":
         changes["stopped_at"] = at
     return channel_entry(entry, **changes)
 
@@ -279,7 +328,9 @@ def stored_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
     channel item's stores none; a followed channel that holds no walk (waiting, stopped,
     an older source's, or past the follow limit before it was read) keeps only its name,
     status, removal and follow keys, and those only off their defaults, so thousands of
-    them stay small. A key this build does not know is kept."""
+    them stay small. The member list keys are left out at their defaults too. A key this
+    build does not know is kept."""
+    entry = {k: v for k, v in entry.items() if k not in _ACL_KEYS or v != ENTRY_DEFAULTS[k]}
     follow = entry.get("follow")
     walkless = follow in ("pending_notice", "stopped", "overlap") or (
         follow == "follow_capped" and not entry.get("confirmed_at")
@@ -348,25 +399,38 @@ def notice_text(
     retention_days: int = 0,
     optout_reaction: str = "",
     mining: bool = True,
+    audience: str = "public",
 ) -> str:
     """The notice the person adding a channel posts in it before saying its members were
     told: what Loom reads and from when, who can search it, whether a language model
     reads it, how long it is kept, and how to have a thread excluded. It names the
     window, not a shorter retention's read floor: a retention cleared later, which asks
-    nobody, must not read further back than the members were told."""
+    nobody, must not read further back than the members were told. `audience` is one of
+    NOTICE_AUDIENCES; a public channel's text stays as it is, so every recorded notice
+    digest still matches."""
+    what = "the public messages of this channel"
     who = (
         f"so that people and agents with access to {namespace_title} in Loom can search "
         "and cite them."
     )
+    if audience == "members":
+        what = "the messages of this private channel"
+        who = (
+            "so that its members can search and cite them in Loom. People who are not members "
+            "of this channel cannot find them."
+        )
+    elif audience == "namespace":
+        what = "the messages of this private channel"
+        who = (
+            f"so that people and agents with access to {namespace_title} in Loom can search "
+            "and cite them, including people who are not members of this channel."
+        )
     if backfill_days == 0:
-        sentences = [
-            f"Loom now reads the public messages of this channel posted from now on, {who}"
-        ]
+        sentences = [f"Loom now reads {what} posted from now on, {who}"]
     else:
         window = "the day" if backfill_days == 1 else f"the {backfill_days} days"
         sentences = [
-            "Loom now reads the public messages of this channel, including threads started "
-            f"in {window} before today, {who}"
+            f"Loom now reads {what}, including threads started in {window} before today, {who}"
         ]
     if mining:
         sentences.append("A language model reads them to find decisions.")
@@ -400,6 +464,27 @@ def permalink(team_url: str, channel_id: str, ts: str, thread_ts: str = "") -> s
     if thread_ts and thread_ts != ts:
         link += f"?thread_ts={thread_ts}&cid={channel_id}"
     return link
+
+
+@dataclass(frozen=True, slots=True)
+class MemberIdentity:
+    """What a private channel's member list needs of one member."""
+
+    # The member's email, '' unless Slack says it is confirmed.
+    email: str
+    # Not a bot, not an app user and not deleted.
+    human: bool
+
+
+def member_access(members: Sequence[str], ids: Mapping[str, MemberIdentity]) -> AccessList:
+    """The access list of a private channel's copies: the confirmed emails of its human
+    members. A member whose identity was not read is left out, which narrows the list
+    and never widens it. The list holds no `checked_at`: the source's listing row is the
+    evidence it is current."""
+    emails = {
+        who.email for m in members if (who := ids.get(m)) is not None and who.human and who.email
+    }
+    return AccessList(emails=tuple(sorted(emails)))
 
 
 def channel_prefix(team_id: str, channel_id: str) -> str:
@@ -1475,6 +1560,7 @@ def stored_part_metas(
 
 
 __all__ = [
+    "ACL_STATES",
     "ADDRESS_PREFIX",
     "ANSWER_APP_AUTHOR",
     "ANSWER_APP_EVENT",
@@ -1483,6 +1569,7 @@ __all__ = [
     "EXCLUDE_AUTHORS_MAX",
     "EXCLUDE_AUTHOR_RE",
     "MAX_MESSAGE_CHARS",
+    "NOTICE_AUDIENCES",
     "QUIET_S",
     "RELIST_S",
     "REMOVAL_CAUSE",
@@ -1490,6 +1577,7 @@ __all__ = [
     "STOPPED",
     "TITLE_SEPARATOR",
     "WRITTEN_SUBTYPES",
+    "MemberIdentity",
     "Person",
     "Rendered",
     "SlackAddress",
@@ -1513,6 +1601,7 @@ __all__ = [
     "listed_ids",
     "listing_meta",
     "lost_content",
+    "member_access",
     "mentioned",
     "message_meta",
     "message_text",

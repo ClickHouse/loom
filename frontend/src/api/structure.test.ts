@@ -5,21 +5,37 @@ const post = vi.hoisted(() => vi.fn());
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), post }));
 import {
   RELATION_DEFAULTS,
+  confirmOntology,
   listOntology,
   listOntologyNames,
   listRecordSchemas,
+  previewOntologyEntry,
   queryRecords,
   recordConflicts,
   refFiles,
   refSymbols,
   registerOntologyTerm,
+  tryOntology,
 } from "./structure";
 import type { OntologyEntry } from "./structure";
 import { NotAppliedError } from "../lib/notApplied";
+import { ApiError } from "../lib/errors";
 
 const id = { org: "acme", namespace: "team" };
 
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.clearAllMocks();
+  vi.useRealTimers();
+});
+
+/** A confirmation's 503 while a check holds the term's repository. */
+const busy = () =>
+  new ApiError({
+    status: 503,
+    code: "OVERLOADED",
+    message: "Not confirmed: a check of acme/app is running; try again in 10 seconds.",
+    detail: { reason: "repository_busy", retry_after_s: 10, repo: "acme/app" },
+  });
 
 describe("structure client", () => {
   it("lists every term at every status in the server's order, the fields an older server leaves out at their defaults", async () => {
@@ -30,7 +46,9 @@ describe("structure client", () => {
         { kind: "relation_verb", name: "works_at", status: "pending", description: "", cardinality: "one" },
       ],
     });
-    const entries = await listOntology(id);
+    const { entries, delivery } = await listOntology(id);
+    // A server that does not deliver terms says nothing of delivery.
+    expect(delivery).toBeNull();
     expect(post).toHaveBeenCalledWith("/v1/namespace.list_ontology", { ...id, status: null }, undefined);
     expect(entries.map((e) => [e.name, e.status])).toEqual([
       ["Customer", "accepted"],
@@ -55,12 +73,41 @@ describe("structure client", () => {
     ];
     const degraded = ["identity: repo_registry_unread (the repository registry did not read)"];
     post.mockResolvedValueOnce({ entries: listed, degraded });
-    expect((await listOntology(id)).map((e) => e.code_refs_unread)).toEqual([true, false]);
+    expect((await listOntology(id)).entries.map((e) => e.code_refs_unread)).toEqual([true, false]);
     post.mockResolvedValueOnce({ entries: listed });
-    expect((await listOntology(id)).map((e) => e.code_refs_unread)).toEqual([false, false]);
+    expect((await listOntology(id)).entries.map((e) => e.code_refs_unread)).toEqual([false, false]);
     // The create dialog's folded match opens for editing too ("Open {term}").
     post.mockResolvedValueOnce({ entries: listed, degraded });
     expect((await listOntologyNames(id, ["customers"])).map((e) => e.code_refs_unread)).toEqual([true, false]);
+  });
+
+  it("passes on whether agents are told the namespace's terms", async () => {
+    const delivery = { enabled: true, deliverable: 12, capped: 2 };
+    post.mockResolvedValueOnce({ entries: [{ kind: "entity_type", name: "Customer", status: "accepted" }], delivery });
+    expect((await listOntology(id)).delivery).toEqual(delivery);
+  });
+
+  // Fails if a try sends a field the op does not take, or a preview sends anything beside its
+  // entry (the op refuses an entry sent with a prompt or a file path).
+  it("tries a prompt and a file, and previews a term's line with its entry alone", async () => {
+    const preview = { line: "- customer — A paying account.", tokens: 9, code: "none", delivered: true };
+    post.mockResolvedValueOnce({ matched: [], skipped: [], enabled: true, entries: 1, budget_tokens: 250 });
+    post.mockResolvedValueOnce({ enabled: true, budget_tokens: 250, preview });
+    await tryOntology(id, { prompt: "why is the customer count off?", filePath: "src/a.py", repo: "repo:0a1b2c3d4e" });
+    const entry = {
+      kind: "entity_type",
+      name: "customer",
+      status: "accepted",
+      description: "A paying account.",
+    } as const;
+    expect(await previewOntologyEntry(id, entry)).toEqual({ preview, budget_tokens: 250 });
+    expect(post.mock.calls.map((c) => [c[0], c[1]])).toEqual([
+      [
+        "/v1/namespace.try_ontology",
+        { ...id, prompt: "why is the customer count off?", file_path: "src/a.py", repo: "repo:0a1b2c3d4e" },
+      ],
+      ["/v1/namespace.try_ontology", { ...id, entry }],
+    ]);
   });
 
   // Fails if a server that ignores `names` (which answers every term) is read as names held.
@@ -184,5 +231,69 @@ describe("structure client", () => {
       { ...id, schema_name: "invoice", limit: 100, known_as_of: "2030-01-01T09:00:00Z", as_of: "2029-06-01" },
       { ...id, schema_name: "invoice", limit: 100 },
     ]);
+  });
+
+  it("confirms a term at the commits read, with its note", async () => {
+    const answer = { confirmed: true, commits: ["3f2a9c1e0b7d55"], cleared: 1, refs: [] };
+    post.mockResolvedValueOnce(answer);
+    const term = { kind: "entity_type", name: "Customer" } as const;
+    expect(await confirmOntology(id, term, ["3f2a9c1e0b7d"], "still the paying account")).toEqual(answer);
+    expect(post).toHaveBeenCalledExactlyOnceWith("/v1/namespace.confirm_ontology", {
+      ...id,
+      kind: "entity_type",
+      name: "Customer",
+      seen_commits: ["3f2a9c1e0b7d"],
+      note: "still the paying account",
+    });
+  });
+
+  // Fails if a busy answer is shown at once (a check holds a repository for a few seconds
+  // at a time), sent again before its wait, or sent again more than once, or if the caller
+  // is not told when the wait starts and when the second request goes.
+  it("sends a confirmation a check held once more after the wait it names, and throws a second busy answer", async () => {
+    vi.useFakeTimers();
+    const onBusy = vi.fn();
+    const onRetry = vi.fn(() => expect(post).toHaveBeenCalledTimes(1));
+    const term = { kind: "entity_type", name: "Customer" } as const;
+    post.mockRejectedValueOnce(busy()).mockResolvedValueOnce({ confirmed: true, commits: [], cleared: 1, refs: [] });
+    const once = confirmOntology(id, term, ["3f2a9c1e0b7d"], "", { onBusy, onRetry });
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(onBusy).toHaveBeenCalledOnce();
+    expect(onRetry).not.toHaveBeenCalled();
+    expect(post).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(once).resolves.toMatchObject({ confirmed: true });
+    expect(onRetry).toHaveBeenCalledOnce();
+    expect(post).toHaveBeenCalledTimes(2);
+
+    post.mockReset();
+    post.mockRejectedValueOnce(busy()).mockRejectedValueOnce(busy());
+    const twice = expect(confirmOntology(id, term, ["3f2a9c1e0b7d"], "")).rejects.toMatchObject({ status: 503 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await twice;
+    expect(post).toHaveBeenCalledTimes(2);
+
+    post.mockReset();
+    post.mockRejectedValueOnce(new ApiError({ status: 409, detail: { reason: "ontology_ref_missing" } }));
+    await expect(confirmOntology(id, term, ["3f2a9c1e0b7d"], "")).rejects.toMatchObject({ status: 409 });
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails if a person who backs out during the wait has the term confirmed anyway.
+  it("sends nothing more once its signal ends the wait", async () => {
+    vi.useFakeTimers();
+    const onRetry = vi.fn();
+    const stop = new AbortController();
+    post.mockRejectedValueOnce(busy());
+    const term = { kind: "entity_type", name: "Customer" } as const;
+    const stopped = expect(
+      confirmOntology(id, term, ["3f2a9c1e0b7d"], "", { onRetry, signal: stop.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(4_000);
+    stop.abort();
+    await stopped;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(onRetry).not.toHaveBeenCalled();
+    expect(post).toHaveBeenCalledTimes(1);
   });
 });

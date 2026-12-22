@@ -1422,9 +1422,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "knowledge.catalog": (
         "Each active document source of the namespace, and of up to 20 more `namespaces` "
         "you read, as one card: what it holds and how far to rely on it, its items, how it "
-        "is read and how current it is. Read it to choose which source to search; a "
-        "namespace you cannot read is left out. `fields` fills only the card parts it "
-        "names, and `include_items: false` lists no items."
+        "is read and how current it is, then the repository and pushed document sets. Read "
+        "it to choose which source to search; a namespace you cannot read is left out. "
+        "`fields` fills only the card parts it names, and `include_items: false` lists no "
+        "items. When the answer has `next`, call it to read on."
     ),
     "knowledge.covering": (
         "Which document sections describe a file or a symbol of a repository, nearest first "
@@ -2618,8 +2619,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "window, grouped by model or another dimension."
     ),
     "namespace.register_ontology": (
-        "Register an entity type or relation verb for a namespace's graph, with usage notes, "
-        "code refs (<repo>:<path>#<Symbol>), aliases and transitive (admin)."
+        "Register an entity type or relation verb for a namespace's graph, with usage notes "
+        "agents are told, code refs (<repo>:<path>#<Symbol>), aliases and transitive (admin)."
+    ),
+    "namespace.try_ontology": (
+        "Show which team vocabulary terms a prompt, or a read of a file, would give an agent, "
+        "with the exact text; reads no memory."
     ),
     "namespace.confirm_ontology": (
         "Confirm that a possibly stale team vocabulary term still matches its code, at the "
@@ -3149,12 +3154,17 @@ TOOL_DESCRIPTIONS["live.query"] = (
     "Run approved live operations and get current rows from a namespace's live "
     "sources. Each call names one operation as `<namespace>/<live source>/<operation>`, "
     "exactly as a catalogue hit shows it, with `params` matching its typed parameters "
-    "(relative times such as `now-1h` are accepted). Calls in one request run in "
-    "parallel and answer in request order, each with its own `status`. A refused call "
-    "says why in `reason` and how to fix it in `rewrite`: `unknown_operation` lists "
-    "close matches you can read, and `param_invalid` names the parameter, its schema "
-    "and the value sent. Rows are live upstream data, read at `as_of`: cite the "
-    "operation and `as_of` with any figure you report."
+    "(relative times such as `now-1h` are accepted), or `source` "
+    "`<namespace>/<live source>` with one `sql` statement where ad hoc SQL is on. "
+    "Calls in one request run in parallel and answer in request order, each with its "
+    "own `status`. A refused call says why in `reason` and how to fix it in `rewrite`: "
+    "`unknown_operation` lists close matches you can read, `param_invalid` names the "
+    "parameter, its schema and the value sent, and a refused `sql` names the rule, "
+    "operations to use instead and the tables' columns. Rows are live upstream data, "
+    "read at `as_of`: cite the operation and `as_of` with any figure you report. A large "
+    "result returns a preview of whole rows, a `handle` and a `next` that pages it. Call "
+    "`next` as given. `format: table` returns one header with constant columns in "
+    "`constants`. `receipt.digest` identifies the full result for a chart."
 )
 TOOL_DESCRIPTIONS["insights.sql_access"] = (
     "List the SQL users whose `loom sql-access` grant covers this namespace: "

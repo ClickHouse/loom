@@ -674,7 +674,7 @@ def test_a_cut_in_a_later_batch_keeps_the_earlier_batches_writes(
         out["reads"] += 1
         return []
 
-    monkeypatch.setattr(source_sync_mirror, "_REWRITE_BATCH", 1)
+    monkeypatch.setattr(source_sync_mirror, "REWRITE_BATCH", 1)
     monkeypatch.setattr(gdrive, "file_permissions", _permissions)
     monkeypatch.setattr(PassBudget, "exhausted", lambda self: out["reads"] >= 2)
     for f in world.files:
@@ -803,7 +803,7 @@ def test_a_deadline_with_every_list_already_listed_still_records_the_listing(
         out["read"] = True  # the deadline passes once the stored copies are read
         return copies
 
-    monkeypatch.setattr(source_sync_mirror, "_REWRITE_BATCH", 1)
+    monkeypatch.setattr(source_sync_mirror, "REWRITE_BATCH", 1)
     monkeypatch.setattr(source_sync_mirror.store, "every_copy", _then_out_of_time)
     monkeypatch.setattr(PassBudget, "exhausted", lambda self: out["read"])
     for f in world.files:
@@ -938,7 +938,7 @@ def test_a_copy_another_writer_holds_does_not_stop_later_narrowings(
             for d in docs
         ]
 
-    monkeypatch.setattr(source_sync_mirror, "_REWRITE_BATCH", 1)
+    monkeypatch.setattr(source_sync_mirror, "REWRITE_BATCH", 1)
     monkeypatch.setattr(documents, "get_many_by_uris", _first_taken)
     for f in world.files:
         f["permissions"] = []

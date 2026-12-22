@@ -37,11 +37,12 @@ ROW_COLUMNS: Final = (
     "code_refs",
     "transitive",
     "ever_accepted",
+    "entity_spec",
 )
 _RELATION = "inverse, direction, authority_class, from_types, to_types, attributes, aliases"
 _ENTRY = (
     "kind, name, status, description, cardinality, created_by, created_at, updated_at, "
-    f"{_RELATION}, usage_notes, code_refs, transitive, ever_accepted"
+    f"{_RELATION}, usage_notes, code_refs, transitive, ever_accepted, entity_spec"
 )
 
 
@@ -132,18 +133,69 @@ async def read_snapshot(
     org: str, namespace: str, *, chars: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """What the ontology cache holds: the accepted entries of every kind, an entity
-    type's description cut to `chars` (the extraction prompt shows that much), a relation
-    verb's transitive flag, and every relation verb whatever its status, so a retired
-    relation still renders stored links."""
+    type's description cut to `chars` (the extraction prompt shows that much) and its
+    entity spec, a relation verb's transitive flag, and every relation verb whatever its
+    status, so a retired relation still renders stored links."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         "SELECT kind, name, status, cardinality, "
         "if(kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '') AS description, "
-        f"transitive, {_RELATION} FROM {TABLE} FINAL "
+        f"transitive, {_RELATION}, entity_spec FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND (status = 'accepted' OR kind = 'relation_verb') "
         "ORDER BY kind, name",
         params={"org": org, "ns": namespace, "chars": chars},
+    )
+    return rows
+
+
+async def entity_kind_namespaces(
+    org: str, kind: str, *, limit: int, ch: _CHClient | None = None
+) -> list[str]:
+    """The namespaces of the org whose accepted entity type `kind` carries a spec, by
+    name, at most `limit`."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        f"SELECT namespace FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND kind = 'entity_type' AND name = {kind:String} "
+        "AND status = 'accepted' AND entity_spec != '' "
+        "ORDER BY namespace LIMIT {limit:UInt32}",
+        params={"org": org, "kind": kind, "limit": limit},
+    )
+    return [str(r["namespace"]) for r in rows]
+
+
+# The rows agents may be told: accepted, with usage notes or code refs.
+_DELIVERABLE = "status = 'accepted' AND (usage_notes != '' OR notEmpty(code_refs))"
+
+
+async def any_vocabulary(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether the namespace may hold an entry agents are told. No FINAL, so an older
+    version of an entry counts too: a yes may compile nothing, a no is always right, since
+    the newest version of every entry is in some part."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        f"SELECT 1 AS found FROM {TABLE} "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        f"AND {_DELIVERABLE} LIMIT 1",
+        params={"org": org, "ns": namespace},
+    )
+    return row is not None
+
+
+async def read_vocabulary(
+    org: str, namespace: str, *, chars: int, cap: int, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The entries agents may be told, by kind and then name, at most `cap` of them, each
+    description cut to `chars`; `total` on every row counts them all, past the cap too."""
+    ch = ch or _default_client()
+    rows: list[dict[str, Any]] = await ch.query_all(
+        "SELECT kind, name, status, aliases, transitive, usage_notes, code_refs, "
+        "leftUTF8(description, {chars:UInt32}) AS description, count() OVER () AS total "
+        f"FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        f"AND {_DELIVERABLE} ORDER BY kind, name LIMIT {{cap:UInt32}}",
+        params={"org": org, "ns": namespace, "chars": chars, "cap": cap},
     )
     return rows
 

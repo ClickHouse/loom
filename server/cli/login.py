@@ -1,6 +1,6 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
-erasure | sources | memory | namespace | instructions | repo-group | docs | agent-use |
+erasure | sources | live | memory | namespace | instructions | repo-group | docs | agent-use |
 rename-plan | lookup | suites | definitions | ontology | learnings | stewardship | tasks |
 git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
@@ -52,8 +52,11 @@ SDK_COMMANDS = {
     "what the preview answered; follow the erasures, and list or remove the words they keep "
     "out of later syncs (`loom erasure --help`).",
     "sources": "Read and change one source's retention and exclusion rules, previewed and "
-    "confirmed, and turn a Zoom source's recording links on or off (`loom sources --help`); "
-    "adding a source or its channels is the server CLI's `loom knowledge source`.",
+    "confirmed, turn a Zoom source's recording links on or off, and print the catalogue's "
+    "cards with their lint findings (`loom sources --help`); adding a source or its channels "
+    "is the server CLI's `loom knowledge source`.",
+    "live": "Connect a live source, approve its spec by digest, check, rotate and remove it, "
+    "and run one of its named operations (`loom live --help`).",
     "memory": "Write, read and search memories (`loom memory set|get|search`, as `loom call "
     "memory.set|get|search`); preview one change over a set of memories and apply a plan "
     "file; preview the merges of an agent's near-duplicates and merge the clusters named by "
@@ -82,8 +85,8 @@ SDK_COMMANDS = {
     "that two both apply or that they disagree, or withdraw that record "
     "(`loom definitions --help`).",
     "ontology": "List, read and edit a namespace's team vocabulary (usage notes, aliases, code "
-    "refs, transitive verbs), follow a transitive relation, and confirm possibly stale terms "
-    "(`loom ontology --help`).",
+    "refs, transitive verbs), follow a transitive relation, confirm stale terms and try a "
+    "prompt (`loom ontology --help`).",
     "learnings": "List the candidates that wait for review in a namespace, read one whole, "
     "and accept, reject or rewrite it, a curator's draft by the hash of the text read "
     "(`loom learnings --help`).",

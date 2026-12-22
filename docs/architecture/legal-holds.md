@@ -422,7 +422,8 @@ type): the document steps again under the `include` filter of exactly those docu
 namespace's removal from a `loom authority migrate` pre-copy under the ClickHouse authority
 ([authority migration](authority-migration.md)), then their residue per address
 (`census.document_residue`). The index is rebuilt once per call when any released document
-had vectors. A page whose documents overflow one filter runs as two halves, down to one
+had vectors. The runners and the rebuild run inside `journalled_by("erasure.request")`: the
+erasure's governance record covers what they delete, as it covers its saga's steps. A page whose documents overflow one filter runs as two halves, down to one
 document. A finished row is written `done`, with one `erasure.hold_wait.finished` audit row
 (an address hash, no user id); a document left, or a runner that fails, stays `waiting` for
 the next pass. A stopped pass writes nothing more, since another replica may hold the worker

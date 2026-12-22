@@ -357,6 +357,11 @@ DRAFT_PERSON = (
 )
 # A document naming the user in one of `PERSON_COLUMNS`, under any of their spellings.
 DOCUMENT_PERSON = "(" + " OR ".join(names_user(c) for c in PERSON_COLUMNS) + ")"
+# A memory version of any writer whose attestation names the user as its verifier, under
+# any of their spellings: a person's confirmation, or a check by a token of their spelling.
+VERIFIED_BY_USER = names_user("verified_by")
+# The same, for an attestation made before the time bound as `{cut}`.
+VERIFIED_BY_USER_BEFORE = f"({VERIFIED_BY_USER} AND verified_at < {{cut:DateTime}})"
 # A receipt naming the user: as the end user the read ran as, the token's subject, the
 # person the read was made for, or a `user:` member of its audience, under any of the
 # user's spellings (`spellings`, as for `MISS_ASKER`). The columns keep the case the token
@@ -464,6 +469,9 @@ CODE_CALLER = f"({UID} OR {LABEL_ACTOR})"
 # recorded in, as for `RECEIPT_READER_UP_TO`. The step deletes every one it finds; a user
 # who keeps making code calls writes more behind it, and those must not fail the census.
 CODE_CALLER_UP_TO = f"({CODE_CALLER} AND ts <= {{recorded_at:DateTime}})"
+# The pages of the live results the user's calls cut, up to the second the erasure was
+# recorded in, as for `CODE_CALLER_UP_TO`: a user who keeps calling stores more behind it.
+HANDLE_CALLER_UP_TO = f"({CODE_CALLER} AND created_at <= {{recorded_at:DateTime}})"
 # A run's live state the user's runs wrote, up to the second the erasure was recorded in,
 # as for `CODE_CALLER_UP_TO`: a person who keeps running agents writes more behind it.
 RUN_STATE_CALLER_UP_TO = f"({CODE_CALLER} AND updated_at <= {{recorded_at:DateTime}})"

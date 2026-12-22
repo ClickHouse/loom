@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from typing import Any, Literal
 from urllib.parse import quote
 
-from server.core import ch_names, object_store, pg, pg_code_repos, pg_mirrors
+from server.core import ch_names, key_rewrite, object_store, pg, pg_code_repos, pg_mirrors
 from server.core.cell_ch import databases
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
@@ -97,6 +97,7 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
     "loom.usage_acted_credits": ("expiry", "hashes of credited write/read pairs; 3-day TTL."),
     "loom.analysis_secrets": ("deployment", "insights.query's sealed key and password."),
     "loom.knowledge_hold_key": ("deployment", "the key held document values are keyed under."),
+    "loom.entity_hash_key": ("deployment", "the key entity records' match keys are keyed under."),
     "loom.assistant_service": ("deployment", "the assistant service's own configuration."),
     "loom.audit_checkpoints": ("deployment", "hash-chain checkpoints over the audit log."),
     "loom.authority_copy": ("deployment", "whether a pre-copy of the authority exists."),
@@ -228,10 +229,14 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     ),
     Batch("loom.idempotency", (("key_hash", "text"),)),
     Batch("loom.idempotency_fences", ()),
+    # After the answers sealed under them, as the content keys' batch below.
+    Batch("loom.answer_keys", (("day", "date"),)),
     # A job's part hash rows first, in batches of their own: an upload job may hold
     # hundreds, which the jobs batch would otherwise cascade in one transaction. No upload
     # records a part meanwhile: the gate refuses the org's writes.
     Batch("loom.job_part_hashes", (("job_id", "uuid"), ("seq", "integer"))),
+    # A shipped index's header row, up to a few hundred KB: in batches of their own too.
+    Batch("loom.job_headers", (("job_id", "uuid"),)),
     # A job's index rows go with it (ON DELETE CASCADE). A run in flight ends within the
     # stop wait: no claim takes a refused org's jobs.
     Batch("loom.jobs", (("id", "uuid"),)),
@@ -247,8 +252,6 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         ),
     ),
     Batch("loom.learning_candidates", (("namespace", "text"), ("candidate_id", "uuid"))),
-    # After every table a sealed row lives in.
-    Batch("loom.content_keys", (("namespace", "text"), ("key_id", "uuid"))),
     Batch("loom.org_admins", (("subject", "text"),)),
     Batch("loom.org_oidc_connections", (("connection_id", "uuid"),)),
     Batch("loom.org_token_issuers", (("issuer", "text"),)),
@@ -364,6 +367,9 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         "loom.shared_sources",
         tuple((c, "text") for c in ("user_id", "namespace", "memory_key", "entry")),
     ),
+    # After every table a row sealed under a content key lives in (`boot.sealed_tables`): a
+    # deletion cancelled before this batch leaves no sealed row without its key.
+    Batch("loom.content_keys", (("namespace", "text"), ("key_id", "uuid"))),
     # The document-source registry, its retirement queue and exclusion lists, with no
     # ClickHouse mirror.
     Batch("loom.knowledge_sources", (("namespace", "text"), ("name", "text"))),
@@ -656,6 +662,10 @@ async def delete_pg_batch(
     if row["n"] and batch.table == pg_code_repos.TABLE:
         # Marked, so every process drops the org's entries and tokens at its next read.
         await pg_code_repos.mark(conn, org)
+    if row["n"] and batch.table == "loom.content_keys":
+        await key_rewrite.count_delete(conn, org)
+    if row["n"] and batch.table == key_rewrite.ANSWER_KEYS:
+        await key_rewrite.count_answer_key_delete(conn)
     left = None if row["left_s"] is None else float(row["left_s"])
     last = None if row["last"] is None else [str(v) for v in row["last"]]
     return int(row["n"]), left, last

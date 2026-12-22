@@ -34,6 +34,7 @@ from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.grant_cache import GrantMap
 from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
 from server.erasure.app import handlers as erasure
+from server.identity.api.models import NamespaceRegisterInput
 from server.identity.app import conversation_logging, instance_transfers
 from server.identity.app import namespace as namespace_app
 from server.identity.app import namespace_classification as classification
@@ -854,6 +855,14 @@ NOTE_SITES: dict[str, Callable[[AuthInfo], Any]] = {
     "restricted namespace update": lambda a: namespace_app.require_admin_of_existing(
         {"classification": "restricted"}, HOME, "personal", a.subject, visibility=None
     ),
+    "namespace restriction": lambda a: _auth_on(
+        lambda: namespace_app.admit_restrict(
+            NamespaceRegisterInput(
+                org=HOME, namespace="personal", owner_email=a.subject, classification="restricted"
+            ),
+            {"kind": "memory"},
+        )
+    ),
     "index refusal over MCP, a read": lambda a: mcp_call.forbidden_result(
         OPERATIONS_BY_NAME["code.search"], PermissionError("refused"), a, HOME, CLOSED
     ),
@@ -932,6 +941,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     "server/identity/app/instance_transfers.py:_admin": ("instance transfer",),
     "server/identity/app/orgs.py:_admin": ("org administration",),
     "server/insights/app/usage.py:handle_usage_month": ("usage month",),
+    "server/identity/app/namespace.py:admit_restrict": ("namespace restriction",),
     "server/identity/app/namespace.py:require_admin_of_existing": (
         "namespace update",
         "restricted namespace update",

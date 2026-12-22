@@ -36,7 +36,7 @@ from typing import Any, TypedDict
 import httpx
 import jwt
 
-from server.auth import pg_machines
+from server.auth import bot_flags, pg_machines
 from server.auth.keyring import MIN_RSA_BITS
 from server.core import governance_journal, mode_steps, pg, pg_registry, star_patterns
 from server.core.ch import get_client, own_write_reads
@@ -66,7 +66,25 @@ _ASSERTION_MAX_S = 300  # an assertion is made for one request, not kept
 _LEEWAY_S = 30
 
 
-class Machine(TypedDict):
+class FlagColumns(TypedDict):
+    """A bot's flags and attributes as its row holds them (server/auth/bot_flags.py), each
+    "no flag" by default: the narrowing flags its tokens carry, and the attributes only
+    its row holds."""
+
+    read_only: bool
+    grants_only: bool
+    grants_only_max_role: str  # '' reads as viewer
+    acting_for: str  # '' reads as attribution
+    require_audience: bool
+    delegation: str
+    public_client: bool
+    client_id_url: str
+    redirect_uris: list[str]
+    reads_as: list[str]
+    audience_groups: list[str]
+
+
+class Machine(FlagColumns):
     name: str
     org: str
     ns_roles: list[tuple[str, str]]
@@ -216,6 +234,18 @@ def _machine(row: dict[str, Any]) -> Machine:
         "max_agents": int(row["max_agents"]),
         "max_access_token_s": int(row["max_access_token_s"]),
         "platform_admin": bool(row.get("platform_admin", 0)),  # a row of a build before it
+        # Read from a ClickHouse row (UInt8, arrays) or a Postgres one (boolean, text[]).
+        "read_only": bool(row.get("read_only", 0)),
+        "grants_only": bool(row.get("grants_only", 0)),
+        "grants_only_max_role": str(row.get("grants_only_max_role") or ""),
+        "acting_for": str(row.get("acting_for") or ""),
+        "require_audience": bool(row.get("require_audience", 0)),
+        "delegation": str(row.get("delegation") or ""),
+        "public_client": bool(row.get("public_client", 0)),
+        "client_id_url": str(row.get("client_id_url") or ""),
+        "redirect_uris": [str(u) for u in row.get("redirect_uris") or ()],
+        "reads_as": [str(label) for label in row.get("reads_as") or ()],
+        "audience_groups": [str(g) for g in row.get("audience_groups") or ()],
     }
 
 
@@ -322,8 +352,8 @@ async def listed() -> list[dict[str, Any]]:
         return await get_client().query_all(
             f"SELECT name, org, ns_roles, public_keys != '' AS has_key, issuer, audience, claims, "
             f"agent_claim, jwks_uri, max_token_s, max_agents, max_access_token_s, "
-            f"platform_admin, active, updated_by, updated_at FROM {TABLE} FINAL "
-            "ORDER BY name"
+            f"platform_admin, {', '.join(bot_flags.COLUMNS)}, active, updated_by, "
+            f"updated_at FROM {TABLE} FINAL ORDER BY name"
         )
 
 

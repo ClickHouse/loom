@@ -16,7 +16,7 @@ re-searched per turn), compose `profile.system_prompt()` +
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from loom.errors import LoomError
 from loom.ops import ContextDiscussion
@@ -224,6 +224,8 @@ class ContextClient:
         include_decisions: bool = True,
         namespace_scope: str | None = None,
         reviewed_only: bool = False,
+        include_vocabulary: bool | None = None,
+        include_per_item: bool | Literal["own"] | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
         run_id: str | None = None,
@@ -269,6 +271,16 @@ class ContextClient:
             last line of `rendered`. Sent only when true. Raises `LoomError`
             when the server names the field in `ignored_args`: it built the pack
             unfiltered.
+          include_vocabulary: the "Team vocabulary" section, the terms this
+            namespace's admins defined that the query names (at startup, an
+            index of every term). None serves it in every mode unless
+            `only_sections` leaves it out; True adds it and always answers
+            `section_meta["vocabulary"]`; False leaves it out. Sent only when
+            set.
+          include_per_item: per-item content, the documents read through their own
+            access lists and the rows derived from them. Unset or False, the pack
+            serves none; "own" serves the rows you wrote; True serves all your access
+            admits. Sent only when set.
 
         Sections are assembled best-effort server-side — a failing section
         degrades to empty rather than failing the pack.
@@ -299,6 +311,10 @@ class ContextClient:
             payload["namespace_scope"] = namespace_scope
         if reviewed_only:
             payload["reviewed_only"] = True
+        if include_vocabulary is not None:
+            payload["include_vocabulary"] = include_vocabulary
+        if include_per_item is not None:
+            payload["include_per_item"] = include_per_item
         result = await self._agent.transport.post("/v1/context.pack", payload)
         if reviewed_only and "reviewed_only" in (result.get("ignored_args") or ()):
             raise LoomError(

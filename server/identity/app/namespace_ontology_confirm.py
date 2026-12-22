@@ -30,6 +30,7 @@ from server.identity.api.models_ontology_confirm import (
     NamespaceConfirmOntologyInput,
     NamespaceConfirmOntologyOutput,
 )
+from server.identity.app import vocabulary
 from server.identity.app.namespace_ontology import (
     KIND_WORD,
     RefView,
@@ -43,10 +44,11 @@ from server.identity.store import ontology as ontology_store
 from server.identity.store import ontology_refs as refs_store
 from server.identity.store.ontology_refs import RefRow, ref_row
 
-# not settings: a follow slice holds a repository at most REPO_SLICE_S (20 s) and then
-# leaves it free for a few seconds, and a waiting writer polls at most every 2 s, so a
-# confirm rarely waits; one retry after a busy answer covers a whole slice
+# not a setting: sized to the follow's slice. A slice holds a repository for
+# REPO_SLICE_S (20 s) and its owed tail and then leaves it free for a few seconds, and a
+# waiting writer polls at most every 2 s, so a confirm rarely waits
 LEASE_WAIT_S: Final = 10.0
+# not a setting: with the wait above, one retry after a busy answer covers a whole slice
 BUSY_RETRY_S: Final = 10
 
 _TEXT: Final = {
@@ -111,6 +113,7 @@ async def handle_namespace_confirm_ontology(
             if confirmed:
                 held.sending()
                 await refs_store.insert(confirmed)
+                vocabulary.forget(org, ns)  # this process's next pack drops the marker
     except leases.LeaseBusy as e:
         raise _busy(e.name, org, first, view) from None
     by_ref = {r["declared"]: r for r in confirmed}

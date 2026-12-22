@@ -3,14 +3,17 @@ first, with the stored session.
 
   loom docs search QUERY [--top-k N] [--tag T ... | --all-tags T ...] [--since DATE]
       [--until DATE] [--folder PREFIX ...] [--exact TEXT] [--order relevance|recent]
-      [--machine-authored demote|include|exclude] [--cursor C] [--explain]
-      [--namespace NS] [--org O] [--server URL] [--profile P] [--json] [name=value ...]
+      [--machine-authored demote|include|exclude] [--cursor C] [--reply-chars N]
+      [--page HANDLE] [--explain] [--namespace NS] [--org O] [--server URL] [--profile P]
+      [--json] [name=value ...]
 
   loom docs search 'token validation'
   loom docs search 'token validation' --all-tags adr --all-tags security --since 2026-12-01
   loom docs search 'rollback' --folder runbooks/ --exact ERR_42
   loom docs search 'release notes' --order recent
   loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>
+  loom docs search 'token validation' --top-k 20 --reply-chars 4000
+  loom docs search 'token validation' --reply-chars 4000 --page <the page the answer printed>
   loom docs search 'refund policy' --machine-authored exclude
   loom docs search 'token validation' brute_force=true --explain
 
@@ -27,6 +30,9 @@ After the hits, `ranked by:` names what ranked them: a namespace's vector index 
 exact scan (brute force) with why an indexed namespace was scanned, what ranked the
 words, and the reranker. `brute_force=true` ranks by the exact scan where a namespace has
 an index. A page ordered by date ends with `more: --cursor <cursor>` when another follows.
+An answer cut to `--reply-chars` ends with `more: --page <handle>`: the same search with
+that `--page` prints the passages it left out, in their order, each read again under your
+access now.
 `--machine-authored` places the passages bots and agents wrote: `demote` (the server's
 default) after the rest, `include` where they rank, `exclude` not at all.
 
@@ -132,6 +138,18 @@ def add_search_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         metavar="C",
         help="the next page of a search ordered by date: the cursor the page before printed",
     )
+    p.add_argument(
+        "--reply-chars",
+        type=int,
+        metavar="N",
+        help="keep the answer within N characters; the passages it leaves out are read with "
+        "the --page it prints",
+    )
+    p.add_argument(
+        "--page",
+        metavar="HANDLE",
+        help="the passages an answer cut to --reply-chars left out: the page it printed",
+    )
     p.add_argument("--explain", action="store_true", help="print each passage's scores")
     p.set_defaults(tokens_op=SEARCH_OP)
 
@@ -155,6 +173,8 @@ def _search_body(args: argparse.Namespace, agent: Agent) -> dict[str, Any]:
         "cursor": args.cursor,
         "order": args.order,
         "machine_authored": args.machine_authored,
+        "reply_chars": args.reply_chars,
+        "page": args.page,
     }
     flags.update({name: value for name, value in given.items() if value is not None})
     body = with_flags(flags, args.token_fields)
@@ -333,7 +353,7 @@ def _after_lines(
     """The lines after the hits: with `ranked` (the answer holds a hit) what ranked
     them, then the namespaces the search did not read, the coverage's gaps and its
     summary when the search asked for a `record_time` or the answer is not complete,
-    and the cursor of the next page."""
+    and the cursor of the next page or the page a cut to the reply budget names."""
     lines = [rank_line(answer, recent=recent)] if ranked else []
     if skipped := [str(name) for name in answer.get("namespaces_skipped") or []]:
         more = len(skipped) - SKIPPED_NAMED
@@ -347,6 +367,8 @@ def _after_lines(
             lines.append(str(coverage.get("summary") or ""))
     if cursor := answer.get("next_cursor"):
         lines.append(CLI_TEXT["cli.search.more"].format(cursor=cursor))
+    if page := (((answer.get("cut") or {}).get("next") or {}).get("arguments") or {}).get("page"):
+        lines.append(CLI_TEXT["cli.search.more_page"].format(page=page))
     return [text for text in lines if text]
 
 

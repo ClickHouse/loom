@@ -632,6 +632,29 @@ describe("TaskPanel", () => {
     return must(posted, "When posted section") as HTMLElement;
   };
 
+  // Fails when a flag is drawn as a count row or by its key, leaves its place between the
+  // counts and the sources sentence, or a reminder holding only a flag says it names no count.
+  it("a flag reads as one sentence under the counts", async () => {
+    // A flag is said in words between the counts and the sources, never as a count row.
+    mount("blocked", reminder(withSources({ findings_not_stored: 1, schema_checks_failing: 2, sources_withheld: 1 })));
+    const flagged = await postedSection();
+    expect(
+      [...flagged.querySelectorAll("dt")].map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]).slice(-1),
+    ).toEqual([["Schema checks failed or out of date", "2"]]);
+    expect([...flagged.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
+      "Daily findings are no longer stored.",
+      "1 source has withheld copies. Open Sources",
+    ]);
+    cleanup();
+
+    // A flag alone is not "no count".
+    mount("blocked", reminder({ ...REMINDER_BRIEF, stewardship: {}, waiting: { findings_not_stored: 1 } }));
+    const flag = await postedSection();
+    expect(flag).toHaveTextContent(/not refreshed\.Daily findings are no longer stored\.$/);
+    expect(within(flag).queryByText("The reminder names no count.")).toBeNull();
+    cleanup();
+  });
+
   // Fails when the deletion time is a count row, the sentence or its link is missing, one
   // source reads in the plural, or a brief without the keys draws a sentence.
   it("the two keys render as one sentence with the link", async () => {

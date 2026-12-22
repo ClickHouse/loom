@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
@@ -15,6 +16,7 @@ from server.assistant.app.search_results import documents
 from server.assistant.app.tools import Receipt, Tools
 from server.assistant.domain import context
 from server.code.app.history import holds_tracker_records
+from server.core import cut_deadline
 from server.core.ch import set_query_tag
 from server.core.errors import AssistantUpstreamError
 from server.llm import agent as models
@@ -41,6 +43,8 @@ class State:
     # The answer's fence nonce: random, drawn once, so text a tool returned cannot know
     # the marker that closes the block it sits in (`prompt_fence.fence_untrusted`).
     nonce: str = field(default_factory=prompt_fence.new_nonce)
+    # The loop time the answer is cut at (`runtime._stream`), declared to its tool calls.
+    ends: float = math.inf
 
 
 def _event(obj: str, state: State, **fields: Any) -> dict[str, Any]:
@@ -250,7 +254,12 @@ async def _call(
     from server.assistant.app.runtime import _afford
 
     await _afford(tools.org, tools.namespace)
-    with provider_budget.limited(settings.assistant_answer_ceiling_usd - state.spent) as budget:
+    with (
+        provider_budget.limited(settings.assistant_answer_ceiling_usd - state.spent) as budget,
+        # the answer's cut, which does not move: a search's wait for the local reranker's
+        # slot ends before it, and no wait is taken for an inference that would end past it
+        cut_deadline.cut_at(state.ends),
+    ):
         try:
             receipt = await tools.call(op, args, origin=origin)
         finally:

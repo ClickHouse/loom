@@ -231,7 +231,9 @@ def test_a_refusal_counts_under_the_tier_that_refused_it() -> None:
     assert set(row["by_tier"]["org"]) == {c.consumer for c in driven.calls}
 
 
-def test_the_peak_searches_and_the_backfill_run_beside_the_mix_under_their_tokens() -> None:
+def test_the_peak_searches_and_the_backfill_run_beside_the_mix_under_their_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     def answer(op: str, body: dict[str, Any]) -> httpx.Response:
         if op == ds.BULK_ADD:
             return httpx.Response(429, json={"detail": {"code": "RATE_LIMITED", "tier": "org"}})
@@ -258,6 +260,8 @@ def test_the_peak_searches_and_the_backfill_run_beside_the_mix_under_their_token
     # The back-fill's 429s count toward the refusals row with the mix's.
     assert dsl.refusals_row(driven.calls)["by_tier"] == {"org": {"sync": len(wrote)}}
     kept, keep = _kept()
+    # The refusals are judged here; whether this machine kept a 0.4 s schedule is not.
+    monkeypatch.setattr(dsl, "rate_shortfall", lambda r: "")
     dsl.judge(plan, driven, {}, {}, 0, keep)
     assert kept["streams.peak"]["calls"] == len(peak)
     assert kept["streams.backfill"]["outcomes"] == {"429:org": len(wrote)}
@@ -333,7 +337,8 @@ def test_an_entry_the_build_lacks_is_not_built_and_withholds_the_run() -> None:
         "facet.counts": "the answer holds no facet_counts",
     }
     built = tuple(e for e in dsl.MIX if e.name not in unbuilt)
-    driven = _drive(run, _plan(rate=250.0, entries=built), _ok)
+    # A cap above the plan's 167 arrivals: a loop running late skips no send.
+    driven = _drive(run, _plan(rate=250.0, entries=built, max_in_flight=1000), _ok)
     assert {c.entry for c in driven.calls} == {e.name for e in built}
 
     plan = _plan(seconds=10.0, rate=6.0, entries=built)
@@ -481,7 +486,7 @@ def test_tokens_per_answer_come_from_the_ledger_and_a_bound_refusal_fails() -> N
 
 
 def test_a_replayed_answer_keeps_its_run_id() -> None:
-    plan = _plan(rate=250.0, entries=(dsl.MIX_BY_NAME["assistant.ask"],))  # 100 arrivals
+    plan = _plan(rate=250.0, entries=(dsl.MIX_BY_NAME["assistant.ask"],))  # 167 arrivals
     driven = _drive(_run(), plan, _ok)
     assert driven.calls and {c.run_id for c in driven.calls} == {"run-1"}
 
@@ -531,7 +536,10 @@ def test_a_segment_short_of_its_schedule_withholds_every_row() -> None:
     segment = kept["rows.rate"]["segments"][0]
     assert (segment["segment"], segment["start"], segment["seconds"]) == ("sustained", 0.0, 10.0)
     assert segment["shortfall"].startswith("achieved 8.00/s is more than 5% below")
-    assert kept["entries.search.plain"]["reason"] == f"sustained 0-10 s: {segment['shortfall']}"
+    rows = [row for path, row in kept.items() if path.startswith(("entries.", "rows."))]
+    assert len(rows) == len(dsl.MIX) + len(dsl.RUN_ROWS)
+    reason = f"sustained 0-10 s: {segment['shortfall']}"
+    assert {(r["verdict"], r["reason"]) for r in rows} == {("withheld", reason)}
 
 
 def test_the_rate_row_tells_the_sustained_pieces_apart() -> None:

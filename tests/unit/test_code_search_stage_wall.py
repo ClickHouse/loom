@@ -253,6 +253,7 @@ def handler_env(monkeypatch: pytest.MonkeyPatch, clock: _Clock):
         return 0.30, 0.22, 0.62
 
     monkeypatch.setattr(h, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     monkeypatch.setattr(h, "resolve_code_thresholds", _thresholds)
     from server.embedding import embedder as emb
 

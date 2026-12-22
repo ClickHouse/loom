@@ -1778,10 +1778,13 @@ and shared duplicate selection by phrase completion.
    the process's read batch, sent every half second (`server/memory/app/read_batch.py`);
    one a breadth rule counts is a waited insert before the answer.
 
-Search pages use a versioned payload. A build accepts only its own page version, so a
-build that cannot enforce governed-hit freshness cannot read a page that carries one.
-Page handles may therefore answer `page_expired` across an upgrade or rollback; the
-caller repeats the original search. The payload version changes for all pages together.
+Search pages use a versioned payload: version 2 holds a memory search's ranked tail,
+version 3 the hits a reply budget cut from a `search.query` or `knowledge.search` reply
+(`loom_search/parked.py`), a memory hit as version 2 holds it and any other by its
+address. A reader accepts only the versions it serves, so a build that cannot enforce
+governed-hit freshness cannot read a page that carries one. Page handles may therefore
+answer `page_expired` across an upgrade or rollback; the caller repeats the original
+search.
 
 With `LOOM_ADAPTIVE_THRESHOLDS` on, the similarity gates come from the embedder's own
 cosine distribution (`memory/app/embedder_calibration.py`); the scalar settings are the
@@ -2595,7 +2598,11 @@ fold, with no I/O: `live_reviews`, `derive_confirmation`, `projection`, `repeat_
   that asked for it.
 - **Erasure.** A namespace erasure deletes the namespace's records; a user's replaces the
   user as the actor with `<erased>` and clears their reason and note, so a decision's
-  confirmation still folds. A purged decision's records go with it
+  confirmation still folds, and replaces the user in `verified_by` of every memory of any
+  writer, on every version, with `human:<erased>` (`process:<erased>` for a service
+  account's check), keeping `verified_at` and `verified_sha256`: the attestation the
+  scrubbed records project (`verified_by.scrub`, under the Postgres authority after
+  `pg_verified_by.scrub`). A purged decision's records go with it
   (`decision_purge.purge_decisions`).
 
 The extractor reads the records of its own rows on a document once per run: it leaves a
@@ -2662,7 +2669,12 @@ document bucket configured, the bucket objects left under the erased namespaces
 namespace); a non-zero count re-opens `documents.tombstone`. Under the Postgres authority
 the census also counts the compiler-tier upload parts left under the namespaces' prefixes
 of `<document_s3_prefix>-scip/` (`objects.code_scip_parts`), which re-opens
-`code_index.purge`. The registry is in
+`code_index.purge`. On a versioned document bucket that no lifecycle rule expires
+noncurrent versions in, it counts the erased originals' noncurrent versions too
+(`objects.noncurrent_versions`, the first page of the version listing per namespace that
+holds one, past the versions a legal hold keeps). No step can delete those, so they
+re-open none: a census whose only residue they are fails the saga with a reason that
+names the missing rule, and the run after an operator adds it passes. The registry is in
 `server/erasure/store/census.py`:
 
 | List                     | Holds                                                                                                                                                                                    |
@@ -2671,6 +2683,12 @@ of `<document_s3_prefix>-scip/` (`objects.code_scip_parts`), which re-opens
 | `STEP_ONLY_TABLES`       | Tables a step clears that the census does not count (the shared embeddings a user erasure deletes, consolidated tombstones, term aggregates, session outcomes, the code index purge, …). |
 | `CANONICAL_OWNER_TABLES` | Authentication registries keyed by canonical sign-in subject, erased by their owning lifecycle rather than a memory `user_id` or namespace saga.                                         |
 | `NO_MEMORY_CONTENT`      | Every other table, each with the reason it holds no content in scope.                                                                                                                    |
+
+`PERSON_ID_TABLES` names, for each table with a column that holds a person's identifier
+(an address, an upstream account id, a member list, an upstream author, login or speaker,
+a requester, an addressee), the person erasure step that erases it (its census row's
+`speaker_step`) or why none does;
+`tests/unit/test_every_table_is_classified.py` finds those tables by their columns.
 
 The row links (`entity_triple_rows`, `entity_edge_rows`, `entity_type_rows`) carry the
 row's writer as `user_id`, so a user's erasure finds them after the row itself is gone.
@@ -2739,8 +2757,21 @@ owns stays cancelled. Under the Postgres authority nothing is copied: a cancel i
 
 The terminal row carries `residue_count`, `residue` (per table, and the object count),
 `verified_at` and `census` (every count, zeros included, when the census counted every
-store). A resumed saga re-runs the owning step of any table the last census found rows in,
-and always re-runs `verify.residue`. Every step deletes, none tombstones: lightweight
+store), and its `detail` the record of every store the run reached (`copies_reached`,
+`server/erasure/domain/receipts.py`): each census key with what is left there and the
+step that owns it, the bucket's noncurrent versions with when a lifecycle rule removes
+them, the process caches with the time by which every server cache entry and memo entry
+that holds content is gone (`ttl_cache.ENTRY_LIFE_MAX_S` after the run ends, which
+`TtlCache.put` and `ttl_cache.memo` enforce; the code index's memo of the Python modules
+it reads for re-exports is the one exception, since its module is part of the extraction
+stamp), and the mirrors reached. The record is stamped with the run's terminal time, and
+`erasure.status` serves it only when that time is the row's `completed_at`: a build N-1
+run that resumes and ends the saga keeps the `detail` it read, and its row answers no
+record rather than the earlier run's. An abandoned row keeps its last run's record,
+restamped, when the record carries that run's end; a record a build N-1 run kept is
+dropped. A resumed saga re-runs the owning step of any table the last census found rows
+in, and always re-runs `verify.residue`.
+Every step deletes, none tombstones: lightweight
 `DELETE FROM` on the tables in `LIGHTWEIGHT_PURGE_TABLES`, `ALTER TABLE … DELETE` on the
 rest, each mutation tagged and polled to completion, and the census counts every row of the
 scope. `tests/unit/test_every_table_is_classified.py` fails on a table in none of the four

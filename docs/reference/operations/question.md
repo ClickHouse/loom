@@ -23,6 +23,7 @@ Answer a question as a writer of the namespace its inbox belongs to; send that n
 | `choice` | `str` | required | An option id, `recommended`, or `other` with `text`. |
 | `text` | `str` | `''` | The answer in your own words; required with `other`, unused with an option. |
 | `note` | `str` | `''` | Why you chose it; recorded as the decision's reasoning. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -56,6 +57,7 @@ Ask, or with `question_id` read a question asked before and wait for its answer.
 | `question_id` | `str` | `''` | A question asked before: read it, and with `wait_seconds` wait for its answer. |
 | `idempotency_key` | `str` | `''` | Your key for this question; the same key returns the question it asked first. '' derives one from the run, the question and the option ids. |
 | `wait_seconds` | `int` | `0` | Seconds to wait for an answer while the question is open, up to 30; 0 returns at once. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

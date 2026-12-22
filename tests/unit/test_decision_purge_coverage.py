@@ -1,9 +1,13 @@
 """Every table that names a memory by key or id is purged with an extractor decision or
-says why not: a table added with such a column and in neither map fails here. Postgres
-tables are pinned in tests/unit/test_pg_authority.py."""
+says why not: a table added with such a column and in neither map fails here, and so
+does a ClickHouse table the purge deletes from outside the journal paths it holds.
+Postgres tables are pinned in tests/unit/test_pg_authority.py, and the purge's Postgres
+deletes are held to their path by `DELETE_SITES` in
+tests/unit/test_governance_removal_paths.py."""
 
 from __future__ import annotations
 
+from server.core import governance_journal
 from server.memory.store import decision_purge
 from tests.unit.schema_ddl import columns, tables
 
@@ -16,12 +20,24 @@ _KEYED = {
     "window_keys",
 }
 _CH = {t for t in decision_purge.DECISION_PURGE_TABLES if not t.startswith("pg:")}
+# A table whose store enters a path of its own for the purge's delete, and the path.
+_OWN_PATH = {"loom.decision_sources": "store.derived"}
 
 
 def test_every_table_naming_a_memory_is_purged_or_says_why_not() -> None:
     named = {f"loom.{t}" for t in tables() if _KEYED & set(columns(t))}
     assert named - _CH - set(decision_purge.NOT_PURGED) == set()
     assert not _CH & set(decision_purge.NOT_PURGED)
+
+
+def test_every_purged_clickhouse_table_is_inside_a_path_the_purge_holds() -> None:
+    """The purge runs inside `decision.purge`: a delete on a table neither that path nor
+    the store's own holds counts a governance bypass in the running server."""
+    paths = governance_journal.REMOVAL_PATHS
+    for table, path in _OWN_PATH.items():
+        assert table in paths[path].tables, f"{path} does not hold {table}"
+    outside = sorted(_CH - paths["decision.purge"].tables - set(_OWN_PATH))
+    assert not outside, f"add {outside} to decision.purge in server/core/governance_journal.py"
 
 
 def test_every_reason_says_something() -> None:

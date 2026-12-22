@@ -31,6 +31,7 @@ from server.memory.domain.code_change import CodeChangePolicy
 from server.memory.domain.curator import Mode as CuratorMode
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.rerank_names import RerankName
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN, GrantRoleStr
 from server.operations.reply_shape import ReplyChars
 
@@ -164,6 +165,11 @@ class NamespaceRegisterInput(BaseModel):
     # Labels on the namespace: omitted or null keeps the stored ones, a list sent replaces
     # them whole and `[]` clears them. The `auto-registered` marker stays the row's.
     tags: list[str] | None = Field(default=None, fail_fast=True)
+    # "restricted" makes this registered namespace restricted: a read or write then needs a
+    # token that names it and a live direct grant of the caller's own. Only a person who
+    # would pass those checks at admin may send it. Narrowing only: no value returns a
+    # namespace to standard.
+    classification: Literal["restricted"] | None = None
     # The class requests into this namespace run as when the
     # token carries no `traffic_class` claim. Stored on the row as the tag
     # `traffic_class:<value>` (the onboarding kit's spelling); a bench class
@@ -355,6 +361,8 @@ class NamespaceRegisterOutput(BaseModel):
     updated_at: datetime
     # The visibility stored by this write (`private` for a restricted namespace).
     visibility: VisibilityStr = "private"
+    # The classification this write stored.
+    classification: Literal["standard", "restricted"] = "standard"
     # When a change of `retention_days` reaches the rows written before it, as an
     # estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering
     # deletes them after their restamp and the TTL merge it schedules. Null when the
@@ -368,7 +376,7 @@ class NamespaceRegisterOutput(BaseModel):
     attribution_preview: AttributionPreviewField = None
 
 
-class NamespaceListInput(BaseModel):
+class NamespaceListInput(PerItemInput):
     org: str
     # True lists active namespaces only; false includes soft-deleted ones.
     active_only: bool = True
@@ -423,7 +431,7 @@ class NamespaceListOutput(BaseModel):
     truncated: bool = False
 
 
-class NamespaceGetInput(ReplyChars):
+class NamespaceGetInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
 
@@ -578,7 +586,7 @@ class NamespaceDeleteOutput(BaseModel):
     sources_retired: list[str] = Field(default_factory=list)
 
 
-class NamespaceBrowseInput(ReplyChars):
+class NamespaceBrowseInput(ReplyChars, PerItemInput):
     org: str
     # Substring match on the namespace name or description, or on a public
     # namespace's guide summary.
@@ -698,7 +706,7 @@ class NamespaceCancelRequestOutput(BaseModel):
     cancelled_at: datetime | None = None
 
 
-class NamespaceListMineInput(ReplyChars):
+class NamespaceListMineInput(ReplyChars, PerItemInput):
     org: str
     # Whose memberships to list, used only when the request carries no authenticated
     # caller (dev mode).
@@ -780,7 +788,7 @@ class NamespaceListMineOutput(BaseModel):
     completes_registration: list[_CompletableEntry] = Field(default_factory=list)
 
 
-class NamespaceListAccessibleInput(BaseModel):
+class NamespaceListAccessibleInput(ReplyChars):
     org: str
 
 
@@ -935,7 +943,7 @@ class _SnapshotAuditRow(BaseModel):
     subject_json: Annotated[str, CONTENT]
 
 
-class NamespaceSnapshotInput(BaseModel):
+class NamespaceSnapshotInput(PerItemInput):
     """Freeze a namespace's curated state as a portable JSON payload.
 
     `include_embeddings=False` lets the target re-embed under its own model;
@@ -1015,7 +1023,9 @@ class NamespaceRestoreOutput(BaseModel):
     snapshot_id: str
     # `memories`, `types` and `grants` as the payload counted them, and `erased_skipped`,
     # how many of its memories an erasure had removed from the target (always 0 under
-    # ClickHouse); on a replay, the counts its first restore recorded.
+    # ClickHouse), and `grants_public_reserved`, its grants to the reserved subject
+    # `public` left out, when there were any; on a replay, the counts its first restore
+    # recorded.
     counts: dict[str, int]
 
 

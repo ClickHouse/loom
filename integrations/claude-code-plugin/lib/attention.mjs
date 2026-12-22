@@ -231,6 +231,52 @@ export function conflictsAttention({ count, serverUrl, namespace }) {
   };
 }
 
+/** `word` as one word of a POSIX shell command: as is when no shell reads any of its
+ *  characters, else single-quoted, a quote in it written `'\''`. */
+const shellWord = (word) => (/^[\w./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`);
+
+/** Slot 5 and its notice from a startup pack's `section_meta.vocabulary.stale_count`
+ *  (served to the namespace's admins only): the team vocabulary terms whose code refs
+ *  changed or went missing. The agent's line names the marker it will see on such a
+ *  term's line; both link Structure's possibly stale terms. Nothing for no such term, no
+ *  namespace or a URL that does not parse. */
+export function vocabularyAttention({ count, serverUrl, namespace }) {
+  const n = Number(count);
+  if (!Number.isSafeInteger(n) || n <= 0 || !namespace) return { items: [], notices: [] };
+  let structure;
+  try {
+    structure = new URL("/settings", serverUrl);
+    structure.searchParams.set("namespace", namespace);
+    structure.searchParams.set("tab", "structure");
+    structure.searchParams.set("filter", "stale");
+  } catch {
+    return { items: [], notices: [] };
+  }
+  const terms = n === 1 ? "1 team vocabulary term" : `${n} team vocabulary terms`;
+  const review =
+    n === 1 ? "1 term may no longer match the code. Review it" : `${n} terms may no longer match the code. Review them`;
+  return {
+    items: [
+      {
+        slot: 5,
+        key: "vocabulary-stale",
+        line: `${terms} may no longer match the code; if a Team vocabulary line marked [possibly stale] comes up, tell the user and link ${structure}.`,
+        noun: ["possibly stale team vocabulary term", "possibly stale team vocabulary terms"],
+        count: n,
+        weekly: true,
+      },
+    ],
+    notices: [
+      {
+        priority: 4,
+        key: "vocabulary-stale",
+        text: `Team vocabulary: ${review}: ${structure} (or \`loom ontology stale --namespace ${shellWord(namespace)}\`).`,
+        state: { count: n },
+      },
+    ],
+  };
+}
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const OFFER_EVERYWHERE = "; offer to apply one everywhere with loom_op memory.apply_everywhere.";
 

@@ -36,6 +36,7 @@ from server.core.read_envelope import (
     CoverageNotes,
     CoverageView,
     Cut,
+    RerankLeg,
     SourceCoverage,
 )
 from server.core.tag_sql import BlankFreeTags
@@ -68,10 +69,14 @@ from server.knowledge.api.models_discussion import (
     TranscribedByOut,
 )
 from server.knowledge.api.models_docset import (
+    SOURCE_FILTER_WIRE_MAX,
     URI_PREFIXES_MAX,
+    DateBasis,
     LiteralOutcome,
     LiteralPass,
     LiteralText,
+    SourceKind,
+    SourceName,
     WholeIdentifier,
     clean_uri_prefixes,
 )
@@ -88,7 +93,7 @@ from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind
 from server.knowledge.domain.deleted_reasons import DeletedReason
 from server.knowledge.domain.discussion import TURNS_CURSOR_CHARS, CitedSpan, Kind
-from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
+from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
 from server.knowledge.domain.drafts import NOTE_CHARS_MAX
 from server.knowledge.domain.frontmatter import (
     PROPERTY_FILTERS_MAX,
@@ -118,6 +123,7 @@ from server.memory.api.models_crud import CodeLink
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
 from server.operations.reply_shape import ReplyChars, ReplyResume
@@ -145,7 +151,7 @@ ReplacesEntry = Annotated[str, Field(min_length=1, max_length=2048)]
 DecisionEntry = Annotated[str, Field(min_length=1, max_length=300)]
 
 
-class KnowledgeAddInput(BaseModel):
+class KnowledgeAddInput(PerItemInput):
     org: str
     namespace: str
     # The document's stable identifier in the namespace; `get`, `upsert` and `delete` name it.
@@ -570,7 +576,7 @@ class _SearchHit(Evidence):
     _lowered_by: str | None = PrivateAttr(default=None)
 
 
-class KnowledgeSearchInput(ReplyChars):
+class KnowledgeSearchInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     # Natural-language query; it is embedded for the vector leg and tokenized for BM25.
@@ -587,15 +593,26 @@ class KnowledgeSearchInput(ReplyChars):
     # the source's date. Unset = any age.
     since_seconds: int | None = None
     # Keep only chunks of documents dated at or after this time, ISO 8601 with an
-    # offset: a document's date is its `source_modified_at`, or its write time when it
-    # has none. Unset = no lower bound.
+    # offset: by `date`, a document's `source_modified_at` (its write time when it has
+    # none) or its creation time. Unset = no lower bound.
     since: AwareDatetime | None = None
     # Keep only chunks of documents dated at or before this time, by the date `since`
     # compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper
     # bound.
     until: AwareDatetime | None = None
-    # At most this many hits are returned (1-100).
-    top_k: int = Field(default=5, ge=1, le=MAX_SEARCH_TOP_K)
+    # The date `since` and `until` compare: modified (the source's last change, else the
+    # write time) or created (when the document was created at its source; a document
+    # with no creation time is left out and counted in `coverage.trimmed.no_created_at`).
+    date: DateBasis = "modified"
+    # Keep only documents from these sources, by name, their mirrored copies included; a
+    # name the caller cannot read is refused (`unknown_source`). At most
+    # `search_sources_max` names. Empty = every source.
+    sources: list[SourceName] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
+    # Keep only documents from sources of these kinds (a source's `kind`); with `sources`,
+    # both must hold. At most `search_sources_max` kinds. Empty = every kind.
+    kinds: list[SourceKind] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
+    # At most this many hits are returned (1 to `search_top_k_max`, 100 by default).
+    top_k: int = Field(default=5, ge=1, le=SEARCH_TOP_K_WIRE_MAX)
     # "this" → input.namespace only, and for a collection the collections inside it the
     # caller reads, up to `knowledge_search_max_namespaces` (with `known_as_of`, the
     # collection alone); "all_mine" → also the caller's own namespaces, up to the same
@@ -611,17 +628,23 @@ class KnowledgeSearchInput(ReplyChars):
     # semantic: vector only;
     # lexical: BM25 only.
     search_mode: Literal["hybrid", "semantic", "lexical"] = "hybrid"
-    # recent: the documents that hold a word of the query, newest first by the date
-    # `since` compares, one unscored hit per document; it needs `search_mode: "lexical"`
-    # and takes no `rerank` or `narrow_spans`. Default relevance: hits best first.
+    # recent: the documents that hold a word of the query, newest first by their last
+    # change, one unscored hit per document; it reads by words alone, so it serves
+    # `search_mode` as lexical with no reranker and no `narrow_spans`, each named in
+    # `applied`. With no word in the query it needs `contains` or a filter (`sources`,
+    # `kinds`, `uri_prefix`, `tags`, `since`, `until`). Default relevance: hits best first.
     order: Literal["relevance", "recent"] = "relevance"
     # The `next_cursor` of the page before, to read the next page of a search with
     # `order: "recent"`; send it with the same query and filters (`top_k` may change).
     # Unset reads the first page.
     cursor: str | None = None
-    # The handle a cut reply's continuation names for the rest of its hits. One that is
-    # unknown or expired answers no hits with `abstain_code: "page_expired"`: run the
-    # search again. Empty (the default) runs the search.
+    # The handle a reply cut by its budget names in `cut.next` for the hits it left out.
+    # A page runs no search: each hit is read again under the caller's current access, in
+    # its first place, and one that changed or that the caller may no longer read is
+    # counted in `coverage.withheld.changed_since_page`. One unknown, expired (after
+    # `search_page_ttl_s`) or parked for another caller answers no hits with
+    # `abstain_code: "page_expired"`: run the search again. Empty (the default) runs the
+    # search.
     page: str = Field(default="", max_length=120)
     # all: keep only chunks whose text or context holds every word of the query (a run
     # of letters or digits of three bytes or more), in every mode; a query of more than
@@ -691,8 +714,9 @@ class KnowledgeSearchInput(ReplyChars):
     brute_force: bool = False
     # Record time: search the passages `namespace` served at that instant, ranked with
     # today's model, with a `coverage` block. One namespace is read: `namespaces`, an
-    # explicit `namespace_scope: "all_mine"`, `order: "recent"`, `cursor` and
-    # `live_sources` are refused with it. None = what is held now.
+    # explicit `namespace_scope: "all_mine"`, `order: "recent"`, `cursor`,
+    # `live_sources`, `glossary`, `sources`, `kinds` and `date: "created"` are refused
+    # with it. None = what is held now.
     known_as_of: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # Experimental: also return, after the hits, passages that hold another name of a
     # governed definition the query names (docs/features/knowledge.md). Default off.
@@ -888,6 +912,16 @@ class KnowledgeSearchOutput(BaseModel):
     # Not on the wire: the hits `lifecycle: exclude_archived` left out of the ranking,
     # which the op's handler counts in `coverage.trimmed`.
     _archived_trimmed: int = PrivateAttr(default=0)
+    # Not on the wire: the documents a creation-date filter left out for recording no
+    # creation time, which the op's handler counts in `coverage.trimmed`.
+    _no_created_at: int = PrivateAttr(default=0)
+    # Not on the wire: the reranker a search ordered by date skipped (None when none
+    # would have applied), which the coverage's documents leg names.
+    _rerank: RerankLeg | None = PrivateAttr(default=None)
+    # Not on the wire: on a parked page, the blob it was read from, the index in it of each
+    # served hit's ref and of the first ref the page did not read (None at the list's
+    # end): where a further cut continues (`parked.park`).
+    _parked_page: tuple[str, list[int], int | None] | None = PrivateAttr(default=None)
 
     @property
     def query_vec(self) -> list[float]:
@@ -953,7 +987,7 @@ class _KnowledgeBulkEntry(BaseModel):
     )
 
 
-class KnowledgeBulkAddInput(BaseModel):
+class KnowledgeBulkAddInput(PerItemInput):
     """Batched ingestion: many documents in one CH round-trip.
 
     Same per-doc behavior as `knowledge.add`: each entry replaces the document at its
@@ -1113,7 +1147,7 @@ class CharRange(ClosedModel):
     end: int | None = Field(default=None, ge=0)
 
 
-class KnowledgeGetInput(ReplyResume):
+class KnowledgeGetInput(ReplyResume, PerItemInput):
     """Fetch a single document by source_uri.
 
     Returns the latest non-superseded version by default; set
@@ -1210,7 +1244,7 @@ class DocumentPassage(BaseModel):
     hidden: str = ""
 
 
-class KnowledgeOutlineInput(ReplyChars):
+class KnowledgeOutlineInput(ReplyChars, PerItemInput):
     """A document's table of contents, as recorded on its chunks at ingest,
     and optionally one section's assembled text.
 
@@ -1301,7 +1335,7 @@ class KnowledgeOutlineOutput(BaseModel):
     hidden_omitted: int = 0
 
 
-class KnowledgeSynthesizeInput(BaseModel):
+class KnowledgeSynthesizeInput(PerItemInput):
     """Complete a task over WHOLE documents, not a search slice:
     every active chunk of the named documents is read in order, in windows
     that respect section boundaries, each window is noted once, and the notes
@@ -1614,7 +1648,7 @@ class KnowledgeGetOutput(FetchEvidence):
     hold_ids: list[str] | None = None
 
 
-class KnowledgeListInput(ReplyChars):
+class KnowledgeListInput(ReplyChars, PerItemInput):
     """Paginated listing of the documents of one namespace or several, for curation tools."""
 
     org: str
@@ -1897,7 +1931,7 @@ class KnowledgeListOutput(BaseModel):
     _row_cursor: Callable[[int], str] | None = PrivateAttr(default=None)
 
 
-class KnowledgeDeleteInput(BaseModel):
+class KnowledgeDeleteInput(PerItemInput):
     """Soft-delete a document by source_uri: writes its tombstone.
 
     The tombstone retires the chunk versions older than it (a write committing beside
@@ -2057,7 +2091,7 @@ class KnowledgeRestoreOutput(BaseModel):
     decisions_not_restored: DecisionsNotRestored = Field(default_factory=DecisionsNotRestored)
 
 
-class KnowledgeUpdateMetadataInput(BaseModel):
+class KnowledgeUpdateMetadataInput(PerItemInput):
     """Edit doc-level metadata (title, description, tags, automatic anchors, content checks,
     the documents it replaces), or confirm that a stale section still holds after its code
     changed (`confirm`). Leaves chunk embeddings and stored context alone unless
@@ -2218,7 +2252,7 @@ class KnowledgeReadsOutput(BaseModel):
     reads: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class KnowledgeDedupListInput(BaseModel):
+class KnowledgeDedupListInput(PerItemInput):
     """List cross-URI doc duplicates and (optionally) chunk-overlap
     clusters. ADMIN-only."""
 
@@ -2393,7 +2427,7 @@ class KnowledgeIngestOutput(BaseModel):
     ignored_args: list[str] = Field(default_factory=list)
 
 
-class KnowledgeIngestStatusInput(ReplyChars):
+class KnowledgeIngestStatusInput(ReplyChars, PerItemInput):
     """A knowledge.ingest job's state, stage, coverage, failure and published
     revision."""
 
@@ -2594,7 +2628,7 @@ class DatasetOut(BaseModel):
     rows: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class KnowledgeDatasetGetInput(ReplyChars):
+class KnowledgeDatasetGetInput(ReplyChars, PerItemInput):
     """The typed datasets an ingested file's tables became: their schemas,
     what needs a person's answer, the rows rejected and, on request, the first
     rows."""
@@ -2618,7 +2652,7 @@ class KnowledgeDatasetGetOutput(BaseModel):
     datasets: list[DatasetOut] = Field(default_factory=list)
 
 
-class KnowledgeDatasetApproveInput(BaseModel):
+class KnowledgeDatasetApproveInput(PerItemInput):
     """Approve a dataset's schema, retyping the columns named: its rows are
     typed again from the stored extraction under a new snapshot. A later
     revision of the source with the same columns keeps the approval."""

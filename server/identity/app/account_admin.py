@@ -13,7 +13,7 @@ from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from typing import Any
 
-from server.auth import agents, machines, namespace_rows, revocation, sso_links
+from server.auth import agents, bot_flags, machines, namespace_rows, revocation, sso_links
 from server.auth.grant_claims import (
     account_change,
     bot_change,
@@ -28,6 +28,7 @@ from server.core.naming import SSO_NAMESPACE_PREFIX
 from server.core.principals import account_address_refusal
 from server.core.shielded import drain_waits_for, to_its_end
 from server.observability import audit
+from server.operations.base import Role
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -527,13 +528,20 @@ def bot_from(
     max_agents: int = 1000,
     max_access_token_s: int = machines.TOKEN_TTL,
     platform_admin: bool = False,
+    read_only: bool = False,
+    grants_only: bool = False,
+    grants_only_max_role: str = "viewer",
+    acting_for: str = "attribution",
 ) -> machines.Machine:
     """A bot from what an operator gave; ValueError says what is wrong. With
     `agent_claim`, a trust whose agents each get their own subject and
     namespace (server/auth/agents.py); its namespace roles are what they share.
     `max_access_token_s` caps each token, the hour-long default included. With
     `platform_admin`, every token carries that role, which spans every org: it
-    names no namespace and tells no agents apart."""
+    names no namespace and tells no agents apart. The flags narrow the bot
+    (server/auth/bot_flags.py): `read_only` holds every role at viewer, `grants_only`
+    manages persons' grants up to `grants_only_max_role` and reads nothing, and
+    `acting_for` `strict` reads for a person only what that person may read."""
     from server.auth.authz import GRANT_ROLES
 
     if not _BOT_NAME.fullmatch(name):
@@ -581,6 +589,13 @@ def bot_from(
         )
     if not (trust or public_key_pem):
         raise ValueError("give the bot a public key or a CI trust")
+    _check_flags(
+        platform_admin=platform_admin,
+        read_only=read_only,
+        grants_only=grants_only,
+        max_role=grants_only_max_role,
+        acting_for=acting_for,
+    )
     jwks_uri = jwks_uri.strip()
     if jwks_uri and not (trust and jwks_uri.startswith("https://")):
         raise ValueError("a jwks_uri is the https address of a CI trust's issuer keys")
@@ -612,7 +627,45 @@ def bot_from(
         "max_agents": max_agents,
         "max_access_token_s": max_access_token_s,
         "platform_admin": platform_admin,
+        **bot_flags.to_row(
+            bot_flags.BotFlags(
+                read_only=read_only,
+                grants_only=grants_only,
+                grants_only_max_role=(
+                    Role.WRITER if grants_only_max_role == "writer" else Role.VIEWER
+                ),
+                acting_for="strict" if acting_for == "strict" else "attribution",
+            )
+        ),
     }
+
+
+def _refuse_dropping_flags(existing: machines.Machine, bot: machines.Machine) -> None:
+    """Refuse a replace that would leave unset a flag or attribute the saved bot carries:
+    the caller passes it again, or clears it on purpose (`clear_flags`)."""
+    dropped = bot_flags.dropped(bot_flags.from_row(existing), bot_flags.from_row(bot))
+    if dropped:
+        raise ValueError(
+            f"replacing bot {bot['name']!r} would drop {', '.join(dropped)}; "
+            "pass them again, or clear_flags (--clear-flags) to drop them"
+        )
+
+
+def _check_flags(
+    *, platform_admin: bool, read_only: bool, grants_only: bool, max_role: str, acting_for: str
+) -> None:
+    """A bot narrowed one way: read-only or grants-only, and no narrowing flag beside
+    platform_admin, whose reach no flag of its tokens would bound."""
+    if max_role not in ("viewer", "writer") or acting_for not in ("attribution", "strict"):
+        raise ValueError(
+            "grants_only_max_role is viewer or writer, and acting_for attribution or strict"
+        )
+    if read_only and grants_only:
+        raise ValueError("a bot is read-only or grants-only, not both")
+    if platform_admin and (read_only or grants_only or acting_for == "strict"):
+        raise ValueError("a platform-admin bot takes no read-only, grants-only or strict flag")
+    if max_role == "writer" and not grants_only:
+        raise ValueError("a maximum role is a grants-only bot's (--grants-only writer)")
 
 
 def _wanted_claims(claims: list[str]) -> dict[str, str]:
@@ -682,17 +735,30 @@ async def create_bot(
     replace: bool,
     admitted: frozenset[str] | None = None,
     may_name: Admit | None = None,
-) -> None:
+    clear_flags: bool = False,
+) -> machines.Machine | None:
     """Save `bot`, over the one of its name when `replace` (or a disabled one), and end the
-    tokens the one it replaces holds; SaveUnfinished for a failure from the save on, which
-    a caller tells apart by type, not by the failure's own. `admitted`, the orgs
-    `admit_bot_move` admitted (the host CLI passes none), is checked under the bot's lock
-    against the org of the bot saved under the name: GrantBusyError (retry) when a replace
-    moved it to another org since. `may_name` says whether a refusal may name a trust of
-    an org the create does not act in (`_shown`)."""
+    tokens the one it replaces holds; return that bot, None for a new name. SaveUnfinished
+    for a failure from the save on, which a caller tells apart by type, not by the
+    failure's own. `admitted`, the orgs `admit_bot_move` admitted (the host CLI passes
+    none), is checked under the bot's lock against the org of the bot saved under the
+    name: GrantBusyError (retry) when a replace moved it to another org since. `may_name`
+    says whether a refusal may name a trust of an org the create does not act in
+    (`_shown`).
+
+    A narrowing flag is set only once every replica enforces it (`bot_flags.state`). A
+    replace is the one way a flag or attribute changes: one that would leave unset a
+    flag or attribute the saved bot carries is refused unless `clear_flags`, naming each
+    as `loom bot create` takes it (`bot_flags.dropped`)."""
     from server.core.ch import get_client
 
     name = bot["name"]
+    if bot_flags.from_row(bot).narrowing() and await bot_flags.state() != "enforced":
+        raise ValueError(
+            "read-only, grants-only and strict bots wait until every replica in loom.instances "
+            f"runs migration {bot_flags.BOT_FLAGS_MIGRATION} or later (ops.capabilities "
+            "reports bot_flags: pending)"
+        )
     if bot["max_access_token_s"] != machines.TOKEN_TTL and not (
         await machines.access_token_maximum_ready(get_client())
     ):
@@ -705,7 +771,12 @@ async def create_bot(
         raise ValueError(f"{machines.subject(name)} is revoked outright; it could never sign in")
     with drain_waits_for(f"bot-create {name}"):  # its cutoff starts once its claims are released
         existing = await _save_checked(
-            bot, by=by, replace=replace, admitted=admitted, may_name=may_name
+            bot,
+            by=by,
+            replace=replace,
+            admitted=admitted,
+            may_name=may_name,
+            clear_flags=clear_flags,
         )
         try:
             cutoff = await _cut_off_and_audit(bot, existing, by=by)
@@ -714,6 +785,7 @@ async def create_bot(
     if cutoff is not None:
         # Returning once every replica is past it lets the new key's first token live.
         await revocation.wait_out(cutoff)
+    return existing
 
 
 async def _save_checked(
@@ -723,6 +795,7 @@ async def _save_checked(
     replace: bool,
     admitted: frozenset[str] | None,
     may_name: Admit | None,
+    clear_flags: bool,
 ) -> machines.Machine | None:
     """Save `bot` under the claims its checks need, and return the bot of its name it
     replaces, active or disabled. SaveUnfinished for a failure once the save began. The
@@ -764,6 +837,8 @@ async def _save_checked(
             existing = live or await machines.get(name, active_only=False)
             if admitted is not None and existing is not None and existing["org"] not in admitted:
                 raise machines.moved(name)
+            if existing is not None and not clear_flags:
+                _refuse_dropping_flags(existing, bot)
             if bot["agent_claim"]:
                 await _refuse_overlap(name, may_name)
             if bot["issuer"]:
@@ -844,6 +919,7 @@ async def _audit_created(
         "issuer": bot["issuer"],
         "max_access_token_s": bot["max_access_token_s"],
         "platform_admin": bool(bot.get("platform_admin", False)),
+        "flags": bot_flags.to_claim(bot_flags.from_row(bot)) or {},
     }
     left = org if existing is None else existing["org"]
     if left != org:

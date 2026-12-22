@@ -137,6 +137,8 @@ REASON_WORDS: Final = {
     "not_configured": "not configured",
     "sources_unread": "source states could not be read",
     "cards_unread": "source cards could not be read",
+    "sets_pending": "document sets not counted yet",
+    "sets_unread": "document sets could not be read",
     "lexical_capped": "very common words ranked over a sample",
     "budget": "too many live calls at once",
     "registration_refused": "its checks failed",
@@ -216,6 +218,9 @@ class Applied(BaseModel):
     setting: str | None = None
     # Why it was served differently, as a code (`no_query`).
     reason: str | None = None
+    # The `include_per_item` entry's count of what the read left out that the caller may
+    # read: 0 when none, None when the count failed; None on every other entry.
+    left_out: int | None = Field(default=None, ge=0)
 
 
 class Cut(BaseModel):
@@ -915,3 +920,21 @@ def budget_share(chars: int | None) -> Iterator[None]:
         return
     with bind_budget(dataclasses.replace(held, chars=max(chars, 0))):
         yield
+
+
+def with_clamp(payload: dict[str, Any], budget: ReplyBudget) -> dict[str, Any]:
+    """`payload` with the call's clamped `reply_chars` named in `applied`, with the
+    setting that clamped it when the transport ceiling did: what the transport adds to a
+    reply whose budget a lower bound set, and what a handler that fits itself measures."""
+    if budget.bound_by == "transport_ceiling":
+        applied = Applied(
+            field="reply_chars",
+            requested=budget.clamped_from,
+            served=budget.chars,
+            setting="mcp_reply_max_chars",
+        )
+    else:
+        applied = Applied(field="reply_chars", requested=budget.clamped_from, served=budget.chars)
+    held = payload.get("applied")
+    entries = held if isinstance(held, list) else []
+    return {**payload, "applied": [*entries, applied.model_dump(exclude_none=True)]}

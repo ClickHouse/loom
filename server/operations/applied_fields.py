@@ -61,11 +61,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # switch names it in `ignored_args`; nothing else in the answer tells. A server a
     # release behind names the attribution opt-out lists and `dry_run` there too and writes
     # the rest of the call; a current one answers no `attribution_preview` for empty lists.
+    # A server that does not restrict names `classification` and stores nothing of it.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "classification": "classification",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
@@ -159,6 +161,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "reply_offset": "",
         "turns_cursor": "",
     },
+    # A server a release behind answers the first page again for a continuation's
+    # `cursor`, and names it in `ignored_args`.
+    "knowledge.catalog": {"cursor": ""},
     "knowledge.citations.check": {"include_turns": ""},
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {
@@ -193,16 +198,22 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A meeting's or chat's hit answers its first and last cited turns with or without
     # `include_turns`: `ignored_args` alone tells. A server that does not match whole
     # identifiers answers every chunk that holds the literal anywhere, and one a release
-    # behind leaves no tag out. One a release behind answers past `reply_chars`, and one
-    # before `machine_authored` ranks the passages bots and agents wrote as `include` does.
+    # behind leaves no tag out. One that predates the reply budget answers past
+    # `reply_chars` and runs the search again for a `page`, serving its first hits; one a
+    # release behind answers every `page` with `page_expired`. One before
+    # `machine_authored` ranks the passages bots and agents wrote as `include` does.
     "knowledge.search": {
         "contains_whole": "",
+        "date": "",
         "exclude_tags": "",
         "include_hidden": "",
         "include_turns": "",
+        "kinds": "",
         "lifecycle": "",
         "machine_authored": "",
+        "page": "",
         "reply_chars": "",
+        "sources": "",
     },
     # A server a release behind assigns a source every reader of the namespace reads, and
     # names `access` and `permission_lag_bound_s` in `ignored_args`; one before
@@ -238,6 +249,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "expected_revision": "outcome",
         "replaces": "",
     },
+    # A server a release behind lists every author's links, as though each were the
+    # caller's own, and names `own` in `ignored_args`; one that applied it answers `own`.
+    "memory.export_evidence": {"own": "own"},
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
     # A server a release behind answers every hit, whatever its date, any one of `tags`
@@ -269,13 +283,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "search.query": {
         "contains": "",
         "contains_whole": "",
+        "date": "",
         "exclude_tags": "",
         "include_turns": "",
+        "kinds": "",
         "lifecycle": "",
         "live_deadline_ms": "",
         "match": "",
+        "order": "",
         "reply_chars": "",
         "since": "",
+        "sources": "",
         "tags_every": "",
         "until": "",
         "uri_prefix": "",

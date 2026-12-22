@@ -848,6 +848,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("knowledge.source.list_org", true, false, &["org"], &[]),
     ("knowledge.catalog", true, true, &["namespace", "org"], &[]),
     (
         "knowledge.access.explain",
@@ -1645,6 +1646,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["org"],
         &["namespace"],
     ),
+    (
+        "namespace.try_ontology",
+        true,
+        true,
+        &["org"],
+        &["namespace"],
+    ),
     ("mentor.brief", true, true, &["namespace", "org"], &[]),
     ("mentor.guide", true, true, &["org"], &[]),
     ("ops.capabilities", true, true, &["org"], &[]),
@@ -2393,6 +2401,20 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "code.paths_ingest",
+        true,
+        false,
+        &["agent", "namespace", "org", "user_id"],
+        &[],
+    ),
+    (
+        "code.paths_status",
+        true,
+        true,
+        &["agent", "namespace", "org", "user_id"],
+        &[],
+    ),
+    (
         "code.reindex",
         false,
         false,
@@ -2920,6 +2942,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("archived_on", ""),
             ("attribution_opt_out_add", ""),
             ("attribution_opt_out_remove", ""),
+            ("classification", "classification"),
             ("document_auto_anchors", "document_rules"),
             ("document_repo", "document_rules"),
             ("document_review", "document_rules"),
@@ -3017,6 +3040,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("turns_cursor", ""),
         ],
     ),
+    ("knowledge.catalog", &[("cursor", "")]),
     ("knowledge.citations.check", &[("include_turns", "")]),
     ("knowledge.grep", &[("include_hidden", "")]),
     (
@@ -3058,12 +3082,16 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "knowledge.search",
         &[
             ("contains_whole", ""),
+            ("date", ""),
             ("exclude_tags", ""),
             ("include_hidden", ""),
             ("include_turns", ""),
+            ("kinds", ""),
             ("lifecycle", ""),
             ("machine_authored", ""),
+            ("page", ""),
             ("reply_chars", ""),
+            ("sources", ""),
         ],
     ),
     (
@@ -3109,6 +3137,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("replaces", ""),
         ],
     ),
+    ("memory.export_evidence", &[("own", "own")]),
     ("memory.for_file", &[("include_documents", "")]),
     (
         "memory.search",
@@ -3133,13 +3162,17 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("contains", ""),
             ("contains_whole", ""),
+            ("date", ""),
             ("exclude_tags", ""),
             ("include_turns", ""),
+            ("kinds", ""),
             ("lifecycle", ""),
             ("live_deadline_ms", ""),
             ("match", ""),
+            ("order", ""),
             ("reply_chars", ""),
             ("since", ""),
+            ("sources", ""),
             ("tags_every", ""),
             ("until", ""),
             ("uri_prefix", ""),
@@ -3193,6 +3226,7 @@ pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[
     "memory.search",
     "memory.set",
     "memory.set_from_messages",
+    "namespace.try_ontology",
     "namespace.validate",
     "observe.crystallize",
     "observe.record",
@@ -3224,6 +3258,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "instance.transfer.list",
     "knowledge.access.explain",
     "knowledge.reports.list",
+    "knowledge.source.list_org",
     "knowledge.source.push_configure",
     "knowledge.source.push_confirm",
     "knowledge.source.push_status",
@@ -4372,6 +4407,80 @@ pub struct Coverage {
     pub valid_basis: Option<ValidBasis>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VocabularyManifestVersion;
+impl Serialize for VocabularyManifestVersion {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let value: Value = serde_json::from_str("1").expect("schema constant");
+        value.serialize(serializer)
+    }
+}
+impl<'de> Deserialize<'de> for VocabularyManifestVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        let expected: Value = serde_json::from_str("1").expect("schema constant");
+        if value != expected {
+            return Err(serde::de::Error::custom("unexpected constant"));
+        }
+        Ok(Self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VocabularyManifestEntry {
+    pub id: String,
+    pub has_refs: bool,
+    #[serde(default = "default_vocabulary_manifest_entry_line")]
+    pub line: String,
+    #[serde(default = "default_vocabulary_manifest_entry_file_line")]
+    pub file_line: String,
+    #[serde(default = "default_vocabulary_manifest_entry_tokens")]
+    pub tokens: Integer,
+    #[serde(default = "default_vocabulary_manifest_entry_file_tokens")]
+    pub file_tokens: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VocabularyKey {
+    pub rest: Vec<String>,
+    pub code_only: bool,
+    pub entry: Integer,
+    #[serde(default = "default_vocabulary_key_alias")]
+    pub alias: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VocabularyManifest {
+    #[serde(default = "default_vocabulary_manifest_version")]
+    pub version: VocabularyManifestVersion,
+    pub label: String,
+    pub lead: String,
+    pub entries: Vec<VocabularyManifestEntry>,
+    pub first: std::collections::HashMap<String, Vec<VocabularyKey>>,
+    pub paths: std::collections::HashMap<String, Vec<Integer>>,
+    pub complete: bool,
+    pub lines_complete: bool,
+    pub paths_complete: bool,
+    pub prompt_tokens: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Applied {
+    pub field: String,
+    pub requested: Value,
+    pub served: Value,
+    #[serde(default = "default_applied_setting")]
+    pub setting: Option<String>,
+    #[serde(default = "default_applied_reason")]
+    pub reason: Option<String>,
+    #[serde(default = "default_applied_left_out")]
+    pub left_out: Option<Integer>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ContextPackOutput {
@@ -4415,6 +4524,10 @@ pub struct ContextPackOutput {
     pub out_of_date: Option<OutOfDateSlot>,
     #[serde(default = "default_context_pack_output_coverage")]
     pub coverage: Option<Coverage>,
+    #[serde(default = "default_context_pack_output_vocabulary_manifest")]
+    pub vocabulary_manifest: Option<VocabularyManifest>,
+    #[serde(default = "default_context_pack_output_applied")]
+    pub applied: Vec<Applied>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4479,6 +4592,36 @@ pub enum ContextPackInputOnlySectionsItem {
     OtherNamespaces,
     #[serde(rename = "skills")]
     Skills,
+    #[serde(rename = "vocabulary")]
+    Vocabulary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum IncludePerItem1 {
+    #[serde(rename = "own")]
+    Own,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum IncludePerItem {
+    Variant0(bool),
+    Variant1(IncludePerItem1),
+}
+impl<'de> Deserialize<'de> for IncludePerItem {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<bool>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<IncludePerItem1>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for IncludePerItem",
+        ))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4670,6 +4813,36 @@ pub struct ContextPackInput {
         deserialize_with = "present_value"
     )]
     pub attention_slot: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_vocabulary: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub vocabulary_seen: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub vocabulary_query: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub vocabulary_manifest: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for ContextPackInput {
     fn default() -> Self {
@@ -4710,6 +4883,11 @@ impl ContextPackInput {
             deadline_ms: None,
             scoped_ended_since: None,
             attention_slot: None,
+            include_vocabulary: None,
+            vocabulary_seen: None,
+            vocabulary_query: None,
+            vocabulary_manifest: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -4856,6 +5034,41 @@ impl ContextPackInput {
     }
     pub fn attention_slot(mut self, attention_slot: bool) -> Self {
         self.attention_slot = Some(attention_slot);
+        self
+    }
+    pub fn include_vocabulary(mut self, include_vocabulary: bool) -> Self {
+        self.include_vocabulary = Some(Some(include_vocabulary));
+        self
+    }
+    pub fn include_vocabulary_null(mut self) -> Self {
+        self.include_vocabulary = Some(None);
+        self
+    }
+    pub fn vocabulary_seen(
+        mut self,
+        vocabulary_seen: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.vocabulary_seen = Some(vocabulary_seen.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn vocabulary_query(mut self, vocabulary_query: impl Into<String>) -> Self {
+        self.vocabulary_query = Some(Some(vocabulary_query.into()));
+        self
+    }
+    pub fn vocabulary_query_null(mut self) -> Self {
+        self.vocabulary_query = Some(None);
+        self
+    }
+    pub fn vocabulary_manifest(mut self, vocabulary_manifest: bool) -> Self {
+        self.vocabulary_manifest = Some(vocabulary_manifest);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -5309,6 +5522,12 @@ pub struct KnowledgeAddInput {
         deserialize_with = "present_nullable"
     )]
     pub expected_draft_sha256: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeAddInput {
     pub fn new(source_uri: impl Into<String>, content: impl Into<String>) -> Self {
@@ -5337,6 +5556,7 @@ impl KnowledgeAddInput {
             decisions: None,
             change_note: None,
             expected_draft_sha256: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -5461,6 +5681,14 @@ impl KnowledgeAddInput {
     }
     pub fn expected_draft_sha256_null(mut self) -> Self {
         self.expected_draft_sha256 = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -6729,6 +6957,12 @@ pub struct KnowledgeGetInput {
         deserialize_with = "present_nullable"
     )]
     pub draft_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeGetInput {
     pub fn new(source_uri: impl Into<String>) -> Self {
@@ -6751,6 +6985,7 @@ impl KnowledgeGetInput {
             machine_authored: None,
             draft: None,
             draft_id: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -6863,6 +7098,14 @@ impl KnowledgeGetInput {
     }
     pub fn draft_id_null(mut self) -> Self {
         self.draft_id = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -7321,18 +7564,6 @@ pub struct GlossaryResult {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct Applied {
-    pub field: String,
-    pub requested: Value,
-    pub served: Value,
-    #[serde(default = "default_applied_setting")]
-    pub setting: Option<String>,
-    #[serde(default = "default_applied_reason")]
-    pub reason: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct KnowledgeSearchOutput {
     pub results: Vec<KnowledgeSearchHit>,
     #[serde(default = "default_knowledge_search_output_reranked_by")]
@@ -7364,6 +7595,15 @@ pub struct KnowledgeSearchOutput {
     pub applied: Vec<Applied>,
     #[serde(default = "default_knowledge_search_output_abstain_code")]
     pub abstain_code: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSearchInputDate {
+    #[serde(rename = "modified")]
+    Modified,
+    #[serde(rename = "created")]
+    Created,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -7517,6 +7757,24 @@ pub struct KnowledgeSearchInput {
         deserialize_with = "present_nullable"
     )]
     pub until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub date: Option<KnowledgeSearchInputDate>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub sources: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub kinds: Option<Vec<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -7698,6 +7956,12 @@ pub struct KnowledgeSearchInput {
         deserialize_with = "present_value"
     )]
     pub include_hidden: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeSearchInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -7712,6 +7976,9 @@ impl KnowledgeSearchInput {
             since_seconds: None,
             since: None,
             until: None,
+            date: None,
+            sources: None,
+            kinds: None,
             top_k: None,
             namespace_scope: None,
             namespaces: None,
@@ -7742,6 +8009,7 @@ impl KnowledgeSearchInput {
             lifecycle: None,
             machine_authored: None,
             include_hidden: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -7797,6 +8065,18 @@ impl KnowledgeSearchInput {
     }
     pub fn until_null(mut self) -> Self {
         self.until = Some(None);
+        self
+    }
+    pub fn date(mut self, date: KnowledgeSearchInputDate) -> Self {
+        self.date = Some(date);
+        self
+    }
+    pub fn sources(mut self, sources: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.sources = Some(sources.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn kinds(mut self, kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.kinds = Some(kinds.into_iter().map(Into::into).collect());
         self
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {
@@ -7938,6 +8218,14 @@ impl KnowledgeSearchInput {
     }
     pub fn include_hidden(mut self, include_hidden: bool) -> Self {
         self.include_hidden = Some(include_hidden);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -9139,6 +9427,12 @@ pub struct MemoryGetInput {
         deserialize_with = "present_value"
     )]
     pub include_shared: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryGetInput {
     pub fn new(memory_key: impl Into<String>) -> Self {
@@ -9161,6 +9455,7 @@ impl MemoryGetInput {
             follow: None,
             include_reviews: None,
             include_shared: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -9249,6 +9544,14 @@ impl MemoryGetInput {
     }
     pub fn include_shared(mut self, include_shared: bool) -> Self {
         self.include_shared = Some(include_shared);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -10332,6 +10635,12 @@ pub struct MemorySearchInput {
         deserialize_with = "present_value"
     )]
     pub coverage: Option<MemorySearchInputCoverage>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemorySearchInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -10422,6 +10731,7 @@ impl MemorySearchInput {
             since: None,
             until: None,
             coverage: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -10908,6 +11218,14 @@ impl MemorySearchInput {
         self.coverage = Some(coverage);
         self
     }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -11289,6 +11607,12 @@ pub struct MemorySetInput {
         deserialize_with = "present_value"
     )]
     pub citations: Option<Vec<Citation>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemorySetInput {
     pub fn new(memory_key: impl Into<String>, value: impl Into<Value>) -> Self {
@@ -11325,6 +11649,7 @@ impl MemorySetInput {
             dry_run: None,
             proposed: None,
             citations: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -11471,6 +11796,14 @@ impl MemorySetInput {
         self.citations = Some(citations);
         self
     }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -11552,6 +11885,15 @@ pub enum OpsCapabilitiesOutputAccessLists {
     Enforced,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpsCapabilitiesOutputBotFlags {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "enforced")]
+    Enforced,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OpsCapabilitiesOutput {
@@ -11573,6 +11915,8 @@ pub struct OpsCapabilitiesOutput {
     pub egress: OpsCapabilitiesOutputEgress,
     #[serde(default = "default_ops_capabilities_output_access_lists")]
     pub access_lists: OpsCapabilitiesOutputAccessLists,
+    #[serde(default = "default_ops_capabilities_output_bot_flags")]
+    pub bot_flags: OpsCapabilitiesOutputBotFlags,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -12157,6 +12501,12 @@ pub struct AssistantAskInput {
         deserialize_with = "present_value"
     )]
     pub history: Option<Vec<AssistantMessage>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl AssistantAskInput {
     pub fn new(question: impl Into<String>) -> Self {
@@ -12165,6 +12515,7 @@ impl AssistantAskInput {
             namespace: None,
             question: question.into(),
             history: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -12177,6 +12528,14 @@ impl AssistantAskInput {
     }
     pub fn history(mut self, history: Vec<AssistantMessage>) -> Self {
         self.history = Some(history);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -12663,6 +13022,12 @@ pub struct BlacklistListInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for BlacklistListInput {
     fn default() -> Self {
@@ -12677,6 +13042,7 @@ impl BlacklistListInput {
             namespace: None,
             scope: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -12705,6 +13071,14 @@ impl BlacklistListInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -13267,6 +13641,12 @@ pub struct CodeAgentUseInput {
         deserialize_with = "present_value"
     )]
     pub client: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeAgentUseInput {
     fn default() -> Self {
@@ -13283,6 +13663,7 @@ impl CodeAgentUseInput {
             repo_group: None,
             since_days: None,
             client: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -13315,6 +13696,14 @@ impl CodeAgentUseInput {
     }
     pub fn client(mut self, client: impl Into<String>) -> Self {
         self.client = Some(client.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -13454,6 +13843,12 @@ pub struct CodeAskInput {
         deserialize_with = "present_nullable"
     )]
     pub token_budget: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeAskInput {
     pub fn new(question: impl Into<String>) -> Self {
@@ -13469,6 +13864,7 @@ impl CodeAskInput {
             rerank: None,
             no_cache: None,
             token_budget: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -13517,6 +13913,14 @@ impl CodeAskInput {
     }
     pub fn token_budget_null(mut self) -> Self {
         self.token_budget = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -13640,6 +14044,12 @@ pub struct CodeBackportGapInput {
         deserialize_with = "present_value"
     )]
     pub history: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeBackportGapInput {
     fn default() -> Self {
@@ -13661,6 +14071,7 @@ impl CodeBackportGapInput {
             max_symbols: None,
             exact: None,
             history: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -13713,6 +14124,14 @@ impl CodeBackportGapInput {
     }
     pub fn history(mut self, history: bool) -> Self {
         self.history = Some(history);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -13819,6 +14238,12 @@ pub struct CodeBackportGapsInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeBackportGapsInput {
     fn default() -> Self {
@@ -13838,6 +14263,7 @@ impl CodeBackportGapsInput {
             wanted_only: None,
             days: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -13882,6 +14308,14 @@ impl CodeBackportGapsInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -14115,6 +14549,12 @@ pub struct CodeBisectCandidatesInput {
         deserialize_with = "present_value"
     )]
     pub marks: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeBisectCandidatesInput {
     fn default() -> Self {
@@ -14148,6 +14588,7 @@ impl CodeBisectCandidatesInput {
             rescan: None,
             limit: None,
             marks: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -14252,6 +14693,14 @@ impl CodeBisectCandidatesInput {
     }
     pub fn marks(mut self, marks: bool) -> Self {
         self.marks = Some(marks);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -14416,6 +14865,12 @@ pub struct CodeBlameRangeInput {
         deserialize_with = "present_value"
     )]
     pub mentions: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeBlameRangeInput {
     pub fn new(
@@ -14441,6 +14896,7 @@ impl CodeBlameRangeInput {
             reviews_per_pr: None,
             stage: None,
             mentions: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -14501,6 +14957,14 @@ impl CodeBlameRangeInput {
     }
     pub fn mentions(mut self, mentions: impl Into<String>) -> Self {
         self.mentions = Some(mentions.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -14675,6 +15139,12 @@ pub struct CodeBranchDiffInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeBranchDiffInput {
     pub fn new(against: impl Into<String>) -> Self {
@@ -14689,6 +15159,7 @@ impl CodeBranchDiffInput {
             path_prefix: None,
             overlaps: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -14729,6 +15200,14 @@ impl CodeBranchDiffInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -15137,6 +15616,12 @@ pub struct CodeCalleesInput {
         deserialize_with = "present_value"
     )]
     pub repo_group: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeCalleesInput {
     fn default() -> Self {
@@ -15168,6 +15653,7 @@ impl CodeCalleesInput {
             pr_number: None,
             edge_kinds: None,
             repo_group: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -15271,6 +15757,14 @@ impl CodeCalleesInput {
     }
     pub fn repo_group(mut self, repo_group: impl Into<String>) -> Self {
         self.repo_group = Some(repo_group.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -15417,6 +15911,12 @@ pub struct CodeCallersInput {
         deserialize_with = "present_value"
     )]
     pub repo_group: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeCallersInput {
     fn default() -> Self {
@@ -15448,6 +15948,7 @@ impl CodeCallersInput {
             pr_number: None,
             edge_kinds: None,
             repo_group: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -15551,6 +16052,14 @@ impl CodeCallersInput {
     }
     pub fn repo_group(mut self, repo_group: impl Into<String>) -> Self {
         self.repo_group = Some(repo_group.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -15974,6 +16483,12 @@ pub struct CodeCatchUpInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeCatchUpInput {
     fn default() -> Self {
@@ -15997,6 +16512,7 @@ impl CodeCatchUpInput {
             until: None,
             remember: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -16057,6 +16573,14 @@ impl CodeCatchUpInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -16145,6 +16669,12 @@ pub struct CodeChangedPathsInput {
         deserialize_with = "present_value"
     )]
     pub as_of: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeChangedPathsInput {
     pub fn new(base_commit: impl Into<String>) -> Self {
@@ -16157,6 +16687,7 @@ impl CodeChangedPathsInput {
             consumer: None,
             base_commit: base_commit.into(),
             as_of: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -16189,6 +16720,14 @@ impl CodeChangedPathsInput {
     }
     pub fn as_of(mut self, as_of: impl Into<String>) -> Self {
         self.as_of = Some(as_of.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -16325,6 +16864,12 @@ pub struct CodeContextPackInput {
         deserialize_with = "present_value"
     )]
     pub sections: Option<Vec<CodeContextPackInputSectionsItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeContextPackInput {
     fn default() -> Self {
@@ -16346,6 +16891,7 @@ impl CodeContextPackInput {
             task: None,
             token_budget: None,
             sections: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -16401,6 +16947,14 @@ impl CodeContextPackInput {
     }
     pub fn sections(mut self, sections: Vec<CodeContextPackInputSectionsItem>) -> Self {
         self.sections = Some(sections);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -16495,6 +17049,12 @@ pub struct CodeContextPacksInput {
         deserialize_with = "present_value"
     )]
     pub pr_number: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeContextPacksInput {
     fn default() -> Self {
@@ -16513,6 +17073,7 @@ impl CodeContextPacksInput {
             limit: None,
             offset: None,
             pr_number: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -16553,6 +17114,14 @@ impl CodeContextPacksInput {
     }
     pub fn pr_number(mut self, pr_number: impl Into<Integer>) -> Self {
         self.pr_number = Some(pr_number.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -16674,6 +17243,12 @@ pub struct CodeConventionsInput {
         deserialize_with = "present_value"
     )]
     pub rules: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeConventionsInput {
     fn default() -> Self {
@@ -16694,6 +17269,7 @@ impl CodeConventionsInput {
             files: None,
             diff: None,
             rules: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -16742,6 +17318,14 @@ impl CodeConventionsInput {
     }
     pub fn rules(mut self, rules: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.rules = Some(rules.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -17135,6 +17719,12 @@ pub struct CodeCoverageWatchInput {
     pub consumer: Option<String>,
     pub commit: String,
     pub inbox: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeCoverageWatchInput {
     pub fn new(commit: impl Into<String>, inbox: impl Into<String>) -> Self {
@@ -17146,6 +17736,7 @@ impl CodeCoverageWatchInput {
             consumer: None,
             commit: commit.into(),
             inbox: inbox.into(),
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -17166,6 +17757,14 @@ impl CodeCoverageWatchInput {
     }
     pub fn consumer(mut self, consumer: impl Into<String>) -> Self {
         self.consumer = Some(consumer.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -17271,6 +17870,12 @@ pub struct CodeCoverageClaimInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeCoverageClaimInput {
     fn default() -> Self {
@@ -17290,6 +17895,7 @@ impl CodeCoverageClaimInput {
             path: None,
             setting: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -17334,6 +17940,14 @@ impl CodeCoverageClaimInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -17511,6 +18125,12 @@ pub struct CodeDiagramInput {
         deserialize_with = "present_value"
     )]
     pub max_edges: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeDiagramInput {
     pub fn new(kind: CodeDiagramInputKind) -> Self {
@@ -17532,6 +18152,7 @@ impl CodeDiagramInput {
             diff: None,
             max_nodes: None,
             max_edges: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -17604,6 +18225,14 @@ impl CodeDiagramInput {
     }
     pub fn max_edges(mut self, max_edges: impl Into<Integer>) -> Self {
         self.max_edges = Some(max_edges.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -17780,6 +18409,12 @@ pub struct CodeDraftDocInput {
         deserialize_with = "present_value"
     )]
     pub replace_edits: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeDraftDocInput {
     fn default() -> Self {
@@ -17798,6 +18433,7 @@ impl CodeDraftDocInput {
             cursor: None,
             again: None,
             replace_edits: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -17838,6 +18474,14 @@ impl CodeDraftDocInput {
     }
     pub fn replace_edits(mut self, replace_edits: bool) -> Self {
         self.replace_edits = Some(replace_edits);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -17913,6 +18557,12 @@ pub struct CodeDraftTargetsInput {
     pub org: Option<String>,
     pub repo: String,
     pub path: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeDraftTargetsInput {
     pub fn new(repo: impl Into<String>, path: impl Into<String>) -> Self {
@@ -17921,6 +18571,7 @@ impl CodeDraftTargetsInput {
             org: None,
             repo: repo.into(),
             path: path.into(),
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -17933,6 +18584,14 @@ impl CodeDraftTargetsInput {
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -18242,6 +18901,12 @@ pub struct CodeEditContextInput {
         deserialize_with = "present_value"
     )]
     pub token_budget: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeEditContextInput {
     fn default() -> Self {
@@ -18266,6 +18931,7 @@ impl CodeEditContextInput {
             at_commit: None,
             diff: None,
             token_budget: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -18333,6 +18999,14 @@ impl CodeEditContextInput {
     }
     pub fn token_budget(mut self, token_budget: impl Into<Integer>) -> Self {
         self.token_budget = Some(token_budget.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -18450,6 +19124,12 @@ pub struct CodeEnclosingInput {
         deserialize_with = "present_value"
     )]
     pub neighbour_k: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeEnclosingInput {
     pub fn new(locations: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -18467,6 +19147,7 @@ impl CodeEnclosingInput {
             token_budget: None,
             neighbours: None,
             neighbour_k: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -18526,6 +19207,14 @@ impl CodeEnclosingInput {
     }
     pub fn neighbour_k(mut self, neighbour_k: impl Into<Integer>) -> Self {
         self.neighbour_k = Some(neighbour_k.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -18602,6 +19291,12 @@ pub struct CodeExamplesInput {
         deserialize_with = "present_value"
     )]
     pub top_k: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeExamplesInput {
     fn default() -> Self {
@@ -18620,6 +19315,7 @@ impl CodeExamplesInput {
             name: None,
             symbol_id: None,
             top_k: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -18660,6 +19356,14 @@ impl CodeExamplesInput {
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {
         self.top_k = Some(top_k.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -18753,6 +19457,12 @@ pub struct CodeFilesInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeFilesInput {
     fn default() -> Self {
@@ -18772,6 +19482,7 @@ impl CodeFilesInput {
             stem: None,
             path_prefix: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -18816,6 +19527,14 @@ impl CodeFilesInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -18929,6 +19648,12 @@ pub struct CodeFirstBuildInput {
         deserialize_with = "present_value"
     )]
     pub pr_number: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeFirstBuildInput {
     fn default() -> Self {
@@ -18946,6 +19671,7 @@ impl CodeFirstBuildInput {
             consumer: None,
             sha: None,
             pr_number: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -18982,6 +19708,14 @@ impl CodeFirstBuildInput {
     }
     pub fn pr_number(mut self, pr_number: impl Into<Integer>) -> Self {
         self.pr_number = Some(pr_number.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -19334,6 +20068,12 @@ pub struct CodeGrepInput {
         deserialize_with = "present_value"
     )]
     pub at_commit: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeGrepInput {
     pub fn new(pattern: CodeGrepInputPattern) -> Self {
@@ -19371,6 +20111,7 @@ impl CodeGrepInput {
             deadline_ms: None,
             lead: None,
             at_commit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -19526,6 +20267,14 @@ impl CodeGrepInput {
         self.at_commit = Some(at_commit.into());
         self
     }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -19627,6 +20376,12 @@ pub struct CodeHistoryInput {
         deserialize_with = "present_value"
     )]
     pub reviews_per_pr: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeHistoryInput {
     fn default() -> Self {
@@ -19649,6 +20404,7 @@ impl CodeHistoryInput {
             limit: None,
             offset: None,
             reviews_per_pr: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -19705,6 +20461,14 @@ impl CodeHistoryInput {
     }
     pub fn reviews_per_pr(mut self, reviews_per_pr: impl Into<Integer>) -> Self {
         self.reviews_per_pr = Some(reviews_per_pr.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -20036,6 +20800,12 @@ pub struct CodeImpactInput {
         deserialize_with = "present_value"
     )]
     pub repo_group: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeImpactInput {
     fn default() -> Self {
@@ -20070,6 +20840,7 @@ impl CodeImpactInput {
             new_side_sha: None,
             touched_ids: None,
             repo_group: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -20182,6 +20953,14 @@ impl CodeImpactInput {
         self.repo_group = Some(repo_group.into());
         self
     }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -20257,6 +21036,12 @@ pub struct CodeIndexErrorsInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeIndexErrorsInput {
     fn default() -> Self {
@@ -20273,6 +21058,7 @@ impl CodeIndexErrorsInput {
             user_id: None,
             consumer: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -20305,6 +21091,14 @@ impl CodeIndexErrorsInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -20531,6 +21325,12 @@ pub struct CodeIndexStatusInput {
         deserialize_with = "present_nullable"
     )]
     pub brief: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeIndexStatusInput {
     fn default() -> Self {
@@ -20549,6 +21349,7 @@ impl CodeIndexStatusInput {
             commit: None,
             paths: None,
             brief: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -20593,6 +21394,14 @@ impl CodeIndexStatusInput {
     }
     pub fn brief_null(mut self) -> Self {
         self.brief = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -20666,6 +21475,12 @@ pub struct CodeMapInput {
         deserialize_with = "present_value"
     )]
     pub module_prefix: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeMapInput {
     fn default() -> Self {
@@ -20683,6 +21498,7 @@ impl CodeMapInput {
             consumer: None,
             token_budget: None,
             module_prefix: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -20719,6 +21535,14 @@ impl CodeMapInput {
     }
     pub fn module_prefix(mut self, module_prefix: impl Into<String>) -> Self {
         self.module_prefix = Some(module_prefix.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -20990,6 +21814,12 @@ pub struct CodeOutlineInput {
         deserialize_with = "present_value"
     )]
     pub token_budget: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeOutlineInput {
     pub fn new(path: impl Into<String>) -> Self {
@@ -21005,6 +21835,7 @@ impl CodeOutlineInput {
             path: path.into(),
             kinds: None,
             token_budget: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -21052,6 +21883,14 @@ impl CodeOutlineInput {
     }
     pub fn token_budget(mut self, token_budget: impl Into<Integer>) -> Self {
         self.token_budget = Some(token_budget.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -21158,6 +21997,12 @@ pub struct CodePathGuardsInput {
         deserialize_with = "present_value"
     )]
     pub depth: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodePathGuardsInput {
     pub fn new(from_symbol: impl Into<String>, to_symbol: impl Into<String>) -> Self {
@@ -21172,6 +22017,7 @@ impl CodePathGuardsInput {
             to_symbol: to_symbol.into(),
             mentions: None,
             depth: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -21210,12 +22056,369 @@ impl CodePathGuardsInput {
         self.depth = Some(depth.into());
         self
     }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<CodePathGuardsOutput>, crate::CallFailure> {
         client.call("code.path_guards", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodePathsIngestOutput {
+    pub batch_id: String,
+    pub parts_received: Integer,
+    pub total_parts: Integer,
+    pub complete: bool,
+}
+
+/// Required fields for the request constructor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathsHeaderRequired {
+    pub format_version: Integer,
+    pub commit_sha: String,
+    pub total_parts: Integer,
+    pub paths: Integer,
+    pub build: String,
+    pub extractor_stamp: String,
+    pub stage_stamps: std::collections::HashMap<String, String>,
+    pub language_stamps: std::collections::HashMap<String, String>,
+    pub shape: std::collections::HashMap<String, String>,
+    pub settings: std::collections::HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PathsHeader {
+    pub format_version: Integer,
+    pub commit_sha: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub base_sha: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub complete: Option<bool>,
+    pub total_parts: Integer,
+    pub paths: Integer,
+    pub build: String,
+    pub extractor_stamp: String,
+    pub stage_stamps: std::collections::HashMap<String, String>,
+    pub language_stamps: std::collections::HashMap<String, String>,
+    pub shape: std::collections::HashMap<String, String>,
+    pub settings: std::collections::HashMap<String, String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub remote_head: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub ahead: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub chain: Option<Vec<(String, Integer)>>,
+}
+impl PathsHeader {
+    pub fn new(required: PathsHeaderRequired) -> Self {
+        Self {
+            format_version: required.format_version,
+            commit_sha: required.commit_sha,
+            base_sha: None,
+            complete: None,
+            total_parts: required.total_parts,
+            paths: required.paths,
+            build: required.build,
+            extractor_stamp: required.extractor_stamp,
+            stage_stamps: required.stage_stamps,
+            language_stamps: required.language_stamps,
+            shape: required.shape,
+            settings: required.settings,
+            remote_head: None,
+            ahead: None,
+            chain: None,
+        }
+    }
+    pub fn base_sha(mut self, base_sha: impl Into<String>) -> Self {
+        self.base_sha = Some(base_sha.into());
+        self
+    }
+    pub fn complete(mut self, complete: bool) -> Self {
+        self.complete = Some(complete);
+        self
+    }
+    pub fn remote_head(mut self, remote_head: impl Into<String>) -> Self {
+        self.remote_head = Some(remote_head.into());
+        self
+    }
+    pub fn ahead(mut self, ahead: impl Into<Integer>) -> Self {
+        self.ahead = Some(ahead.into());
+        self
+    }
+    pub fn chain(mut self, chain: Vec<(String, Integer)>) -> Self {
+        self.chain = Some(chain);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodePathsIngestInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub consumer: Option<String>,
+    pub batch_id: String,
+    pub seq: Integer,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub header: Option<Option<PathsHeader>>,
+    pub payload: String,
+}
+impl CodePathsIngestInput {
+    pub fn new(
+        batch_id: impl Into<String>,
+        seq: impl Into<Integer>,
+        payload: impl Into<String>,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            agent: None,
+            user_id: None,
+            consumer: None,
+            batch_id: batch_id.into(),
+            seq: seq.into(),
+            header: None,
+            payload: payload.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn consumer(mut self, consumer: impl Into<String>) -> Self {
+        self.consumer = Some(consumer.into());
+        self
+    }
+    pub fn header(mut self, header: PathsHeader) -> Self {
+        self.header = Some(Some(header));
+        self
+    }
+    pub fn header_null(mut self) -> Self {
+        self.header = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CodePathsIngestOutput>, crate::CallFailure> {
+        client.call("code.paths_ingest", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodePathsStatusOutput {
+    #[serde(default = "default_code_paths_status_output_batch_id")]
+    pub batch_id: String,
+    #[serde(default = "default_code_paths_status_output_status")]
+    pub status: String,
+    #[serde(default = "default_code_paths_status_output_parts_received")]
+    pub parts_received: Integer,
+    #[serde(default = "default_code_paths_status_output_total_parts")]
+    pub total_parts: Integer,
+    #[serde(default = "default_code_paths_status_output_missing_parts")]
+    pub missing_parts: Vec<Integer>,
+    #[serde(default = "default_code_paths_status_output_paths")]
+    pub paths: Integer,
+    #[serde(default = "default_code_paths_status_output_paths_applied")]
+    pub paths_applied: Integer,
+    #[serde(default = "default_code_paths_status_output_error")]
+    pub error: String,
+    #[serde(default = "default_code_paths_status_output_commit_sha")]
+    pub commit_sha: String,
+    #[serde(default = "default_code_paths_status_output_applied_at")]
+    pub applied_at: String,
+    #[serde(default = "default_code_paths_status_output_git_head")]
+    pub git_head: String,
+    #[serde(default = "default_code_paths_status_output_format_version")]
+    pub format_version: Integer,
+    #[serde(default = "default_code_paths_status_output_shape")]
+    pub shape: std::collections::HashMap<String, String>,
+    #[serde(default = "default_code_paths_status_output_extractor_stamp")]
+    pub extractor_stamp: String,
+    #[serde(default = "default_code_paths_status_output_stage_stamps")]
+    pub stage_stamps: std::collections::HashMap<String, String>,
+    #[serde(default = "default_code_paths_status_output_language_stamps")]
+    pub language_stamps: std::collections::HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodePathsStatusInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub consumer: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub batch_id: Option<String>,
+}
+impl Default for CodePathsStatusInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl CodePathsStatusInput {
+    pub fn new() -> Self {
+        Self {
+            reply_chars: None,
+            org: None,
+            namespace: None,
+            agent: None,
+            user_id: None,
+            consumer: None,
+            batch_id: None,
+        }
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn consumer(mut self, consumer: impl Into<String>) -> Self {
+        self.consumer = Some(consumer.into());
+        self
+    }
+    pub fn batch_id(mut self, batch_id: impl Into<String>) -> Self {
+        self.batch_id = Some(batch_id.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CodePathsStatusOutput>, crate::CallFailure> {
+        client.call("code.paths_status", &self, options).await
     }
 }
 
@@ -21321,6 +22524,12 @@ pub struct CodePrCheckInput {
         deserialize_with = "present_value"
     )]
     pub top_k: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodePrCheckInput {
     fn default() -> Self {
@@ -21343,6 +22552,7 @@ impl CodePrCheckInput {
             issues: None,
             pr_number: None,
             top_k: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -21399,6 +22609,14 @@ impl CodePrCheckInput {
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {
         self.top_k = Some(top_k.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -21708,6 +22926,12 @@ pub struct CodeReadInput {
         deserialize_with = "present_value"
     )]
     pub count_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeReadInput {
     fn default() -> Self {
@@ -21732,6 +22956,7 @@ impl CodeReadInput {
             prefix: None,
             token_budget: None,
             count_only: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -21821,6 +23046,14 @@ impl CodeReadInput {
         self.count_only = Some(count_only);
         self
     }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -21897,6 +23130,12 @@ pub struct CodeRecentCommitsInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeRecentCommitsInput {
     fn default() -> Self {
@@ -21913,6 +23152,7 @@ impl CodeRecentCommitsInput {
             user_id: None,
             consumer: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -21945,6 +23185,14 @@ impl CodeRecentCommitsInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -22372,6 +23620,12 @@ pub struct CodeRenamePlanInput {
         deserialize_with = "present_value"
     )]
     pub format: Option<CodeRenamePlanInputFormat>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeRenamePlanInput {
     pub fn new(new_name: impl Into<String>) -> Self {
@@ -22389,6 +23643,7 @@ impl CodeRenamePlanInput {
             include_mentions: None,
             offset: None,
             format: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -22444,6 +23699,14 @@ impl CodeRenamePlanInput {
     }
     pub fn format(mut self, format: CodeRenamePlanInputFormat) -> Self {
         self.format = Some(format);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -23327,6 +24590,12 @@ pub struct CodeRepoSetDocumentsInput {
         deserialize_with = "present_nullable"
     )]
     pub item_descriptions: Option<Option<std::collections::HashMap<String, String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeRepoSetDocumentsInput {
     pub fn new(enabled: bool) -> Self {
@@ -23347,6 +24616,7 @@ impl CodeRepoSetDocumentsInput {
             description: None,
             tags: None,
             item_descriptions: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -23462,6 +24732,14 @@ impl CodeRepoSetDocumentsInput {
     }
     pub fn item_descriptions_null(mut self) -> Self {
         self.item_descriptions = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -23738,6 +25016,12 @@ pub struct CodeRepoGroupListInput {
         deserialize_with = "present_value"
     )]
     pub member: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeRepoGroupListInput {
     fn default() -> Self {
@@ -23750,6 +25034,7 @@ impl CodeRepoGroupListInput {
             reply_chars: None,
             org: None,
             member: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -23766,6 +25051,14 @@ impl CodeRepoGroupListInput {
     }
     pub fn member(mut self, member: impl Into<String>) -> Self {
         self.member = Some(member.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -23811,6 +25104,12 @@ pub struct CodeRepoGroupSetInput {
         deserialize_with = "present_nullable"
     )]
     pub if_version: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeRepoGroupSetInput {
     pub fn new(
@@ -23823,6 +25122,7 @@ impl CodeRepoGroupSetInput {
             members: members.into_iter().map(Into::into).collect(),
             description: None,
             if_version: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -23839,6 +25139,14 @@ impl CodeRepoGroupSetInput {
     }
     pub fn if_version_null(mut self) -> Self {
         self.if_version = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -24257,6 +25565,12 @@ pub struct CodeReposInput {
         deserialize_with = "present_nullable"
     )]
     pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeReposInput {
     fn default() -> Self {
@@ -24275,6 +25589,7 @@ impl CodeReposInput {
             repo: None,
             repos: None,
             fields: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -24319,6 +25634,14 @@ impl CodeReposInput {
     }
     pub fn fields_null(mut self) -> Self {
         self.fields = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -24595,6 +25918,12 @@ pub struct CodeReviewBriefInput {
         deserialize_with = "present_value"
     )]
     pub order: Option<CodeReviewBriefInputOrder>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeReviewBriefInput {
     fn default() -> Self {
@@ -24623,6 +25952,7 @@ impl CodeReviewBriefInput {
             open: None,
             history_at_merge: None,
             order: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -24703,6 +26033,14 @@ impl CodeReviewBriefInput {
     }
     pub fn order(mut self, order: CodeReviewBriefInputOrder) -> Self {
         self.order = Some(order);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -25385,6 +26723,12 @@ pub struct CodeSearchInput {
         deserialize_with = "present_value"
     )]
     pub repo_group: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeSearchInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -25428,6 +26772,7 @@ impl CodeSearchInput {
             deadline_ms: None,
             namespaces: None,
             repo_group: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -25627,6 +26972,14 @@ impl CodeSearchInput {
         self.repo_group = Some(repo_group.into());
         self
     }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -25796,6 +27149,12 @@ pub struct CodeSessionTimelineInput {
         deserialize_with = "present_value"
     )]
     pub cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeSessionTimelineInput {
     fn default() -> Self {
@@ -25814,6 +27173,7 @@ impl CodeSessionTimelineInput {
             compare_with: None,
             limit: None,
             cursor: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -25854,6 +27214,14 @@ impl CodeSessionTimelineInput {
     }
     pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
         self.cursor = Some(cursor.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -25935,6 +27303,12 @@ pub struct CodeSettingFactsInput {
         deserialize_with = "present_value"
     )]
     pub history_limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeSettingFactsInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -25947,6 +27321,7 @@ impl CodeSettingFactsInput {
             consumer: None,
             name: name.into(),
             history_limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -25979,6 +27354,14 @@ impl CodeSettingFactsInput {
     }
     pub fn history_limit(mut self, history_limit: impl Into<Integer>) -> Self {
         self.history_limit = Some(history_limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -26182,6 +27565,12 @@ pub struct CodeSymbolInput {
         deserialize_with = "present_value"
     )]
     pub at_commit: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeSymbolInput {
     fn default() -> Self {
@@ -26221,6 +27610,7 @@ impl CodeSymbolInput {
             neighbour_k: None,
             lead: None,
             at_commit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -26358,6 +27748,14 @@ impl CodeSymbolInput {
         self.at_commit = Some(at_commit.into());
         self
     }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -26465,6 +27863,12 @@ pub struct CodeSymbolHistoryInput {
         deserialize_with = "present_value"
     )]
     pub before: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeSymbolHistoryInput {
     fn default() -> Self {
@@ -26484,6 +27888,7 @@ impl CodeSymbolHistoryInput {
             symbol_id: None,
             limit: None,
             before: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -26528,6 +27933,14 @@ impl CodeSymbolHistoryInput {
     }
     pub fn before(mut self, before: impl Into<String>) -> Self {
         self.before = Some(before.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -26653,6 +28066,12 @@ pub struct CodeTestGateInput {
         deserialize_with = "present_value"
     )]
     pub at_commit: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeTestGateInput {
     fn default() -> Self {
@@ -26673,6 +28092,7 @@ impl CodeTestGateInput {
             depth: None,
             limit: None,
             at_commit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -26721,6 +28141,14 @@ impl CodeTestGateInput {
     }
     pub fn at_commit(mut self, at_commit: impl Into<String>) -> Self {
         self.at_commit = Some(at_commit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -26822,6 +28250,12 @@ pub struct CodeTestHomeInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CodeTestHomeInput {
     fn default() -> Self {
@@ -26842,6 +28276,7 @@ impl CodeTestHomeInput {
             engine: None,
             symbols: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -26890,6 +28325,14 @@ impl CodeTestHomeInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -26988,6 +28431,12 @@ pub struct CodeTestsForInput {
         deserialize_with = "present_value"
     )]
     pub at_commit: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeTestsForInput {
     pub fn new(facets: Vec<std::collections::HashMap<String, String>>) -> Self {
@@ -27002,6 +28451,7 @@ impl CodeTestsForInput {
             limit: None,
             closest: None,
             at_commit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -27042,6 +28492,14 @@ impl CodeTestsForInput {
     }
     pub fn at_commit(mut self, at_commit: impl Into<String>) -> Self {
         self.at_commit = Some(at_commit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -27116,6 +28574,12 @@ pub struct CodeTraceInput {
         deserialize_with = "present_value"
     )]
     pub token_budget: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeTraceInput {
     pub fn new(trace: impl Into<String>) -> Self {
@@ -27129,6 +28593,7 @@ impl CodeTraceInput {
             trace: trace.into(),
             max_frames: None,
             token_budget: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -27165,6 +28630,14 @@ impl CodeTraceInput {
     }
     pub fn token_budget(mut self, token_budget: impl Into<Integer>) -> Self {
         self.token_budget = Some(token_budget.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -27272,6 +28745,12 @@ pub struct CodeVerifyInput {
         deserialize_with = "present_value"
     )]
     pub depth: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeVerifyInput {
     pub fn new(kind: CodeVerifyInputKind, subject: impl Into<String>) -> Self {
@@ -27286,6 +28765,7 @@ impl CodeVerifyInput {
             subject: subject.into(),
             object: None,
             depth: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -27322,6 +28802,14 @@ impl CodeVerifyInput {
     }
     pub fn depth(mut self, depth: impl Into<Integer>) -> Self {
         self.depth = Some(depth.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -27451,6 +28939,12 @@ pub struct CodeVerifyCitationsInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeVerifyCitationsInput {
     pub fn new(text: impl Into<String>) -> Self {
@@ -27470,6 +28964,7 @@ impl CodeVerifyCitationsInput {
             pr_number: None,
             base_namespace: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -27530,6 +29025,14 @@ impl CodeVerifyCitationsInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -27659,6 +29162,12 @@ pub struct CodeWhyInput {
         deserialize_with = "present_value"
     )]
     pub limit_prs: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl CodeWhyInput {
     pub fn new(
@@ -27679,6 +29188,7 @@ impl CodeWhyInput {
             end_line: end_line.into(),
             at_commit: None,
             limit_prs: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -27719,6 +29229,14 @@ impl CodeWhyInput {
     }
     pub fn limit_prs(mut self, limit_prs: impl Into<Integer>) -> Self {
         self.limit_prs = Some(limit_prs.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -28238,6 +29756,12 @@ pub struct CollectionListInput {
         deserialize_with = "present_nullable"
     )]
     pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CollectionListInput {
     fn default() -> Self {
@@ -28252,6 +29776,7 @@ impl CollectionListInput {
             limit: None,
             include_document_counts: None,
             cursor: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -28280,6 +29805,14 @@ impl CollectionListInput {
     }
     pub fn cursor_null(mut self) -> Self {
         self.cursor = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -28584,6 +30117,12 @@ pub struct ConflictsAllowlistListInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for ConflictsAllowlistListInput {
     fn default() -> Self {
@@ -28597,6 +30136,7 @@ impl ConflictsAllowlistListInput {
             org: None,
             namespace: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -28617,6 +30157,14 @@ impl ConflictsAllowlistListInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -29008,6 +30556,12 @@ pub struct ConflictsListInput {
         deserialize_with = "present_nullable"
     )]
     pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for ConflictsListInput {
     fn default() -> Self {
@@ -29026,6 +30580,7 @@ impl ConflictsListInput {
             fresh: None,
             keys_only: None,
             fields: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -29074,6 +30629,14 @@ impl ConflictsListInput {
     }
     pub fn fields_null(mut self) -> Self {
         self.fields = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -29158,6 +30721,12 @@ pub struct ConflictsProposeRevisionInput {
         deserialize_with = "present_nullable"
     )]
     pub peer_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl ConflictsProposeRevisionInput {
     pub fn new(memory_id: impl Into<String>) -> Self {
@@ -29167,6 +30736,7 @@ impl ConflictsProposeRevisionInput {
             namespace: None,
             memory_id: memory_id.into(),
             peer_id: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -29191,6 +30761,14 @@ impl ConflictsProposeRevisionInput {
     }
     pub fn peer_id_null(mut self) -> Self {
         self.peer_id = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -29713,6 +31291,12 @@ pub struct ContextFetchInput {
         deserialize_with = "present_value"
     )]
     pub context_lines: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl ContextFetchInput {
     pub fn new(blob_key: impl Into<String>) -> Self {
@@ -29729,6 +31313,7 @@ impl ContextFetchInput {
             limit: None,
             pattern: None,
             context_lines: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -29777,6 +31362,14 @@ impl ContextFetchInput {
     }
     pub fn context_lines(mut self, context_lines: impl Into<Integer>) -> Self {
         self.context_lines = Some(context_lines.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -29864,6 +31457,12 @@ pub struct ContextOffloadInput {
         deserialize_with = "present_value"
     )]
     pub ttl_seconds: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl ContextOffloadInput {
     pub fn new(content: impl Into<String>) -> Self {
@@ -29879,6 +31478,7 @@ impl ContextOffloadInput {
             content_type: None,
             summary: None,
             ttl_seconds: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -29919,6 +31519,14 @@ impl ContextOffloadInput {
     }
     pub fn ttl_seconds(mut self, ttl_seconds: impl Into<Integer>) -> Self {
         self.ttl_seconds = Some(ttl_seconds.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -30599,6 +32207,12 @@ pub struct ConversationGetInput {
         deserialize_with = "present_value"
     )]
     pub order: Option<ConversationGetInputOrder>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for ConversationGetInput {
     fn default() -> Self {
@@ -30620,6 +32234,7 @@ impl ConversationGetInput {
             limit: None,
             offset: None,
             order: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -30680,6 +32295,14 @@ impl ConversationGetInput {
     }
     pub fn order(mut self, order: ConversationGetInputOrder) -> Self {
         self.order = Some(order);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -30918,6 +32541,12 @@ pub struct ConversationListInput {
         deserialize_with = "present_nullable"
     )]
     pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl ConversationListInput {
     pub fn new(thread_id: impl Into<String>) -> Self {
@@ -30930,6 +32559,7 @@ impl ConversationListInput {
             run_id: None,
             limit: None,
             cursor: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -30970,6 +32600,14 @@ impl ConversationListInput {
     }
     pub fn cursor_null(mut self) -> Self {
         self.cursor = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -31085,6 +32723,12 @@ pub struct ConversationListSavedMessagesInput {
         deserialize_with = "present_nullable"
     )]
     pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl ConversationListSavedMessagesInput {
     pub fn new(user_id: impl Into<String>) -> Self {
@@ -31098,6 +32742,7 @@ impl ConversationListSavedMessagesInput {
             limit: None,
             cursor: None,
             fields: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -31146,6 +32791,14 @@ impl ConversationListSavedMessagesInput {
     }
     pub fn fields_null(mut self) -> Self {
         self.fields = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -31576,6 +33229,12 @@ pub struct ConversationSearchInput {
         deserialize_with = "present_value"
     )]
     pub lexical_weight: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for ConversationSearchInput {
     fn default() -> Self {
@@ -31604,6 +33263,7 @@ impl ConversationSearchInput {
             top_k: None,
             namespace_scope: None,
             lexical_weight: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -31725,6 +33385,14 @@ impl ConversationSearchInput {
         self.lexical_weight = Some(lexical_weight);
         self
     }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -31819,6 +33487,12 @@ pub struct ConversationSearchSavedMessagesInput {
         deserialize_with = "present_value"
     )]
     pub lexical_weight: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl ConversationSearchSavedMessagesInput {
     pub fn new(user_id: impl Into<String>, query: impl Into<String>) -> Self {
@@ -31834,6 +33508,7 @@ impl ConversationSearchSavedMessagesInput {
             top_k: None,
             search_mode: None,
             lexical_weight: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -31885,6 +33560,14 @@ impl ConversationSearchSavedMessagesInput {
     }
     pub fn lexical_weight(mut self, lexical_weight: f64) -> Self {
         self.lexical_weight = Some(lexical_weight);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -32061,6 +33744,12 @@ pub struct ConversationThreadsInput {
         deserialize_with = "present_nullable"
     )]
     pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for ConversationThreadsInput {
     fn default() -> Self {
@@ -32078,6 +33767,7 @@ impl ConversationThreadsInput {
             limit: None,
             offset: None,
             fields: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -32118,6 +33808,14 @@ impl ConversationThreadsInput {
     }
     pub fn fields_null(mut self) -> Self {
         self.fields = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -33793,6 +35491,12 @@ pub struct CuratorStatusInput {
         deserialize_with = "present_value"
     )]
     pub candidate_ids: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for CuratorStatusInput {
     fn default() -> Self {
@@ -33808,6 +35512,7 @@ impl CuratorStatusInput {
             limit: None,
             memory_ids: None,
             candidate_ids: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -33835,6 +35540,14 @@ impl CuratorStatusInput {
         candidate_ids: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.candidate_ids = Some(candidate_ids.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -33898,6 +35611,12 @@ pub struct DecisionOutcomeInput {
         deserialize_with = "present_value"
     )]
     pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl DecisionOutcomeInput {
     pub fn new(memory_key: impl Into<String>, realized_outcome: impl Into<String>) -> Self {
@@ -33908,6 +35627,7 @@ impl DecisionOutcomeInput {
             realized_outcome: realized_outcome.into(),
             success: None,
             agent: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -33928,6 +35648,14 @@ impl DecisionOutcomeInput {
     }
     pub fn agent(mut self, agent: impl Into<String>) -> Self {
         self.agent = Some(agent.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -34310,6 +36038,12 @@ pub struct DecisionPrecedentsInput {
         deserialize_with = "present_value"
     )]
     pub namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl DecisionPrecedentsInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -34323,6 +36057,7 @@ impl DecisionPrecedentsInput {
             top_k: None,
             with_outcome_only: None,
             namespaces: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -34359,6 +36094,14 @@ impl DecisionPrecedentsInput {
     }
     pub fn namespaces(mut self, namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.namespaces = Some(namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -34630,6 +36373,12 @@ pub struct DecisionRecordInput {
         deserialize_with = "present_value"
     )]
     pub supersedes: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl DecisionRecordInput {
     pub fn new(
@@ -34663,6 +36412,7 @@ impl DecisionRecordInput {
             source_resource_id: None,
             answered_via: None,
             supersedes: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -34761,6 +36511,14 @@ impl DecisionRecordInput {
     }
     pub fn supersedes(mut self, supersedes: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.supersedes = Some(supersedes.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -35258,6 +37016,12 @@ pub struct DecisionReviewQueueInput {
         deserialize_with = "present_value"
     )]
     pub cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for DecisionReviewQueueInput {
     fn default() -> Self {
@@ -35282,6 +37046,7 @@ impl DecisionReviewQueueInput {
             include_quotes: None,
             limit: None,
             cursor: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -35358,6 +37123,14 @@ impl DecisionReviewQueueInput {
     }
     pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
         self.cursor = Some(cursor.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -35617,6 +37390,12 @@ pub struct EntityDecideInput {
         deserialize_with = "present_value"
     )]
     pub allow_unknown: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl EntityDecideInput {
     pub fn new(decision: EntityDecideInputDecision) -> Self {
@@ -35632,6 +37411,7 @@ impl EntityDecideInput {
             dry_run: None,
             allow_identifier_mismatch: None,
             allow_unknown: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -35680,6 +37460,14 @@ impl EntityDecideInput {
     }
     pub fn allow_unknown(mut self, allow_unknown: bool) -> Self {
         self.allow_unknown = Some(allow_unknown);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -35933,6 +37721,12 @@ pub struct EntityHistoryInput {
         deserialize_with = "present_nullable"
     )]
     pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for EntityHistoryInput {
     fn default() -> Self {
@@ -35955,6 +37749,7 @@ impl EntityHistoryInput {
             only: None,
             limit: None,
             cursor: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -36035,6 +37830,14 @@ impl EntityHistoryInput {
     }
     pub fn cursor_null(mut self) -> Self {
         self.cursor = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -36118,6 +37921,12 @@ pub struct ErasureExportInput {
         deserialize_with = "present_value"
     )]
     pub section_limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl ErasureExportInput {
     pub fn new(
@@ -36132,6 +37941,7 @@ impl ErasureExportInput {
             requester: requester.into(),
             include_tombstoned: None,
             section_limit: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -36144,6 +37954,14 @@ impl ErasureExportInput {
     }
     pub fn section_limit(mut self, section_limit: impl Into<Integer>) -> Self {
         self.section_limit = Some(section_limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -36358,6 +38176,24 @@ pub struct ErasureStepResult {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CopyReachedOut {
+    pub store: String,
+    #[serde(default = "default_copy_reached_out_label")]
+    pub label: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub residue: Option<Integer>,
+    #[serde(default = "default_copy_reached_out_rows")]
+    pub rows: Option<Integer>,
+    #[serde(default = "default_copy_reached_out_step")]
+    pub step: String,
+    #[serde(default = "default_copy_reached_out_gone_by")]
+    pub gone_by: Option<String>,
+    #[serde(default = "default_copy_reached_out_note")]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemoriesWrittenLeft {
     pub namespace: String,
     pub memories: Integer,
@@ -36380,6 +38216,8 @@ pub struct ErasureRequestOutput {
     pub verified_at: Option<String>,
     #[serde(default = "default_erasure_request_output_census")]
     pub census: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_erasure_request_output_copies_reached")]
+    pub copies_reached: Option<Vec<CopyReachedOut>>,
     #[serde(default = "default_erasure_request_output_held_skipped")]
     pub held_skipped: Option<Integer>,
     #[serde(default = "default_erasure_request_output_waiting_on_holds")]
@@ -36909,6 +38747,12 @@ pub struct ErasureSpeakerPreviewInput {
     )]
     pub earlier_revisions:
         Option<std::collections::HashMap<String, std::collections::HashMap<String, Integer>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl ErasureSpeakerPreviewInput {
     pub fn new(
@@ -36923,6 +38767,7 @@ impl ErasureSpeakerPreviewInput {
             selection: None,
             earlier: None,
             earlier_revisions: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -36962,6 +38807,14 @@ impl ErasureSpeakerPreviewInput {
         >,
     ) -> Self {
         self.earlier_revisions = Some(earlier_revisions);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -37023,6 +38876,8 @@ pub struct ErasureStatusOutput {
     pub verified_at: Option<String>,
     #[serde(default = "default_erasure_status_output_census")]
     pub census: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_erasure_status_output_copies_reached")]
+    pub copies_reached: Option<Vec<CopyReachedOut>>,
     #[serde(default = "default_erasure_status_output_storage_clear_at")]
     pub storage_clear_at: Option<String>,
     #[serde(default = "default_erasure_status_output_purge")]
@@ -37460,6 +39315,12 @@ pub struct ExperimentRecordInput {
         deserialize_with = "present_value"
     )]
     pub evidence_refs: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl ExperimentRecordInput {
     pub fn new(
@@ -37486,6 +39347,7 @@ impl ExperimentRecordInput {
             status,
             tests: None,
             evidence_refs: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -37545,6 +39407,14 @@ impl ExperimentRecordInput {
         evidence_refs: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.evidence_refs = Some(evidence_refs.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -37978,6 +39848,12 @@ pub struct FactsListInput {
         deserialize_with = "present_nullable"
     )]
     pub provenance: Option<Option<Vec<FactsListInputProvenanceItem>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for FactsListInput {
     fn default() -> Self {
@@ -38001,6 +39877,7 @@ impl FactsListInput {
             min_co_occur: None,
             as_of: None,
             provenance: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -38085,6 +39962,14 @@ impl FactsListInput {
     }
     pub fn provenance_null(mut self) -> Self {
         self.provenance = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -38187,6 +40072,12 @@ pub struct FactsPathInput {
         deserialize_with = "present_value"
     )]
     pub labeled: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl FactsPathInput {
     pub fn new(entity_a: impl Into<String>, entity_b: impl Into<String>) -> Self {
@@ -38202,6 +40093,7 @@ impl FactsPathInput {
             as_of: None,
             relations: None,
             labeled: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -38246,6 +40138,14 @@ impl FactsPathInput {
     }
     pub fn labeled(mut self, labeled: bool) -> Self {
         self.labeled = Some(labeled);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -38323,6 +40223,12 @@ pub struct FactsRelatedInput {
         deserialize_with = "present_nullable"
     )]
     pub as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl FactsRelatedInput {
     pub fn new(entity: impl Into<String>) -> Self {
@@ -38333,6 +40239,7 @@ impl FactsRelatedInput {
             entity: entity.into(),
             top_k: None,
             as_of: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -38361,6 +40268,14 @@ impl FactsRelatedInput {
     }
     pub fn as_of_null(mut self) -> Self {
         self.as_of = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -38528,6 +40443,12 @@ pub struct FactsTraverseInput {
         deserialize_with = "present_nullable"
     )]
     pub closure: Option<Option<FactsTraverseInputClosure>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl FactsTraverseInput {
     pub fn new(seed_entity: impl Into<String>) -> Self {
@@ -38547,6 +40468,7 @@ impl FactsTraverseInput {
             hub_share: None,
             rank_by: None,
             closure: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -38627,6 +40549,14 @@ impl FactsTraverseInput {
     }
     pub fn closure_null(mut self) -> Self {
         self.closure = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -39998,6 +41928,12 @@ pub struct HypothesisRecordInput {
         deserialize_with = "present_nullable"
     )]
     pub status: Option<Option<HypothesisRecordInputStatus>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl HypothesisRecordInput {
     pub fn new(
@@ -40021,6 +41957,7 @@ impl HypothesisRecordInput {
             refutation_criterion: None,
             rationale: None,
             status: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -40077,6 +42014,14 @@ impl HypothesisRecordInput {
     }
     pub fn status_null(mut self) -> Self {
         self.status = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -40161,6 +42106,12 @@ pub struct InboxListInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for InboxListInput {
     fn default() -> Self {
@@ -40176,6 +42127,7 @@ impl InboxListInput {
             agent: None,
             mine_everywhere: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -40204,6 +42156,14 @@ impl InboxListInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -40645,6 +42605,12 @@ pub struct InboxRegisterInput {
         deserialize_with = "present_nullable"
     )]
     pub if_match_version: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl InboxRegisterInput {
     pub fn new(inbox: impl Into<String>, owner_agent: impl Into<String>) -> Self {
@@ -40664,6 +42630,7 @@ impl InboxRegisterInput {
             webhook_url: None,
             webhook_secret_ref: None,
             if_match_version: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -40726,6 +42693,14 @@ impl InboxRegisterInput {
     }
     pub fn if_match_version_null(mut self) -> Self {
         self.if_match_version = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -40875,6 +42850,12 @@ pub struct InsightsQueryInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl InsightsQueryInput {
     pub fn new(sql: impl Into<String>) -> Self {
@@ -40884,6 +42865,7 @@ impl InsightsQueryInput {
             namespace: None,
             sql: sql.into(),
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -40904,6 +42886,14 @@ impl InsightsQueryInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -41029,13 +43019,28 @@ pub struct BundlePart {
 pub struct BundleGetPartInput {
     pub transfer_id: String,
     pub seq: Integer,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl BundleGetPartInput {
     pub fn new(transfer_id: impl Into<String>, seq: impl Into<Integer>) -> Self {
         Self {
             transfer_id: transfer_id.into(),
             seq: seq.into(),
+            include_per_item: None,
         }
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
     }
     pub async fn send(
         self,
@@ -41937,6 +43942,12 @@ pub struct KnowledgeBulkAddInput {
         deserialize_with = "present_value"
     )]
     pub replace: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeBulkAddInput {
     pub fn new(entries: Vec<KnowledgeBulkEntry>) -> Self {
@@ -41948,6 +43959,7 @@ impl KnowledgeBulkAddInput {
             session_id: None,
             source_class: None,
             replace: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -41976,6 +43988,14 @@ impl KnowledgeBulkAddInput {
     }
     pub fn replace(mut self, replace: bool) -> Self {
         self.replace = Some(replace);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -42246,6 +44266,21 @@ pub struct CatalogItem {
     pub content_state: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PendingItem {
+    pub namespace: String,
+    pub source: String,
+    pub item_key: String,
+    pub name: String,
+    #[serde(default = "default_pending_item_private")]
+    pub private: bool,
+    #[serde(default = "default_pending_item_pending_since")]
+    pub pending_since: Option<String>,
+    #[serde(default = "default_pending_item_age_s")]
+    pub age_s: Option<Integer>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ExampleResultOutcome {
@@ -42308,6 +44343,16 @@ pub struct KnowledgeSourceRate {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CostView {
+    pub embedding_usd: f64,
+    pub extraction_usd: f64,
+    pub includes_mirrors: bool,
+    #[serde(default = "default_cost_view_window_days")]
+    pub window_days: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CatalogCard {
     #[serde(rename = "type", default = "default_catalog_card_type")]
     pub r#type: CatalogCardType,
@@ -42341,6 +44386,8 @@ pub struct CatalogCard {
     pub data_sets: Vec<DataSetView>,
     #[serde(default = "default_catalog_card_items")]
     pub items: Vec<CatalogItem>,
+    #[serde(default = "default_catalog_card_pending_notice")]
+    pub pending_notice: Vec<PendingItem>,
     #[serde(default = "default_catalog_card_tags_pending")]
     pub tags_pending: Option<bool>,
     #[serde(default = "default_catalog_card_lifecycle")]
@@ -42355,6 +44402,19 @@ pub struct CatalogCard {
     pub missing_fields: Vec<String>,
     #[serde(default = "default_catalog_card_rate")]
     pub rate: Option<KnowledgeSourceRate>,
+    #[serde(default = "default_catalog_card_cost_30d")]
+    pub cost_30d: Option<CostView>,
+    #[serde(default = "default_catalog_card_continued")]
+    pub continued: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PushedSet {
+    pub namespace: String,
+    pub tag: String,
+    pub documents: Integer,
+    pub newest_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42376,6 +44436,14 @@ pub struct KnowledgeCatalogOutput {
     pub set_changed: Option<bool>,
     #[serde(default = "default_knowledge_catalog_output_sources")]
     pub sources: Vec<CatalogCard>,
+    #[serde(default = "default_knowledge_catalog_output_repository_sets")]
+    pub repository_sets: Vec<CatalogCard>,
+    #[serde(default = "default_knowledge_catalog_output_pushed_sets")]
+    pub pushed_sets: Vec<PushedSet>,
+    #[serde(default = "default_knowledge_catalog_output_summary")]
+    pub summary: Vec<String>,
+    #[serde(default = "default_knowledge_catalog_output_next")]
+    pub next: Option<NextCall>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42468,6 +44536,18 @@ pub struct KnowledgeCatalogInput {
         deserialize_with = "present_value"
     )]
     pub lint: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for KnowledgeCatalogInput {
     fn default() -> Self {
@@ -42486,6 +44566,8 @@ impl KnowledgeCatalogInput {
             fields: None,
             include_items: None,
             lint: None,
+            cursor: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -42526,6 +44608,22 @@ impl KnowledgeCatalogInput {
     }
     pub fn lint(mut self, lint: bool) -> Self {
         self.lint = Some(lint);
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -42600,6 +44698,12 @@ pub struct KnowledgeCitationsCheckInput {
         deserialize_with = "present_value"
     )]
     pub include_turns: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeCitationsCheckInput {
     pub fn new(citations: Vec<Citation>) -> Self {
@@ -42609,6 +44713,7 @@ impl KnowledgeCitationsCheckInput {
             namespace: None,
             citations,
             include_turns: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -42629,6 +44734,14 @@ impl KnowledgeCitationsCheckInput {
     }
     pub fn include_turns(mut self, include_turns: bool) -> Self {
         self.include_turns = Some(include_turns);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -43144,6 +45257,12 @@ pub struct KnowledgeCorrectionsApplyInput {
     pub namespace: Option<String>,
     pub correction_id: String,
     pub approved_sha256: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeCorrectionsApplyInput {
     pub fn new(correction_id: impl Into<String>, approved_sha256: impl Into<String>) -> Self {
@@ -43152,6 +45271,7 @@ impl KnowledgeCorrectionsApplyInput {
             namespace: None,
             correction_id: correction_id.into(),
             approved_sha256: approved_sha256.into(),
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -43160,6 +45280,14 @@ impl KnowledgeCorrectionsApplyInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -43196,6 +45324,12 @@ pub struct KnowledgeCorrectionsCancelInput {
     pub namespace: Option<String>,
     pub correction_id: String,
     pub reason: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeCorrectionsCancelInput {
     pub fn new(correction_id: impl Into<String>, reason: impl Into<String>) -> Self {
@@ -43204,6 +45338,7 @@ impl KnowledgeCorrectionsCancelInput {
             namespace: None,
             correction_id: correction_id.into(),
             reason: reason.into(),
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -43212,6 +45347,14 @@ impl KnowledgeCorrectionsCancelInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -43387,6 +45530,12 @@ pub struct KnowledgeCorrectionsCheckpointInput {
         deserialize_with = "present_value"
     )]
     pub cost: Option<CorrectionStageCost>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeCorrectionsCheckpointInput {
     pub fn new(
@@ -43405,6 +45554,7 @@ impl KnowledgeCorrectionsCheckpointInput {
             external: None,
             outputs: None,
             cost: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -43433,6 +45583,14 @@ impl KnowledgeCorrectionsCheckpointInput {
     }
     pub fn cost(mut self, cost: CorrectionStageCost) -> Self {
         self.cost = Some(cost);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -43704,6 +45862,12 @@ pub struct KnowledgeCorrectionsCloseInput {
         deserialize_with = "present_nullable"
     )]
     pub plan: Option<Option<Vec<CorrectionPlanItem>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeCorrectionsCloseInput {
     pub fn new(
@@ -43718,6 +45882,7 @@ impl KnowledgeCorrectionsCloseInput {
             result,
             reason: reason.into(),
             plan: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -43734,6 +45899,14 @@ impl KnowledgeCorrectionsCloseInput {
     }
     pub fn plan_null(mut self) -> Self {
         self.plan = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -43771,6 +45944,12 @@ pub struct KnowledgeCorrectionsGetInput {
     )]
     pub namespace: Option<String>,
     pub correction_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeCorrectionsGetInput {
     pub fn new(correction_id: impl Into<String>) -> Self {
@@ -43778,6 +45957,7 @@ impl KnowledgeCorrectionsGetInput {
             org: None,
             namespace: None,
             correction_id: correction_id.into(),
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -43786,6 +45966,14 @@ impl KnowledgeCorrectionsGetInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -43922,6 +46110,12 @@ pub struct KnowledgeCorrectionsListInput {
         deserialize_with = "present_value"
     )]
     pub cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for KnowledgeCorrectionsListInput {
     fn default() -> Self {
@@ -43939,6 +46133,7 @@ impl KnowledgeCorrectionsListInput {
             report_id: None,
             limit: None,
             cursor: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -43986,6 +46181,14 @@ impl KnowledgeCorrectionsListInput {
     }
     pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
         self.cursor = Some(cursor.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -44112,6 +46315,12 @@ pub struct KnowledgeCorrectionsOpenInput {
         deserialize_with = "present_value"
     )]
     pub run_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeCorrectionsOpenInput {
     pub fn new(inputs: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -44124,6 +46333,7 @@ impl KnowledgeCorrectionsOpenInput {
             inputs: inputs.into_iter().map(Into::into).collect(),
             limits: None,
             run_id: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -44152,6 +46362,14 @@ impl KnowledgeCorrectionsOpenInput {
     }
     pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
         self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -44365,6 +46583,12 @@ pub struct KnowledgeCoveringInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeCoveringInput {
     pub fn new(repo: impl Into<String>) -> Self {
@@ -44377,6 +46601,7 @@ impl KnowledgeCoveringInput {
             repo: repo.into(),
             namespaces: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -44409,6 +46634,14 @@ impl KnowledgeCoveringInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -44535,6 +46768,12 @@ pub struct KnowledgeDatasetApproveInput {
     )]
     pub columns:
         Option<std::collections::HashMap<String, KnowledgeDatasetApproveInputColumnsValue>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeDatasetApproveInput {
     pub fn new(
@@ -44549,6 +46788,7 @@ impl KnowledgeDatasetApproveInput {
             dataset_id: dataset_id.into(),
             snapshot_id: snapshot_id.into(),
             columns: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -44564,6 +46804,14 @@ impl KnowledgeDatasetApproveInput {
         columns: std::collections::HashMap<String, KnowledgeDatasetApproveInputColumnsValue>,
     ) -> Self {
         self.columns = Some(columns);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -44621,6 +46869,12 @@ pub struct KnowledgeDatasetGetInput {
         deserialize_with = "present_value"
     )]
     pub sample_rows: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeDatasetGetInput {
     pub fn new(source_uri: impl Into<String>) -> Self {
@@ -44631,6 +46885,7 @@ impl KnowledgeDatasetGetInput {
             source_uri: source_uri.into(),
             dataset_id: None,
             sample_rows: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -44655,6 +46910,14 @@ impl KnowledgeDatasetGetInput {
     }
     pub fn sample_rows(mut self, sample_rows: impl Into<Integer>) -> Self {
         self.sample_rows = Some(sample_rows.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -44721,6 +46984,12 @@ pub struct KnowledgeDedupListInput {
         deserialize_with = "present_value"
     )]
     pub include_chunk_clusters: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for KnowledgeDedupListInput {
     fn default() -> Self {
@@ -44734,6 +47003,7 @@ impl KnowledgeDedupListInput {
             namespace: None,
             limit: None,
             include_chunk_clusters: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -44750,6 +47020,14 @@ impl KnowledgeDedupListInput {
     }
     pub fn include_chunk_clusters(mut self, include_chunk_clusters: bool) -> Self {
         self.include_chunk_clusters = Some(include_chunk_clusters);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -44891,6 +47169,12 @@ pub struct KnowledgeDeleteInput {
         deserialize_with = "present_nullable"
     )]
     pub expected_revision: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeDeleteInput {
     pub fn new(source_uri: impl Into<String>) -> Self {
@@ -44899,6 +47183,7 @@ impl KnowledgeDeleteInput {
             namespace: None,
             source_uri: source_uri.into(),
             expected_revision: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -44915,6 +47200,14 @@ impl KnowledgeDeleteInput {
     }
     pub fn expected_revision_null(mut self) -> Self {
         self.expected_revision = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -45005,6 +47298,12 @@ pub struct KnowledgeDraftDecideInput {
         deserialize_with = "present_value"
     )]
     pub client_channel: Option<KnowledgeDraftDecideInputClientChannel>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeDraftDecideInput {
     pub fn new(
@@ -45021,6 +47320,7 @@ impl KnowledgeDraftDecideInput {
             approved_sha256: None,
             note: None,
             client_channel: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -45044,6 +47344,14 @@ impl KnowledgeDraftDecideInput {
         client_channel: KnowledgeDraftDecideInputClientChannel,
     ) -> Self {
         self.client_channel = Some(client_channel);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -45236,6 +47544,12 @@ pub struct KnowledgeGapsListInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for KnowledgeGapsListInput {
     fn default() -> Self {
@@ -45248,6 +47562,7 @@ impl KnowledgeGapsListInput {
             org: None,
             namespace: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -45260,6 +47575,14 @@ impl KnowledgeGapsListInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -45375,6 +47698,12 @@ pub struct KnowledgeGrepInput {
         deserialize_with = "present_value"
     )]
     pub include_hidden: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeGrepInput {
     pub fn new(pattern: impl Into<String>) -> Self {
@@ -45391,6 +47720,7 @@ impl KnowledgeGrepInput {
             limit: None,
             cursor: None,
             include_hidden: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -45443,6 +47773,14 @@ impl KnowledgeGrepInput {
     }
     pub fn include_hidden(mut self, include_hidden: bool) -> Self {
         self.include_hidden = Some(include_hidden);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -45984,6 +48322,12 @@ pub struct KnowledgeIngestStatusInput {
     )]
     pub namespace: Option<String>,
     pub ingestion_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeIngestStatusInput {
     pub fn new(ingestion_id: impl Into<String>) -> Self {
@@ -45992,6 +48336,7 @@ impl KnowledgeIngestStatusInput {
             org: None,
             namespace: None,
             ingestion_id: ingestion_id.into(),
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -46008,6 +48353,14 @@ impl KnowledgeIngestStatusInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -46949,6 +49302,12 @@ pub struct KnowledgeInspectInput {
         deserialize_with = "present_value"
     )]
     pub decisions_of: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for KnowledgeInspectInput {
     fn default() -> Self {
@@ -46969,6 +49328,7 @@ impl KnowledgeInspectInput {
             section_budget_bytes: None,
             check_texts: None,
             decisions_of: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -47024,6 +49384,14 @@ impl KnowledgeInspectInput {
         decisions_of: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.decisions_of = Some(decisions_of.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -47231,6 +49599,12 @@ pub struct KnowledgeLegalHoldGetInput {
         deserialize_with = "present_nullable"
     )]
     pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeLegalHoldGetInput {
     pub fn new(hold_id: impl Into<String>) -> Self {
@@ -47243,6 +49617,7 @@ impl KnowledgeLegalHoldGetInput {
             if_removed: None,
             limit: None,
             cursor: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -47275,6 +49650,14 @@ impl KnowledgeLegalHoldGetInput {
     }
     pub fn cursor_null(mut self) -> Self {
         self.cursor = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -47349,6 +49732,12 @@ pub struct KnowledgeLegalHoldListInput {
         deserialize_with = "present_nullable"
     )]
     pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for KnowledgeLegalHoldListInput {
     fn default() -> Self {
@@ -47364,6 +49753,7 @@ impl KnowledgeLegalHoldListInput {
             include_released: None,
             limit: None,
             cursor: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -47392,6 +49782,14 @@ impl KnowledgeLegalHoldListInput {
     }
     pub fn cursor_null(mut self) -> Self {
         self.cursor = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -47435,6 +49833,12 @@ pub struct KnowledgeLegalHoldPlaceInput {
         deserialize_with = "present_value"
     )]
     pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeLegalHoldPlaceInput {
     pub fn new(reason: impl Into<String>, targets: Vec<HoldTargetInput>) -> Self {
@@ -47444,6 +49848,7 @@ impl KnowledgeLegalHoldPlaceInput {
             reason: reason.into(),
             targets,
             dry_run: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -47456,6 +49861,14 @@ impl KnowledgeLegalHoldPlaceInput {
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
         self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -47551,6 +49964,12 @@ pub struct KnowledgeLegalHoldReleaseInput {
         deserialize_with = "present_value"
     )]
     pub preview_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeLegalHoldReleaseInput {
     pub fn new(hold_id: impl Into<String>) -> Self {
@@ -47561,6 +49980,7 @@ impl KnowledgeLegalHoldReleaseInput {
             dry_run: None,
             confirm: None,
             preview_sha256: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -47581,6 +50001,14 @@ impl KnowledgeLegalHoldReleaseInput {
     }
     pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
         self.preview_sha256 = Some(preview_sha256.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -47654,6 +50082,12 @@ pub struct KnowledgeLegalHoldUpdateInput {
         deserialize_with = "present_value"
     )]
     pub preview_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeLegalHoldUpdateInput {
     pub fn new(hold_id: impl Into<String>) -> Self {
@@ -47667,6 +50101,7 @@ impl KnowledgeLegalHoldUpdateInput {
             dry_run: None,
             confirm: None,
             preview_sha256: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -47703,6 +50138,14 @@ impl KnowledgeLegalHoldUpdateInput {
     }
     pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
         self.preview_sha256 = Some(preview_sha256.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -48289,6 +50732,12 @@ pub struct KnowledgeListInput {
         deserialize_with = "present_value"
     )]
     pub deleted_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for KnowledgeListInput {
     fn default() -> Self {
@@ -48327,6 +50776,7 @@ impl KnowledgeListInput {
             holds_hidden_text: None,
             hidden_not_checked: None,
             deleted_only: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -48474,6 +50924,14 @@ impl KnowledgeListInput {
     }
     pub fn deleted_only(mut self, deleted_only: bool) -> Self {
         self.deleted_only = Some(deleted_only);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -48740,6 +51198,12 @@ pub struct KnowledgeOutlineInput {
         deserialize_with = "present_value"
     )]
     pub include_hidden: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeOutlineInput {
     pub fn new(source_uri: impl Into<String>) -> Self {
@@ -48751,6 +51215,7 @@ impl KnowledgeOutlineInput {
             section_path: None,
             include_children: None,
             include_hidden: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -48782,6 +51247,14 @@ impl KnowledgeOutlineInput {
     }
     pub fn include_hidden(mut self, include_hidden: bool) -> Self {
         self.include_hidden = Some(include_hidden);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -49214,6 +51687,12 @@ pub struct KnowledgeQueryInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeQueryInput {
     pub fn new(datasets: Vec<QueryDataset>) -> Self {
@@ -49229,6 +51708,7 @@ impl KnowledgeQueryInput {
             select: None,
             order_by: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -49273,6 +51753,14 @@ impl KnowledgeQueryInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -50038,6 +52526,12 @@ pub struct KnowledgeReportsGetInput {
     )]
     pub namespace: Option<String>,
     pub report_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeReportsGetInput {
     pub fn new(report_id: impl Into<String>) -> Self {
@@ -50046,6 +52540,7 @@ impl KnowledgeReportsGetInput {
             org: None,
             namespace: None,
             report_id: report_id.into(),
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -50062,6 +52557,14 @@ impl KnowledgeReportsGetInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -50334,6 +52837,12 @@ pub struct KnowledgeReportsListInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for KnowledgeReportsListInput {
     fn default() -> Self {
@@ -50357,6 +52866,7 @@ impl KnowledgeReportsListInput {
             target_version: None,
             group_by: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -50424,6 +52934,14 @@ impl KnowledgeReportsListInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -52109,6 +54627,21 @@ pub struct KnowledgeSourceAccessRule {
     pub capped: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourcePrivateAccessAccess {
+    #[serde(rename = "members")]
+    Members,
+    #[serde(rename = "namespace")]
+    Namespace,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourcePrivateAccess {
+    pub access: KnowledgeSourcePrivateAccessAccess,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceKindOptions {
@@ -52116,6 +54649,10 @@ pub struct KnowledgeSourceKindOptions {
     pub author_tags: Option<bool>,
     #[serde(default = "default_knowledge_source_kind_options_include_comments")]
     pub include_comments: Option<bool>,
+    #[serde(default = "default_knowledge_source_kind_options_private_channels")]
+    pub private_channels: Option<KnowledgeSourcePrivateAccess>,
+    #[serde(default = "default_knowledge_source_kind_options_audience_attested")]
+    pub audience_attested: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -52210,6 +54747,26 @@ impl KnowledgeSourceCrawlOptions {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceAddInputKnowledgeSourcePrivateAccessAccess {
+    #[serde(rename = "members")]
+    Members,
+    #[serde(rename = "namespace")]
+    Namespace,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceAddInputKnowledgeSourcePrivateAccess {
+    pub access: KnowledgeSourceAddInputKnowledgeSourcePrivateAccessAccess,
+}
+impl KnowledgeSourceAddInputKnowledgeSourcePrivateAccess {
+    pub fn new(access: KnowledgeSourceAddInputKnowledgeSourcePrivateAccessAccess) -> Self {
+        Self { access }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceAddInputKnowledgeSourceKindOptions {
@@ -52225,6 +54782,18 @@ pub struct KnowledgeSourceAddInputKnowledgeSourceKindOptions {
         deserialize_with = "present_nullable"
     )]
     pub include_comments: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub private_channels: Option<Option<KnowledgeSourceAddInputKnowledgeSourcePrivateAccess>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience_attested: Option<Option<bool>>,
 }
 impl Default for KnowledgeSourceAddInputKnowledgeSourceKindOptions {
     fn default() -> Self {
@@ -52236,6 +54805,8 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
         Self {
             author_tags: None,
             include_comments: None,
+            private_channels: None,
+            audience_attested: None,
         }
     }
     pub fn author_tags(mut self, author_tags: bool) -> Self {
@@ -52252,6 +54823,25 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
     }
     pub fn include_comments_null(mut self) -> Self {
         self.include_comments = Some(None);
+        self
+    }
+    pub fn private_channels(
+        mut self,
+        private_channels: KnowledgeSourceAddInputKnowledgeSourcePrivateAccess,
+    ) -> Self {
+        self.private_channels = Some(Some(private_channels));
+        self
+    }
+    pub fn private_channels_null(mut self) -> Self {
+        self.private_channels = Some(None);
+        self
+    }
+    pub fn audience_attested(mut self, audience_attested: bool) -> Self {
+        self.audience_attested = Some(Some(audience_attested));
+        self
+    }
+    pub fn audience_attested_null(mut self) -> Self {
+        self.audience_attested = Some(None);
         self
     }
 }
@@ -52685,6 +55275,12 @@ pub struct KnowledgeSourceAddInput {
         deserialize_with = "present_value"
     )]
     pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeSourceAddInput {
     pub fn new(name: impl Into<String>, kind: impl Into<String>) -> Self {
@@ -52718,6 +55314,7 @@ impl KnowledgeSourceAddInput {
             rate_budget: None,
             discover_org_wide: None,
             dry_run: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -52914,6 +55511,14 @@ impl KnowledgeSourceAddInput {
         self.dry_run = Some(dry_run);
         self
     }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -52978,6 +55583,12 @@ pub struct KnowledgeSourceCheckInput {
     )]
     pub namespace: Option<String>,
     pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeSourceCheckInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -52985,6 +55596,7 @@ impl KnowledgeSourceCheckInput {
             org: None,
             namespace: None,
             name: name.into(),
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -52993,6 +55605,14 @@ impl KnowledgeSourceCheckInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -53235,6 +55855,12 @@ pub struct KnowledgeSourceHeldInput {
         deserialize_with = "present_value"
     )]
     pub cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeSourceHeldInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -53246,6 +55872,7 @@ impl KnowledgeSourceHeldInput {
             item_id: None,
             confirm: None,
             cursor: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -53270,6 +55897,14 @@ impl KnowledgeSourceHeldInput {
     }
     pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
         self.cursor = Some(cursor.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -53576,6 +56211,16 @@ pub struct KnowledgeSourceSync {
     pub secrets_held: Integer,
     #[serde(default = "default_knowledge_source_sync_documents_refused")]
     pub documents_refused: Integer,
+    #[serde(default = "default_knowledge_source_sync_links_written")]
+    pub links_written: Integer,
+    #[serde(default = "default_knowledge_source_sync_links_retracted")]
+    pub links_retracted: Integer,
+    #[serde(default = "default_knowledge_source_sync_links_invalid")]
+    pub links_invalid: Integer,
+    #[serde(default = "default_knowledge_source_sync_links_capped")]
+    pub links_capped: Integer,
+    #[serde(default = "default_knowledge_source_sync_links_refused")]
+    pub links_refused: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_knowledge_source_sync_skipped")]
     pub skipped: Integer,
     #[serde(default = "default_knowledge_source_sync_error")]
@@ -54059,6 +56704,12 @@ pub struct KnowledgeSourceInspectInput {
     )]
     pub namespace: Option<String>,
     pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeSourceInspectInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -54067,6 +56718,7 @@ impl KnowledgeSourceInspectInput {
             org: None,
             namespace: None,
             name: name.into(),
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -54083,6 +56735,14 @@ impl KnowledgeSourceInspectInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -54258,6 +56918,8 @@ pub struct KnowledgeSourceListOutput {
     pub accepts_sources: bool,
     #[serde(default = "default_knowledge_source_list_output_self_service")]
     pub self_service: bool,
+    #[serde(default = "default_knowledge_source_list_output_slack_private_channels")]
+    pub slack_private_channels: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54281,6 +56943,12 @@ pub struct KnowledgeSourceListInput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for KnowledgeSourceListInput {
     fn default() -> Self {
@@ -54293,6 +56961,7 @@ impl KnowledgeSourceListInput {
             reply_chars: None,
             org: None,
             namespace: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -54311,12 +56980,188 @@ impl KnowledgeSourceListInput {
         self.namespace = Some(namespace.into());
         self
     }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<KnowledgeSourceListOutput>, crate::CallFailure> {
         client.call("knowledge.source.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgSourceRowState {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "behind")]
+    Behind,
+    #[serde(rename = "not_syncing")]
+    NotSyncing,
+    #[serde(rename = "paused")]
+    Paused,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgSourceRow {
+    pub namespace: String,
+    pub name: String,
+    pub kind: String,
+    #[serde(default = "default_org_source_row_state")]
+    pub state: OrgSourceRowState,
+    #[serde(default = "default_org_source_row_last_synced_at")]
+    pub last_synced_at: Option<String>,
+    #[serde(default = "default_org_source_row_lag_bound_s")]
+    pub lag_bound_s: Option<Integer>,
+    #[serde(default = "default_org_source_row_detail")]
+    pub detail: String,
+    #[serde(default = "default_org_source_row_rate")]
+    pub rate: Option<KnowledgeSourceRate>,
+    #[serde(default = "default_org_source_row_can_retry")]
+    pub can_retry: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgLiveRowBreaker {
+    #[serde(rename = "closed")]
+    Closed,
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "half_open")]
+    HalfOpen,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgLiveRow {
+    pub namespace: String,
+    pub name: String,
+    pub engine: String,
+    pub breaker: OrgLiveRowBreaker,
+    #[serde(default = "default_org_live_row_opened_at")]
+    pub opened_at: Option<String>,
+    #[serde(default = "default_org_live_row_outcomes_24h")]
+    pub outcomes_24h: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_org_live_row_org_cap")]
+    pub org_cap: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SourceListOrgOutput {
+    #[serde(default = "default_source_list_org_output_coverage")]
+    pub coverage: Option<Coverage>,
+    #[serde(default = "default_source_list_org_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_source_list_org_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_source_list_org_output_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_source_list_org_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_source_list_org_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_source_list_org_output_set_changed")]
+    pub set_changed: Option<bool>,
+    #[serde(default = "default_source_list_org_output_sources")]
+    pub sources: Vec<OrgSourceRow>,
+    #[serde(default = "default_source_list_org_output_live")]
+    pub live: Vec<OrgLiveRow>,
+    #[serde(default = "default_source_list_org_output_next")]
+    pub next: Option<NextCall>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SourceListOrgInputRows {
+    #[serde(rename = "synced")]
+    Synced,
+    #[serde(rename = "live")]
+    Live,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SourceListOrgInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub rows: Option<SourceListOrgInputRows>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub page_size: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+}
+impl Default for SourceListOrgInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl SourceListOrgInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            rows: None,
+            page_size: None,
+            cursor: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn rows(mut self, rows: SourceListOrgInputRows) -> Self {
+        self.rows = Some(rows);
+        self
+    }
+    pub fn page_size(mut self, page_size: impl Into<Integer>) -> Self {
+        self.page_size = Some(page_size.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<SourceListOrgOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.list_org", &self, options)
+            .await
     }
 }
 
@@ -54400,6 +57245,12 @@ pub struct KnowledgeSourceLiveInput {
     pub namespace: Option<String>,
     pub name: String,
     pub resource_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl std::fmt::Debug for KnowledgeSourceLiveInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -54408,6 +57259,7 @@ impl std::fmt::Debug for KnowledgeSourceLiveInput {
             .field("org", &self.org)
             .field("namespace", &self.namespace)
             .field("name", &self.name)
+            .field("include_per_item", &self.include_per_item)
             .finish_non_exhaustive()
     }
 }
@@ -54419,6 +57271,7 @@ impl KnowledgeSourceLiveInput {
             namespace: None,
             name: name.into(),
             resource_id: resource_id.into(),
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -54435,6 +57288,14 @@ impl KnowledgeSourceLiveInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -54928,6 +57789,12 @@ pub struct KnowledgeSourceRotateInput {
     pub namespace: Option<String>,
     pub name: String,
     pub credential: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeSourceRotateInput {
     pub fn new(name: impl Into<String>, credential: impl Into<String>) -> Self {
@@ -54936,6 +57803,7 @@ impl KnowledgeSourceRotateInput {
             namespace: None,
             name: name.into(),
             credential: credential.into(),
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -54944,6 +57812,14 @@ impl KnowledgeSourceRotateInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -55315,6 +58191,12 @@ pub struct KnowledgeSourceSetRulesInput {
         deserialize_with = "present_value"
     )]
     pub cancel_pending: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeSourceSetRulesInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -55328,6 +58210,7 @@ impl KnowledgeSourceSetRulesInput {
             confirm: None,
             preview_sha256: None,
             cancel_pending: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -55361,6 +58244,14 @@ impl KnowledgeSourceSetRulesInput {
     }
     pub fn cancel_pending(mut self, cancel_pending: impl Into<String>) -> Self {
         self.cancel_pending = Some(cancel_pending.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -55500,6 +58391,26 @@ pub struct KnowledgeSourceUpdateOutput {
     pub card: Option<SourceCardSummary>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceUpdateInputKnowledgeSourcePrivateAccessAccess {
+    #[serde(rename = "members")]
+    Members,
+    #[serde(rename = "namespace")]
+    Namespace,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceUpdateInputKnowledgeSourcePrivateAccess {
+    pub access: KnowledgeSourceUpdateInputKnowledgeSourcePrivateAccessAccess,
+}
+impl KnowledgeSourceUpdateInputKnowledgeSourcePrivateAccess {
+    pub fn new(access: KnowledgeSourceUpdateInputKnowledgeSourcePrivateAccessAccess) -> Self {
+        Self { access }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
@@ -55515,6 +58426,18 @@ pub struct KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
         deserialize_with = "present_nullable"
     )]
     pub include_comments: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub private_channels: Option<Option<KnowledgeSourceUpdateInputKnowledgeSourcePrivateAccess>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience_attested: Option<Option<bool>>,
 }
 impl Default for KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
     fn default() -> Self {
@@ -55526,6 +58449,8 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
         Self {
             author_tags: None,
             include_comments: None,
+            private_channels: None,
+            audience_attested: None,
         }
     }
     pub fn author_tags(mut self, author_tags: bool) -> Self {
@@ -55542,6 +58467,25 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
     }
     pub fn include_comments_null(mut self) -> Self {
         self.include_comments = Some(None);
+        self
+    }
+    pub fn private_channels(
+        mut self,
+        private_channels: KnowledgeSourceUpdateInputKnowledgeSourcePrivateAccess,
+    ) -> Self {
+        self.private_channels = Some(Some(private_channels));
+        self
+    }
+    pub fn private_channels_null(mut self) -> Self {
+        self.private_channels = Some(None);
+        self
+    }
+    pub fn audience_attested(mut self, audience_attested: bool) -> Self {
+        self.audience_attested = Some(Some(audience_attested));
+        self
+    }
+    pub fn audience_attested_null(mut self) -> Self {
+        self.audience_attested = Some(None);
         self
     }
 }
@@ -55839,6 +58783,12 @@ pub struct KnowledgeSourceUpdateInput {
         deserialize_with = "present_nullable"
     )]
     pub discover_org_wide: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeSourceUpdateInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -55877,6 +58827,7 @@ impl KnowledgeSourceUpdateInput {
             secret_allow_patterns: None,
             exclude_authors: None,
             discover_org_wide: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -56129,6 +59080,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn discover_org_wide_null(mut self) -> Self {
         self.discover_org_wide = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -59147,6 +62106,12 @@ pub struct WorkerResourcesInput {
         deserialize_with = "present_nullable"
     )]
     pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl WorkerResourcesInput {
     pub fn new(
@@ -59162,6 +62127,7 @@ impl WorkerResourcesInput {
             connection_id: connection_id.into(),
             query: None,
             cursor: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -59182,6 +62148,14 @@ impl WorkerResourcesInput {
     }
     pub fn cursor_null(mut self) -> Self {
         self.cursor = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -59597,6 +62571,12 @@ pub struct KnowledgeSuitesGetInput {
         deserialize_with = "present_value"
     )]
     pub revision: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeSuitesGetInput {
     pub fn new(suite: impl Into<String>) -> Self {
@@ -59605,6 +62585,7 @@ impl KnowledgeSuitesGetInput {
             namespace: None,
             suite: suite.into(),
             revision: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -59617,6 +62598,14 @@ impl KnowledgeSuitesGetInput {
     }
     pub fn revision(mut self, revision: impl Into<Integer>) -> Self {
         self.revision = Some(revision.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -60467,6 +63456,12 @@ pub struct KnowledgeSynthesizeInput {
         deserialize_with = "present_value"
     )]
     pub include_hidden: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeSynthesizeInput {
     pub fn new(task: impl Into<String>) -> Self {
@@ -60482,6 +63477,7 @@ impl KnowledgeSynthesizeInput {
             max_windows: None,
             include_turns: None,
             include_hidden: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -60522,6 +63518,14 @@ impl KnowledgeSynthesizeInput {
     }
     pub fn include_hidden(mut self, include_hidden: bool) -> Self {
         self.include_hidden = Some(include_hidden);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -60887,6 +63891,12 @@ pub struct KnowledgeUpdateMetadataInput {
         deserialize_with = "present_nullable"
     )]
     pub protected: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeUpdateMetadataInput {
     pub fn new(source_uri: impl Into<String>) -> Self {
@@ -60907,6 +63917,7 @@ impl KnowledgeUpdateMetadataInput {
             client_channel: None,
             hidden_visible: None,
             protected: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -61013,6 +64024,14 @@ impl KnowledgeUpdateMetadataInput {
     }
     pub fn protected_null(mut self) -> Self {
         self.protected = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -61252,6 +64271,12 @@ pub struct KnowledgeUpsertInput {
         deserialize_with = "present_nullable"
     )]
     pub expected_draft_sha256: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeUpsertInput {
     pub fn new(source_uri: impl Into<String>, content: impl Into<String>) -> Self {
@@ -61280,6 +64305,7 @@ impl KnowledgeUpsertInput {
             decisions: None,
             change_note: None,
             expected_draft_sha256: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -61404,6 +64430,14 @@ impl KnowledgeUpsertInput {
     }
     pub fn expected_draft_sha256_null(mut self) -> Self {
         self.expected_draft_sha256 = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -61928,6 +64962,12 @@ pub struct LearningsListInput {
         deserialize_with = "present_nullable"
     )]
     pub source_kind: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for LearningsListInput {
     fn default() -> Self {
@@ -61943,6 +64983,7 @@ impl LearningsListInput {
             status: None,
             limit: None,
             source_kind: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -61979,6 +65020,14 @@ impl LearningsListInput {
     }
     pub fn source_kind_null(mut self) -> Self {
         self.source_kind = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -62293,6 +65342,39 @@ pub enum LiveCallResultStatus {
     Skipped,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum LiveCallResultRows {
+    Variant0(Vec<Value>),
+    Variant1(String),
+}
+impl<'de> Deserialize<'de> for LiveCallResultRows {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<Vec<Value>>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for LiveCallResultRows",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveHandleRef {
+    pub id: String,
+    pub expires_at: String,
+    pub bytes: Integer,
+    #[serde(default = "default_live_handle_ref_rows_total")]
+    pub rows_total: Option<Integer>,
+    #[serde(default = "default_live_handle_ref_rows_total_at_least")]
+    pub rows_total_at_least: Option<Integer>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveCallStats {
@@ -62323,6 +65405,16 @@ pub struct LiveCallEstimate {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct LiveReceipt {
+    pub digest: String,
+    pub op: String,
+    pub params: std::collections::HashMap<String, Value>,
+    pub params_digest: String,
+    pub rows: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct LiveCallResult {
     pub id: String,
     pub op: String,
@@ -62336,7 +65428,9 @@ pub struct LiveCallResult {
     #[serde(default = "default_live_call_result_columns")]
     pub columns: Option<Vec<(String, String)>>,
     #[serde(default = "default_live_call_result_rows")]
-    pub rows: Option<Vec<std::collections::HashMap<String, Value>>>,
+    pub rows: Option<LiveCallResultRows>,
+    #[serde(default = "default_live_call_result_constants")]
+    pub constants: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_live_call_result_row_count")]
     pub row_count: Integer,
     #[serde(default = "default_live_call_result_rows_total")]
@@ -62345,6 +65439,10 @@ pub struct LiveCallResult {
     pub rows_total_at_least: Option<Integer>,
     #[serde(default = "default_live_call_result_truncated")]
     pub truncated: bool,
+    #[serde(default = "default_live_call_result_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_live_call_result_handle")]
+    pub handle: Option<LiveHandleRef>,
     #[serde(default = "default_live_call_result_as_of")]
     pub as_of: Option<String>,
     #[serde(default = "default_live_call_result_complete_through")]
@@ -62359,8 +65457,14 @@ pub struct LiveCallResult {
     pub hint: Option<String>,
     #[serde(default = "default_live_call_result_operation_digest")]
     pub operation_digest: Option<String>,
+    #[serde(default = "default_live_call_result_statement_digest")]
+    pub statement_digest: Option<String>,
+    #[serde(default = "default_live_call_result_generated")]
+    pub generated: bool,
     #[serde(default = "default_live_call_result_rewrite")]
     pub rewrite: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_live_call_result_receipt")]
+    pub receipt: Option<LiveReceipt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62448,6 +65552,144 @@ impl<'de> Deserialize<'de> for LiveCallInParamsValue {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveCallInFormat {
+    #[serde(rename = "objects")]
+    Objects,
+    #[serde(rename = "table")]
+    Table,
+    #[serde(rename = "csv")]
+    Csv,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ReduceAggregateFn {
+    #[serde(rename = "count")]
+    Count,
+    #[serde(rename = "sum")]
+    Sum,
+    #[serde(rename = "min")]
+    Min,
+    #[serde(rename = "max")]
+    Max,
+    #[serde(rename = "avg")]
+    Avg,
+    #[serde(rename = "uniq")]
+    Uniq,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReduceAggregate {
+    #[serde(rename = "fn")]
+    pub r#fn: ReduceAggregateFn,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub column: Option<Option<String>>,
+}
+impl ReduceAggregate {
+    pub fn new(r#fn: ReduceAggregateFn) -> Self {
+        Self { r#fn, column: None }
+    }
+    pub fn column(mut self, column: impl Into<String>) -> Self {
+        self.column = Some(Some(column.into()));
+        self
+    }
+    pub fn column_null(mut self) -> Self {
+        self.column = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReduceOrder {
+    pub column: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub desc: Option<bool>,
+}
+impl ReduceOrder {
+    pub fn new(column: impl Into<String>) -> Self {
+        Self {
+            column: column.into(),
+            desc: None,
+        }
+    }
+    pub fn desc(mut self, desc: bool) -> Self {
+        self.desc = Some(desc);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReducePlan {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub group_by: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub aggregates: Option<Vec<ReduceAggregate>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub order: Option<Vec<ReduceOrder>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+}
+impl Default for ReducePlan {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl ReducePlan {
+    pub fn new() -> Self {
+        Self {
+            group_by: None,
+            aggregates: None,
+            order: None,
+            limit: None,
+        }
+    }
+    pub fn group_by(mut self, group_by: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.group_by = Some(group_by.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn aggregates(mut self, aggregates: Vec<ReduceAggregate>) -> Self {
+        self.aggregates = Some(aggregates);
+        self
+    }
+    pub fn order(mut self, order: Vec<ReduceOrder>) -> Self {
+        self.order = Some(order);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveCallIn {
@@ -62457,7 +65699,24 @@ pub struct LiveCallIn {
         deserialize_with = "present_nullable"
     )]
     pub id: Option<Option<String>>,
-    pub op: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub op: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub sql: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -62476,15 +65735,43 @@ pub struct LiveCallIn {
         deserialize_with = "present_value"
     )]
     pub estimate_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub max_rows: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub format: Option<LiveCallInFormat>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reduce: Option<Option<ReducePlan>>,
+}
+impl Default for LiveCallIn {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 impl LiveCallIn {
-    pub fn new(op: impl Into<String>) -> Self {
+    pub fn new() -> Self {
         Self {
             id: None,
-            op: op.into(),
+            op: None,
+            source: None,
+            sql: None,
             params: None,
             fields: None,
             estimate_only: None,
+            max_rows: None,
+            format: None,
+            reduce: None,
         }
     }
     pub fn id(mut self, id: impl Into<String>) -> Self {
@@ -62493,6 +65780,30 @@ impl LiveCallIn {
     }
     pub fn id_null(mut self) -> Self {
         self.id = Some(None);
+        self
+    }
+    pub fn op(mut self, op: impl Into<String>) -> Self {
+        self.op = Some(Some(op.into()));
+        self
+    }
+    pub fn op_null(mut self) -> Self {
+        self.op = Some(None);
+        self
+    }
+    pub fn source(mut self, source: impl Into<String>) -> Self {
+        self.source = Some(Some(source.into()));
+        self
+    }
+    pub fn source_null(mut self) -> Self {
+        self.source = Some(None);
+        self
+    }
+    pub fn sql(mut self, sql: impl Into<String>) -> Self {
+        self.sql = Some(Some(sql.into()));
+        self
+    }
+    pub fn sql_null(mut self) -> Self {
+        self.sql = Some(None);
         self
     }
     pub fn params(
@@ -62514,6 +65825,37 @@ impl LiveCallIn {
         self.estimate_only = Some(estimate_only);
         self
     }
+    pub fn max_rows(mut self, max_rows: impl Into<Integer>) -> Self {
+        self.max_rows = Some(Some(max_rows.into()));
+        self
+    }
+    pub fn max_rows_null(mut self) -> Self {
+        self.max_rows = Some(None);
+        self
+    }
+    pub fn format(mut self, format: LiveCallInFormat) -> Self {
+        self.format = Some(format);
+        self
+    }
+    pub fn reduce(mut self, reduce: ReducePlan) -> Self {
+        self.reduce = Some(Some(reduce));
+        self
+    }
+    pub fn reduce_null(mut self) -> Self {
+        self.reduce = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveQueryInputFormat {
+    #[serde(rename = "objects")]
+    Objects,
+    #[serde(rename = "table")]
+    Table,
+    #[serde(rename = "csv")]
+    Csv,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62531,7 +65873,48 @@ pub struct LiveQueryInput {
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
-    pub calls: Vec<LiveCallIn>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub calls: Option<Option<Vec<LiveCallIn>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub handle: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub offset: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub format: Option<LiveQueryInputFormat>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reduce: Option<Option<ReducePlan>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub handle_ttl_s: Option<Option<Integer>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -62544,15 +65927,33 @@ pub struct LiveQueryInput {
         deserialize_with = "present_nullable"
     )]
     pub max_age_s: Option<Option<f64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl Default for LiveQueryInput {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 impl LiveQueryInput {
-    pub fn new(calls: Vec<LiveCallIn>) -> Self {
+    pub fn new() -> Self {
         Self {
             reply_chars: None,
             org: None,
-            calls,
+            calls: None,
+            handle: None,
+            offset: None,
+            limit: None,
+            format: None,
+            reduce: None,
+            handle_ttl_s: None,
             deadline_ms: None,
             max_age_s: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -62565,6 +65966,50 @@ impl LiveQueryInput {
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
+        self
+    }
+    pub fn calls(mut self, calls: Vec<LiveCallIn>) -> Self {
+        self.calls = Some(Some(calls));
+        self
+    }
+    pub fn calls_null(mut self) -> Self {
+        self.calls = Some(None);
+        self
+    }
+    pub fn handle(mut self, handle: impl Into<String>) -> Self {
+        self.handle = Some(Some(handle.into()));
+        self
+    }
+    pub fn handle_null(mut self) -> Self {
+        self.handle = Some(None);
+        self
+    }
+    pub fn offset(mut self, offset: impl Into<Integer>) -> Self {
+        self.offset = Some(offset.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn format(mut self, format: LiveQueryInputFormat) -> Self {
+        self.format = Some(format);
+        self
+    }
+    pub fn reduce(mut self, reduce: ReducePlan) -> Self {
+        self.reduce = Some(Some(reduce));
+        self
+    }
+    pub fn reduce_null(mut self) -> Self {
+        self.reduce = Some(None);
+        self
+    }
+    pub fn handle_ttl_s(mut self, handle_ttl_s: impl Into<Integer>) -> Self {
+        self.handle_ttl_s = Some(Some(handle_ttl_s.into()));
+        self
+    }
+    pub fn handle_ttl_s_null(mut self) -> Self {
+        self.handle_ttl_s = Some(None);
         self
     }
     pub fn deadline_ms(mut self, deadline_ms: impl Into<Integer>) -> Self {
@@ -62581,6 +66026,14 @@ impl LiveQueryInput {
     }
     pub fn max_age_s_null(mut self) -> Self {
         self.max_age_s = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -62753,6 +66206,15 @@ pub struct LiveLimits {
     pub permission_lag_s: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceRowAdHocSqlOff {
+    #[serde(rename = "deployment")]
+    Deployment,
+    #[serde(rename = "role")]
+    Role,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveSourceRow {
@@ -62849,6 +66311,12 @@ pub struct LiveSourceRow {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub ad_hoc_sql: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub checks: Option<Option<Vec<LiveCheckItem>>>,
@@ -62912,6 +66380,18 @@ pub struct LiveSourceRow {
         deserialize_with = "present_nullable"
     )]
     pub required_filters: Option<Option<std::collections::HashMap<String, String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub ad_hoc_sql_stored: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub ad_hoc_sql_off: Option<Option<LiveSourceRowAdHocSqlOff>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63144,6 +66624,18 @@ pub struct LiveSourceAddInput {
         deserialize_with = "present_nullable"
     )]
     pub required_filters: Option<Option<std::collections::HashMap<String, String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub ad_hoc_sql: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl std::fmt::Debug for LiveSourceAddInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -63165,6 +66657,8 @@ impl std::fmt::Debug for LiveSourceAddInput {
             .field("attested_objects", &self.attested_objects)
             .field("value_columns", &self.value_columns)
             .field("required_filters", &self.required_filters)
+            .field("ad_hoc_sql", &self.ad_hoc_sql)
+            .field("include_per_item", &self.include_per_item)
             .finish_non_exhaustive()
     }
 }
@@ -63189,6 +66683,8 @@ impl LiveSourceAddInput {
             attested_objects: None,
             value_columns: None,
             required_filters: None,
+            ad_hoc_sql: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -63303,6 +66799,22 @@ impl LiveSourceAddInput {
         self.required_filters = Some(None);
         self
     }
+    pub fn ad_hoc_sql(mut self, ad_hoc_sql: bool) -> Self {
+        self.ad_hoc_sql = Some(Some(ad_hoc_sql));
+        self
+    }
+    pub fn ad_hoc_sql_null(mut self) -> Self {
+        self.ad_hoc_sql = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -63329,6 +66841,12 @@ pub struct LiveSourceApproveInput {
     pub namespace: Option<String>,
     pub name: String,
     pub digest: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl LiveSourceApproveInput {
     pub fn new(name: impl Into<String>, digest: impl Into<String>) -> Self {
@@ -63337,6 +66855,7 @@ impl LiveSourceApproveInput {
             namespace: None,
             name: name.into(),
             digest: digest.into(),
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -63345,6 +66864,14 @@ impl LiveSourceApproveInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -63372,6 +66899,12 @@ pub struct LiveSourceCheckInput {
     )]
     pub namespace: Option<String>,
     pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl LiveSourceCheckInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -63379,6 +66912,7 @@ impl LiveSourceCheckInput {
             org: None,
             namespace: None,
             name: name.into(),
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -63387,6 +66921,14 @@ impl LiveSourceCheckInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -63420,6 +66962,15 @@ pub enum LiveSourceListOutputLiveSourceRowServing {
     Refused,
     #[serde(rename = "stale")]
     Stale,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceListOutputLiveSourceRowAdHocSqlOff {
+    #[serde(rename = "deployment")]
+    Deployment,
+    #[serde(rename = "role")]
+    Role,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -63518,6 +67069,12 @@ pub struct LiveSourceListOutputLiveSourceRow {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub ad_hoc_sql: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub checks: Option<Option<Vec<LiveCheckItem>>>,
@@ -63581,6 +67138,18 @@ pub struct LiveSourceListOutputLiveSourceRow {
         deserialize_with = "present_nullable"
     )]
     pub required_filters: Option<Option<std::collections::HashMap<String, String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub ad_hoc_sql_stored: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub ad_hoc_sql_off: Option<Option<LiveSourceListOutputLiveSourceRowAdHocSqlOff>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -63623,6 +67192,12 @@ pub struct LiveSourceListInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for LiveSourceListInput {
     fn default() -> Self {
@@ -63637,6 +67212,7 @@ impl LiveSourceListInput {
             org: None,
             namespace: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -63665,6 +67241,14 @@ impl LiveSourceListInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -63763,6 +67347,12 @@ pub struct LiveSourceRotateInput {
         deserialize_with = "present_nullable"
     )]
     pub login: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl std::fmt::Debug for LiveSourceRotateInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -63771,6 +67361,7 @@ impl std::fmt::Debug for LiveSourceRotateInput {
             .field("namespace", &self.namespace)
             .field("name", &self.name)
             .field("login", &self.login)
+            .field("include_per_item", &self.include_per_item)
             .finish_non_exhaustive()
     }
 }
@@ -63782,6 +67373,7 @@ impl LiveSourceRotateInput {
             name: name.into(),
             credential: credential.into(),
             login: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -63798,6 +67390,14 @@ impl LiveSourceRotateInput {
     }
     pub fn login_null(mut self) -> Self {
         self.login = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -64136,6 +67736,12 @@ pub struct MemoryAggregateInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for MemoryAggregateInput {
     fn default() -> Self {
@@ -64157,6 +67763,7 @@ impl MemoryAggregateInput {
             group_by: None,
             filter: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -64209,6 +67816,14 @@ impl MemoryAggregateInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -64517,6 +68132,12 @@ pub struct MemoryAppendBatchInput {
     )]
     pub run_id: Option<String>,
     pub entries: Vec<AppendBatchEntry>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryAppendBatchInput {
     pub fn new(entries: Vec<AppendBatchEntry>) -> Self {
@@ -64528,6 +68149,7 @@ impl MemoryAppendBatchInput {
             session_id: None,
             run_id: None,
             entries,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -64552,6 +68174,14 @@ impl MemoryAppendBatchInput {
     }
     pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
         self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -66301,6 +69931,12 @@ pub struct MemoryAskInput {
         deserialize_with = "present_nullable"
     )]
     pub gh_items_fallback: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryAskInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -66361,6 +69997,7 @@ impl MemoryAskInput {
             recent_messages: None,
             observation_date: None,
             gh_items_fallback: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -66691,6 +70328,14 @@ impl MemoryAskInput {
         self.gh_items_fallback = Some(None);
         self
     }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -66847,6 +70492,12 @@ pub struct MemoryAutoRetirementsInput {
         deserialize_with = "present_nullable"
     )]
     pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for MemoryAutoRetirementsInput {
     fn default() -> Self {
@@ -66862,6 +70513,7 @@ impl MemoryAutoRetirementsInput {
             since: None,
             limit: None,
             cursor: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -66898,6 +70550,14 @@ impl MemoryAutoRetirementsInput {
     }
     pub fn cursor_null(mut self) -> Self {
         self.cursor = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -67023,6 +70683,12 @@ pub struct MemoryBacklinksInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryBacklinksInput {
     pub fn new(memory_key: impl Into<String>) -> Self {
@@ -67036,6 +70702,7 @@ impl MemoryBacklinksInput {
             run_id: None,
             memory_key: memory_key.into(),
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -67072,6 +70739,14 @@ impl MemoryBacklinksInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -67206,6 +70881,12 @@ pub struct MemoryBriefInput {
         deserialize_with = "present_value"
     )]
     pub tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryBriefInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -67220,6 +70901,7 @@ impl MemoryBriefInput {
             query: query.into(),
             top_k: None,
             tags: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -67260,6 +70942,14 @@ impl MemoryBriefInput {
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -67984,6 +71674,12 @@ pub struct MemoryBulkGetInput {
         deserialize_with = "present_value"
     )]
     pub stated_dates_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryBulkGetInput {
     pub fn new(memory_keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -68000,6 +71696,7 @@ impl MemoryBulkGetInput {
             known_as_of: None,
             as_of: None,
             stated_dates_only: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -68056,6 +71753,14 @@ impl MemoryBulkGetInput {
     }
     pub fn stated_dates_only(mut self, stated_dates_only: bool) -> Self {
         self.stated_dates_only = Some(stated_dates_only);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -68437,6 +72142,12 @@ pub struct MemoryBulkSetInput {
         deserialize_with = "present_nullable"
     )]
     pub detect_updates: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryBulkSetInput {
     pub fn new(entries: Vec<BulkSetEntry>) -> Self {
@@ -68450,6 +72161,7 @@ impl MemoryBulkSetInput {
             entries,
             contextualize: None,
             detect_updates: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -68486,6 +72198,14 @@ impl MemoryBulkSetInput {
     }
     pub fn detect_updates_null(mut self) -> Self {
         self.detect_updates = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -68685,6 +72405,12 @@ pub struct MemoryChainInput {
         deserialize_with = "present_value"
     )]
     pub depth: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryChainInput {
     pub fn new(memory_key: impl Into<String>) -> Self {
@@ -68695,6 +72421,7 @@ impl MemoryChainInput {
             memory_key: memory_key.into(),
             direction: None,
             depth: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -68719,6 +72446,14 @@ impl MemoryChainInput {
     }
     pub fn depth(mut self, depth: impl Into<Integer>) -> Self {
         self.depth = Some(depth.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -68867,6 +72602,12 @@ pub struct MemoryChangesInput {
         deserialize_with = "present_nullable"
     )]
     pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryChangesInput {
     pub fn new(since: impl Into<String>) -> Self {
@@ -68882,6 +72623,7 @@ impl MemoryChangesInput {
             kinds: None,
             limit: None,
             cursor: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -68946,6 +72688,14 @@ impl MemoryChangesInput {
     }
     pub fn cursor_null(mut self) -> Self {
         self.cursor = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -69149,6 +72899,12 @@ pub struct MemoryConsolidateInput {
         deserialize_with = "present_value"
     )]
     pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for MemoryConsolidateInput {
     fn default() -> Self {
@@ -69168,6 +72924,7 @@ impl MemoryConsolidateInput {
             similarity_threshold: None,
             min_age_seconds: None,
             dry_run: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -69208,6 +72965,14 @@ impl MemoryConsolidateInput {
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
         self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -70624,6 +74389,12 @@ pub struct MemoryDefinitionsDisputesInput {
         deserialize_with = "present_nullable"
     )]
     pub term: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for MemoryDefinitionsDisputesInput {
     fn default() -> Self {
@@ -70637,6 +74408,7 @@ impl MemoryDefinitionsDisputesInput {
             org: None,
             namespace: None,
             term: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -70661,6 +74433,14 @@ impl MemoryDefinitionsDisputesInput {
     }
     pub fn term_null(mut self) -> Self {
         self.term = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -70767,6 +74547,12 @@ pub struct MemoryDefinitionsListInput {
         deserialize_with = "present_nullable"
     )]
     pub known_as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for MemoryDefinitionsListInput {
     fn default() -> Self {
@@ -70779,6 +74565,7 @@ impl MemoryDefinitionsListInput {
             org: None,
             namespace: None,
             known_as_of: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -70795,6 +74582,14 @@ impl MemoryDefinitionsListInput {
     }
     pub fn known_as_of_null(mut self) -> Self {
         self.known_as_of = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -71036,6 +74831,12 @@ pub struct MemoryDemonstrateInput {
         deserialize_with = "present_value"
     )]
     pub max_block_chars: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryDemonstrateInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -71051,6 +74852,7 @@ impl MemoryDemonstrateInput {
             namespace_scope: None,
             min_margin: None,
             max_block_chars: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -71098,6 +74900,14 @@ impl MemoryDemonstrateInput {
     }
     pub fn max_block_chars(mut self, max_block_chars: impl Into<Integer>) -> Self {
         self.max_block_chars = Some(max_block_chars.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -71247,6 +75057,12 @@ pub struct MemoryDigestsInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for MemoryDigestsInput {
     fn default() -> Self {
@@ -71264,6 +75080,7 @@ impl MemoryDigestsInput {
             session_id: None,
             run_id: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -71300,6 +75117,14 @@ impl MemoryDigestsInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -71447,6 +75272,12 @@ pub struct MemoryEvidenceInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryEvidenceInput {
     pub fn new(memory_key: impl Into<String>) -> Self {
@@ -71460,6 +75291,7 @@ impl MemoryEvidenceInput {
             run_id: None,
             memory_key: memory_key.into(),
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -71496,6 +75328,14 @@ impl MemoryEvidenceInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -71582,6 +75422,8 @@ pub struct MemoryExportEvidenceOutput {
     pub next_cursor: String,
     #[serde(default = "default_memory_export_evidence_output_held_high")]
     pub held_high: Integer,
+    #[serde(default = "default_memory_export_evidence_output_own")]
+    pub own: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71635,6 +75477,18 @@ pub struct MemoryExportEvidenceInput {
         deserialize_with = "present_value"
     )]
     pub include_high: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub own: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for MemoryExportEvidenceInput {
     fn default() -> Self {
@@ -71652,6 +75506,8 @@ impl MemoryExportEvidenceInput {
             limit: None,
             cursor: None,
             include_high: None,
+            own: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -71688,6 +75544,18 @@ impl MemoryExportEvidenceInput {
     }
     pub fn include_high(mut self, include_high: bool) -> Self {
         self.include_high = Some(include_high);
+        self
+    }
+    pub fn own(mut self, own: bool) -> Self {
+        self.own = Some(own);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -72569,6 +76437,12 @@ pub struct MemoryForFileInput {
         deserialize_with = "present_value"
     )]
     pub session_document_tokens: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryForFileInput {
     pub fn new(path: impl Into<String>) -> Self {
@@ -72586,6 +76460,7 @@ impl MemoryForFileInput {
             include_documents: None,
             document_token_budget: None,
             session_document_tokens: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -72641,6 +76516,14 @@ impl MemoryForFileInput {
     }
     pub fn session_document_tokens(mut self, session_document_tokens: impl Into<Integer>) -> Self {
         self.session_document_tokens = Some(session_document_tokens.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -72890,6 +76773,12 @@ pub struct MemoryGetByIdInput {
         deserialize_with = "present_value"
     )]
     pub include_reviews: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryGetByIdInput {
     pub fn new(memory_id: impl Into<String>) -> Self {
@@ -72902,6 +76791,7 @@ impl MemoryGetByIdInput {
             stated_dates_only: None,
             omit_high_value: None,
             include_reviews: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -72942,6 +76832,14 @@ impl MemoryGetByIdInput {
     }
     pub fn include_reviews(mut self, include_reviews: bool) -> Self {
         self.include_reviews = Some(include_reviews);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -73202,6 +77100,12 @@ pub struct MemoryHealthInput {
         deserialize_with = "present_value"
     )]
     pub correction_weeks: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for MemoryHealthInput {
     fn default() -> Self {
@@ -73222,6 +77126,7 @@ impl MemoryHealthInput {
             top_k: None,
             events_only: None,
             correction_weeks: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -73270,6 +77175,14 @@ impl MemoryHealthInput {
     }
     pub fn correction_weeks(mut self, correction_weeks: impl Into<Integer>) -> Self {
         self.correction_weeks = Some(correction_weeks.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -73454,6 +77367,12 @@ pub struct MemoryHistoryInput {
         deserialize_with = "present_nullable"
     )]
     pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryHistoryInput {
     pub fn new(memory_key: impl Into<String>) -> Self {
@@ -73470,6 +77389,7 @@ impl MemoryHistoryInput {
             since: None,
             until: None,
             cursor: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -73530,6 +77450,14 @@ impl MemoryHistoryInput {
     }
     pub fn cursor_null(mut self) -> Self {
         self.cursor = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -73895,6 +77823,12 @@ pub struct MemoryImportCuratedInput {
         deserialize_with = "present_value"
     )]
     pub extra_tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryImportCuratedInput {
     pub fn new(content: impl Into<String>) -> Self {
@@ -73905,6 +77839,7 @@ impl MemoryImportCuratedInput {
             source_uri: None,
             heading_level: None,
             extra_tags: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -73925,6 +77860,14 @@ impl MemoryImportCuratedInput {
     }
     pub fn extra_tags(mut self, extra_tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.extra_tags = Some(extra_tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -74457,6 +78400,12 @@ pub struct MemoryInspectInput {
         deserialize_with = "present_value"
     )]
     pub window_seconds: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryInspectInput {
     pub fn new(subject: MemoryInspectInputSubject, id: impl Into<String>) -> Self {
@@ -74468,6 +78417,7 @@ impl MemoryInspectInput {
             id: id.into(),
             sample_limit: None,
             window_seconds: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -74492,6 +78442,14 @@ impl MemoryInspectInput {
     }
     pub fn window_seconds(mut self, window_seconds: impl Into<Integer>) -> Self {
         self.window_seconds = Some(window_seconds.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -75166,6 +79124,12 @@ pub struct MemoryKeysInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for MemoryKeysInput {
     fn default() -> Self {
@@ -75179,6 +79143,7 @@ impl MemoryKeysInput {
             org: None,
             namespace: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -75199,6 +79164,14 @@ impl MemoryKeysInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -75360,6 +79333,12 @@ pub struct MemoryLineageInput {
         deserialize_with = "present_value"
     )]
     pub candidate_match_window_s: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryLineageInput {
     pub fn new(memory_key: impl Into<String>) -> Self {
@@ -75374,6 +79353,7 @@ impl MemoryLineageInput {
             memory_key: memory_key.into(),
             scope: None,
             candidate_match_window_s: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -75417,6 +79397,14 @@ impl MemoryLineageInput {
         candidate_match_window_s: impl Into<Integer>,
     ) -> Self {
         self.candidate_match_window_s = Some(candidate_match_window_s.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -76351,6 +80339,12 @@ pub struct MemoryListInput {
         deserialize_with = "present_nullable"
     )]
     pub known_version: Option<Option<MemoryListInputKnownVersion>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for MemoryListInput {
     fn default() -> Self {
@@ -76395,6 +80389,7 @@ impl MemoryListInput {
             undecided_only: None,
             fields: None,
             known_version: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -76575,6 +80570,14 @@ impl MemoryListInput {
     }
     pub fn known_version_null(mut self) -> Self {
         self.known_version = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -76901,6 +80904,12 @@ pub struct MemoryMoveInput {
         deserialize_with = "present_value"
     )]
     pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryMoveInput {
     pub fn new(from_key: impl Into<String>, to_key: impl Into<String>) -> Self {
@@ -76922,6 +80931,7 @@ impl MemoryMoveInput {
             keep_redirect: None,
             if_match_sha256: None,
             dry_run: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -76998,6 +81008,14 @@ impl MemoryMoveInput {
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
         self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -77367,6 +81385,12 @@ pub struct MemoryOutlineInput {
         deserialize_with = "present_value"
     )]
     pub communities_limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for MemoryOutlineInput {
     fn default() -> Self {
@@ -77386,6 +81410,7 @@ impl MemoryOutlineInput {
             sessions_limit: None,
             hubs_limit: None,
             communities_limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -77430,6 +81455,14 @@ impl MemoryOutlineInput {
     }
     pub fn communities_limit(mut self, communities_limit: impl Into<Integer>) -> Self {
         self.communities_limit = Some(communities_limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -77807,6 +81840,12 @@ pub struct MemoryPinInput {
         deserialize_with = "present_value"
     )]
     pub citations: Option<Vec<Citation>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryPinInput {
     pub fn new(memory_key: impl Into<String>, value: impl Into<Value>) -> Self {
@@ -77843,6 +81882,7 @@ impl MemoryPinInput {
             dry_run: None,
             proposed: None,
             citations: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -77987,6 +82027,14 @@ impl MemoryPinInput {
     }
     pub fn citations(mut self, citations: Vec<Citation>) -> Self {
         self.citations = Some(citations);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -78665,6 +82713,12 @@ pub struct MemoryProposalsInput {
         deserialize_with = "present_value"
     )]
     pub corrected: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for MemoryProposalsInput {
     fn default() -> Self {
@@ -78688,6 +82742,7 @@ impl MemoryProposalsInput {
             mine: None,
             offered_before: None,
             corrected: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -78752,6 +82807,14 @@ impl MemoryProposalsInput {
     }
     pub fn corrected(mut self, corrected: bool) -> Self {
         self.corrected = Some(corrected);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -78870,6 +82933,12 @@ pub struct MemoryProvenanceInput {
     )]
     pub run_id: Option<String>,
     pub memory_key: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryProvenanceInput {
     pub fn new(memory_key: impl Into<String>) -> Self {
@@ -78882,6 +82951,7 @@ impl MemoryProvenanceInput {
             session_id: None,
             run_id: None,
             memory_key: memory_key.into(),
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -78914,6 +82984,14 @@ impl MemoryProvenanceInput {
     }
     pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
         self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -79135,6 +83213,12 @@ pub struct MemoryRecallInput {
         deserialize_with = "present_value"
     )]
     pub read_scope: Option<MemoryRecallInputReadScope>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for MemoryRecallInput {
     fn default() -> Self {
@@ -79163,6 +83247,7 @@ impl MemoryRecallInput {
             offset: None,
             max_chars: None,
             read_scope: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -79253,6 +83338,14 @@ impl MemoryRecallInput {
         self.read_scope = Some(read_scope);
         self
     }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -79337,6 +83430,12 @@ pub struct MemoryRecordConflictsInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for MemoryRecordConflictsInput {
     fn default() -> Self {
@@ -79353,6 +83452,7 @@ impl MemoryRecordConflictsInput {
             memory_key: None,
             open_only: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -79385,6 +83485,14 @@ impl MemoryRecordConflictsInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -79493,6 +83601,12 @@ pub struct MemoryRecordHistoryInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryRecordHistoryInput {
     pub fn new(record_id: impl Into<String>) -> Self {
@@ -79502,6 +83616,7 @@ impl MemoryRecordHistoryInput {
             namespace: None,
             record_id: record_id.into(),
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -79522,6 +83637,14 @@ impl MemoryRecordHistoryInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -79709,6 +83832,12 @@ pub struct MemoryRecordQueryInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryRecordQueryInput {
     pub fn new(schema_name: impl Into<String>) -> Self {
@@ -79722,6 +83851,7 @@ impl MemoryRecordQueryInput {
             as_of: None,
             known_as_of: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -79766,6 +83896,14 @@ impl MemoryRecordQueryInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -79963,6 +84101,12 @@ pub struct MemoryRecordWriteInput {
         deserialize_with = "present_nullable"
     )]
     pub valid_to: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryRecordWriteInput {
     pub fn new(
@@ -79981,6 +84125,7 @@ impl MemoryRecordWriteInput {
             fields,
             valid_at: None,
             valid_to: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -80029,6 +84174,14 @@ impl MemoryRecordWriteInput {
     }
     pub fn valid_to_null(mut self) -> Self {
         self.valid_to = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -80430,6 +84583,12 @@ pub struct MemoryRelatedInput {
         deserialize_with = "present_value"
     )]
     pub min_overlap: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryRelatedInput {
     pub fn new(memory_key: impl Into<String>) -> Self {
@@ -80444,6 +84603,7 @@ impl MemoryRelatedInput {
             memory_key: memory_key.into(),
             top_k: None,
             min_overlap: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -80484,6 +84644,14 @@ impl MemoryRelatedInput {
     }
     pub fn min_overlap(mut self, min_overlap: impl Into<Integer>) -> Self {
         self.min_overlap = Some(min_overlap.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -81441,6 +85609,12 @@ pub struct MemorySearchTraceInput {
         deserialize_with = "present_nullable"
     )]
     pub until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemorySearchTraceInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -81530,6 +85704,7 @@ impl MemorySearchTraceInput {
             stated_dates_only: None,
             since: None,
             until: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -82021,6 +86196,14 @@ impl MemorySearchTraceInput {
         self.until = Some(None);
         self
     }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -82102,6 +86285,12 @@ pub struct SearchTraceLogInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for SearchTraceLogInput {
     fn default() -> Self {
@@ -82118,6 +86307,7 @@ impl SearchTraceLogInput {
             agent: None,
             run_id: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -82150,6 +86340,14 @@ impl SearchTraceLogInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -82243,6 +86441,12 @@ pub struct MemorySetAsideInput {
         deserialize_with = "present_value"
     )]
     pub restore: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemorySetAsideInput {
     pub fn new(agent: impl Into<String>, memory_key: impl Into<String>) -> Self {
@@ -82256,6 +86460,7 @@ impl MemorySetAsideInput {
             reason: None,
             note: None,
             restore: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -82288,6 +86493,14 @@ impl MemorySetAsideInput {
     }
     pub fn restore(mut self, restore: bool) -> Self {
         self.restore = Some(restore);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -82674,6 +86887,12 @@ pub struct MemorySetFromMessagesInput {
         deserialize_with = "present_value"
     )]
     pub defer: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemorySetFromMessagesInput {
     pub fn new(messages: Vec<Message>) -> Self {
@@ -82707,6 +86926,7 @@ impl MemorySetFromMessagesInput {
             pipeline_steps: None,
             valid_at: None,
             defer: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -82871,6 +87091,14 @@ impl MemorySetFromMessagesInput {
     }
     pub fn defer(mut self, defer: bool) -> Self {
         self.defer = Some(defer);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -83046,6 +87274,12 @@ pub struct MemoryStackInput {
         deserialize_with = "present_value"
     )]
     pub procedure_limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for MemoryStackInput {
     fn default() -> Self {
@@ -83069,6 +87303,7 @@ impl MemoryStackInput {
             knowledge_top_k: None,
             seed_query: None,
             procedure_limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -83129,6 +87364,14 @@ impl MemoryStackInput {
     }
     pub fn procedure_limit(mut self, procedure_limit: impl Into<Integer>) -> Self {
         self.procedure_limit = Some(procedure_limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -83501,6 +87744,12 @@ pub struct MemorySuggestionsInput {
         deserialize_with = "present_value"
     )]
     pub cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for MemorySuggestionsInput {
     fn default() -> Self {
@@ -83521,6 +87770,7 @@ impl MemorySuggestionsInput {
             fresh: None,
             limit: None,
             cursor: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -83573,6 +87823,14 @@ impl MemorySuggestionsInput {
     }
     pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
         self.cursor = Some(cursor.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -83812,6 +88070,12 @@ pub struct MemoryTimelineInput {
         deserialize_with = "present_value"
     )]
     pub order: Option<MemoryTimelineInputOrder>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for MemoryTimelineInput {
     fn default() -> Self {
@@ -83835,6 +88099,7 @@ impl MemoryTimelineInput {
             until: None,
             top_k: None,
             order: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -83903,6 +88168,14 @@ impl MemoryTimelineInput {
     }
     pub fn order(mut self, order: MemoryTimelineInputOrder) -> Self {
         self.order = Some(order);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -85158,6 +89431,12 @@ pub struct UserCorrectionsListInput {
         deserialize_with = "present_value"
     )]
     pub offers_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for UserCorrectionsListInput {
     fn default() -> Self {
@@ -85175,6 +89454,7 @@ impl UserCorrectionsListInput {
             include_dismissed: None,
             limit: None,
             offers_only: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -85211,6 +89491,14 @@ impl UserCorrectionsListInput {
     }
     pub fn offers_only(mut self, offers_only: bool) -> Self {
         self.offers_only = Some(offers_only);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -85572,6 +89860,12 @@ pub struct MemorySchemaListInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for MemorySchemaListInput {
     fn default() -> Self {
@@ -85586,6 +89880,7 @@ impl MemorySchemaListInput {
             namespace: None,
             include_proposed: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -85610,6 +89905,14 @@ impl MemorySchemaListInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -86510,6 +90813,12 @@ pub struct NamespaceBrowseInput {
         deserialize_with = "present_value"
     )]
     pub kinds: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for NamespaceBrowseInput {
     fn default() -> Self {
@@ -86525,6 +90834,7 @@ impl NamespaceBrowseInput {
             limit: None,
             include_closed: None,
             kinds: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -86553,6 +90863,14 @@ impl NamespaceBrowseInput {
     }
     pub fn kinds(mut self, kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.kinds = Some(kinds.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -86758,6 +91076,12 @@ pub struct NamespaceConfirmOntologyInput {
         deserialize_with = "present_value"
     )]
     pub note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl NamespaceConfirmOntologyInput {
     pub fn new(
@@ -86772,6 +91096,7 @@ impl NamespaceConfirmOntologyInput {
             name: name.into(),
             seen_commits: seen_commits.into_iter().map(Into::into).collect(),
             note: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -86784,6 +91109,14 @@ impl NamespaceConfirmOntologyInput {
     }
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -87105,6 +91438,12 @@ pub struct NamespaceGetInput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for NamespaceGetInput {
     fn default() -> Self {
@@ -87117,6 +91456,7 @@ impl NamespaceGetInput {
             reply_chars: None,
             org: None,
             namespace: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -87133,6 +91473,14 @@ impl NamespaceGetInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -87212,6 +91560,12 @@ pub struct NamespaceGuideGetInput {
         deserialize_with = "present_nullable"
     )]
     pub known_as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for NamespaceGuideGetInput {
     fn default() -> Self {
@@ -87226,6 +91580,7 @@ impl NamespaceGuideGetInput {
             namespace: None,
             revision: None,
             known_as_of: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -87254,6 +91609,14 @@ impl NamespaceGuideGetInput {
     }
     pub fn known_as_of_null(mut self) -> Self {
         self.known_as_of = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -87309,6 +91672,12 @@ pub struct NamespaceGuideHistoryInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for NamespaceGuideHistoryInput {
     fn default() -> Self {
@@ -87322,6 +91691,7 @@ impl NamespaceGuideHistoryInput {
             org: None,
             namespace: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -87342,6 +91712,14 @@ impl NamespaceGuideHistoryInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -87430,6 +91808,12 @@ pub struct NamespaceGuideSetInput {
         deserialize_with = "present_value"
     )]
     pub note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl NamespaceGuideSetInput {
     pub fn new(content: impl Into<String>, expected_revision: impl Into<Integer>) -> Self {
@@ -87440,6 +91824,7 @@ impl NamespaceGuideSetInput {
             summary: None,
             expected_revision: expected_revision.into(),
             note: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -87460,6 +91845,14 @@ impl NamespaceGuideSetInput {
     }
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -88127,6 +92520,12 @@ pub struct NamespaceListInput {
         deserialize_with = "present_nullable"
     )]
     pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for NamespaceListInput {
     fn default() -> Self {
@@ -88141,6 +92540,7 @@ impl NamespaceListInput {
             tags: None,
             limit: None,
             cursor: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -88165,6 +92565,14 @@ impl NamespaceListInput {
     }
     pub fn cursor_null(mut self) -> Self {
         self.cursor = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -88219,6 +92627,12 @@ pub struct NamespaceListAccessibleInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
@@ -88230,7 +92644,18 @@ impl Default for NamespaceListAccessibleInput {
 }
 impl NamespaceListAccessibleInput {
     pub fn new() -> Self {
-        Self { org: None }
+        Self {
+            reply_chars: None,
+            org: None,
+        }
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
@@ -88283,6 +92708,12 @@ pub struct NamespaceListCategoriesInput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for NamespaceListCategoriesInput {
     fn default() -> Self {
@@ -88295,6 +92726,7 @@ impl NamespaceListCategoriesInput {
             reply_chars: None,
             org: None,
             namespace: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -88311,6 +92743,14 @@ impl NamespaceListCategoriesInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -88430,6 +92870,12 @@ pub struct NamespaceListMineInput {
         deserialize_with = "present_value"
     )]
     pub include_review_counts: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for NamespaceListMineInput {
     fn default() -> Self {
@@ -88443,6 +92889,7 @@ impl NamespaceListMineInput {
             org: None,
             subject: None,
             include_review_counts: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -88467,6 +92914,14 @@ impl NamespaceListMineInput {
     }
     pub fn include_review_counts(mut self, include_review_counts: bool) -> Self {
         self.include_review_counts = Some(include_review_counts);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -88497,6 +92952,43 @@ pub enum OntologyEntryOrigin {
     Seed,
     #[serde(rename = "namespace")]
     Namespace,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MatchKeySpec {
+    pub name: String,
+    #[serde(default = "default_match_key_spec_contact")]
+    pub contact: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TieRule {
+    #[serde(default = "default_tie_rule_context")]
+    pub context: Option<String>,
+    #[serde(default = "default_tie_rule_window_s")]
+    pub window_s: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct EntitySpec {
+    pub key_pattern: String,
+    #[serde(default = "default_entity_spec_names")]
+    pub names: Vec<String>,
+    #[serde(default = "default_entity_spec_match_keys")]
+    pub match_keys: Vec<MatchKeySpec>,
+    #[serde(default = "default_entity_spec_context")]
+    pub context: Vec<String>,
+    #[serde(default = "default_entity_spec_identity_attributes")]
+    pub identity_attributes: Vec<String>,
+    #[serde(default = "default_entity_spec_tie_rule")]
+    pub tie_rule: TieRule,
+    #[serde(default = "default_entity_spec_suggest_min_score")]
+    pub suggest_min_score: f64,
+    #[serde(default = "default_entity_spec_person")]
+    pub person: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -88544,6 +93036,18 @@ pub struct OntologyEntry {
     pub stale_hidden: bool,
     #[serde(default = "default_ontology_entry_rejected")]
     pub rejected: bool,
+    #[serde(default = "default_ontology_entry_delivered")]
+    pub delivered: bool,
+    #[serde(default = "default_ontology_entry_entity")]
+    pub entity: Option<EntitySpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VocabularyDelivery {
+    pub enabled: bool,
+    pub deliverable: Integer,
+    pub capped: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -88552,6 +93056,8 @@ pub struct NamespaceListOntologyOutput {
     pub entries: Vec<OntologyEntry>,
     pub org: String,
     pub namespace: String,
+    #[serde(default = "default_namespace_list_ontology_output_delivery")]
+    pub delivery: Option<VocabularyDelivery>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88630,6 +93136,12 @@ pub struct NamespaceListOntologyInput {
         deserialize_with = "present_value"
     )]
     pub names: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for NamespaceListOntologyInput {
     fn default() -> Self {
@@ -88646,6 +93158,7 @@ impl NamespaceListOntologyInput {
             status: None,
             origin: None,
             names: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -88690,6 +93203,14 @@ impl NamespaceListOntologyInput {
     }
     pub fn names(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.names = Some(names.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -88777,6 +93298,15 @@ pub enum NamespaceRegisterOutputVisibility {
     Public,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceRegisterOutputClassification {
+    #[serde(rename = "standard")]
+    Standard,
+    #[serde(rename = "restricted")]
+    Restricted,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceRegisterOutput {
@@ -88785,6 +93315,8 @@ pub struct NamespaceRegisterOutput {
     pub updated_at: String,
     #[serde(default = "default_namespace_register_output_visibility")]
     pub visibility: NamespaceRegisterOutputVisibility,
+    #[serde(default = "default_namespace_register_output_classification")]
+    pub classification: NamespaceRegisterOutputClassification,
     #[serde(default = "default_namespace_register_output_retention_applies_by")]
     pub retention_applies_by: Option<String>,
     #[serde(default = "default_namespace_register_output_review_policy")]
@@ -88804,6 +93336,13 @@ pub enum NamespaceRegisterInputKind {
     Code,
     #[serde(rename = "bench")]
     Bench,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceRegisterInputClassification {
+    #[serde(rename = "restricted")]
+    Restricted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89300,6 +93839,12 @@ pub struct NamespaceRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub classification: Option<Option<NamespaceRegisterInputClassification>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub traffic_class: Option<Option<NamespaceRegisterInputTrafficClass>>,
     #[serde(
         default,
@@ -89557,6 +94102,7 @@ impl NamespaceRegisterInput {
             description: None,
             kind: None,
             tags: None,
+            classification: None,
             traffic_class: None,
             active: None,
             conversation_logging_enabled: None,
@@ -89631,6 +94177,14 @@ impl NamespaceRegisterInput {
     }
     pub fn tags_null(mut self) -> Self {
         self.tags = Some(None);
+        self
+    }
+    pub fn classification(mut self, classification: NamespaceRegisterInputClassification) -> Self {
+        self.classification = Some(Some(classification));
+        self
+    }
+    pub fn classification_null(mut self) -> Self {
+        self.classification = Some(None);
         self
     }
     pub fn traffic_class(mut self, traffic_class: NamespaceRegisterInputTrafficClass) -> Self {
@@ -90206,6 +94760,168 @@ impl RelationAttributeIn {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct NamespaceRegisterOntologyInputMatchKeySpec {
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub contact: Option<bool>,
+}
+impl NamespaceRegisterOntologyInputMatchKeySpec {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            contact: None,
+        }
+    }
+    pub fn contact(mut self, contact: bool) -> Self {
+        self.contact = Some(contact);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceRegisterOntologyInputTieRule {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub context: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub window_s: Option<Integer>,
+}
+impl Default for NamespaceRegisterOntologyInputTieRule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl NamespaceRegisterOntologyInputTieRule {
+    pub fn new() -> Self {
+        Self {
+            context: None,
+            window_s: None,
+        }
+    }
+    pub fn context(mut self, context: impl Into<String>) -> Self {
+        self.context = Some(Some(context.into()));
+        self
+    }
+    pub fn context_null(mut self) -> Self {
+        self.context = Some(None);
+        self
+    }
+    pub fn window_s(mut self, window_s: impl Into<Integer>) -> Self {
+        self.window_s = Some(window_s.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceRegisterOntologyInputEntitySpec {
+    pub key_pattern: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub names: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub match_keys: Option<Vec<NamespaceRegisterOntologyInputMatchKeySpec>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub context: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub identity_attributes: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tie_rule: Option<NamespaceRegisterOntologyInputTieRule>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub suggest_min_score: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub person: Option<bool>,
+}
+impl NamespaceRegisterOntologyInputEntitySpec {
+    pub fn new(key_pattern: impl Into<String>) -> Self {
+        Self {
+            key_pattern: key_pattern.into(),
+            names: None,
+            match_keys: None,
+            context: None,
+            identity_attributes: None,
+            tie_rule: None,
+            suggest_min_score: None,
+            person: None,
+        }
+    }
+    pub fn names(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.names = Some(names.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn match_keys(
+        mut self,
+        match_keys: Vec<NamespaceRegisterOntologyInputMatchKeySpec>,
+    ) -> Self {
+        self.match_keys = Some(match_keys);
+        self
+    }
+    pub fn context(mut self, context: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.context = Some(context.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn identity_attributes(
+        mut self,
+        identity_attributes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.identity_attributes = Some(identity_attributes.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn tie_rule(mut self, tie_rule: NamespaceRegisterOntologyInputTieRule) -> Self {
+        self.tie_rule = Some(tie_rule);
+        self
+    }
+    pub fn suggest_min_score(mut self, suggest_min_score: f64) -> Self {
+        self.suggest_min_score = Some(suggest_min_score);
+        self
+    }
+    pub fn person(mut self, person: bool) -> Self {
+        self.person = Some(person);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct NamespaceRegisterOntologyInput {
     #[serde(
         default,
@@ -90299,6 +95015,18 @@ pub struct NamespaceRegisterOntologyInput {
         deserialize_with = "present_nullable"
     )]
     pub aliases: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub entity: Option<Option<NamespaceRegisterOntologyInputEntitySpec>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl NamespaceRegisterOntologyInput {
     pub fn new(kind: NamespaceRegisterOntologyInputKind, name: impl Into<String>) -> Self {
@@ -90320,6 +95048,8 @@ impl NamespaceRegisterOntologyInput {
             to_types: None,
             attributes: None,
             aliases: None,
+            entity: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -90423,6 +95153,22 @@ impl NamespaceRegisterOntologyInput {
     }
     pub fn aliases_null(mut self) -> Self {
         self.aliases = Some(None);
+        self
+    }
+    pub fn entity(mut self, entity: NamespaceRegisterOntologyInputEntitySpec) -> Self {
+        self.entity = Some(Some(entity));
+        self
+    }
+    pub fn entity_null(mut self) -> Self {
+        self.entity = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -91469,6 +96215,12 @@ pub struct NamespaceSearchCategoriesInput {
         deserialize_with = "present_value"
     )]
     pub top_k: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl NamespaceSearchCategoriesInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -91478,6 +96230,7 @@ impl NamespaceSearchCategoriesInput {
             namespace: None,
             query: query.into(),
             top_k: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -91498,6 +96251,14 @@ impl NamespaceSearchCategoriesInput {
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {
         self.top_k = Some(top_k.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -91723,6 +96484,12 @@ pub struct NamespaceSnapshotInput {
         deserialize_with = "present_value"
     )]
     pub include_audit_tail_n: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for NamespaceSnapshotInput {
     fn default() -> Self {
@@ -91736,6 +96503,7 @@ impl NamespaceSnapshotInput {
             namespace: None,
             include_embeddings: None,
             include_audit_tail_n: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -91752,6 +96520,14 @@ impl NamespaceSnapshotInput {
     }
     pub fn include_audit_tail_n(mut self, include_audit_tail_n: impl Into<Integer>) -> Self {
         self.include_audit_tail_n = Some(include_audit_tail_n.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -91827,6 +96603,12 @@ pub struct NamespaceSummaryInput {
         deserialize_with = "present_value"
     )]
     pub activity_seconds: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for NamespaceSummaryInput {
     fn default() -> Self {
@@ -91841,6 +96623,7 @@ impl NamespaceSummaryInput {
             namespace: None,
             top_entities_limit: None,
             activity_seconds: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -91865,6 +96648,14 @@ impl NamespaceSummaryInput {
     }
     pub fn activity_seconds(mut self, activity_seconds: impl Into<Integer>) -> Self {
         self.activity_seconds = Some(activity_seconds.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -91945,6 +96736,12 @@ pub struct NamespaceTaxonomyInput {
         deserialize_with = "present_value"
     )]
     pub top_n_communities: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for NamespaceTaxonomyInput {
     fn default() -> Self {
@@ -91960,6 +96757,7 @@ impl NamespaceTaxonomyInput {
             top_n_tags: None,
             top_n_entities: None,
             top_n_communities: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -91990,12 +96788,372 @@ impl NamespaceTaxonomyInput {
         self.top_n_communities = Some(top_n_communities.into());
         self
     }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<NamespaceTaxonomyOutput>, crate::CallFailure> {
         client.call("namespace.taxonomy", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TriedEntry {
+    pub id: String,
+    pub name: String,
+    pub why: String,
+    pub line: String,
+    pub tokens: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SkippedEntryReason {
+    #[serde(rename = "common_word_guard")]
+    CommonWordGuard,
+    #[serde(rename = "over_budget")]
+    OverBudget,
+    #[serde(rename = "entry_cap")]
+    EntryCap,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkippedEntry {
+    pub id: String,
+    pub name: String,
+    pub reason: SkippedEntryReason,
+    #[serde(default = "default_skipped_entry_why")]
+    pub why: String,
+    #[serde(default = "default_skipped_entry_code_only")]
+    pub code_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TryPreviewCode {
+    #[serde(rename = "full")]
+    Full,
+    #[serde(rename = "count")]
+    Count,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TryPreview {
+    pub line: String,
+    pub tokens: Integer,
+    pub code: TryPreviewCode,
+    pub file_line: String,
+    pub file_tokens: Integer,
+    pub delivered: bool,
+    #[serde(default = "default_try_preview_why")]
+    pub why: String,
+    #[serde(default = "default_try_preview_code_only")]
+    pub code_only: bool,
+    #[serde(default = "default_try_preview_code_refs")]
+    pub code_refs: Vec<String>,
+    #[serde(default = "default_try_preview_code_refs_declared")]
+    pub code_refs_declared: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceTryOntologyOutput {
+    #[serde(default = "default_namespace_try_ontology_output_matched")]
+    pub matched: Vec<TriedEntry>,
+    #[serde(default = "default_namespace_try_ontology_output_skipped")]
+    pub skipped: Vec<SkippedEntry>,
+    #[serde(default = "default_namespace_try_ontology_output_text")]
+    pub text: String,
+    #[serde(default = "default_namespace_try_ontology_output_tokens")]
+    pub tokens: Integer,
+    #[serde(default = "default_namespace_try_ontology_output_file_matched")]
+    pub file_matched: Vec<TriedEntry>,
+    #[serde(default = "default_namespace_try_ontology_output_file_text")]
+    pub file_text: String,
+    #[serde(default = "default_namespace_try_ontology_output_file_tokens")]
+    pub file_tokens: Integer,
+    pub enabled: bool,
+    #[serde(default = "default_namespace_try_ontology_output_entries")]
+    pub entries: Integer,
+    #[serde(default = "default_namespace_try_ontology_output_capped")]
+    pub capped: Integer,
+    #[serde(default = "default_namespace_try_ontology_output_budget_tokens")]
+    pub budget_tokens: Integer,
+    #[serde(default = "default_namespace_try_ontology_output_preview")]
+    pub preview: Option<TryPreview>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TryEntryKind {
+    #[serde(rename = "entity_type")]
+    EntityType,
+    #[serde(rename = "relation_verb")]
+    RelationVerb,
+    #[serde(rename = "attribute")]
+    Attribute,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TryEntryStatus {
+    #[serde(rename = "accepted")]
+    Accepted,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "tombstoned")]
+    Tombstoned,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TryEntry {
+    pub kind: TryEntryKind,
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub status: Option<Option<TryEntryStatus>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub description: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub usage_notes: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub code_refs: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub transitive: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub aliases: Option<Option<Vec<String>>>,
+}
+impl TryEntry {
+    pub fn new(kind: TryEntryKind, name: impl Into<String>) -> Self {
+        Self {
+            kind,
+            name: name.into(),
+            status: None,
+            description: None,
+            usage_notes: None,
+            code_refs: None,
+            transitive: None,
+            aliases: None,
+        }
+    }
+    pub fn status(mut self, status: TryEntryStatus) -> Self {
+        self.status = Some(Some(status));
+        self
+    }
+    pub fn status_null(mut self) -> Self {
+        self.status = Some(None);
+        self
+    }
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(Some(description.into()));
+        self
+    }
+    pub fn description_null(mut self) -> Self {
+        self.description = Some(None);
+        self
+    }
+    pub fn usage_notes(mut self, usage_notes: impl Into<String>) -> Self {
+        self.usage_notes = Some(Some(usage_notes.into()));
+        self
+    }
+    pub fn usage_notes_null(mut self) -> Self {
+        self.usage_notes = Some(None);
+        self
+    }
+    pub fn code_refs(mut self, code_refs: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.code_refs = Some(Some(code_refs.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn code_refs_null(mut self) -> Self {
+        self.code_refs = Some(None);
+        self
+    }
+    pub fn transitive(mut self, transitive: bool) -> Self {
+        self.transitive = Some(Some(transitive));
+        self
+    }
+    pub fn transitive_null(mut self) -> Self {
+        self.transitive = Some(None);
+        self
+    }
+    pub fn aliases(mut self, aliases: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.aliases = Some(Some(aliases.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn aliases_null(mut self) -> Self {
+        self.aliases = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceTryOntologyInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub prompt: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub file_path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub repo: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub seen: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub entry: Option<Option<TryEntry>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl Default for NamespaceTryOntologyInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl NamespaceTryOntologyInput {
+    pub fn new() -> Self {
+        Self {
+            reply_chars: None,
+            org: None,
+            namespace: None,
+            prompt: None,
+            file_path: None,
+            repo: None,
+            seen: None,
+            entry: None,
+            include_per_item: None,
+        }
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn prompt(mut self, prompt: impl Into<String>) -> Self {
+        self.prompt = Some(prompt.into());
+        self
+    }
+    pub fn file_path(mut self, file_path: impl Into<String>) -> Self {
+        self.file_path = Some(file_path.into());
+        self
+    }
+    pub fn repo(mut self, repo: impl Into<String>) -> Self {
+        self.repo = Some(repo.into());
+        self
+    }
+    pub fn seen(mut self, seen: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.seen = Some(seen.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn entry(mut self, entry: TryEntry) -> Self {
+        self.entry = Some(Some(entry));
+        self
+    }
+    pub fn entry_null(mut self) -> Self {
+        self.entry = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<NamespaceTryOntologyOutput>, crate::CallFailure> {
+        client.call("namespace.try_ontology", &self, options).await
     }
 }
 
@@ -92260,6 +97418,12 @@ pub struct NamespaceTuneInput {
         deserialize_with = "present_value"
     )]
     pub code_repos: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for NamespaceTuneInput {
     fn default() -> Self {
@@ -92281,6 +97445,7 @@ impl NamespaceTuneInput {
             sources: None,
             max_code_proposals: None,
             code_repos: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -92333,6 +97498,14 @@ impl NamespaceTuneInput {
     }
     pub fn code_repos(mut self, code_repos: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.code_repos = Some(code_repos.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -92656,6 +97829,12 @@ pub struct NamespaceValidateInput {
         deserialize_with = "present_value"
     )]
     pub keys: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for NamespaceValidateInput {
     fn default() -> Self {
@@ -92674,6 +97853,7 @@ impl NamespaceValidateInput {
             embed_grace_seconds: None,
             strict: None,
             keys: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -92714,6 +97894,14 @@ impl NamespaceValidateInput {
     }
     pub fn keys(mut self, keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.keys = Some(keys.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -93019,6 +98207,12 @@ pub struct NamespaceWorklistInput {
         deserialize_with = "present_value"
     )]
     pub fresh: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for NamespaceWorklistInput {
     fn default() -> Self {
@@ -93037,6 +98231,7 @@ impl NamespaceWorklistInput {
             upstream_key: None,
             count_only: None,
             fresh: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -93085,6 +98280,14 @@ impl NamespaceWorklistInput {
     }
     pub fn fresh(mut self, fresh: bool) -> Self {
         self.fresh = Some(fresh);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -93312,6 +98515,12 @@ pub struct ObserveRecordInput {
         deserialize_with = "present_value"
     )]
     pub observed_at: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl ObserveRecordInput {
     pub fn new(tool_name: impl Into<String>) -> Self {
@@ -93332,6 +98541,7 @@ impl ObserveRecordInput {
             action_type: None,
             metadata: None,
             observed_at: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -93396,6 +98606,14 @@ impl ObserveRecordInput {
     }
     pub fn observed_at(mut self, observed_at: impl Into<String>) -> Self {
         self.observed_at = Some(observed_at.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -93695,6 +98913,12 @@ pub struct ProjectionFailureListInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for ProjectionFailureListInput {
     fn default() -> Self {
@@ -93709,6 +98933,7 @@ impl ProjectionFailureListInput {
             projection: None,
             status: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -93733,6 +98958,14 @@ impl ProjectionFailureListInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -94621,6 +99854,12 @@ pub struct OrgModelCallsInput {
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for OrgModelCallsInput {
     fn default() -> Self {
@@ -94629,10 +99868,21 @@ impl Default for OrgModelCallsInput {
 }
 impl OrgModelCallsInput {
     pub fn new() -> Self {
-        Self { org: None }
+        Self {
+            org: None,
+            include_per_item: None,
+        }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -94813,6 +100063,12 @@ pub struct OrgSetModelCallsInput {
         deserialize_with = "present_nullable"
     )]
     pub locked: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl OrgSetModelCallsInput {
     pub fn new(enabled: bool) -> Self {
@@ -94821,6 +100077,7 @@ impl OrgSetModelCallsInput {
             enabled,
             reason: None,
             locked: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -94837,6 +100094,14 @@ impl OrgSetModelCallsInput {
     }
     pub fn locked_null(mut self) -> Self {
         self.locked = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -95754,6 +101019,12 @@ pub struct PolicyListInput {
         deserialize_with = "present_value"
     )]
     pub include_disabled: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for PolicyListInput {
     fn default() -> Self {
@@ -95767,6 +101038,7 @@ impl PolicyListInput {
             org: None,
             namespace: None,
             include_disabled: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -95787,6 +101059,14 @@ impl PolicyListInput {
     }
     pub fn include_disabled(mut self, include_disabled: bool) -> Self {
         self.include_disabled = Some(include_disabled);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -95872,6 +101152,12 @@ pub struct PolicySetInput {
         deserialize_with = "present_value"
     )]
     pub created_by: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl PolicySetInput {
     pub fn new(
@@ -95891,6 +101177,7 @@ impl PolicySetInput {
             enabled: None,
             mode: None,
             created_by: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -95915,6 +101202,14 @@ impl PolicySetInput {
     }
     pub fn created_by(mut self, created_by: impl Into<String>) -> Self {
         self.created_by = Some(created_by.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -96218,6 +101513,12 @@ pub struct ProcedureEvolveInput {
         deserialize_with = "present_nullable"
     )]
     pub gate_cost_min_samples: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl ProcedureEvolveInput {
     pub fn new(memory_key: impl Into<String>) -> Self {
@@ -96239,6 +101540,7 @@ impl ProcedureEvolveInput {
             strike_limit: None,
             gate_cost_tolerance: None,
             gate_cost_min_samples: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -96311,6 +101613,14 @@ impl ProcedureEvolveInput {
     }
     pub fn gate_cost_min_samples_null(mut self) -> Self {
         self.gate_cost_min_samples = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -96387,6 +101697,12 @@ pub struct ProcedureForkInput {
         deserialize_with = "present_value"
     )]
     pub reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl ProcedureForkInput {
     pub fn new(from_namespace: impl Into<String>, memory_key: impl Into<String>) -> Self {
@@ -96401,6 +101717,7 @@ impl ProcedureForkInput {
             memory_key: memory_key.into(),
             new_name: None,
             reason: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -96433,6 +101750,14 @@ impl ProcedureForkInput {
     }
     pub fn reason(mut self, reason: impl Into<String>) -> Self {
         self.reason = Some(reason.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -96517,6 +101842,12 @@ pub struct ProcedureListInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for ProcedureListInput {
     fn default() -> Self {
@@ -96535,6 +101866,7 @@ impl ProcedureListInput {
             prefix: None,
             tags: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -96575,6 +101907,14 @@ impl ProcedureListInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -96704,6 +102044,12 @@ pub struct ProcedureLocateInput {
         deserialize_with = "present_value"
     )]
     pub max_notes: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl ProcedureLocateInput {
     pub fn new(memory_key: impl Into<String>) -> Self {
@@ -96720,6 +102066,7 @@ impl ProcedureLocateInput {
             hops: None,
             include_notes: None,
             max_notes: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -96768,6 +102115,14 @@ impl ProcedureLocateInput {
     }
     pub fn max_notes(mut self, max_notes: impl Into<Integer>) -> Self {
         self.max_notes = Some(max_notes.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -96963,6 +102318,12 @@ pub struct ProcedureMatchInput {
         deserialize_with = "present_nullable"
     )]
     pub goal: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl ProcedureMatchInput {
     pub fn new(situation: impl Into<String>) -> Self {
@@ -96984,6 +102345,7 @@ impl ProcedureMatchInput {
             tool_boost: None,
             utility_weight: None,
             goal: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -97063,6 +102425,14 @@ impl ProcedureMatchInput {
     }
     pub fn goal_null(mut self) -> Self {
         self.goal = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -97310,6 +102680,12 @@ pub struct ProcedureReviseInput {
         deserialize_with = "present_value"
     )]
     pub force: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl ProcedureReviseInput {
     pub fn new(
@@ -97326,6 +102702,7 @@ impl ProcedureReviseInput {
             graph,
             reason: None,
             force: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -97354,6 +102731,14 @@ impl ProcedureReviseInput {
     }
     pub fn force(mut self, force: bool) -> Self {
         self.force = Some(force);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -97704,6 +103089,12 @@ pub struct ProfileRenderInput {
         deserialize_with = "present_value"
     )]
     pub read_scope: Option<ProfileRenderInputReadScope>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for ProfileRenderInput {
     fn default() -> Self {
@@ -97724,6 +103115,7 @@ impl ProfileRenderInput {
             labels: None,
             scope: None,
             read_scope: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -97776,6 +103168,14 @@ impl ProfileRenderInput {
     }
     pub fn read_scope(mut self, read_scope: ProfileRenderInputReadScope) -> Self {
         self.read_scope = Some(read_scope);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -98094,6 +103494,12 @@ pub struct ProfileStructuredInput {
         deserialize_with = "present_value"
     )]
     pub read_scope: Option<ProfileStructuredInputReadScope>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for ProfileStructuredInput {
     fn default() -> Self {
@@ -98111,6 +103517,7 @@ impl ProfileStructuredInput {
             session_id: None,
             run_id: None,
             read_scope: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -98147,6 +103554,14 @@ impl ProfileStructuredInput {
     }
     pub fn read_scope(mut self, read_scope: ProfileStructuredInputReadScope) -> Self {
         self.read_scope = Some(read_scope);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -98398,6 +103813,12 @@ pub struct QuestionAnswerInput {
         deserialize_with = "present_value"
     )]
     pub note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl QuestionAnswerInput {
     pub fn new(question_id: impl Into<String>, choice: impl Into<String>) -> Self {
@@ -98409,6 +103830,7 @@ impl QuestionAnswerInput {
             choice: choice.into(),
             text: None,
             note: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -98429,6 +103851,14 @@ impl QuestionAnswerInput {
     }
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -98693,6 +104123,12 @@ pub struct QuestionAskInput {
         deserialize_with = "present_value"
     )]
     pub wait_seconds: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for QuestionAskInput {
     fn default() -> Self {
@@ -98718,6 +104154,7 @@ impl QuestionAskInput {
             question_id: None,
             idempotency_key: None,
             wait_seconds: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -98786,6 +104223,14 @@ impl QuestionAskInput {
     }
     pub fn wait_seconds(mut self, wait_seconds: impl Into<Integer>) -> Self {
         self.wait_seconds = Some(wait_seconds.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -98923,6 +104368,12 @@ pub struct RequirementRecordInput {
         deserialize_with = "present_value"
     )]
     pub derived_from: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl RequirementRecordInput {
     pub fn new(
@@ -98947,6 +104398,7 @@ impl RequirementRecordInput {
             source: None,
             exception: None,
             derived_from: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -99006,6 +104458,14 @@ impl RequirementRecordInput {
         derived_from: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.derived_from = Some(derived_from.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -99361,6 +104821,12 @@ pub struct RunActiveInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for RunActiveInput {
     fn default() -> Self {
@@ -99386,6 +104852,7 @@ impl RunActiveInput {
             closed_within_seconds: None,
             stuck_idle_seconds: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -99458,6 +104925,14 @@ impl RunActiveInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -101321,6 +106796,12 @@ pub struct RunGetInput {
     )]
     pub namespace: Option<String>,
     pub run_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl RunGetInput {
     pub fn new(run_id: impl Into<String>) -> Self {
@@ -101329,6 +106810,7 @@ impl RunGetInput {
             org: None,
             namespace: None,
             run_id: run_id.into(),
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -101345,6 +106827,14 @@ impl RunGetInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -101635,6 +107125,12 @@ pub struct RunIntentInput {
         deserialize_with = "present_value"
     )]
     pub subagent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for RunIntentInput {
     fn default() -> Self {
@@ -101658,6 +107154,7 @@ impl RunIntentInput {
             summary: None,
             source: None,
             subagent: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -101714,6 +107211,14 @@ impl RunIntentInput {
     }
     pub fn subagent(mut self, subagent: impl Into<String>) -> Self {
         self.subagent = Some(subagent.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -101897,6 +107402,12 @@ pub struct RunListInput {
         deserialize_with = "present_nullable"
     )]
     pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for RunListInput {
     fn default() -> Self {
@@ -101921,6 +107432,7 @@ impl RunListInput {
             served_key: None,
             served_kind: None,
             fields: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -101989,6 +107501,14 @@ impl RunListInput {
     }
     pub fn fields_null(mut self) -> Self {
         self.fields = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -102488,6 +108008,12 @@ pub struct RunRelianceInput {
         deserialize_with = "present_value"
     )]
     pub keys: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for RunRelianceInput {
     fn default() -> Self {
@@ -102505,6 +108031,7 @@ impl RunRelianceInput {
             namespaces: None,
             include_content: None,
             keys: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -102541,6 +108068,14 @@ impl RunRelianceInput {
     }
     pub fn keys(mut self, keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.keys = Some(keys.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -103025,6 +108560,10 @@ pub struct SearchOutput {
     pub live: Option<LiveSearchResults>,
     #[serde(default = "default_search_output_applied")]
     pub applied: Vec<Applied>,
+    #[serde(default = "default_search_output_abstain_code")]
+    pub abstain_code: Option<String>,
+    #[serde(default = "default_search_output_set_changed")]
+    pub set_changed: Option<bool>,
     #[serde(default = "default_search_output_memory")]
     pub memory: std::collections::HashMap<String, Value>,
     #[serde(default = "default_search_output_knowledge")]
@@ -103060,6 +108599,24 @@ pub enum SearchInputNamespaceScope {
     This,
     #[serde(rename = "all_mine")]
     AllMine,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SearchInputDate {
+    #[serde(rename = "modified")]
+    Modified,
+    #[serde(rename = "created")]
+    Created,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SearchInputOrder {
+    #[serde(rename = "relevance")]
+    Relevance,
+    #[serde(rename = "recent")]
+    Recent,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103261,6 +108818,30 @@ pub struct SearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub date: Option<SearchInputDate>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub sources: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub kinds: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub order: Option<Option<SearchInputOrder>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub recipe: Option<SearchInputRecipe>,
     #[serde(
         default,
@@ -103328,6 +108909,12 @@ pub struct SearchInput {
         deserialize_with = "present_value"
     )]
     pub lifecycle: Option<SearchInputLifecycle>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl SearchInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -103353,6 +108940,10 @@ impl SearchInput {
             as_of: None,
             since: None,
             until: None,
+            date: None,
+            sources: None,
+            kinds: None,
+            order: None,
             recipe: None,
             bodies: None,
             explain: None,
@@ -103365,6 +108956,7 @@ impl SearchInput {
             sections: None,
             coverage: None,
             lifecycle: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -103482,6 +109074,26 @@ impl SearchInput {
         self.until = Some(None);
         self
     }
+    pub fn date(mut self, date: SearchInputDate) -> Self {
+        self.date = Some(date);
+        self
+    }
+    pub fn sources(mut self, sources: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.sources = Some(sources.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn kinds(mut self, kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.kinds = Some(kinds.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn order(mut self, order: SearchInputOrder) -> Self {
+        self.order = Some(Some(order));
+        self
+    }
+    pub fn order_null(mut self) -> Self {
+        self.order = Some(None);
+        self
+    }
     pub fn recipe(mut self, recipe: SearchInputRecipe) -> Self {
         self.recipe = Some(recipe);
         self
@@ -103536,6 +109148,14 @@ impl SearchInput {
     }
     pub fn lifecycle(mut self, lifecycle: SearchInputLifecycle) -> Self {
         self.lifecycle = Some(lifecycle);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -103968,6 +109588,12 @@ pub struct SessionBriefGetInput {
         deserialize_with = "present_value"
     )]
     pub full: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for SessionBriefGetInput {
     fn default() -> Self {
@@ -103991,6 +109617,7 @@ impl SessionBriefGetInput {
             snapshot_id: None,
             include_sections: None,
             full: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -104051,6 +109678,14 @@ impl SessionBriefGetInput {
     }
     pub fn full(mut self, full: bool) -> Self {
         self.full = Some(full);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -104224,6 +109859,12 @@ pub struct SessionBriefListInput {
         deserialize_with = "present_value"
     )]
     pub saved_within_days: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for SessionBriefListInput {
     fn default() -> Self {
@@ -104249,6 +109890,7 @@ impl SessionBriefListInput {
             repo: None,
             branch: None,
             saved_within_days: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -104320,6 +109962,14 @@ impl SessionBriefListInput {
     }
     pub fn saved_within_days(mut self, saved_within_days: impl Into<Integer>) -> Self {
         self.saved_within_days = Some(saved_within_days.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -104942,6 +110592,12 @@ pub struct SessionBriefSaveInput {
         deserialize_with = "present_nullable"
     )]
     pub use_llm: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for SessionBriefSaveInput {
     fn default() -> Self {
@@ -104969,6 +110625,7 @@ impl SessionBriefSaveInput {
             event_cursor: None,
             if_revision: None,
             use_llm: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -105057,6 +110714,14 @@ impl SessionBriefSaveInput {
     }
     pub fn use_llm_null(mut self) -> Self {
         self.use_llm = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -105231,6 +110896,12 @@ pub struct SkillCheckInput {
         deserialize_with = "present_value"
     )]
     pub description: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl SkillCheckInput {
     pub fn new(files: Vec<SkillFile>) -> Self {
@@ -105242,6 +110913,7 @@ impl SkillCheckInput {
             from_memories: None,
             name: None,
             description: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -105270,6 +110942,14 @@ impl SkillCheckInput {
     }
     pub fn description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -105395,6 +111075,12 @@ pub struct SkillDecideInput {
         deserialize_with = "present_value"
     )]
     pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl SkillDecideInput {
     pub fn new(name: impl Into<String>, decision: SkillDecideInputDecision) -> Self {
@@ -105407,6 +111093,7 @@ impl SkillDecideInput {
             approved_sha256: None,
             note: None,
             dry_run: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -105431,6 +111118,14 @@ impl SkillDecideInput {
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
         self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -105601,6 +111296,12 @@ pub struct SkillForkInput {
         deserialize_with = "present_value"
     )]
     pub note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl SkillForkInput {
     pub fn new(from_namespace: impl Into<String>, name: impl Into<String>) -> Self {
@@ -105611,6 +111312,7 @@ impl SkillForkInput {
             name: name.into(),
             expected_revision: None,
             note: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -105627,6 +111329,14 @@ impl SkillForkInput {
     }
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -105917,6 +111627,12 @@ pub struct SkillGetInput {
         deserialize_with = "present_value"
     )]
     pub include_evidence: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl SkillGetInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -105932,6 +111648,7 @@ impl SkillGetInput {
             history: None,
             known_as_of: None,
             include_evidence: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -105980,6 +111697,14 @@ impl SkillGetInput {
     }
     pub fn include_evidence(mut self, include_evidence: bool) -> Self {
         self.include_evidence = Some(include_evidence);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -106153,6 +111878,12 @@ pub struct SkillListInput {
         deserialize_with = "present_value"
     )]
     pub count_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for SkillListInput {
     fn default() -> Self {
@@ -106173,6 +111904,7 @@ impl SkillListInput {
             limit: None,
             cursor: None,
             count_only: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -106221,6 +111953,14 @@ impl SkillListInput {
     }
     pub fn count_only(mut self, count_only: bool) -> Self {
         self.count_only = Some(count_only);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -106408,6 +112148,12 @@ pub struct SkillSaveInput {
         deserialize_with = "present_value"
     )]
     pub evidence: Option<Vec<SkillEvidence>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl SkillSaveInput {
     pub fn new(files: Vec<SkillFile>) -> Self {
@@ -106420,6 +112166,7 @@ impl SkillSaveInput {
             source: None,
             source_class: None,
             evidence: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -106452,6 +112199,14 @@ impl SkillSaveInput {
     }
     pub fn evidence(mut self, evidence: Vec<SkillEvidence>) -> Self {
         self.evidence = Some(evidence);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -106832,6 +112587,12 @@ pub struct StewardshipAssignInput {
         deserialize_with = "present_nullable"
     )]
     pub review_every_days: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl StewardshipAssignInput {
     pub fn new(target_kind: StewardshipAssignInputTargetKind) -> Self {
@@ -106843,6 +112604,7 @@ impl StewardshipAssignInput {
             agent: None,
             steward: None,
             review_every_days: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -106875,6 +112637,14 @@ impl StewardshipAssignInput {
     }
     pub fn review_every_days_null(mut self) -> Self {
         self.review_every_days = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -106965,6 +112735,12 @@ pub struct StewardshipGetInput {
         deserialize_with = "present_value"
     )]
     pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl StewardshipGetInput {
     pub fn new(target_kind: StewardshipGetInputTargetKind) -> Self {
@@ -106975,6 +112751,7 @@ impl StewardshipGetInput {
             target_kind,
             target_key: None,
             agent: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -106999,6 +112776,14 @@ impl StewardshipGetInput {
     }
     pub fn agent(mut self, agent: impl Into<String>) -> Self {
         self.agent = Some(agent.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -107123,6 +112908,12 @@ pub struct StewardshipListInput {
         deserialize_with = "present_nullable"
     )]
     pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for StewardshipListInput {
     fn default() -> Self {
@@ -107140,6 +112931,7 @@ impl StewardshipListInput {
             mine: None,
             limit: None,
             fields: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -107180,6 +112972,14 @@ impl StewardshipListInput {
     }
     pub fn fields_null(mut self) -> Self {
         self.fields = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -107249,6 +113049,12 @@ pub struct StewardshipReviewInput {
     pub agent: Option<String>,
     pub result: StewardshipReviewInputResult,
     pub if_match_sha256: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl StewardshipReviewInput {
     pub fn new(
@@ -107264,6 +113070,7 @@ impl StewardshipReviewInput {
             agent: None,
             result,
             if_match_sha256: if_match_sha256.into(),
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -107280,6 +113087,14 @@ impl StewardshipReviewInput {
     }
     pub fn agent(mut self, agent: impl Into<String>) -> Self {
         self.agent = Some(agent.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -107423,6 +113238,12 @@ pub struct TaskAcceptInput {
         deserialize_with = "present_value"
     )]
     pub note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TaskAcceptInput {
     pub fn new(task_id: impl Into<String>) -> Self {
@@ -107434,6 +113255,7 @@ impl TaskAcceptInput {
             priority: None,
             constraints: None,
             note: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -107466,6 +113288,14 @@ impl TaskAcceptInput {
     }
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -107518,6 +113348,12 @@ pub struct TaskBlockInput {
         deserialize_with = "present_value"
     )]
     pub blocked_on: Option<TaskBlockInputBlockedOn>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TaskBlockInput {
     pub fn new(
@@ -107533,6 +113369,7 @@ impl TaskBlockInput {
             fence: fence.into(),
             reason: reason.into(),
             blocked_on: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -107549,6 +113386,14 @@ impl TaskBlockInput {
     }
     pub fn blocked_on(mut self, blocked_on: TaskBlockInputBlockedOn) -> Self {
         self.blocked_on = Some(blocked_on);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -107589,6 +113434,12 @@ pub struct TaskCancelInput {
         deserialize_with = "present_nullable"
     )]
     pub fence: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TaskCancelInput {
     pub fn new(task_id: impl Into<String>, reason: impl Into<String>) -> Self {
@@ -107599,6 +113450,7 @@ impl TaskCancelInput {
             task_id: task_id.into(),
             reason: reason.into(),
             fence: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -107619,6 +113471,14 @@ impl TaskCancelInput {
     }
     pub fn fence_null(mut self) -> Self {
         self.fence = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -107658,6 +113518,12 @@ pub struct TaskClaimInput {
         deserialize_with = "present_nullable"
     )]
     pub lease_seconds: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TaskClaimInput {
     pub fn new(task_id: impl Into<String>) -> Self {
@@ -107667,6 +113533,7 @@ impl TaskClaimInput {
             agent: None,
             task_id: task_id.into(),
             lease_seconds: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -107687,6 +113554,14 @@ impl TaskClaimInput {
     }
     pub fn lease_seconds_null(mut self) -> Self {
         self.lease_seconds = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -107733,6 +113608,12 @@ pub struct TaskCompleteInput {
         deserialize_with = "present_value"
     )]
     pub note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TaskCompleteInput {
     pub fn new(task_id: impl Into<String>, fence: impl Into<Integer>) -> Self {
@@ -107744,6 +113625,7 @@ impl TaskCompleteInput {
             fence: fence.into(),
             outcome: None,
             note: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -107764,6 +113646,14 @@ impl TaskCompleteInput {
     }
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -107849,6 +113739,12 @@ pub struct TaskCountsInput {
         deserialize_with = "present_value"
     )]
     pub question_namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for TaskCountsInput {
     fn default() -> Self {
@@ -107864,6 +113760,7 @@ impl TaskCountsInput {
             agent: None,
             inbox: None,
             question_namespaces: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -107899,6 +113796,14 @@ impl TaskCountsInput {
         question_namespaces: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.question_namespaces = Some(question_namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -108009,6 +113914,12 @@ pub struct TaskCreateInput {
         deserialize_with = "present_value"
     )]
     pub from_subject: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TaskCreateInput {
     pub fn new(
@@ -108032,6 +113943,7 @@ impl TaskCreateInput {
             parent_task_id: None,
             idempotency_key: None,
             from_subject: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -108094,6 +114006,14 @@ impl TaskCreateInput {
         self.from_subject = Some(from_subject.into());
         self
     }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -108133,6 +114053,12 @@ pub struct TaskDeferInput {
         deserialize_with = "present_nullable"
     )]
     pub resume_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TaskDeferInput {
     pub fn new(
@@ -108148,6 +114074,7 @@ impl TaskDeferInput {
             fence: fence.into(),
             reason: reason.into(),
             resume_at: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -108168,6 +114095,14 @@ impl TaskDeferInput {
     }
     pub fn resume_at_null(mut self) -> Self {
         self.resume_at = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -108209,6 +114144,12 @@ pub struct TaskFailInput {
         deserialize_with = "present_value"
     )]
     pub outcome: Option<std::collections::HashMap<String, Value>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TaskFailInput {
     pub fn new(
@@ -108224,6 +114165,7 @@ impl TaskFailInput {
             fence: fence.into(),
             reason: reason.into(),
             outcome: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -108240,6 +114182,14 @@ impl TaskFailInput {
     }
     pub fn outcome(mut self, outcome: std::collections::HashMap<String, Value>) -> Self {
         self.outcome = Some(outcome);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -108287,6 +114237,12 @@ pub struct TaskGetInput {
     )]
     pub agent: Option<String>,
     pub task_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TaskGetInput {
     pub fn new(task_id: impl Into<String>) -> Self {
@@ -108296,6 +114252,7 @@ impl TaskGetInput {
             namespace: None,
             agent: None,
             task_id: task_id.into(),
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -108316,6 +114273,14 @@ impl TaskGetInput {
     }
     pub fn agent(mut self, agent: impl Into<String>) -> Self {
         self.agent = Some(agent.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -108356,6 +114321,12 @@ pub struct TaskHeartbeatInput {
         deserialize_with = "present_nullable"
     )]
     pub lease_seconds: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TaskHeartbeatInput {
     pub fn new(task_id: impl Into<String>, fence: impl Into<Integer>) -> Self {
@@ -108366,6 +114337,7 @@ impl TaskHeartbeatInput {
             task_id: task_id.into(),
             fence: fence.into(),
             lease_seconds: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -108386,6 +114358,14 @@ impl TaskHeartbeatInput {
     }
     pub fn lease_seconds_null(mut self) -> Self {
         self.lease_seconds = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -108466,6 +114446,12 @@ pub struct TaskHistoryInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TaskHistoryInput {
     pub fn new(task_id: impl Into<String>) -> Self {
@@ -108476,6 +114462,7 @@ impl TaskHistoryInput {
             agent: None,
             task_id: task_id.into(),
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -108500,6 +114487,14 @@ impl TaskHistoryInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -108628,6 +114623,12 @@ pub struct TaskListInput {
         deserialize_with = "present_value"
     )]
     pub for_me: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for TaskListInput {
     fn default() -> Self {
@@ -108651,6 +114652,7 @@ impl TaskListInput {
             fields: None,
             newest_first: None,
             for_me: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -108725,6 +114727,14 @@ impl TaskListInput {
         self.for_me = Some(for_me);
         self
     }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -108758,6 +114768,12 @@ pub struct TaskProgressInput {
     pub task_id: String,
     pub fence: Integer,
     pub note: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TaskProgressInput {
     pub fn new(
@@ -108772,6 +114788,7 @@ impl TaskProgressInput {
             task_id: task_id.into(),
             fence: fence.into(),
             note: note.into(),
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -108784,6 +114801,14 @@ impl TaskProgressInput {
     }
     pub fn agent(mut self, agent: impl Into<String>) -> Self {
         self.agent = Some(agent.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -108866,6 +114891,12 @@ pub struct TaskPullInput {
         deserialize_with = "present_value"
     )]
     pub status: Option<TaskPullInputStatus>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TaskPullInput {
     pub fn new(inbox: impl Into<String>) -> Self {
@@ -108879,6 +114910,7 @@ impl TaskPullInput {
             wait_seconds: None,
             lease_seconds: None,
             status: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -108915,6 +114947,14 @@ impl TaskPullInput {
     }
     pub fn status(mut self, status: TaskPullInputStatus) -> Self {
         self.status = Some(status);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -108957,6 +114997,12 @@ pub struct TaskReassignInput {
     pub task_id: String,
     pub to_inbox: String,
     pub reason: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TaskReassignInput {
     pub fn new(
@@ -108971,6 +115017,7 @@ impl TaskReassignInput {
             task_id: task_id.into(),
             to_inbox: to_inbox.into(),
             reason: reason.into(),
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -108983,6 +115030,14 @@ impl TaskReassignInput {
     }
     pub fn agent(mut self, agent: impl Into<String>) -> Self {
         self.agent = Some(agent.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -109023,6 +115078,12 @@ pub struct TaskReopenInput {
         deserialize_with = "present_nullable"
     )]
     pub fence: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TaskReopenInput {
     pub fn new(task_id: impl Into<String>, reason: impl Into<String>) -> Self {
@@ -109033,6 +115094,7 @@ impl TaskReopenInput {
             task_id: task_id.into(),
             reason: reason.into(),
             fence: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -109053,6 +115115,14 @@ impl TaskReopenInput {
     }
     pub fn fence_null(mut self) -> Self {
         self.fence = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -109092,6 +115162,12 @@ pub struct TaskResumeInput {
         deserialize_with = "present_value"
     )]
     pub note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TaskResumeInput {
     pub fn new(task_id: impl Into<String>) -> Self {
@@ -109101,6 +115177,7 @@ impl TaskResumeInput {
             agent: None,
             task_id: task_id.into(),
             note: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -109117,6 +115194,14 @@ impl TaskResumeInput {
     }
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -109156,6 +115241,12 @@ pub struct TaskUnblockInput {
         deserialize_with = "present_value"
     )]
     pub note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TaskUnblockInput {
     pub fn new(task_id: impl Into<String>) -> Self {
@@ -109165,6 +115256,7 @@ impl TaskUnblockInput {
             agent: None,
             task_id: task_id.into(),
             note: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -109181,6 +115273,14 @@ impl TaskUnblockInput {
     }
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -109272,6 +115372,12 @@ pub struct TaskUpdateInput {
         deserialize_with = "present_value"
     )]
     pub note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TaskUpdateInput {
     pub fn new(task_id: impl Into<String>, if_match_version: impl Into<Integer>) -> Self {
@@ -109289,6 +115395,7 @@ impl TaskUpdateInput {
             clear_deadline: None,
             clear_not_before: None,
             note: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -109353,6 +115460,14 @@ impl TaskUpdateInput {
     }
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -109429,6 +115544,12 @@ pub struct TaskUpdatesInput {
         deserialize_with = "present_value"
     )]
     pub from_subject: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for TaskUpdatesInput {
     fn default() -> Self {
@@ -109447,6 +115568,7 @@ impl TaskUpdatesInput {
             limit: None,
             wait_seconds: None,
             from_subject: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -109493,6 +115615,14 @@ impl TaskUpdatesInput {
         self.from_subject = Some(from_subject.into());
         self
     }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -109531,6 +115661,12 @@ pub struct TaskReasonInput {
         deserialize_with = "present_nullable"
     )]
     pub fence: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TaskReasonInput {
     pub fn new(task_id: impl Into<String>, reason: impl Into<String>) -> Self {
@@ -109541,6 +115677,7 @@ impl TaskReasonInput {
             task_id: task_id.into(),
             reason: reason.into(),
             fence: None,
+            include_per_item: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -109561,6 +115698,14 @@ impl TaskReasonInput {
     }
     pub fn fence_null(mut self) -> Self {
         self.fence = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -109636,6 +115781,12 @@ pub struct TrackerAnswerInput {
         deserialize_with = "present_value"
     )]
     pub explain_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for TrackerAnswerInput {
     fn default() -> Self {
@@ -109652,6 +115803,7 @@ impl TrackerAnswerInput {
             anchors: None,
             limit: None,
             explain_only: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -109684,6 +115836,14 @@ impl TrackerAnswerInput {
     }
     pub fn explain_only(mut self, explain_only: bool) -> Self {
         self.explain_only = Some(explain_only);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -109814,6 +115974,12 @@ pub struct TrackerComponentInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TrackerComponentInput {
     pub fn new(component: impl Into<String>) -> Self {
@@ -109823,6 +115989,7 @@ impl TrackerComponentInput {
             namespace: None,
             component: component.into(),
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -109843,6 +116010,14 @@ impl TrackerComponentInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -109954,6 +116129,12 @@ pub struct TrackerContractInput {
         deserialize_with = "present_value"
     )]
     pub source: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for TrackerContractInput {
     fn default() -> Self {
@@ -109967,6 +116148,7 @@ impl TrackerContractInput {
             org: None,
             database: None,
             source: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -109987,6 +116169,14 @@ impl TrackerContractInput {
     }
     pub fn source(mut self, source: impl Into<String>) -> Self {
         self.source = Some(source.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -110172,6 +116362,12 @@ pub struct TrackerDuplicateCheckInput {
         deserialize_with = "present_value"
     )]
     pub rerank: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for TrackerDuplicateCheckInput {
     fn default() -> Self {
@@ -110198,6 +116394,7 @@ impl TrackerDuplicateCheckInput {
             namespaces: None,
             related_prs: None,
             rerank: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -110272,6 +116469,14 @@ impl TrackerDuplicateCheckInput {
         self.rerank = Some(rerank);
         self
     }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -110339,6 +116544,12 @@ pub struct TrackerFlakyInput {
         deserialize_with = "present_value"
     )]
     pub window_days: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TrackerFlakyInput {
     pub fn new(test_name: impl Into<String>) -> Self {
@@ -110350,6 +116561,7 @@ impl TrackerFlakyInput {
             limit: None,
             include_signal: None,
             window_days: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -110378,6 +116590,14 @@ impl TrackerFlakyInput {
     }
     pub fn window_days(mut self, window_days: impl Into<Integer>) -> Self {
         self.window_days = Some(window_days.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -110421,6 +116641,12 @@ pub struct TrackerItemInput {
     )]
     pub namespace: Option<String>,
     pub numbers: Vec<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TrackerItemInput {
     pub fn new(numbers: Vec<Integer>) -> Self {
@@ -110429,6 +116655,7 @@ impl TrackerItemInput {
             org: None,
             namespace: None,
             numbers,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -110445,6 +116672,14 @@ impl TrackerItemInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -110520,6 +116755,12 @@ pub struct TrackerLinksInput {
         deserialize_with = "present_value"
     )]
     pub include_record: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for TrackerLinksInput {
     fn default() -> Self {
@@ -110536,6 +116777,7 @@ impl TrackerLinksInput {
             pr_number: None,
             limit: None,
             include_record: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -110568,6 +116810,14 @@ impl TrackerLinksInput {
     }
     pub fn include_record(mut self, include_record: bool) -> Self {
         self.include_record = Some(include_record);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -110614,6 +116864,12 @@ pub struct TrackerReleaseInput {
     )]
     pub namespace: Option<String>,
     pub version: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TrackerReleaseInput {
     pub fn new(version: impl Into<String>) -> Self {
@@ -110622,6 +116878,7 @@ impl TrackerReleaseInput {
             org: None,
             namespace: None,
             version: version.into(),
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -110638,6 +116895,14 @@ impl TrackerReleaseInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -110723,6 +116988,12 @@ pub struct TrackerSimilarInput {
         deserialize_with = "present_value"
     )]
     pub legs: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for TrackerSimilarInput {
     fn default() -> Self {
@@ -110741,6 +117012,7 @@ impl TrackerSimilarInput {
             kinds: None,
             top_k: None,
             legs: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -110781,6 +117053,14 @@ impl TrackerSimilarInput {
     }
     pub fn legs(mut self, legs: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.legs = Some(legs.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -111715,6 +117995,12 @@ pub struct TrackerTestSignalInput {
         deserialize_with = "present_value"
     )]
     pub include_smells: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl TrackerTestSignalInput {
     pub fn new(test_name: impl Into<String>) -> Self {
@@ -111728,6 +118014,7 @@ impl TrackerTestSignalInput {
             include_churn: None,
             pr_number: None,
             include_smells: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -111764,6 +118051,14 @@ impl TrackerTestSignalInput {
     }
     pub fn include_smells(mut self, include_smells: bool) -> Self {
         self.include_smells = Some(include_smells);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -112759,6 +119054,12 @@ pub struct WorkingMemoryGetInput {
         deserialize_with = "present_value"
     )]
     pub block_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for WorkingMemoryGetInput {
     fn default() -> Self {
@@ -112776,6 +119077,7 @@ impl WorkingMemoryGetInput {
             session_id: None,
             run_id: None,
             block_key: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -112812,6 +119114,14 @@ impl WorkingMemoryGetInput {
     }
     pub fn block_key(mut self, block_key: impl Into<String>) -> Self {
         self.block_key = Some(block_key.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -112916,6 +119226,12 @@ pub struct WorkingMemoryRenderInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for WorkingMemoryRenderInput {
     fn default() -> Self {
@@ -112935,6 +119251,7 @@ impl WorkingMemoryRenderInput {
             block_keys: None,
             format: None,
             limit: None,
+            include_per_item: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -112979,6 +119296,14 @@ impl WorkingMemoryRenderInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -113646,6 +119971,39 @@ fn default_coverage_valid_basis() -> Option<ValidBasis> {
 }
 fn default_context_pack_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_vocabulary_manifest_version() -> VocabularyManifestVersion {
+    serde_json::from_str("1").expect("schema default")
+}
+fn default_vocabulary_manifest_entry_line() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_vocabulary_manifest_entry_file_line() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_vocabulary_manifest_entry_tokens() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vocabulary_manifest_entry_file_tokens() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vocabulary_key_alias() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_context_pack_output_vocabulary_manifest() -> Option<VocabularyManifest> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_applied_setting() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_applied_reason() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_applied_left_out() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_context_pack_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_add_output_outcome() -> Option<KnowledgeAddOutputOutcome> {
     serde_json::from_str("null").expect("schema default")
@@ -114565,12 +120923,6 @@ fn default_glossary_result_definitions() -> Vec<GlossaryDefinition> {
 fn default_knowledge_search_output_glossary() -> Option<GlossaryResult> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_applied_setting() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_applied_reason() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
 fn default_knowledge_search_output_applied() -> Vec<Applied> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -115198,6 +121550,9 @@ fn default_ops_capabilities_output_egress() -> OpsCapabilitiesOutputEgress {
     serde_json::from_str("\"off\"").expect("schema default")
 }
 fn default_ops_capabilities_output_access_lists() -> OpsCapabilitiesOutputAccessLists {
+    serde_json::from_str("\"pending\"").expect("schema default")
+}
+fn default_ops_capabilities_output_bot_flags() -> OpsCapabilitiesOutputBotFlags {
     serde_json::from_str("\"pending\"").expect("schema default")
 }
 fn default_ops_health_check_detail() -> String {
@@ -117434,6 +123789,54 @@ fn default_code_path_guards_output_visited_symbols() -> Integer {
 }
 fn default_code_path_guards_output_trace_run_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_paths_status_output_batch_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_paths_status_output_status() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_paths_status_output_parts_received() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_paths_status_output_total_parts() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_paths_status_output_missing_parts() -> Vec<Integer> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_paths_status_output_paths() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_paths_status_output_paths_applied() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_paths_status_output_error() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_paths_status_output_commit_sha() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_paths_status_output_applied_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_paths_status_output_git_head() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_paths_status_output_format_version() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_paths_status_output_shape() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_code_paths_status_output_extractor_stamp() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_paths_status_output_stage_stamps() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_code_paths_status_output_language_stamps() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
 }
 fn default_code_pr_check_output_verdict() -> String {
     serde_json::from_str("\"none\"").expect("schema default")
@@ -119931,6 +126334,24 @@ fn default_erasure_request_output_verified_at() -> Option<String> {
 fn default_erasure_request_output_census() -> Option<std::collections::HashMap<String, Integer>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_copy_reached_out_label() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_copy_reached_out_rows() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_copy_reached_out_step() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_copy_reached_out_gone_by() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_copy_reached_out_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_erasure_request_output_copies_reached() -> Option<Vec<CopyReachedOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_erasure_request_output_held_skipped() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -120076,6 +126497,9 @@ fn default_erasure_status_output_verified_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_census() -> Option<std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_copies_reached() -> Option<Vec<CopyReachedOut>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_storage_clear_at() -> Option<String> {
@@ -120705,6 +127129,18 @@ fn default_catalog_item_content_state() -> Option<String> {
 fn default_catalog_card_items() -> Vec<CatalogItem> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_pending_item_private() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_pending_item_pending_since() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_pending_item_age_s() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_card_pending_notice() -> Vec<PendingItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_catalog_card_tags_pending() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -120750,8 +127186,29 @@ fn default_knowledge_source_rate_rate_limited_24h() -> Integer {
 fn default_catalog_card_rate() -> Option<KnowledgeSourceRate> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_cost_view_window_days() -> Integer {
+    serde_json::from_str("30").expect("schema default")
+}
+fn default_catalog_card_cost_30d() -> Option<CostView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_card_continued() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_catalog_output_sources() -> Vec<CatalogCard> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_catalog_output_repository_sets() -> Vec<CatalogCard> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_catalog_output_pushed_sets() -> Vec<PushedSet> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_catalog_output_summary() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_catalog_output_next() -> Option<NextCall> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_citation_answer_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -122396,6 +128853,13 @@ fn default_knowledge_source_kind_options_author_tags() -> Option<bool> {
 fn default_knowledge_source_kind_options_include_comments() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_kind_options_private_channels() -> Option<KnowledgeSourcePrivateAccess>
+{
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_kind_options_audience_attested() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_add_output_kind_options() -> Option<KnowledgeSourceKindOptions> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -122735,6 +129199,21 @@ fn default_knowledge_source_sync_secrets_held() -> Integer {
 fn default_knowledge_source_sync_documents_refused() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_source_sync_links_written() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_sync_links_retracted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_sync_links_invalid() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_sync_links_capped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_sync_links_refused() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
 fn default_knowledge_source_sync_skipped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -122772,7 +129251,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -123168,7 +129647,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -123340,6 +129819,66 @@ fn default_knowledge_source_list_output_accepts_sources() -> bool {
 }
 fn default_knowledge_source_list_output_self_service() -> bool {
     serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_list_output_slack_private_channels() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_source_list_org_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_source_list_org_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_source_list_org_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_source_list_org_output_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_source_list_org_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_source_list_org_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_source_list_org_output_set_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_source_row_state() -> OrgSourceRowState {
+    serde_json::from_str("\"unknown\"").expect("schema default")
+}
+fn default_org_source_row_last_synced_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_source_row_lag_bound_s() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_source_row_detail() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_source_row_rate() -> Option<KnowledgeSourceRate> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_source_row_can_retry() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_source_list_org_output_sources() -> Vec<OrgSourceRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_live_row_opened_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_live_row_outcomes_24h() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_org_live_row_org_cap() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_source_list_org_output_live() -> Vec<OrgLiveRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_source_list_org_output_next() -> Option<NextCall> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_live_output_document() -> Option<KnowledgeSourceLiveDocument> {
     serde_json::from_str("null").expect("schema default")
@@ -124359,7 +130898,10 @@ fn default_live_call_result_retry_after_s() -> Option<f64> {
 fn default_live_call_result_columns() -> Option<Vec<(String, String)>> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_live_call_result_rows() -> Option<Vec<std::collections::HashMap<String, Value>>> {
+fn default_live_call_result_rows() -> Option<LiveCallResultRows> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_call_result_constants() -> Option<std::collections::HashMap<String, Value>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_live_call_result_row_count() -> Integer {
@@ -124373,6 +130915,18 @@ fn default_live_call_result_rows_total_at_least() -> Option<Integer> {
 }
 fn default_live_call_result_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_live_call_result_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_handle_ref_rows_total() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_handle_ref_rows_total_at_least() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_call_result_handle() -> Option<LiveHandleRef> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_live_call_result_as_of() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -124416,7 +130970,16 @@ fn default_live_call_result_hint() -> Option<String> {
 fn default_live_call_result_operation_digest() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_live_call_result_statement_digest() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_call_result_generated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_live_call_result_rewrite() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_call_result_receipt() -> Option<LiveReceipt> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_live_operation_card_tags() -> Vec<String> {
@@ -125621,6 +132184,9 @@ fn default_memory_export_evidence_output_next_cursor() -> String {
 }
 fn default_memory_export_evidence_output_held_high() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_export_evidence_output_own() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_memory_extraction_retry_mine_output_requeued() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -128386,8 +134952,50 @@ fn default_ontology_entry_stale_hidden() -> bool {
 fn default_ontology_entry_rejected() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_ontology_entry_delivered() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_entity_spec_names() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_match_key_spec_contact() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_entity_spec_match_keys() -> Vec<MatchKeySpec> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_entity_spec_context() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_entity_spec_identity_attributes() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_tie_rule_context() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_tie_rule_window_s() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_entity_spec_tie_rule() -> TieRule {
+    serde_json::from_str("{\"context\":null,\"window_s\":0}").expect("schema default")
+}
+fn default_entity_spec_suggest_min_score() -> f64 {
+    serde_json::from_str("0.8").expect("schema default")
+}
+fn default_entity_spec_person() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_ontology_entry_entity() -> Option<EntitySpec> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_list_ontology_output_delivery() -> Option<VocabularyDelivery> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_register_output_visibility() -> NamespaceRegisterOutputVisibility {
     serde_json::from_str("\"private\"").expect("schema default")
+}
+fn default_namespace_register_output_classification() -> NamespaceRegisterOutputClassification {
+    serde_json::from_str("\"standard\"").expect("schema default")
 }
 fn default_namespace_register_output_retention_applies_by() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -128602,6 +135210,57 @@ fn default_namespace_taxonomy_output_communities() -> Vec<TaxonomyCommunity> {
 }
 fn default_namespace_taxonomy_output_communities_computed_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_try_ontology_output_matched() -> Vec<TriedEntry> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_skipped_entry_why() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skipped_entry_code_only() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_namespace_try_ontology_output_skipped() -> Vec<SkippedEntry> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_try_ontology_output_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_try_ontology_output_tokens() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_try_ontology_output_file_matched() -> Vec<TriedEntry> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_try_ontology_output_file_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_try_ontology_output_file_tokens() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_try_ontology_output_entries() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_try_ontology_output_capped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_try_ontology_output_budget_tokens() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_try_preview_why() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_try_preview_code_only() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_try_preview_code_refs() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_try_preview_code_refs_declared() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_try_ontology_output_preview() -> Option<TryPreview> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_tune_proposal_current_revision() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
@@ -130172,6 +136831,12 @@ fn default_search_output_live() -> Option<LiveSearchResults> {
 }
 fn default_search_output_applied() -> Vec<Applied> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_search_output_abstain_code() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_search_output_set_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_search_output_memory() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")

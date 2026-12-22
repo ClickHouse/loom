@@ -3,7 +3,9 @@
 import { post } from "../api";
 import type { Coverage, Identity, RequestOpts } from "../api";
 import { docsText } from "../lib/docsText";
+import { ApiError } from "../lib/errors";
 import { requireApplied } from "../lib/notApplied";
+import { wait } from "../lib/wait";
 
 type Scope = Pick<Identity, "org" | "namespace">;
 const scope = (id: Scope) => ({ org: id.org, namespace: id.namespace });
@@ -211,6 +213,73 @@ export const SEED_RELATIONS: readonly string[] = [
 
 export type OntologyStatus = "accepted" | "pending" | "tombstoned";
 
+/** A code ref's state as the last check read it; `unresolved` is served to an admin only. */
+export type RefState = "pending" | "current" | "renamed" | "changed" | "missing" | "unresolved";
+
+/** The states that make a term possibly stale. */
+export const STALE_STATES: ReadonlySet<RefState> = new Set(["renamed", "changed", "missing"]);
+
+/** One code ref of an accepted term, in a repository the caller can read, with its state
+ *  (`server/identity/api/models_namespace_catalog.py::_OntologyRef`). */
+export interface OntologyRef {
+  /** `<owner/name>:<path>[#<Symbol>]`. */
+  ref: string;
+  /** The same ref in id form, as `code_refs_declared` holds it. */
+  declared: string;
+  state: RefState;
+  /** Where the code is now when it moved or was renamed, in the form of `ref`; "" otherwise. */
+  now: string;
+  /** A changed ref's kind of change; "" in any other state. */
+  change: "" | "signature" | "members" | "columns";
+  /** A stale ref's newest change commit, in full; "" otherwise. */
+  commit: string;
+  signature_before: string;
+  signature_now: string;
+  /** A members or columns change: the line of each direct member or column, before and now. */
+  members_before: string[];
+  members_now: string[];
+  /** The ref's last confirmation; "" and null when it was never confirmed. */
+  confirmed_by: string;
+  confirmed_at: string | null;
+  confirmed_note: string;
+}
+
+/** An entity kind's match key (`server/memory/domain/entity_kinds.py::MatchKeySpec`). */
+export interface EntityMatchKey {
+  name: string;
+  /** An email-like contact identifier, stored as a person key; a person kind's only. */
+  contact: boolean;
+}
+
+/** An entity kind's identity spec, on an entity type
+ *  (`server/memory/domain/entity_kinds.py::EntitySpec`): patterns and field names, never a
+ *  value. */
+export interface EntitySpec {
+  /** The RE2 pattern every key of the kind matches in full. */
+  key_pattern: string;
+  /** The record fields that hold display names. */
+  names: string[];
+  /** The verified keys records are joined by; each value is stored as a keyed hash. */
+  match_keys: EntityMatchKey[];
+  /** The attributes a tie between records is broken by. */
+  context: string[];
+  /** The other attributes that identify a record; nothing else is stored. */
+  identity_attributes: string[];
+  tie_rule: { context: string | null; window_s: number };
+  /** The lowest name score a suggestion is made at, 0.5 to 1. */
+  suggest_min_score: number;
+  /** The kind's records are people. */
+  person: boolean;
+}
+
+/** One refusal of a spec, as a 422 lists them in `refusals`: `field` is the spec's path
+ *  (`entity.key_pattern`, `entity.match_keys[0]`, …). */
+export interface EntitySpecRefusal {
+  field: string;
+  reason: string;
+  message: string;
+}
+
 export interface OntologyEntry extends Partial<RelationFields> {
   kind: OntologyKind;
   name: string;
@@ -241,6 +310,39 @@ export interface OntologyEntry extends Partial<RelationFields> {
   transitive: boolean;
   /** Tombstoned and never accepted: restored as pending, not accepted. */
   rejected: boolean;
+  /** An accepted term's readable refs with their states, in the order of `code_refs`. Unset,
+   *  as the two flags below, from a server that does not follow refs. */
+  refs?: OntologyRef[];
+  /** A ref is renamed, changed or missing since the term was accepted or last confirmed,
+   *  a ref the caller cannot read included. */
+  possibly_stale?: boolean;
+  /** One of those refs is in a repository the caller cannot read: a confirm by them is
+   *  refused. */
+  stale_hidden?: boolean;
+  /** Agents are told this term when its name or code comes up. Unset from a server that
+   *  does not deliver terms, which reads as not delivered. */
+  delivered?: boolean;
+  /** An entity type's entity kind spec; null or unset when it has none, and unset from a
+   *  server that predates entity kinds. */
+  entity?: EntitySpec | null;
+}
+
+/** Whether agents are told the namespace's terms, from a list of every accepted term
+ *  (`server/identity/api/models_namespace_catalog.py::VocabularyDelivery`). */
+export interface VocabularyDelivery {
+  /** False when delivery is off on this server (`vocabulary_section_tokens` is 0). */
+  enabled: boolean;
+  /** The accepted terms with usage notes or code refs. */
+  deliverable: number;
+  /** How many of those are past the delivery limit and not delivered. */
+  capped: number;
+}
+
+/** The team vocabulary as Structure lists it: every term, and the namespace's delivery,
+ *  null from a server that does not deliver terms. */
+export interface OntologyList {
+  entries: OntologyEntry[];
+  delivery: VocabularyDelivery | null;
 }
 
 /** An entry with the vocabulary fields a server before them leaves out, at their defaults,
@@ -271,14 +373,14 @@ function marked(r: { entries: OntologyEntry[]; degraded?: string[] }): OntologyE
 }
 
 /** Every term at every status, seed relations included, in the server's order (kind, then
- *  name): the view filters by status. */
-export async function listOntology(id: Scope, opts: RequestOpts = {}): Promise<OntologyEntry[]> {
-  const r = await post<{ entries: OntologyEntry[]; degraded?: string[] }>(
+ *  name), and whether agents are told them: the view filters by status. */
+export async function listOntology(id: Scope, opts: RequestOpts = {}): Promise<OntologyList> {
+  const r = await post<{ entries: OntologyEntry[]; degraded?: string[]; delivery?: VocabularyDelivery | null }>(
     "/v1/namespace.list_ontology",
     { ...scope(id), status: null },
     opts.signal,
   );
-  return marked(r);
+  return { entries: marked(r), delivery: r.delivery ?? null };
 }
 
 /** The terms of every status and kind whose name or alias the server folds as one of
@@ -302,6 +404,8 @@ export interface TermChanges extends Partial<RelationFields> {
   /** The whole list: a kept ref in its `code_refs_declared` form, a new one as typed. */
   code_refs?: string[];
   transitive?: boolean;
+  /** An entity type's entity kind spec; null clears it. Left out, the stored spec stays. */
+  entity?: EntitySpec | null;
 }
 
 /** The term a save is of: the stored one, or the kind and name of a new one. */
@@ -319,6 +423,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   from_types: docsText("ui.structure.relation_from_types"),
   to_types: docsText("ui.structure.relation_to_types"),
   attributes: docsText("ui.structure.relation_attributes"),
+  entity: docsText("ui.structure.entity_kind"),
 };
 
 /** POST /v1/namespace.register_ontology. The register replaces a term's description,
@@ -338,6 +443,159 @@ export async function registerOntologyTerm(
     { ...scope(id), kind: term.kind, name: term.name, description, cardinality, status, ...fields },
   );
   return requireApplied("namespace.register_ontology", answer, sent, { labels: FIELD_LABELS });
+}
+
+/** What a confirmation answers: whether anything was flagged, the change commits it covers
+ *  (in full), how many refs it cleared and the term's refs as they now stand. */
+export interface ConfirmAnswer {
+  confirmed: boolean;
+  commits: string[];
+  cleared: number;
+  refs: OntologyRef[];
+}
+
+/** A confirmation's 503 while a check of a repository the term refers to holds it. */
+export const isRepositoryBusy = (e: unknown): e is ApiError =>
+  e instanceof ApiError && e.status === 503 && e.detail.reason === "repository_busy";
+
+/** How many seconds a busy answer asks to wait. */
+export const busyWaitS = (e: ApiError) => Number(e.detail.retry_after_s) || e.retryAfter || 10;
+
+/** What the one retry of a busy confirmation tells its caller: `onBusy` when the wait
+ *  starts, `onRetry` when it is over and the confirmation is sent again. `signal` ends the
+ *  wait: the confirmation is not sent again, and the call rejects with the signal's reason. */
+export interface ConfirmWaits {
+  onBusy?: (e: ApiError) => void;
+  onRetry?: () => void;
+  signal?: AbortSignal;
+}
+
+/** POST /v1/namespace.confirm_ontology: records that a possibly stale term still matches its
+ *  code, at `seenCommits`, the change commits the person read. A check holds a repository for
+ *  one short slice at a time, so a busy answer is sent once more after the wait it names; a
+ *  second busy answer throws. `signal` stops only that wait: a request already sent may have
+ *  been applied, so it is never aborted. */
+export async function confirmOntology(
+  id: Scope,
+  term: Pick<OntologyEntry, "kind" | "name">,
+  seenCommits: string[],
+  note: string,
+  { onBusy, onRetry, signal }: ConfirmWaits = {},
+): Promise<ConfirmAnswer> {
+  const send = () =>
+    post<ConfirmAnswer>("/v1/namespace.confirm_ontology", {
+      ...scope(id),
+      kind: term.kind,
+      name: term.name,
+      seen_commits: seenCommits,
+      note,
+    });
+  try {
+    return await send();
+  } catch (e) {
+    if (!isRepositoryBusy(e)) throw e;
+    onBusy?.(e);
+    await wait(busyWaitS(e) * 1000, signal);
+    onRetry?.();
+    return send();
+  }
+}
+
+// ===== Delivery to agents =====
+
+/** One term a try delivers (`_TriedEntry`): how it matched (`name`, `alias:<alias>`, or
+ *  `file` for a term whose code refs point at the file), its line and the line's tokens. */
+export interface TriedTerm {
+  id: string;
+  name: string;
+  why: string;
+  line: string;
+  tokens: number;
+}
+
+/** A term the prompt names but does not deliver (`_SkippedEntry`). With `common_word_guard`,
+ *  `why` is the key the guard held (`name` or `alias:<alias>`) and `code_only` says that no
+ *  name or alias of the term matches plain prose. */
+export interface SkippedTerm {
+  id: string;
+  name: string;
+  reason: string;
+  why: string;
+  code_only: boolean;
+}
+
+/** The line of one term as an edit would leave it; `why` says why agents would not be told
+ *  it when `delivered` is false. */
+export interface TryPreview {
+  line: string;
+  tokens: number;
+  /** `count`: the refs do not fit the budget and the line gives their number. */
+  code: "full" | "count" | "none";
+  file_line: string;
+  file_tokens: number;
+  delivered: boolean;
+  why: string;
+  /** The name and every alias are each one common word: only code names the term. */
+  code_only: boolean;
+  /** The sent refs as the server resolved them. */
+  code_refs: string[];
+  code_refs_declared: string[];
+}
+
+/** What `namespace.try_ontology` answers. */
+export interface TryAnswer {
+  matched: TriedTerm[];
+  skipped: SkippedTerm[];
+  /** The exact block an agent reads after the prompt, "" for none. */
+  text: string;
+  tokens: number;
+  /** What opening the file then adds, apart from the prompt's block. */
+  file_matched: TriedTerm[];
+  file_text: string;
+  file_tokens: number;
+  /** False when delivery is off on this server. */
+  enabled: boolean;
+  /** How many terms the namespace delivers; 0 when none. */
+  entries: number;
+  capped: number;
+  /** The tokens a prompt's block may use. */
+  budget_tokens: number;
+  preview?: TryPreview | null;
+}
+
+/** POST /v1/namespace.try_ontology: what agents would be told for `prompt`, as the first
+ *  prompt of a session, and what opening `filePath` in `repo` (a `repo:<id>`) then adds. */
+export async function tryOntology(
+  id: Scope,
+  { prompt, filePath, repo }: { prompt: string; filePath: string; repo: string },
+  opts: RequestOpts = {},
+): Promise<TryAnswer> {
+  return post("/v1/namespace.try_ontology", { ...scope(id), prompt, file_path: filePath, repo }, opts.signal);
+}
+
+/** The fields of a term that make its line, as an edit leaves them; a field left out keeps
+ *  the stored value. */
+export interface TryTerm {
+  kind: OntologyKind;
+  name: string;
+  status: OntologyStatus;
+  description: string;
+  usage_notes?: string;
+  /** The whole list, as a save sends it: a kept ref in its id form, a new one as typed. */
+  code_refs?: string[];
+  transitive?: boolean;
+  aliases?: string[];
+}
+
+/** POST /v1/namespace.try_ontology with `entry`: the line agents would read for a term as
+ *  an edit leaves it, its refs checked as a save checks them, and nothing saved. */
+export async function previewOntologyEntry(
+  id: Scope,
+  entry: TryTerm,
+  opts: RequestOpts = {},
+): Promise<{ preview: TryPreview; budget_tokens: number }> {
+  const r = await post<TryAnswer>("/v1/namespace.try_ontology", { ...scope(id), entry }, opts.signal);
+  return { preview: r.preview as TryPreview, budget_tokens: r.budget_tokens };
 }
 
 // ===== Code ref suggestions =====

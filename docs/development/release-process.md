@@ -105,10 +105,13 @@ final's run reads it there.
 
 ## Cutting the release
 
-For the first release after 1.4, whose upgrade is a full stop, check one more thing first:
-a target that contains `code.paths_ingest` also keeps that op's batches as `code_paths`
-jobs under the Postgres authority. A release that ships the op without them would stage
-its batches in ClickHouse, and the next, rolling release could not move them.
+For the first release after 1.4, whose upgrade is a full stop, check one more thing first: a
+target that contains `code.paths_ingest` also contains the rest of the shipped index: the
+`code_paths_apply` worker, the freshness rule that labels an entry stale while a shipment is
+applied (`stale_reason: shipment_unfinished`), the `code_paths` jobs that keep the op's
+batches under the Postgres authority, `code.repo.add`'s `indexer` field and
+`loom code ship`. A release that ships the op without them would stage batches that nothing
+applies, or stage them in ClickHouse, where the next, rolling release could not move them.
 
 1. Check that a scheduled run of `.github/workflows/docker-smoke.yml` on `main` from the past week
    passed:
@@ -235,8 +238,9 @@ as a warning instead of failing. What only a published release exercises, a dry 
 Release and its files' signatures, the registry publishes, `release-check`, the published-images
 check (`scripts/release/published_images.sh`) with the skipped-build path it selects, the
 candidate-order check (`prepare.py check-tag`, which a dry run of a branch skips with a notice),
-the chart check when the version is already tagged on another commit, and the reviewed release
-notes, which only a run on a tag reads.
+the client-entry check of `prepare.py check` (a notice in a dry run, which runs below the entries
+until the release that reaches them), the chart check when the version is already tagged on
+another commit, and the reviewed release notes, which only a run on a tag reads.
 
 ## Before the first release
 
@@ -289,8 +293,10 @@ there costs a candidate number, not a final version.
 1. `version` takes the version from the tag (`vX.Y.Z` → `X.Y.Z`) and refuses a ref that
    is not a `v*` tag (unless the run is a [dry run](#rehearsing-a-release)) or not `X.Y.Z` or
    `X.Y.Z-rc.N`. It fails when any of these is false (for `vX.Y.Z-rc.N`, against `X.Y.Z`):
-   - `prepare.py check`: `server/__init__.py` reads `__version__ = "X.Y.Z"`, and every other
-     version file, `server.json` included, names that version;
+   - `prepare.py check`: `server/__init__.py` reads `__version__ = "X.Y.Z"`, every other
+     version file, `server.json` included, names that version, and `X.Y.Z` is not below the
+     `loom-py` or `loom-ts` entry of `server/core/client_build.py`, which `prepare.py bump`
+     refuses too (a dry run reports it as a notice);
    - `prepare.py check-tag`: a candidate `vX.Y.Z-rc.N` before `vX.Y.Z` is tagged, and a final
      `vX.Y.Z` on the commit of its highest-numbered candidate;
    - `prepare.py check-chart`: the chart's version is above the previous release's;

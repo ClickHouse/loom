@@ -237,13 +237,15 @@ _SHOW_DOC = """Print the settings a namespace's row holds.
 
 The command posts `namespace.get` and prints one line a field: its name and its value.
 A setting is named as `namespace.register` takes it and its value is the token that sets
-it; the answer also holds fields no setting changes, such as `own`, `classification` and
-`guide_revision`. A text is printed as it is; an empty text, a number, a switch, a list,
-an object and `null` are printed as JSON, the form `name:=json` takes. First come the
-owner, the tags, the visibility, the retention, the review rule, the curator's mode, the
-reminder inbox, the proposal rule, the user-correction switch, the link-suggestion switch
-and the coverage sweep; then, after a blank line, every other field the server answers,
-in its order. A field the server does not serve prints no line.
+it; the answer also holds fields no setting changes, such as `own` and `guide_revision`.
+`classification` is `standard` or `restricted`; only `loom namespace set <namespace>
+classification=restricted --apply` changes it, and never back. A text is printed as it
+is; an empty text, a number, a switch, a list, an object and `null` are printed as JSON,
+the form `name:=json` takes. First come the owner, the tags, the visibility, the
+retention, the review rule, the curator's mode, the reminder inbox, the proposal rule,
+the user-correction switch, the link-suggestion switch and the coverage sweep; then,
+after a blank line, every other field the server answers, in its order. A field the
+server does not serve prints no line.
 
 `--json` prints the operation's answer. The caller is a viewer of the namespace.
 
@@ -293,6 +295,8 @@ What the settings `loom namespace show` prints first take:
                     the namespace's coding sessions
   coverage_sweep    `true` or `false` forces the extraction coverage sweep on or
                     off; `coverage_sweep:=null` lets the density gates decide
+  classification    `restricted` only: narrows who may read the namespace and is
+                    never undone
 
 An object given is laid over the stored one, so `proposal_policy.reject_after_fails=3`
 keeps the stored mode; `name:='{}'` clears the object. `name:=null` is taken only by
@@ -302,6 +306,12 @@ a null as "keep the stored value". `tag_registry` is not set here: the operation
 replaces an entry and removes none, so it goes through `loom call namespace.register`.
 `protected_prefixes` is a person's change: `--apply` asks the person at the terminal
 before it sends one, and without a terminal sends nothing and exits 2.
+`classification=restricted` is one too, and permanent: after it, a read or write needs a
+token that names the namespace and a direct grant of the caller's own, so grants that
+are not direct, tokens whose namespace claim is `*` and org-readable rules stop reaching
+it. The dry run prints that, with how many people hold a direct grant there
+(`grants.list`); `--apply` prints it again and asks the person to type the namespace's
+name, and any other answer sends nothing.
 The namespace is the first argument and the org is `--org`: neither is a token.
 
 The attribution opt-out list is changed in two steps:
@@ -969,6 +979,25 @@ def _set_lines(
     return [*lines, APPLY_HINT]
 
 
+async def _restrict_lines(agent: Any, namespace: str) -> list[str]:
+    """What restricting `namespace` does, with how many people hold a direct grant there:
+    the active rows of one `grants.list` page."""
+    page = await agent.call(
+        "grants.list",
+        {"org": str(agent.org), "namespace": namespace, "limit": 500, "fields": ["status"]},
+    )
+    active = sum(1 for row in page.get("rows") or [] if row.get("status") == "active")
+    held = "500 or more" if page.get("truncated") else str(active)
+    return [
+        f"restricting {namespace} is permanent: no command or op returns it to standard",
+        f"after it, a read or write needs a token that names {namespace} and a direct grant "
+        f"of the caller's own: {held} people hold a direct grant here",
+        "grants that are not direct (group or inherited), tokens whose namespace claim is `*` "
+        "and org-readable rules stop reaching it",
+        "visibility becomes private, and the join policy approval unless it is closed or approval",
+    ]
+
+
 def _set(args: argparse.Namespace, base_url: str | None) -> int:
     given: dict[str, Any] = args.token_fields
     _refused_setting(args, given)
@@ -977,29 +1006,41 @@ def _set(args: argparse.Namespace, base_url: str | None) -> int:
     if any(name in given for name in CONFIRM_FIELDS):
         raise _Usage(_CONFIRMS_NOTHING)
 
-    async def go() -> tuple[dict[str, Any], dict[str, tuple[str, Any]], list[str], Any]:
+    async def go() -> tuple[dict[str, Any], dict[str, tuple[str, Any]], list[str], Any, list[str]]:
         async with _session(args, base_url) as agent:
             stored = await stored_row(agent, args.namespace)
             changed, held = _changes(stored, given)
             after = {name: value for name, (_, value) in changed.items()}
             body = register_row(str(agent.org), args.namespace, stored, after)
+            restrict = "classification" in changed
+            effect = await _restrict_lines(agent, args.namespace) if restrict else []
             answer = None
             if changed and not args.dry_run:
                 if reason := person_only_reason(REGISTER_OP, body):
                     # an agent's shell may hold this session
                     tokenless = agent.transport.token_claims() is None
-                    require_terminal("loom namespace set", reason, tokenless=tokenless)
+                    require_terminal(
+                        "loom namespace set",
+                        reason,
+                        tokenless=tokenless,
+                        typed=args.namespace if restrict else "",
+                        lines=effect,
+                    )
                 # One attempt: a refusal is printed at once.
                 answer = await agent.call(REGISTER_OP, body, retry={"max_attempts": 1})
-            return body, changed, held, answer
+            return body, changed, held, answer, effect
 
-    body, changed, held, answer = asyncio.run(go())
+    body, changed, held, answer, effect = asyncio.run(go())
     if not changed:
         said = f"no change: {_line(args.namespace)} already holds every value given"
         print(said, file=sys.stderr if args.json else sys.stdout)
         return 0
     if not args.json:
-        _say("\n".join(_set_lines(args.namespace, changed, held, answer)), answer)
+        lines = _set_lines(args.namespace, changed, held, answer)
+        if answer is None and effect:
+            # The restriction's effect, under the changed fields and above the apply line.
+            lines[-1:-1] = [_line(text) for text in effect]
+        _say("\n".join(lines), answer)
     elif answer is None:
         print(_json(body))
         # The hint goes to standard error, so standard output holds the JSON alone.

@@ -303,10 +303,11 @@ LOOM_CODE_REPOS_JSON='[
 ]'
 ```
 
-This deployment's workers do not clone, fetch or index such an entry, and no replica
-keeps a mirror of it. No operation of this build takes an index from another instance,
-so the entry has no index: `code.index_status` reports `indexer: external` and, in
-`quality_warnings`, "No index of this entry has been received from its indexer yet."
+This deployment's workers do not clone, fetch or index such an entry, and no replica keeps a
+mirror of it. This build stages the index another instance ships for it
+([shipped index uploads](#shipped-index-uploads)) and applies none of it, so the entry has
+no index: `code.index_status` reports `indexer: external` and, in `quality_warnings`, "No
+index of this entry has been received from its indexer yet."
 
 - A read that needs git history answers
   `no_git_mirror: acme/code-myrepo is indexed by another Loom instance` on every host,
@@ -336,6 +337,53 @@ that is neither `local` nor `external` skips the entry: indexing it here would c
 repository meant for another instance. Add the key once every replica runs a build that
 reads it; an older build ignores it and clones the entry's remote
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 152).
+
+#### Shipped index uploads
+
+The indexer instance uploads the entry's index with `code.paths_ingest`, as a writer on the
+entry's namespace, in parts under one batch id: part 0 carries the header, each part a slice
+of the body (base64 of gzip, one JSON record a line). The operation is off until
+`LOOM_CODE_PATHS_APPLY_ENABLED=true`; off, every part answers 422 `SHIPMENTS_OFF`. A part
+for an entry this deployment indexes answers 422 `INDEXED_HERE`.
+
+- **The header must fit the entry.** Part 0 is refused whole, 422 `INDEXER_MISMATCH`, when
+  its format version is not the one this build reads or its shape differs from the entry's:
+  the repository (host and path of its remote), namespace, branch, path prefixes, excludes,
+  contrib paths, generated-file rule and ignore file. The refusal names the first
+  difference, and is recorded on the entry's ingest tier (`kind: shipment`). The indexer's
+  build, extractor stamps and row-shaping settings travel in the header and are not
+  compared. `code.paths_status` without a `batch_id` shows the format version and the shape
+  this deployment holds the entry to, the stamps recorded on it and its newest batch.
+- **A stored header or part never changes.** An upload of the same content again is taken
+  and writes nothing; other content under the same batch id or part number answers 422
+  `BATCH_CONFLICT`. A part before its batch's part 0 answers 422 `BATCH_NOT_STARTED`. A
+  batch takes parts for six days after its part 0.
+- **What an org stages is gated where a batch starts.** A namespace holds at most two
+  batches that wait to be applied; a third part 0 answers 503 with `retry_after_s: 60`. A
+  batch waits while every part of it is stored, or while its uploader still sends parts: one
+  that lacks a part and has taken none for an hour was left, until its uploader sends the
+  next. A part 0 answers the same 503 when it would take the stored parts of the org's
+  waiting batches past `LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES` (4 GiB, read at each call).
+  The setting gates starts and bounds no batch: a started batch is refused no part for room,
+  so it can be finished while its uploader keeps sending it, and holds up to 64 GiB (16,384
+  parts of 4 MiB). Starts in several namespaces at the same moment each pass on what is
+  stored.
+- **A new batch ends its namespace's left batches.** When part 0 starts a batch, each batch
+  of the namespace that was left is marked `failed`, with an `error` that names the new
+  batch, and its parts are deleted. An uploader that lost its parts frees their room by
+  starting over, and left parts never count against a start. A left batch that no later
+  batch ends keeps its parts until they expire.
+- **Staging is transient.** A batch row lasts 30 days in `code_paths_batches` and a part 7
+  days in `code_paths_parts`, by their TTLs. Under the Postgres authority a batch is a
+  `code_paths` job instead, which `code_pg_retention_sweep` deletes 30 days after its part
+  0, and with `document_object_store=s3` its parts are objects under
+  `<document_s3_prefix>-scip/`, which the bucket's lifecycle rule expires after 7 days and
+  which go with the job at the latest
+  ([storage layout](../architecture/storage-layout.md#jobs)). A namespace's erasure purges
+  both, and refuses a part while it runs (`ERASURE_RUNNING`).
+
+With `LOOM_MCP_CODE_UPLOAD_TOOLS=true` both operations are served over MCP too
+([MCP](../reference/mcp.md)).
 
 ## First index
 
@@ -2198,6 +2246,13 @@ words, name the proxy and the status it answered (`the operator's git proxy
 (LOOM_CODE_GIT_PROXY_URL) refused the connection (407)`). A `407` means the proxy did
 not take the identity or the token, any other answer is the proxy's own rule for them.
 
+**The outbound host check.** Under `outbound_hosts_mode` `report` or `enforce` a git job
+asks the [outbound host check](../architecture/security.md#outbound-hosts) for the
+proxy's host as well as its remote's. The proxy's host is listed as every endpoint
+setting's host is; with `outbound_hosts_implicit` false it needs an entry of its own in
+`outbound_hosts_allowlist`, and under `enforce` a job without one is refused before git
+starts, as kind `egress` on the tier.
+
 **What does not use it.** A compiler tier's dependency download (the TypeScript package
 install, the Go tier's `go mod download`) runs repository code, so it gets neither the
 proxy nor its password and connects as before. Loom's HTTP clients (the GitHub API for
@@ -2318,7 +2373,12 @@ namespace, as for the first index.
 
 A branch added from the Repositories page (`code.repo.add_branch`) needs none of this: its
 registry row records the namespace it was added from (`base_namespace`), which is its
-`embed_reuse_from`. A branch whose row records no base namespace embeds every chunk.
+`embed_reuse_from`. The first index of the branch takes its vectors from the indexed
+sibling of the same repository whose files differ least from the branch's head (one on this
+worker, no stricter than the branch), and from the namespace it was added from when that
+cannot be told or two are as near. A vector is reused only for the same text under the same
+model, so the source changes the cost of the first index and never its rows. A branch whose
+row records no base namespace and has no such sibling embeds every chunk.
 
 ## Repairs
 

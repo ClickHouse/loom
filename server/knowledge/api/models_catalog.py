@@ -6,15 +6,25 @@ card of each source (`knowledge.catalog`; docs/features/knowledge.md, Catalogue)
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from datetime import date, datetime
-from typing import Annotated, Literal, get_args
+from typing import Annotated, Any, Literal, get_args
 
-from pydantic import AfterValidator, BaseModel, Field, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    PrivateAttr,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    model_serializer,
+)
 
 from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.read_envelope import Envelope, SourceState
+from server.core.read_envelope import Envelope, NextCall, SourceState
 from server.knowledge.domain.catalog_card import (
+    COST_WINDOW_DAYS,
     DESCRIPTION_MAX,
     EXAMPLES_MAX,
     ITEM_CARD_ENTRIES_MAX,
@@ -29,8 +39,10 @@ from server.knowledge.domain.catalog_card import (
     SourceAuthority,
     hidden_char,
 )
+from server.knowledge.domain.catalog_fill import MAX_CURSOR_CHARS
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.knowledge.domain.modes import ClockState, QualityTier, RungName
+from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
 
@@ -83,6 +95,27 @@ class CardLifecycle(BaseModel):
     archived_on: date | None = None
     # The sources that replace it, as namespace/name, only those the caller reaches.
     preferred: list[str] = Field(default_factory=list)
+    _named: tuple[str, ...] = PrivateAttr(default=())
+
+    @classmethod
+    def of_card(
+        cls,
+        status: Literal["current", "archived"],
+        archived_on: date,
+        preferred: list[str],
+        named: Sequence[str],
+    ) -> CardLifecycle:
+        """The lifecycle a card row holds, serving the replacements the caller reaches in
+        `preferred` and keeping every one the row names in `named`."""
+        out = cls(status=status, archived_on=archived_on, preferred=preferred)
+        out._named = tuple(named)
+        return out
+
+    @property
+    def named(self) -> tuple[str, ...]:
+        """Every replacement the card row names, the caller's reach aside: with
+        `archived_on`, what an edit of the card changes of its lifecycle. Never served."""
+        return self._named
 
 
 class SourceCardSummary(BaseModel):
@@ -317,6 +350,24 @@ class CatalogItem(BaseModel):
     content_state: str | None = None
 
 
+class PendingItem(BaseModel):
+    # The namespace of the source.
+    namespace: str
+    # The source's name.
+    source: str
+    # The channel's item key, channel:<id>.
+    item_key: str
+    # Its name as the source reads it.
+    name: str
+    # Whether only admins see it: its source's copies are kept from other readers, or its
+    # source reads private channels.
+    private: bool = False
+    # When it began to wait for its notice; null when that was not recorded.
+    pending_since: datetime | None = None
+    # Seconds it has waited, judged when read; null when its start was not recorded.
+    age_s: int | None = None
+
+
 class ExampleResult(BaseModel):
     # The example's place in the list the card shows, from 0.
     example: int
@@ -362,6 +413,21 @@ class KnowledgeSourceRate(BaseModel):
     rate_limited_24h: int = Field(default=0, ge=0)
 
 
+class CostView(BaseModel):
+    """A source's spend over the window, from the ledger rows booked to it, shown to
+    namespace admins on the catalogue card."""
+
+    # Dollars its embedding calls cost.
+    embedding_usd: float = Field(..., ge=0)
+    # Dollars its model calls cost: extracting decisions and other records.
+    extraction_usd: float = Field(..., ge=0)
+    # Whether the spend on its mirrored copies is counted: true for a source shown to every
+    # reader of its namespace and to a platform admin, false otherwise.
+    includes_mirrors: bool
+    # The days summed.
+    window_days: int = COST_WINDOW_DAYS
+
+
 class CatalogCard(BaseModel):
     # source, repository_set or registration.
     type: Literal["source", "repository_set", "registration"] = "source"
@@ -405,8 +471,15 @@ class CatalogCard(BaseModel):
     # The source's data sets and their modes; [] when `fields` leaves them out.
     data_sets: list[DataSetView] = Field(default_factory=list)
     # The items the caller may see, described ones first; [] when `include_items` is
-    # false or `fields` leaves `items` out.
+    # false or `fields` leaves `items` out. A follow-mode chat source lists the followed
+    # channels a description names and leaves the others out; its `summary` line counts
+    # every followed channel the caller may see. A request whose `sources` names that
+    # source alone lists them all and has no line.
     items: list[CatalogItem] = Field(default_factory=list)
+    # The channels waiting for their notice, the longest waiting first: a public one to
+    # every reader, a private one to admins only; [] when `fields` leaves `pending_notice`
+    # out.
+    pending_notice: list[PendingItem] = Field(default_factory=list)
     # Whether some copies may not carry the card's tags yet; null for a mirrored source or
     # when it could not be read.
     tags_pending: bool | None = None
@@ -429,11 +502,26 @@ class CatalogCard(BaseModel):
     # connected source, when `fields` leaves `rate` out, or when the budget store did not
     # answer.
     rate: KnowledgeSourceRate | None = None
+    # The source's spend over the last 30 days, to a namespace admin; null for anyone
+    # else, when `fields` leaves `cost_30d` out, or when the ledger did not answer.
+    cost_30d: CostView | None = None
+    # True on the header of a card an earlier page served (the fields that name it, every
+    # other at its default), carrying this page's items or waiting channels of it; left
+    # out when false.
+    continued: bool = False
+
+    @model_serializer(mode="wrap")
+    def _continued_when_set(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        out: dict[str, Any] = handler(self)
+        if not self.continued:
+            out.pop("continued", None)
+        return out
 
 
-class KnowledgeCatalogInput(ReplyChars):
+class KnowledgeCatalogInput(ReplyChars, PerItemInput):
     """Each source's card in the namespaces you read: what it holds, its items, how it is
-    read and how current it is. A mirrored item shows only to readers its copies admit."""
+    read and how current it is, then the repository and pushed document sets. A mirrored
+    item shows only to readers its copies admit. A cut answer's `next` reads on."""
 
     org: str
     # The namespace to read.
@@ -450,8 +538,35 @@ class KnowledgeCatalogInput(ReplyChars):
     include_items: bool = True
     # Namespace admins only: add the stored card's lint findings to each card.
     lint: bool = False
+    # The `cursor` of an earlier answer's `next`: reads on after the last entry it served.
+    cursor: str | None = Field(default=None, min_length=1, max_length=MAX_CURSOR_CHARS)
+
+
+class PushedSet(BaseModel):
+    # The namespace whose documents carry the tag.
+    namespace: str
+    # The tag: a set of documents written to the namespace that no source or repository
+    # wrote. A writer chose it, so it is content.
+    tag: Annotated[str, CONTENT]
+    # Its documents every reader of the namespace may read.
+    documents: int
+    # The newest date of those documents, a document's ingest time standing for the date
+    # it does not record.
+    newest_at: datetime
 
 
 class KnowledgeCatalogOutput(Envelope):
-    # One card a source, in namespace and name order.
+    # One card a source, then a registration, in namespace and name order.
     sources: list[CatalogCard] = Field(default_factory=list)
+    # One card a repository's document set, in namespace and name order; [] when
+    # `sources` names any, `kinds` names kinds but not `repository`, or `fields` leaves
+    # `items` out.
+    repository_sets: list[CatalogCard] = Field(default_factory=list)
+    # Each namespace's largest pushed sets, the most documents first; [] when `sources` or
+    # `kinds` names any or `fields` leaves `items` out.
+    pushed_sets: list[PushedSet] = Field(default_factory=list)
+    # One line a source whose items are not listed one by one, such as
+    # "<namespace>/<source>: follows 500 channels".
+    summary: list[str] = Field(default_factory=list)
+    # The call that reads on when the answer was cut; the same as `cut.next`.
+    next: NextCall | None = None

@@ -63,6 +63,7 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import GrantBusyError
 from server.core.grant_sql import LIVE_GRANT
+from server.core.principals import is_public
 from server.operations.base import grant_rank
 
 log = logging.getLogger(__name__)
@@ -592,10 +593,13 @@ def _plan_mirrors(
             ended[(ns, subject)] = version
     for subject in union:
         mirrored.pop(subject, None)
+    # No grant is written under the reserved subject `public`: an admin row an older
+    # account of that handle holds stays on its own branch.
+    sources = {s: given for s, given in (union | mirrored).items() if not is_public(s)}
     now = naive_utc_now()
     inserts: list[dict[str, Any]] = []
     for ns in targets:
-        for subject, (version, at, src) in (union | mirrored).items():
+        for subject, (version, at, src) in sources.items():
             if subject in active[ns] or ended.get((ns, subject), 0) > version:
                 continue  # admin there already, or removed, lowered or asked there since
             if subject in mirrored and (ns, subject) in ended:

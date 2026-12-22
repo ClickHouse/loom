@@ -154,11 +154,11 @@ def _install(monkeypatch: pytest.MonkeyPatch, links: list[str | None]) -> None:
     """The fan-out over fakes: a knowledge leg serving one hit per link, the other
     sections empty, and the tracker leg as it runs."""
 
-    async def resolve(inp: Any) -> knowledge_search.SearchRequest:
+    async def resolve(inp: Any, *, scope: Any = None) -> knowledge_search.SearchRequest:
         return knowledge_search.SearchRequest(inp.model_copy(deep=True), (inp.namespace,), ())
 
     async def prepare(
-        org: str, namespaces: Any, *, keeps_stale: bool = False
+        org: str, namespaces: Any, *, keeps_stale: bool = False, counts_left_out: bool = False
     ) -> source_access.ReadPlan:
         return source_access.ReadPlan(org, keeps_stale=keeps_stale)
 

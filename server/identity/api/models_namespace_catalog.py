@@ -25,11 +25,13 @@ from server.identity.domain.vocabulary import (
     USAGE_NOTES_MAX,
     VOCABULARY_FIELDS,
 )
+from server.memory.domain.entity_kinds import EntitySpec
+from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 from server.settings.catalog import RELATION_ATTRIBUTES_CEILING
 
 
-class NamespaceTaxonomyInput(ReplyChars):
+class NamespaceTaxonomyInput(ReplyChars, PerItemInput):
     """The de-facto taxonomy of a namespace — tags + entities across its
     memories. Lets a writing agent reuse existing vocabulary instead of
     inventing new tags, reducing topic drift across sessions.
@@ -110,7 +112,7 @@ class NamespaceRegisterCategoryOutput(BaseModel):
     written: bool | None = None
 
 
-class NamespaceListCategoriesInput(ReplyChars):
+class NamespaceListCategoriesInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
 
@@ -127,7 +129,7 @@ class NamespaceListCategoriesOutput(BaseModel):
     categories: list[_CategoryEntry]
 
 
-class NamespaceSearchCategoriesInput(ReplyChars):
+class NamespaceSearchCategoriesInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     # Text embedded and compared with each category's embedding.
@@ -151,7 +153,7 @@ class NamespaceSearchCategoriesOutput(BaseModel):
     results: list[_CategoryHit]
 
 
-class NamespaceSummaryInput(ReplyChars):
+class NamespaceSummaryInput(ReplyChars, PerItemInput):
     """Aggregated read-only metadata for one namespace, for a single-shot
     dashboard tile (category/memory counts, top entities, recent activity)."""
 
@@ -227,7 +229,7 @@ class RelationAttributeIn(ClosedModel):
     required: bool = False
 
 
-class NamespaceRegisterOntologyInput(BaseModel):
+class NamespaceRegisterOntologyInput(PerItemInput):
     """Register an entity type or relation verb for a namespace.
 
     The extractor reads the accepted set and prefers registered names (cuts
@@ -247,11 +249,12 @@ class NamespaceRegisterOntologyInput(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     # Free text on what the name means, at most 4000 characters (a stored description is
     # accepted back unchanged whatever its length); the extraction prompt shows an
-    # accepted entity type's first 160 characters.
+    # accepted entity type's first 160 characters, and agents its first 160 when the entry
+    # is delivered.
     description: str = ""
-    # Operational facts about the term: units, canonical filters, the other sense of the
-    # word. At most 300 characters; null keeps the stored notes, "" clears them. Write
-    # facts, not instructions.
+    # Operational facts agents are told in full with the entry: units, canonical filters,
+    # the other sense of the word. At most 300 characters; null keeps the stored notes, ""
+    # clears them. Write facts, not instructions.
     usage_notes: str | None = Field(default=None, max_length=USAGE_NOTES_MAX)
     # Up to 8 refs to the code that implements the term, each '<repo>:<path>#<Symbol>'
     # (repo optional when the namespace has one repository; symbol optional). Each must
@@ -292,9 +295,12 @@ class NamespaceRegisterOntologyInput(BaseModel):
         default=None, max_length=RELATION_ATTRIBUTES_CEILING
     )
     # Other spellings of the name. On a relation verb, upstream spellings stored under it.
-    # On an entity type, other names the type is known by (not used by extraction). Not on
-    # an attribute. At most 16.
+    # On an entity type, spellings that trigger delivery to agents (not used by
+    # extraction). Not on an attribute. At most 16.
     aliases: list[_Spelling] | None = Field(default=None, max_length=ALIASES_MAX)
+    # entity_type only: the entity kind's identity spec (key pattern, match keys, name
+    # fields, context, tie rule). Omitted keeps the stored spec; null clears it.
+    entity: EntitySpec | None = None
 
     def relation_fields(self) -> dict[str, Any]:
         """The relation fields sent, by name."""
@@ -378,7 +384,7 @@ class _OntologyEntry(BaseModel):
     # `seed`: Loom's vocabulary, not stored for the namespace; `namespace`: registered
     # here.
     origin: _Origin = "namespace"
-    # Operational facts about the term.
+    # Operational facts about the term, delivered to agents in full.
     usage_notes: Annotated[str, CONTENT] = ""
     # The entry's code refs in repositories you can read, '<owner/name>:<path>[#<Symbol>]'.
     code_refs: Annotated[list[str], CONTENT] = Field(default_factory=list)
@@ -401,6 +407,13 @@ class _OntologyEntry(BaseModel):
     # Tombstoned and never accepted (a rejected draft, or a pending entry retired):
     # restore it as pending, not accepted.
     rejected: bool = False
+    # Agents are told this entry when its name or code comes up: accepted, with notes or
+    # refs, delivery on (vocabulary_section_tokens above 0) and, in a list of every
+    # accepted entry, within vocabulary_entries_max.
+    delivered: bool = False
+    # entity_type: the entity kind's identity spec; null for a type that is no entity
+    # kind.
+    entity: EntitySpec | None = None
 
 
 class NamespaceRegisterOntologyOutput(BaseModel):
@@ -420,7 +433,7 @@ class NamespaceRegisterOntologyOutput(BaseModel):
     entry: _OntologyEntry | None = None
 
 
-class NamespaceListOntologyInput(ReplyChars):
+class NamespaceListOntologyInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     kind: _OntologyKind | None = None  # None = both
@@ -435,17 +448,31 @@ class NamespaceListOntologyInput(ReplyChars):
     )
 
 
+class VocabularyDelivery(BaseModel):
+    # False when vocabulary_section_tokens is 0: agents are told no entry.
+    enabled: bool
+    # The accepted entries with usage notes or code refs.
+    deliverable: int
+    # How many of them are past vocabulary_entries_max, in kind and name order, and not
+    # delivered.
+    capped: int
+
+
 class NamespaceListOntologyOutput(BaseModel):
     # The matching entries, ordered by kind, then name.
     entries: list[_OntologyEntry]
     org: str
     namespace: str
+    # Whether agents are told this namespace's entries, once per answer; null under a
+    # `kind`, a `status` other than accepted, or `origin` seed, which read only some of
+    # them.
+    delivery: VocabularyDelivery | None = None
 
 
 _ValidateSeverity = Literal["error", "warning", "info"]
 
 
-class NamespaceValidateInput(ReplyChars):
+class NamespaceValidateInput(ReplyChars, PerItemInput):
     """Integrity report for one namespace, in one call, shaped for the agent
     that just wrote to it.
 
