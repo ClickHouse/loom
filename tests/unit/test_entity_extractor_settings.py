@@ -175,6 +175,29 @@ async def test_a_pass_starts_no_call_in_the_second_half_of_its_deadline(
     assert {it["memory_key"] for it in wired["applied"]} == {f"k{i}" for i in range(10)}
 
 
+@pytest.mark.asyncio
+async def test_a_pass_starts_no_call_once_the_llm_is_switched_to_none(
+    monkeypatch: pytest.MonkeyPatch,
+    wired: dict[str, Any],
+    settings_override: Callable[..., None],
+) -> None:
+    """A configuration that sets LOOM_LLM_PROVIDER=none while a pass runs leaves the groups
+    no call has taken for a later pass, as deferred rows, not as failures."""
+    wired["rows"] = [_row(i, namespace=f"ns{i // 10}") for i in range(30)]
+    settings_override(entity_extract_pass_rows=30, entity_extract_call_rows=10)
+
+    class _SwitchedOff(_Model):
+        async def complete(self, system: str, user: str, **kw: Any) -> Any:
+            settings_override(llm_provider="none", llm_model="")
+            return await super().complete(system, user, **kw)
+
+    model = _model(monkeypatch, _SwitchedOff())
+    result = await ee.run_pass()
+    assert len(model.calls) == 1
+    assert result.deferred == 20 and not result.failures
+    assert {it["memory_key"] for it in wired["applied"]} == {f"k{i}" for i in range(10)}
+
+
 class _Stalls(_Model):
     """`_Model`, each call charged $1; a call whose values `hangs` picks never answers."""
 

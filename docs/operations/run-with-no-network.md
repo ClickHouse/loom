@@ -103,6 +103,11 @@ LOOM_LLM_PROVIDER=fake
 | `LOOM_ADOPTION_TELEMETRY_ENABLED=false` | No [adoption report](../features/observability/telemetry.md#self-hosted-adoption) is built. Left on, each pass of its worker sends nothing and Health counts the collector's host as refused. |
 | `LOOM_LLM_PROVIDER=fake`                | The LLM is the fake client, which sends nothing, and Health lists `fake_llm`. Left unset, the provider is inferred from the model's name, then from a provider key present.                   |
 
+`LOOM_LLM_PROVIDER=none` in place of `fake` runs no server-side LLM job at all, and Health
+then reports `llm_jobs_enabled: false` and no `fake_llm` problem. Delete the
+`LOOM_LLM_MODEL` line with it (the stack's `env.example` sets one), since a model beside
+`none` refuses to start ([no server-side LLM](../getting-started/models-and-keys.md#no-server-side-llm)).
+
 **A saved model setup wins over these lines.** A setup saved in **Settings → Models &
 keys** sets the LLM and the embedder it names over the environment's at every start, and
 its calls to a hosted provider are then refused (`EGRESS_REFUSED`). Choose **Use

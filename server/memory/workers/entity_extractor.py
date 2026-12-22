@@ -569,13 +569,15 @@ async def _run_calls(
     updates: list[dict[str, Any]],
 ) -> None:
     """The model calls for `groups`, up to `entity_extract_call_concurrency` at once. No
-    group starts at `stop_at` or later, and the calls still running at `cut_at` are cut; the
-    rows of both wait for a later pass."""
+    group starts at `stop_at` or later, or once LOOM_LLM_PROVIDER=none applies, and the calls
+    still running at `cut_at` are cut; the rows of all three wait for a later pass."""
     calls = iter(groups)
 
     async def take_calls() -> None:
         for who, group in calls:
-            if time.monotonic() >= stop_at:
+            # A configuration that sets `none` mid-pass leaves the groups no call has taken,
+            # whose model client would refuse each of their rows as a failure.
+            if time.monotonic() >= stop_at or settings.llm_disabled():
                 _defer(group, result)
             else:
                 await _extract_billed_group(who, group, result, updates)
