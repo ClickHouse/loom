@@ -6110,6 +6110,16 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:channels"
     );
     assert_eq!(
+        encoded["teams"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.inspect:teams"
+    );
+    assert_eq!(
+        encoded["teams_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.inspect:teams_total"
+    );
+    assert_eq!(
         encoded["backfill_days"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:backfill_days"
@@ -10197,6 +10207,16 @@ fn assistant_ask() {
         encoded["coverage"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "assistant.ask:coverage"
+    );
+    assert_eq!(
+        encoded["wrapped_up"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "assistant.ask:wrapped_up"
+    );
+    assert_eq!(
+        encoded["not_checked"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "assistant.ask:not_checked"
     );
     assert_eq!(
         encoded["completion"],

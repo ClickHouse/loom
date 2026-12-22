@@ -242,6 +242,10 @@ is in force; where the erasure holds no `waiting` row for it, the same command r
 `--resume` after the hold is released counts the document in both stores and rewrites
 it. With `--resume` it rewrites them to `<erased>` under the saga's
 `document_people.scrub`, the heads and owed rows first, when either store counts one.
+Both rewrites run beside one read of the user's held documents, made after the count and
+before the first rewrite, so a held document both stores name the user on at that read
+keeps the name in both, and the count of what is left leaves out the held documents that
+read's filter keeps.
 The line's `rewrote` adds ClickHouse's versions and the values rewritten in Postgres,
 one per person column of a head or owed row, so it can be larger than the count. A user
 saga's receipt count reads every receipt of the org under the DDL deadline

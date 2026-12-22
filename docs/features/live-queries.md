@@ -2,7 +2,8 @@
 
 `live.query` runs the approved operations of a namespace's live sources and answers their
 current rows. A namespace admin registers a live source and approves its spec
-([register another ClickHouse](../guides/live-clickhouse-registration.md)); a reader of the
+([register another ClickHouse](../guides/live-clickhouse-registration.md) or
+[a Postgres database](../guides/live-postgres-registration.md)); a reader of the
 namespace then calls the spec's operations by name, with typed parameters. One request
 holds up to 16 calls. They run in parallel, through the [live broker](../architecture/live-broker.md),
 and answer in request order, each with its own `status`. Where an admin turned it on, a
@@ -334,6 +335,12 @@ statements; an earlier server needs the grant on `system.processes` that the
 [registration guide](../guides/live-clickhouse-registration.md#prepare-the-user-on-the-target)
 names.
 
+A Postgres call runs in a read-only transaction on a connection of the source's own pool.
+At the deadline Loom asks the server to cancel the statement, and the call answers
+`cut_off: deadline` at once, with `stats.cancel_confirmed` null; the connection is rolled
+back and reset before another call takes it, or closed
+([each call](../guides/live-postgres-registration.md#each-call)).
+
 ## Reply budget and handles
 
 The calls of a request share the reply budget, the `reply_chars` the request sends or
@@ -557,6 +564,12 @@ is. A `DESCRIBE` or `SHOW` form has no plan and runs as written. A call with
 `EXPLAIN ESTIMATE` form has no estimate, so it answers `estimable: false` and sends
 nothing.
 
+On a Postgres source the guard reads the text as Postgres reads it, and the statement
+must start with `SELECT`, `WITH`, `VALUES` or `TABLE` and name nothing that shows or ends
+the sessions of the source's role or runs a query written in a string. It runs as written
+in a read-only transaction, with no plan statement and no estimate
+([Postgres ad hoc SQL](../guides/live-postgres-registration.md#ad-hoc-sql)).
+
 The guard is defence in depth. The database user stays the boundary: its grants decide
 what a statement may read, and its pinned limits what it may cost.
 
@@ -585,6 +598,7 @@ leaves out its second table.
 | --------------------- | ----------------------------------------------------------------------- |
 | `multiple_statements` | holds more than one statement.                                          |
 | `leading_keyword`     | starts with a form the guard does not run.                              |
+| `pg_leading_keyword`  | on a Postgres source, starts with a form other than a query.            |
 | `show_target`         | is a `DESCRIBE` or `SHOW` form that does not end with one table name.   |
 | `settings_clause`     | holds the word `SETTINGS`; quote a column of that name.                 |
 | `format_clause`       | holds a `FORMAT` clause.                                                |
@@ -594,6 +608,7 @@ leaves out its second table.
 | `by_name_lookup`      | calls a function that reaches a table, dictionary or setting by name.   |
 | `connection_detail`   | calls a function that answers the source's login, host or port.         |
 | `subquery`            | holds a subquery the source runs while it plans the statement.          |
+| `pg_refused_name`     | on a Postgres source, shows or ends sessions, or runs SQL in a string.  |
 | `table_not_allowed`   | reads a table that is not one of the source's `objects`.                |
 | `table_not_attested`  | asks `EXPLAIN ESTIMATE` over a table that is not in `attested_objects`. |
 | `required_filter`     | reads a table without its required filter.                              |

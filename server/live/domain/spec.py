@@ -1,12 +1,13 @@
 """A live source's spec: the named operations a namespace admin sends, checked, put in one
 canonical form whose digest the admin approves, and bound to a call's parameters.
 
-`parse_spec` is the ClickHouse engine's parser. It checks the shape first (`LiveSpecIn`),
-then what no shape states: one body per operation, one `SELECT` or `WITH` statement, each
-placeholder a declared parameter of a fitting type, each parameter used, bounds within
-the live source's limits and golden parameters that bind. Each refusal names a field path
-and a fixed rule, never a value. `canonical` is the one form a digest, a stored row and a
-diff read, and `parse_spec(canonical(s)) == s`.
+`parse_spec` parses a spec for one engine's `StatementRules`, ClickHouse's by default. It
+checks the shape first (`LiveSpecIn`), then what no shape states: one body per operation
+of a kind the engine runs, one statement of a form it runs, each placeholder a declared
+parameter (of a fitting type in ClickHouse; `$1` to `$n` in declared order in Postgres),
+each parameter used, bounds within the live source's limits and golden parameters that
+bind. Each refusal names a field path and a fixed rule, never a value. `canonical` is the
+one form a digest, a stored row and a diff read, and `parse_spec(canonical(s)) == s`.
 
 `bind` turns a call's parameters into the values a statement binds: JSON types taken as
 they are (the string "5" is no int), relative times resolved against one `now`, and each
@@ -21,7 +22,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, ClassVar, Final, Literal
@@ -158,6 +159,8 @@ SpecRule = Literal[
     "limit",
     "audience",
     "attest",
+    "pg_body",
+    "pg_statement",
 ]
 
 
@@ -201,6 +204,10 @@ _SENTENCES: Final[Mapping[SpecRule, str]] = {
     "limit": "{field}: {detail} passes what the live source allows.",
     "audience": "{field}: the audience names {detail} twice.",
     "attest": "{field}: a ClickHouse source takes no {detail}.",
+    "pg_body": "{field}: a Postgres operation runs sql only ({detail}).",
+    "pg_statement": (
+        "{field}: the statement must be one SELECT, WITH, VALUES or TABLE statement ({detail})."
+    ),
 }
 _PATH_CHARS: Final = 256
 
@@ -657,19 +664,95 @@ def _spec(shaped: LiveSpecIn, *, namespace: str, source_name: str) -> Spec:
     return replace(spec, digest=spec_digest(canonical(spec)))
 
 
-def _operation_refusals(
-    op: Operation, at: str, *, limits: Limits, cluster_reads: bool, now: datetime
-) -> list[SpecRefusal]:
-    """Every rule of one operation; its golden parameters bind only once the rest hold."""
+# ---- each engine's rules of what an operation runs
+
+# (operation, its field path) -> the refusals of one rule set.
+Rule = Callable[[Operation, str], list[SpecRefusal]]
+
+
+@dataclass(frozen=True, slots=True)
+class StatementRules:
+    """What one engine's operations may run: the body an operation holds, refused before
+    any other rule, and its statement and placeholders."""
+
+    body: Rule
+    statement: Rule
+
+
+def _clickhouse_body(op: Operation, at: str) -> list[SpecRefusal]:
     bodies = [b for b in _BODIES if b in op.body]
     if len(bodies) != 1:
         return [SpecRefusal(at, "body", ", ".join(bodies) or "none")]
     if "endpoint" in op.body:
         return [SpecRefusal(f"{at}.endpoint", "body_unserved", op.id)]
-    found = _param_refusals(op, at, limits)
+    return []
+
+
+def _clickhouse_statement(op: Operation, at: str) -> list[SpecRefusal]:
+    found = []
     if "sql" in op.body and (fault := _statement_fault(op.body["sql"])):
         found.append(SpecRefusal(f"{at}.sql", "statement", fault))
-    found += _placeholder_refusals(op, at)
+    return found + _placeholder_refusals(op, at)
+
+
+def _postgres_body(op: Operation, at: str) -> list[SpecRefusal]:
+    if list(op.body) == ["sql"]:
+        return []
+    return [SpecRefusal(at, "pg_body", ", ".join(b for b in _BODIES if b in op.body) or "none")]
+
+
+def _postgres_statement_fault(sql: str) -> str | None:
+    """Why `sql` is not one Postgres statement of a form that only reads; None when it
+    is."""
+    found = sqltext.one_statement(sql, dialect="postgres")
+    if isinstance(found, GuardRefusal):
+        return _STATEMENT_FAULTS.get(found.rule) or f"{found.subject} at character {found.pos}"
+    tokens, end = found
+    if sql[end + 1 :].strip():
+        return "a comment after the closing ;"
+    return None if sqltext.postgres_form(tokens) else "not SELECT, WITH, VALUES or TABLE"
+
+
+def _postgres_statement(op: Operation, at: str) -> list[SpecRefusal]:
+    """The statement's fault, else its placeholders: `$1` to `$n`, the operation's `n`
+    parameters in declared order, each used. A placeholder is one Postgres reads, never
+    text inside a string, quoted name or comment."""
+    where = f"{at}.sql"
+    if fault := _postgres_statement_fault(op.body["sql"]):
+        return [SpecRefusal(where, "pg_statement", fault)]
+    tokens = sqltext.lex_or_empty(op.body["sql"], "postgres")
+    used = {int(t.text[1:]) for t in tokens if t.kind == "param"}
+    found = [
+        SpecRefusal(where, "placeholder_undeclared", f"${k}")
+        for k in sorted(used)
+        if not 1 <= k <= len(op.params)
+    ]
+    found += [
+        SpecRefusal(f"{at}.params[{j}].name", "param_unused", p.name)
+        for j, p in enumerate(op.params)
+        if j + 1 not in used
+    ]
+    return found
+
+
+CLICKHOUSE: Final = StatementRules(_clickhouse_body, _clickhouse_statement)
+POSTGRES: Final = StatementRules(_postgres_body, _postgres_statement)
+
+
+def _operation_refusals(
+    op: Operation,
+    at: str,
+    *,
+    rules: StatementRules,
+    limits: Limits,
+    cluster_reads: bool,
+    now: datetime,
+) -> list[SpecRefusal]:
+    """Every rule of one operation; its golden parameters bind only once the rest hold."""
+    if refused := rules.body(op, at):
+        return refused
+    found = _param_refusals(op, at, limits)
+    found += rules.statement(op, at)
     if op.estimate_max_rows is not None and op.estimate_max_rows > limits.estimate_max_rows:
         found.append(SpecRefusal(f"{at}.estimate_max_rows", "limit", "estimate_max_rows"))
     if op.cluster_reads and not cluster_reads:
@@ -690,11 +773,13 @@ def parse_spec(
     now: datetime,
     cluster_reads: bool = False,
     attest_read_posts: Sequence[str] = (),
+    rules: StatementRules = CLICKHOUSE,
 ) -> Spec | list[SpecRefusal]:
-    """The ClickHouse engine's spec parser: the spec, or every refusal. A shape the
-    model refuses is one `shape` refusal for each error, at its field path and with its
-    error type. `cluster_reads`: whether the live source lets an operation read across
-    the cluster. `attest_read_posts` is a mapped engine's option, refused here."""
+    """A spec under an engine's `rules`, ClickHouse's by default: the spec, or every
+    refusal. A shape the model refuses is one `shape` refusal for each error, at its
+    field path and with its error type. `cluster_reads`: whether the live source lets an
+    operation read across the cluster. `attest_read_posts` is a mapped engine's option,
+    refused here."""
     try:
         shaped = LiveSpecIn.model_validate(raw)
     except ShapeError as e:
@@ -713,7 +798,12 @@ def parse_spec(
             mine.append(SpecRefusal(f"{at}.id", "reserved_id", op_in.id))
         seen.add(op_in.id)
         mine += _operation_refusals(
-            _operation_of(op_in), at, limits=limits, cluster_reads=cluster_reads, now=now
+            _operation_of(op_in),
+            at,
+            rules=rules,
+            limits=limits,
+            cluster_reads=cluster_reads,
+            now=now,
         )
         found += [replace(r, operation=op_in.id) for r in mine]
     return found or _spec(shaped, namespace=namespace, source_name=source_name)

@@ -16,7 +16,7 @@ import itertools
 import json
 import logging
 import time
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterator
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
@@ -24,9 +24,11 @@ import httpx
 
 from server.assistant.api.models import (
     NO_OPTIONS,
+    NOT_CHECKED_MAX,
     AskOptions,
     AssistantCitation,
     AssistantCompletion,
+    AssistantNotChecked,
 )
 from server.assistant.app import (
     agent,
@@ -41,7 +43,7 @@ from server.assistant.app import (
 )
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
 from server.assistant.domain.searched import coverage_union, searched
-from server.assistant.domain.steps import host_step
+from server.assistant.domain.steps import host_step, step_of
 from server.assistant.domain.support import UNCHECKED
 from server.auth import fail_closed, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
@@ -173,6 +175,10 @@ class Answer:
     # answer's start, set when its loop starts.
     request_id: str = ""
     queue_ms: int = 0
+    # Whether the answer was asked to finish from what it holds before a hard budget, and
+    # the calls it asked for after that, which were not sent.
+    wrapped_up: bool = False
+    not_checked: list[AssistantNotChecked] = field(default_factory=list)
     # How the answer ran (`completion.build`), set once its checks pass.
     completion: AssistantCompletion | None = None
     # The request's options this build does not read, which its last event names.
@@ -668,28 +674,8 @@ async def _stream(
             try:
                 async with contextlib.aclosing(source):
                     async for frame in source:
-                        if live and frame.get("object") in ("loom.context", "loom.tool"):
-                            yield progress.event()
-                        for choice in frame.get("choices", []):
-                            text = (choice.get("delta") or {}).get("content")
-                            if isinstance(text, str):
-                                # The host's own step, sent just before the first text that
-                                # is not blank: a turn that goes on to call tools may stream
-                                # blank text first, and any other text of it fails the answer.
-                                if live and not progress.writing and text.strip():
-                                    progress.writing = True
-                                    state.steps.append(host_step("answering"))
-                                    yield progress.event()
-                                answer.text.append(text)
-                        if sum(map(len, answer.text)) > settings.assistant_max_output_chars:
-                            raise AssistantUpstreamError(
-                                "the answer exceeded its output bound", reason="output_bound"
-                            )
-                        answer.prompt_tokens, answer.completion_tokens = (
-                            state.input_tokens,
-                            state.output_tokens,
-                        )
-                        yield ("data: " + json.dumps(frame) + "\n\n").encode()
+                        for chunk in _relayed(frame, state, answer, progress, live=live):
+                            yield chunk
             finally:
                 # However the loop ended: a failed answer's row says what it searched too.
                 answer.searched = searched(state.receipts)
@@ -739,6 +725,37 @@ async def _stream(
         )
 
 
+def _relayed(
+    frame: dict[str, Any], state: agent.State, answer: Answer, progress: _Progress, *, live: bool
+) -> Iterator[bytes]:
+    """One frame of the native runtime as the client reads it: the `loom.step` it adds
+    (`live` only), then the frame, its text kept on `answer`. A repeat and a call after the
+    wrap-up did no work, so they add no step; the wrap-up adds the host's own."""
+    kind = frame.get("object")
+    if kind in ("loom.context", "loom.tool"):
+        if live and frame.get("outcome") in ("ok", "recoverable"):
+            yield progress.event()
+    elif kind == "loom.wrap_up":
+        state.steps.append(host_step("wrapping_up"))
+        if live:
+            yield progress.event()
+    for choice in frame.get("choices", []):
+        text = (choice.get("delta") or {}).get("content")
+        if isinstance(text, str):
+            # The host's own step, sent just before the first text that is not blank: a
+            # turn that goes on to call tools may stream blank text first, and any other
+            # text of it fails the answer.
+            if live and not progress.writing and text.strip():
+                progress.writing = True
+                state.steps.append(host_step("answering"))
+                yield progress.event()
+            answer.text.append(text)
+    if sum(map(len, answer.text)) > settings.assistant_max_output_chars:
+        raise AssistantUpstreamError("the answer exceeded its output bound", reason="output_bound")
+    answer.prompt_tokens, answer.completion_tokens = state.input_tokens, state.output_tokens
+    yield ("data: " + json.dumps(frame) + "\n\n").encode()
+
+
 async def _ended(
     ticket: Ticket, answer: Answer, checked: bytes, *, live: bool
 ) -> AsyncGenerator[bytes]:
@@ -780,9 +797,9 @@ async def _ended(
 
 async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     """Verify request-owned receipts inside the answer's slot, then emit citations,
-    support, what its searches covered (`searched`, `coverage`) and accumulated tool
-    steps. The slot goes back once the turn key ended (`_ended`), or with the stream on
-    a failed check. A verified
+    support, what its searches covered (`searched`, `coverage`), whether it wrapped up and
+    what it did not check (`not_checked`), and accumulated tool steps. The slot goes back
+    once the turn key ended (`_ended`), or with the stream on a failed check. A verified
     citation carries the display fields of the item it matched, completed from its
     document's live row (`citation_rows.fill`). A citation whose source this answer did
     not read, or whose provider span quotes text its result does not hold, is marked with
@@ -798,6 +815,9 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     answer.support = evidence.support(
         text, receipts, answer.citations, unknown_names=answer.unknown_names
     )
+    if answer.state is not None:
+        answer.wrapped_up = answer.state.wrapped
+        answer.not_checked = _not_checked(answer.state)
     steps = {"steps": _steps(answer)}
     return _event(
         "loom.citations",
@@ -807,8 +827,39 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
         unknown_names=answer.unknown_names,
         searched=answer.searched,
         coverage=answer.coverage.model_dump(mode="json") if answer.coverage else None,
+        wrapped_up=answer.wrapped_up,
+        not_checked=[n.model_dump() for n in answer.not_checked],
         **steps,
     )
+
+
+def _not_checked(state: agent.State) -> list[AssistantNotChecked]:
+    """The calls the answer asked for after its wrap-up, which were not sent, in call
+    order, at most `NOT_CHECKED_MAX`, each labelled as its step would be. No check ran on
+    such a call's arguments, so of the source names it sent only the strings the answer's
+    catalogue lists are kept: a label holds catalogue names and fixed words, never the
+    model's text."""
+    cards = state.catalogue.cards if state.catalogue else ()
+    names = {c.get("name") for c in cards if c.get("type") == "source"}
+    listed: list[AssistantNotChecked] = []
+    for record in state.calls:
+        if record.outcome != "wrapped_up":
+            continue
+        sources = record.arguments.get("sources")
+        sent = sources if isinstance(sources, list) else []
+        named = [s for s in sent if isinstance(s, str) and s in names]
+        step = step_of(
+            record.op,
+            {**record.arguments, "sources": named},
+            None,
+            ok=True,
+            origin=record.origin,
+            duration_ms=0,
+        )
+        listed.append(AssistantNotChecked(op=record.op, label=step.label))
+        if len(listed) == NOT_CHECKED_MAX:
+            break
+    return listed
 
 
 def error_event(e: LoomServerError) -> bytes:
