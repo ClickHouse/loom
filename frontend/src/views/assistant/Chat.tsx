@@ -49,12 +49,13 @@ function completionLine(c: Completion): string {
 }
 
 /** "What it read (n)"'s list: the answer's tool calls, a disclosure under it once it ends,
- *  with the answer's cost and time after them. A call that failed or was refused is muted,
- *  not an error: the answer may still stand. */
+ *  opened by the answer's cost and time. A call that failed or was refused is muted, not an
+ *  error: the answer may still stand. */
 function StepsList({ turn, open, id }: { turn: Turn; open: boolean; id: string }) {
   const steps = turn.steps ?? [];
   return (
     <div id={id} hidden={!open}>
+      {turn.completion && <p className="mt-1 text-xs text-text-muted">{completionLine(turn.completion)}</p>}
       <ol className="mt-1 space-y-0.5 text-xs" data-testid="assistant-steps">
         {steps.map((step, i) => (
           // A step's words repeat when the answer made one call twice: keyed by place.
@@ -64,7 +65,6 @@ function StepsList({ turn, open, id }: { turn: Turn; open: boolean; id: string }
         ))}
         {turn.stepsCut && <li className="text-text-muted">and more</li>}
       </ol>
-      {turn.completion && <p className="mt-1 text-xs text-text-muted">{completionLine(turn.completion)}</p>}
     </div>
   );
 }

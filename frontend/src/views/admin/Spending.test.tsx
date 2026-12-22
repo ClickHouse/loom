@@ -835,6 +835,17 @@ describe("Spending by turn, run and session", () => {
     fireEvent.click(document.querySelector(`[cui-select-item][data-value="${value}"]`) as HTMLElement);
   };
 
+  /** The Cache read cell of the row whose id reads `id`. */
+  const cacheRead = (table: HTMLElement, id: string) => {
+    const headers = within(table)
+      .getAllByRole("columnheader")
+      .map((h) => h.textContent);
+    const row = within(table).getByText(id).closest("tr") as HTMLElement;
+    // A cell repeats its column's label for narrow layouts: the figure follows it.
+    const cell = within(row).getAllByRole("cell")[headers.indexOf("Cache read")];
+    return cell.textContent?.replace(/^Cache read/, "");
+  };
+
   const byTurn = async () => {
     vi.mocked(api.listCostRollup)
       .mockResolvedValueOnce({ ...read([cost("memory.ask", 0.25)]), group_by_values: SERVED })
@@ -898,17 +909,34 @@ describe("Spending by turn, run and session", () => {
     expect(row("t-alpha")).toHaveTextContent("memory.search ×3, memory.get ×1");
     expect(row("t-alpha")).toHaveTextContent("$0.0200");
     // The prompt tokens read from the provider's cache; a dash from a server that sums none.
-    const cacheRead = (text: string) => {
-      const headers = within(table)
-        .getAllByRole("columnheader")
-        .map((h) => h.textContent);
-      // A cell repeats its column's label for narrow layouts: the figure follows it.
-      const cell = within(row(text)).getAllByRole("cell")[headers.indexOf("Cache read")];
-      return cell.textContent?.replace(/^Cache read/, "");
-    };
-    expect([cacheRead("t-alpha"), cacheRead("t-beta"), cacheRead("undeclared")]).toEqual(["4.2k", "0", "—"]);
+    expect(["t-alpha", "t-beta", "undeclared"].map((id) => cacheRead(table, id))).toEqual(["4.2k", "0", "—"]);
     // No zero-cost switch: a turn with free calls is still a turn.
     expect(screen.queryByRole("checkbox", { name: /Show all operations/ })).toBeNull();
+  });
+
+  it("reads an assistant answer's own cache figure for its run, the one its completion reports", async () => {
+    const run = (run_id: string, cache_read_tokens: number) => turn("", { prompt_id: null, run_id, cache_read_tokens });
+    vi.mocked(api.listCostRollup)
+      .mockResolvedValueOnce({ ...read([cost("memory.ask", 0.25)]), group_by_values: SERVED })
+      // The runs, an answer's tool calls' model calls counted in its run's row...
+      .mockResolvedValueOnce({ ...read([run("assistant-a1", 9000), run("agent-r1", 3000)]), group_by_values: SERVED })
+      // ...and the answers' own rows.
+      .mockResolvedValueOnce({ ...read([run("assistant-a1", 4200)]), group_by_values: SERVED });
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    await pick("run");
+    const table = await screen.findByRole("table", { name: "Usage by run" });
+    expect(
+      vi
+        .mocked(api.listCostRollup)
+        .mock.calls.slice(-2)
+        .map((c) => c[1]),
+    ).toMatchObject([
+      { groupBy: ["run_id"], orgWide: true },
+      { groupBy: ["run_id"], orgWide: true, operation: "assistant.ask" },
+    ]);
+    // Any other run keeps its calls' sum.
+    expect(["assistant-a1", "agent-r1"].map((id) => cacheRead(table, id))).toEqual(["4.2k", "3.0k"]);
   });
 
   it("finds a turn by part of its id, and the undeclared group by its name", async () => {

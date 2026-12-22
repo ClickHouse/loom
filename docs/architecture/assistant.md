@@ -293,14 +293,16 @@ larger.
 `operation: assistant.ask` reads that row alone, so its `cache_read_tokens` and
 `cache_write_tokens` are the completion's figures. Without the filter, the run's row also
 counts the model calls of the answer's tool ops, whose rows carry its run id, as its
-`cost_usd` counts their spend; the Usage page's run table shows that sum.
+`cost_usd` counts their spend. The Usage page's run table reads both, so an answer's run
+shows the answer's own cache reads, which its completion reports, beside the run's cost.
 
 The fields sit under `completion`, so an older SDK that folds an unknown event as a chunk
 reads no `usage` from it and keeps its token counts. Unlike the events before it,
 `loom.done` carries no `choices`: a client that refuses an event with `choices` after
 `loom.citations`, as text arriving after the final event, reads the stream to its end. An
 answer refused in its checks ends with its error event and sends no `loom.done`.
-`loom.assistant.cost_status` counts each completed answer by its status
+`loom.assistant.cost_status` counts each completed answer by its status, except a
+mirrored answer, whose work is private
 ([telemetry](../features/observability/telemetry.md)).
 
 ### Steps

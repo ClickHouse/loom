@@ -901,7 +901,7 @@ describe("an answer's cost and time", () => {
     expect(lastAnswer().textContent).not.toMatch(/\$0/);
   });
 
-  it("puts the line after what the answer read, inside its disclosure", async () => {
+  it("opens the answer's disclosure with the line, before what it read", async () => {
     render(<AssistantChat namespace="team" blocked={null} />);
     const read = `data: ${JSON.stringify({ object: "loom.citations", id: "msg-1", choices: [], citations: [], support: "none", steps: [step] })}\n\n`;
     await answered(read, done({ ...ran, cost_usd: 0.25, cost_status: "reported" }));
@@ -909,6 +909,8 @@ describe("an answer's cost and time", () => {
     expect(line).not.toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "What it read (1)" }));
     expect(line).toBeVisible();
+    expect(line.parentElement?.firstElementChild).toBe(line);
+    expect(line.nextElementSibling).toBe(within(lastAnswer()).getByTestId("assistant-steps"));
   });
 
   it("shows no line from a server that sends no completion", async () => {

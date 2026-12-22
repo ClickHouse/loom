@@ -1412,6 +1412,8 @@ export async function listCostRollup(
     days?: number;
     groupBy?: CostGroupDim[];
     orgWide?: boolean;
+    // Only this op's rows; omitted, every op's.
+    operation?: string;
     includeCache?: boolean;
     measures?: CostMeasure[];
   } & RequestOpts = {},
@@ -1430,6 +1432,7 @@ export async function listCostRollup(
   // Omit namespace for the org-wide operator view — the backend then scopes by
   // role (platform/org admin → every namespace; everyone else → their own).
   if (!opts.orgWide) body.namespace = id.namespace;
+  if (opts.operation) body.operation = opts.operation;
   // The measures read every org-keyed table and the query log: sent only when asked for.
   if (opts.measures?.length) body.measures = opts.measures;
   return post("/v1/cost.summary", body, opts.signal);

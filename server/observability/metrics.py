@@ -1253,7 +1253,8 @@ def _init_assistant_instruments(meter: Any) -> None:
     )
     # Every answer that ended, by how sure its reported cost is: a rise of `estimated`
     # says provider usage went missing, one of `unknown` a cost sum that is not finite (an
-    # unpriced route fails its first model turn and completes no answer).
+    # unpriced route fails its first model turn and completes no answer). A mirrored
+    # answer's work is private, so it is not counted.
     _assistant_cost_status = meter.create_counter(
         name="loom.assistant.cost_status",
         description=(
