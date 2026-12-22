@@ -1474,9 +1474,9 @@ async def _checked_roles(m: machines.Machine, consent: Consent, since: int) -> d
             raise ConsentUnavailable("Loom could not read the person's account; retry")
         raise _counted_refusal("the person's account is not active", outcome="inactive")
     try:
-        unprovisioned = await scim.refuses_subject(
-            consent.person, org=consent.org, home=consent.org, issued_at=since
-        )
+        # The person's account is the consent's org's, so that org is asked, as for a
+        # sign-in: no token's org or issue time, which only `scim.refuses_auth` passes.
+        unprovisioned = await scim.refuses_subject(consent.person, org=consent.org)
     except login.SignInUnavailable as e:
         raise ConsentUnavailable("Loom could not read the person's provisioning; retry") from e
     if unprovisioned:

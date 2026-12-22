@@ -826,6 +826,10 @@ _ASKS_FOR_A_SUBJECT = {
     ("server/auth/device.py", "device_approve"),
     ("server/auth/org_claims.py", "_redeem_for_email"),
     ("server/knowledge/app/connected_accounts.py", "_standing"),
+    # The consent page's password sign-in, in the org the signed link names.
+    ("server/auth/delegation_page.py", "delegate_password"),
+    # A delegation token's exchange, for the consent's person in the consent's org.
+    ("server/auth/consent.py", "_checked_roles"),
 }
 _BUILDS_A_DECISION = {
     ("server/auth/scim_people.py", "refuses_subject"),
