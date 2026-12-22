@@ -370,6 +370,49 @@ async def test_the_erasure_retires_deletes_and_forgets_the_rows(ch: Any) -> None
     assert await steps_pg.retire_pg_sources_by_namespace(org, NS) == 0
 
 
+async def test_the_erasure_strips_a_mapping_and_keeps_options_it_cannot_read(dsn: str) -> None:
+    """Fails when the namespace retirement keeps a reads_as mapping (an active shared
+    row's, or the inactive assigned row a build one release behind leaves), drops an
+    option beside it, changes or fails on a row whose options do not parse, or changes a
+    row again on a second run."""
+    org = unique_org("sources-pg")
+    mapping = {"desk": ["group:eng", "user:ann@example.com"]}
+
+    async def put(n: int, name: str, options: str, **columns: Any) -> None:
+        src = _source(org, name=name, source_id=_id(n), credential_enc="")
+        row = sources._row(src, sources._raw_columns(src)) | {"access": "mirrored"}
+        await pg_sources.upsert(row | {"options_json": options, **columns})
+
+    async def stored() -> dict[str, tuple[bool, str, int]]:
+        rows = await pg.fetch(
+            "SELECT name, active, options_json, version FROM loom.knowledge_sources WHERE org = $1",
+            org,
+        )
+        return {r["name"]: (r["active"], r["options_json"], r["version"]) for r in rows}
+
+    await put(1, "shared", json.dumps({"mine_decisions": False, "reads_as": mapping}))
+    await put(
+        2,
+        "kept",
+        json.dumps({"discover_org_wide": True, "reads_as": mapping}),
+        credential_mode="worker",
+        worker_subject="sa:fleet:scout",
+        active=False,
+    )
+    await put(3, "garbled", '{"reads_as": ', active=False)
+    before = await stored()
+
+    assert await steps_pg.retire_pg_sources_by_namespace(org, NS) == 2
+    after = await stored()
+    assert after.pop("garbled") == before["garbled"]
+    assert {name: (on, json.loads(options)) for name, (on, options, _) in after.items()} == {
+        "shared": (False, {"mine_decisions": False}),
+        "kept": (False, {"discover_org_wide": True}),
+    }
+    assert await steps_pg.retire_pg_sources_by_namespace(org, NS) == 0
+    assert await stored() == after | {"garbled": before["garbled"]}
+
+
 async def test_the_admin_reads_join_the_registry_and_the_sync_heads(ch: Any) -> None:
     org = unique_org("sources-pg")
     await sources.insert_source(_source(org), ch=ch)

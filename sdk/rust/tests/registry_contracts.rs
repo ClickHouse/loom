@@ -6037,6 +6037,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:discover_org_wide"
     );
     assert_eq!(
+        encoded["reads_as"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:reads_as"
+    );
+    assert_eq!(
         encoded["repo"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:repo"
@@ -6469,6 +6474,16 @@ fn knowledge_source_update() {
         encoded["contract"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.update:contract"
+    );
+    assert_eq!(
+        encoded["reads_as"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:reads_as"
+    );
+    assert_eq!(
+        encoded["labels_without_bot"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:labels_without_bot"
     );
 }
 #[test]

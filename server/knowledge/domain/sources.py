@@ -20,12 +20,13 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any, Literal, NamedTuple
 
 from server.core.errors import BadConfigError, ValidationError
+from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
 from server.knowledge.domain import failures, recording_scope
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.refusal_text import shown, unknown_keys
@@ -339,6 +340,14 @@ class KnowledgeSource:
     # namespace administrator; stored under DISCOVER_ORG_WIDE in the row's options only
     # when on, by every kind and mode.
     discover_org_wide: bool = False
+    # A namespace administrator's mapping, on a mirrored source, of bot identity labels to
+    # principals its lists name (`parse_reads_as`): a bot reading on its own token reads a
+    # copy whose list names a principal mapped to one of its labels. Stored under READS_AS
+    # in the row's options only when it maps a label, a worker row's in its history bytes.
+    reads_as: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # Whether the row's stored mapping does not read, so `reads_as` maps nothing; never
+    # stored. A mapping written over it replaces it, `{}` included.
+    reads_as_unread: bool = False
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -909,11 +918,22 @@ ASSIGNED_SOURCE_MIGRATION = 124
 
 
 def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
-    """The inactive row a retired source leaves. It holds no credential, and a crawl's
-    selected addresses, approval and registrant go with it: retirement needs none."""
+    """The inactive row a retired source leaves. It holds no credential and no `reads_as`
+    mapping, whose principals name people, and a crawl's selected addresses, approval and
+    registrant go with it: retirement needs none."""
     row = replace(
-        src, active=False, credential_enc="", secret_enc="", pending_delete=pending_delete
+        src,
+        active=False,
+        credential_enc="",
+        secret_enc="",
+        pending_delete=pending_delete,
+        reads_as={},
+        reads_as_unread=False,
     )
+    history = src.worker_history
+    if history is not None and READS_AS in json_object(history.options_json):
+        options = with_option(history.options_json, READS_AS, {})
+        row = replace(row, worker_history=replace(history, options_json=options))
     if src.credential_mode == "crawl":
         row = replace(row, crawl_options={}, approval_enc="", registrant_subject="")
     return row
@@ -1219,10 +1239,89 @@ def removal_mark(detail: str, source_id: str) -> RemovalMark | None:
 DISCOVER_ORG_WIDE = "discover_org_wide"
 
 
-def discovers_org_wide(options_json: str) -> bool:
-    """Whether a row's stored options turn `discover_org_wide` on: true alone does, so a
-    row an older build rewrote, or one that does not read, hides what it would hide."""
-    return json_object(options_json).get(DISCOVER_ORG_WIDE) is True
+def discovers_org_wide(options: Mapping[str, Any]) -> bool:
+    """Whether a row's stored options (`json_object` of the column) turn
+    `discover_org_wide` on: true alone does, so a row an older build rewrote, or one that
+    does not read, hides what it would hide."""
+    return options.get(DISCOVER_ORG_WIDE) is True
+
+
+def with_option(options_json: str, key: str, value: Any) -> str:
+    """Stored options with `key` set to `value`, or left out when `value` is empty or
+    false, every other key kept as stored, as canonical JSON."""
+    options = json_object(options_json)
+    if value:
+        options[key] = value
+    else:
+        options.pop(key, None)
+    return json.dumps(options, sort_keys=True, separators=(",", ":"))
+
+
+# The key of a source's stored options that holds its `reads_as` mapping, written only
+# when it maps a label. A build that does not know it reads the source as mapping nothing,
+# and its rewrite of a native row drops it: either way no bot reads more.
+READS_AS = "reads_as"
+READS_AS_MAX_PRINCIPALS = 32  # not a setting: the update op's wire contract, per label
+READS_AS_MAX_CHARS = 256  # not a setting: the update op's wire contract, per principal
+# What a mapping names: a user by the email a source's lists name, or one of its groups.
+_USER, _GROUP = "user:", "group:"
+
+
+def parse_reads_as(value: Mapping[str, Sequence[str]]) -> dict[str, tuple[str, ...]]:
+    """`{label: (principal, ...)}`: each label a bot identity label
+    (`principals.READS_AS_LABEL`), mapped to 1 to READS_AS_MAX_PRINCIPALS principals, each
+    `user:<email>` or `group:<name>` of at most READS_AS_MAX_CHARS characters, lower-cased
+    and trimmed as `access_list._names` keeps a list's entries. Labels and principals come
+    back distinct and sorted; {} maps nothing. BadConfigError names the first label or
+    principal it refuses."""
+    if not isinstance(value, Mapping):
+        raise BadConfigError("reads_as: an object of identity labels, each to its principals")
+    if len(value) > READS_AS_MAX_LABELS:
+        raise BadConfigError(f"reads_as: at most {READS_AS_MAX_LABELS} labels")
+    mapping: dict[str, tuple[str, ...]] = {}
+    for label, named in value.items():
+        if not isinstance(label, str) or not READS_AS_LABEL.fullmatch(label):
+            raise BadConfigError(f"reads_as: label {shown(label)}: {READS_AS_LABEL_RULE}")
+        if (
+            isinstance(named, str)
+            or not isinstance(named, Sequence)
+            or not 1 <= len(named) <= READS_AS_MAX_PRINCIPALS
+        ):
+            raise BadConfigError(
+                f"reads_as: label {label!r} maps 1 to {READS_AS_MAX_PRINCIPALS} principals"
+            )
+        mapping[label] = tuple(sorted({_reads_as_principal(label, p) for p in named}))
+    return dict(sorted(mapping.items()))
+
+
+def _reads_as_principal(label: str, value: object) -> str:
+    principal = value.strip().lower() if isinstance(value, str) else ""
+    name = principal.partition(":")[2]
+    if (
+        len(principal) > READS_AS_MAX_CHARS
+        or not principal.startswith((_USER, _GROUP))
+        or not name
+        or (principal.startswith(_USER) and "@" not in name)
+        or any(c.isspace() or not c.isprintable() for c in name)
+    ):
+        raise BadConfigError(
+            f"reads_as: label {label!r}: principal {shown(value)} is user:<email> or "
+            f"group:<name>, at most {READS_AS_MAX_CHARS} characters"
+        )
+    return principal
+
+
+def stored_reads_as(options: Mapping[str, Any]) -> dict[str, tuple[str, ...]] | None:
+    """The `reads_as` mapping a row's stored options hold (`json_object` of the column),
+    {} for none; None when the stored value does not parse, which a reader takes as
+    mapping nothing."""
+    stored = options.get(READS_AS)
+    if stored is None:
+        return {}
+    try:
+        return parse_reads_as(stored)
+    except BadConfigError:
+        return None
 
 
 # Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
@@ -1621,6 +1720,9 @@ __all__ = [
     "POLICY_SOURCE_PERMISSION_CHECKED",
     "POLICY_UNAVAILABLE",
     "PRIVATE_CHANNEL_ID_RE",
+    "READS_AS",
+    "READS_AS_MAX_CHARS",
+    "READS_AS_MAX_PRINCIPALS",
     "REASON_AUTH_OFF",
     "REASON_MIRRORED_SOURCES_OFF",
     "REASON_WORKER_COPIES_OFF",
@@ -1679,6 +1781,7 @@ __all__ = [
     "parse_config",
     "parse_include",
     "parse_items",
+    "parse_reads_as",
     "private_access",
     "private_slack",
     "prompt_not_before",
@@ -1695,6 +1798,7 @@ __all__ = [
     "stale_walk_keys",
     "state_key",
     "stored_config",
+    "stored_reads_as",
     "stored_uri",
     "sync_of",
     "sync_of_state",
@@ -1706,6 +1810,7 @@ __all__ = [
     "unread_file_note",
     "valid_name",
     "wire_kind",
+    "with_option",
     "worker_source_marker",
     "write_home",
 ]

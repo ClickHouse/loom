@@ -2975,11 +2975,42 @@ A token reads as one person, for both the `owner` entry and the emails, or as no
   reads as the person;
 - the assistant's answer token, delegated from the caller's for that answer alone,
   carries a reads-as claim that the bridge sets at delegation to the person the caller's
-  token reads as, or to nobody, and reads as that; the check never infers it from the
-  token's `jti` or consumer, and no token delegated from it reads as anyone;
-- every other token (a service account made for tools, CI or a team, a bot, an end-user
-  token, whatever their `creator`) and a request sent on behalf of another person
+  token reads as, or to nobody, and reads as that; asked on a registered bot's own token
+  (next), it carries `reads_as_bot` instead and reads through the bot's mappings as that
+  token does; the check never infers either from the token's `jti` or consumer, and no
+  token delegated from it reads as anyone;
+- a registered bot's own token (`sa:<name>`, no agent's, acting for nobody, made from no
+  other token, on a server that requires sign-in) reads as the principals a source's
+  `reads_as` mapping names for the identity labels the bot's row declares (below), on
+  that source's copies only, and as nobody elsewhere;
+- every other token (a service account made for tools, CI or a team, an end-user token,
+  whatever their `creator`) and a request sent on behalf of another person
   (`X-Loom-On-Behalf-Of`) reads as nobody, so it sees only `anyone` documents.
+
+A bot reads through a mapping as follows. Its row declares identity labels
+(`loom bot create --reads-as LABEL`, `reads_as` on `/v1/admin/bots.create`), read from
+the row by `bot_flags.for_subject` and never from the token, so a replace that changes
+them reaches the bot's next token at once on the replica that saved it and within
+`LOOM_GRANT_CACHE_TTL_SECONDS` elsewhere. A namespace administrator maps a label, on one
+mirrored source shared by the namespace or assigned to a worker subject, to
+`user:<email>` and `group:<name>` principals (`knowledge.source.update` with `reads_as`,
+stored in the source's options). A copy of that source admits the bot when its list names
+a mapped email, or a mapped group whose members row of the source is current and not
+deleted, whoever its members are: the mapping says the bot reads as the group, and the
+row says the group still exists upstream. A source assigned to a worker subject reads no
+membership, so its mapped groups admit nobody. The bot is never admitted as a list's
+owner or through a domain; an `anyone` list admits it as it admits every reader. A
+delegation token of the bot, its agents' tokens and a bot acting for a person read no
+mapping and cost no row read. A token alone cannot tell a bot from another service
+account, such as a self-signup agent's, so each `sa:` token on its own costs one memoised
+row read; the registry's options are read only when an active bot holds the name and
+declares a label. An unread bot row fails the leg with `knowledge: mirror_unread` for any
+such token, and a stored mapping that does not read maps nothing. Search
+and listing narrow their candidates for such a bot to `anyone`, `group` when a source
+maps a group, and the mapped emails; the strict check per source still decides. A fresh
+read of a cited copy checks the list it reads now for the bot the same way. Only a
+mirrored source holds a mapping: an assignment that switches a source to namespace
+access drops it, and a retired row keeps none.
 
 The check fails closed. A stale listing, an `unread` list, an unexpanded or stale group,
 a link-only permission, a permission the store marks deleted (its address may now belong
@@ -4346,6 +4377,16 @@ statements and census keys against these, and its tests pin each one:
   beats into the same `loom.instances` reports a schema version below the migration that
   adds the columns, or no heartbeat has been read, as rule 49 of
   [rolling upgrades](rolling-upgrades.md) does for a source's items.
+- **A bot reads through no mapping on N-1.** N-1 ignores `reads_as` on
+  `knowledge.source.update` and names it in `ignored_args`, its rewrite of a shared
+  source drops the stored mapping, and it ignores an answer token's `reads_as_bot` claim:
+  there a bot and the answers to its own token read as nobody, which reads less. N-1's
+  retirement of a source assigned to a worker subject copies the history bytes, so its
+  inactive row keeps the mapping. A namespace erasure N runs clears it
+  (`store.retire_mapped`, and under the Postgres authority the retirement statement). One
+  N-1 runs does not, and no census counts the key, so the emails and group names of a
+  mapping stay in the inactive rows of a namespace N-1 erased: erase that namespace again
+  once N serves.
 - **Rollback and restores.** N-1 has no mirror leg, but its gate admits a wildcard admin
   token that names a mirror, its org-wide reads (insights, usage, cost, the analytics
   export) include `acl-` rows, and nothing on N-1 ages the lists. N reports the

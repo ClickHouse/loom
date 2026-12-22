@@ -216,7 +216,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.blame_range`](operations/code.md#codeblame_range) | Which merged PRs last touched these lines, between release A and B? | viewer | read | no |  |
 | [`code.branch.diff`](operations/code.md#codebranchdiff) | The files, then the definitions, that `namespace` has and `against` lacks or holds differently: both branches' indexed heads compared tip to tip, files by blob. | viewer | read | no |  |
 | [`code.calibrate`](operations/code.md#codecalibrate) | Derive this namespace's calibration and persist it: the code-specific abstention thresholds and the confident-hit cosine at the top of the `retrieval_confidence` scale. | admin | write | hidden | yes |
-| [`code.callees`](operations/code.md#codecallees) | What does this symbol call — forward call edges (depth<=3), tier-marked like code.callers. | viewer | read | no |  |
+| [`code.callees`](operations/code.md#codecallees) | What does this symbol call — forward call edges (depth&lt;=3), tier-marked like code.callers. | viewer | read | no |  |
 | [`code.callers`](operations/code.md#codecallers) | Find callers before editing shared code; code.diagram kind=calls draws them as a Mermaid diagram. | viewer | read | yes |  |
 | [`code.catch_up`](operations/code.md#codecatch_up) | What merged in an area since you last caught up there: the merged pull requests, oldest first and grouped by module, each with its stored review brief's headline, the changed definitions others call… | viewer | read | no |  |
 | [`code.changed_paths`](operations/code.md#codechanged_paths) | Paths that differ between a commit the checkout holds and the indexed commit. | viewer | read | hidden |  |

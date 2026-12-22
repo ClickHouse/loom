@@ -24,6 +24,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 _WORD_SPLIT = re.compile(r"[._\-\s]+")
 _NON_IDENT = re.compile(r"[^A-Za-z0-9_]")
+# A Markdown code span: a run of backticks up to the next run of the same length.
+CODE_SPAN = r"(?<!`)(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)"
+_CODE_SPAN_OR_ANGLE = re.compile(rf"{CODE_SPAN}|<(?!\s)", re.DOTALL)
 
 
 def pascal(name: str) -> str:
@@ -35,6 +38,13 @@ def ident(name: str) -> str:
     """`name` with every non-identifier character replaced, never starting with a digit."""
     n = _NON_IDENT.sub("_", name)
     return f"_{n}" if n[:1].isdigit() else n
+
+
+def prose(text: str) -> str:
+    """`text` for a Markdown page: outside a code span, a `<` that no white space follows
+    is written `&lt;`, so a placeholder such as `<id>` shows as written and opens no
+    element. A backslash escapes nothing here: no description writes one before a `<`."""
+    return _CODE_SPAN_OR_ANGLE.sub(lambda found: found[0] if found["ticks"] else "&lt;", text)
 
 
 @dataclass(frozen=True)

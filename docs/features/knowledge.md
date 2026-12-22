@@ -7723,7 +7723,7 @@ stage: **Queued for transcription…**, then **Transcribing…**, read every 5 s
 the job is in its transcribe stage. A job that waits shows `Waiting (<error_code>): <message>`
 and the local time of its next attempt, and the dialog goes on following it; a failed one
 shows `Failed (<error_code>): <message>`, with the codes above. Both `ready` and `partial`
-finish as success, "Added <source>: revision N, transcribed.", naming what the transcript
+finish as success, "Added `<source>`: revision N, transcribed.", naming what the transcript
 does not carry when it lacks something ("…, transcribed; not in the transcript: the video's
 picture (audio only)."); among several files, the file's row is done. A file over the
 upload cap is refused before it is sent; for audio or video the refusal adds that long
