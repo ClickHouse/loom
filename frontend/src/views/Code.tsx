@@ -1371,6 +1371,8 @@ const PRODUCERS: ReadonlyArray<{ value: Producer; label: string }> = [
 /** A name for an index's namespace as the server takes it: the form sends no other. */
 const INDEX_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const INDEX_NAME_MAX = 56;
+/** Text that typing can still make such a name: one, or one with the hyphen before its next part. */
+const INDEX_NAME_SO_FAR = /^[a-z0-9]+(-[a-z0-9]+)*-?$/;
 const INDEX_NAME_RULE = `Lowercase letters, digits and single hyphens between them, at most ${INDEX_NAME_MAX} characters.`;
 
 /** Two questions a person keeps apart: whether the Git host lets the indexer fetch the source
@@ -1463,8 +1465,11 @@ export function AddRepositoryDialog({
     : branch.trim();
   const overCap = remote !== null && chosen.length > Math.max(0, remote.cap);
   const cleanName = name.trim();
-  // A name the server would refuse is said under its field and never sent.
+  // A name the server would refuse is never sent. The rule is said under the field only for
+  // text that no further typing makes a name: not while a hyphen waits for a next part
+  // there is room for.
   const nameRefused = cleanName !== "" && (cleanName.length > INDEX_NAME_MAX || !INDEX_NAME.test(cleanName));
+  const nameRuleShown = nameRefused && !(INDEX_NAME_SO_FAR.test(cleanName) && cleanName.length < INDEX_NAME_MAX);
   const valid =
     repoValid &&
     !nameRefused &&
@@ -1851,8 +1856,8 @@ export function AddRepositoryDialog({
             htmlType="button"
             iconLeft={advanced ? "chevron-down" : "chevron-right"}
             aria-expanded={advanced}
-            // A refused name keeps its field on screen: with the section closed, the Add
-            // button would be unavailable and nothing would say why.
+            // A name the server would refuse keeps its field on screen: with the section
+            // closed, nothing would show what holds the Add button.
             onClick={() => setAdvanced((v) => !v || nameRefused)}
           >
             Advanced
@@ -1866,12 +1871,12 @@ export function AddRepositoryDialog({
                   value={name}
                   onChange={(v) => setName(v)}
                   placeholder="team-widgets"
-                  {...described("add-name-hint", fieldError("add-name-error", nameRefused ? INDEX_NAME_RULE : null))}
+                  {...described("add-name-hint", fieldError("add-name-error", nameRuleShown ? INDEX_NAME_RULE : null))}
                 />
                 <div id="add-name-hint" className="text-xs text-text-muted mt-1">
                   Each branch's index gets the namespace <Mono>code-&lt;name&gt;</Mono>, or{" "}
-                  <Mono>code-&lt;name&gt;-&lt;branch&gt;</Mono> for a branch other than main or master. Empty means{" "}
-                  {isPath ? "the name of the checkout's folder" : "the repository's own name"}.
+                  <Mono>code-&lt;name&gt;-&lt;branch&gt;</Mono> for a branch other than main or master, cut at 63
+                  characters. Empty means {isPath ? "the name of the checkout's folder" : "the repository's own name"}.
                 </div>
               </div>
               <div>

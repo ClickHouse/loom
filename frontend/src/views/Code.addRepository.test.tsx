@@ -733,7 +733,7 @@ describe("Add repository — a checkout on a single-user server", () => {
 
 describe("Add repository — a name for the index's namespace", () => {
   const NAME_HINT =
-    "Each branch's index gets the namespace code-<name>, or code-<name>-<branch> for a branch other than main or master.";
+    "Each branch's index gets the namespace code-<name>, or code-<name>-<branch> for a branch other than main or master, cut at 63 characters.";
   const NAME_RULE = "Lowercase letters, digits and single hyphens between them, at most 56 characters.";
   const nameField = () => screen.getByLabelText("Index name");
   const openAdvanced = () => fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
@@ -800,9 +800,11 @@ describe("Add repository — a name for the index's namespace", () => {
   it.each([
     ["an upper-case letter", "Team"],
     ["an underscore", "team_app"],
-    ["a hyphen at the end", "team-"],
+    ["a hyphen at the start", "-team"],
     ["two hyphens together", "team--app"],
+    ["two hyphens at the end", "team--"],
     ["57 characters", "a".repeat(57)],
+    ["a hyphen at the end with no room for a next part", `${"a".repeat(55)}-`],
   ])("refuses %s before the call, under the field", async (_what, value) => {
     mount();
     await fillRepo();
@@ -817,6 +819,28 @@ describe("Add repository — a name for the index's namespace", () => {
     await act(async () => {});
     expect(addCodeRepo).not.toHaveBeenCalled();
     expect(await axeViolations(screen.getByRole("dialog"))).toEqual([]);
+  });
+
+  // `team-` is on the way to `team-widgets`: the rule would be shown at every hyphen typed.
+  it("shows no rule while a hyphen waits for its next part, and still holds the add", async () => {
+    vi.mocked(addCodeRepo).mockResolvedValueOnce(added());
+    mount();
+    await fillRepo();
+    openAdvanced();
+    typeName("team-");
+    expect(nameField()).not.toBeInvalid();
+    expect(screen.queryByText(NAME_RULE)).toBeNull();
+    expect(nameField()).toHaveAccessibleDescription(`${NAME_HINT} Empty means the repository's own name.`);
+    // The server refuses a name that ends in a hyphen: it is not sent.
+    expect(addButton()).toBeDisabled();
+    fireEvent.submit(nameField());
+    await act(async () => {});
+    expect(addCodeRepo).not.toHaveBeenCalled();
+    typeName("team-widgets");
+    expect(addButton()).toBeEnabled();
+    fireEvent.click(addButton());
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    expect(sentBody()).toMatchObject({ name: "team-widgets" });
   });
 
   it("takes 56 characters, and a refused name that is corrected", async () => {

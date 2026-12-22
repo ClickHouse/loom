@@ -142,7 +142,10 @@ Rules:
   An add past it answers 409 `REPO_QUOTA`. A branch already indexed, under any
   namespace, or whose namespace holds data or grants you do not administer, is refused
   with `REPO_EXISTS`; join an index instead, or, where only the namespace is taken, add
-  the repository with a `name`. A branch of an operator-configured entry
+  the repository with a `name`. An entry
+  [another Loom instance indexes](#an-index-another-loom-instance-builds) keeps the
+  namespace of the indexer's own entry, so both get the other name. A branch of an
+  operator-configured entry
   with no first index yet is refused with `REPO_NOT_INDEXED` until `loom code backfill`
   has run for it.
 - A branch takes what its entry holds when the branch is added, read at that moment: a

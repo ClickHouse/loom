@@ -222,10 +222,11 @@ async def test_a_name_in_use_in_the_org_is_refused(receiving: Any) -> None:
         await admin.handle_code_repo_add(_external())
     detail = refused.value.to_detail()
     assert detail["code"] == "REPO_EXISTS"
-    # The sentence ends with the way through: either field names another namespace.
+    # Another namespace here alone would fit no shipment: the sentence says the condition.
     assert detail["message"] == (
-        "the namespace 'widgets-main' is taken in this org; give the index another name or "
-        "index_namespace"
+        "the namespace 'widgets-main' is taken in this org; a shipment fits an entry only "
+        "under the namespace of the indexer's own entry, so give both entries the same "
+        "other namespace"
     )
     assert _registered(receiving) == []
 

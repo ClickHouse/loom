@@ -18,15 +18,18 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
 ) -> None:
     """The free-name check runs again under the account's claim, which sign-up and
     namespace.register hold: one that took the name meanwhile wins. The refusal of an add
-    says to give the index another name; a branch added from an entry takes that entry's
-    stem, so its refusal offers none."""
+    says to give the index another name; that of an entry another Loom instance indexes
+    says both entries get the other namespace, since a shipment fits no other; a branch
+    added from an entry takes that entry's stem, so its refusal offers none."""
     held: list[str] = []
 
     @asynccontextmanager
     async def _account_change(org: str, namespace: str) -> Any:
         held.append(namespace)
-        yield
-        held.pop()
+        try:
+            yield
+        finally:
+            held.pop()
 
     async def _taken(org: str, namespace: str) -> bool:
         # Asked under the account claim, inside the branch's.
@@ -69,10 +72,16 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
     of_an_add = await refusal()
     assert of_an_add["code"] == "REPO_EXISTS"
     assert of_an_add["message"] == (
-        "o/x @ main is code-x, already in use here (join it if it is indexed, or give the "
-        "index another name)"
+        "o/x @ main is code-x, already in use here (join it if it is indexed); give the "
+        "index another name"
     )
-    held.clear()  # the fake claim keeps what a refusal left held
+    of_an_external_add = await refusal(indexer="external")
+    assert of_an_external_add["code"] == "REPO_EXISTS"
+    assert of_an_external_add["message"] == (
+        "o/x @ main is code-x, already in use here (join it if it is indexed); a shipment "
+        "fits an entry only under the namespace of the indexer's own entry, so give both "
+        "entries the same other namespace"
+    )
     of_a_branch = await refusal(base_namespace="code-x-trunk")
     assert of_a_branch["code"] == "REPO_EXISTS"
     assert of_a_branch["message"] == (

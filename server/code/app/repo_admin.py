@@ -390,6 +390,22 @@ def _require_git_proxy_admin(identity: str, refusal: str) -> None:
 _NAMES_GIT_PROXY_IDENTITY = "git_proxy_identity is a platform admin's to set"
 
 
+def _other_namespace(indexer: str = "local", base_namespace: str = "") -> str:
+    """The clause that ends the refusal of a taken namespace with the way to another one;
+    '' for a branch added from an entry (`base_namespace`), which takes that entry's stem
+    and has no name to give. A shipment fits an entry another Loom instance indexes only
+    when both have one namespace (`path_snapshot.shape_of`), so an external entry added
+    under another name alone would never get an index."""
+    if base_namespace:
+        return ""
+    if indexer == "external":
+        return (
+            "; a shipment fits an entry only under the namespace of the indexer's own "
+            "entry, so give both entries the same other namespace"
+        )
+    return "; give the index another name"
+
+
 async def _namespace_taken(org: str, namespace: str) -> bool:
     from server.code.domain.index.repos import repo_for_namespace
     from server.identity.app.registration import namespace_claimable
@@ -494,11 +510,9 @@ async def _register(
         # Checked again under the account claim sign-up and register hold: the probe took time.
         async with account_change(org, namespace):
             if await _namespace_taken(org, namespace):
-                # A branch added from an entry takes that entry's stem: no name is its to give.
-                other = "" if base_namespace else ", or give the index another name"
                 raise ValidationError(
                     f"{repo} @ {branch} is {namespace}, already in use here "
-                    f"(join it if it is indexed{other})",
+                    f"(join it if it is indexed){_other_namespace(indexer, base_namespace)}",
                     code="REPO_EXISTS",
                 )
             await _require_branch_claim_fleet(name_stem)
@@ -924,8 +938,8 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     await _require_unindexed(input.org, repo, git_remote, branch)
     if await _namespace_taken(input.org, namespace):
         raise ValidationError(
-            f"the namespace {quoted_name(namespace)} is taken in this org; give the index "
-            "another name or index_namespace",
+            f"the namespace {quoted_name(namespace)} is taken in this org"
+            + _other_namespace("external"),
             code="REPO_EXISTS",
         )
     classification = input.classification
@@ -1008,8 +1022,8 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     await _require_unindexed(input.org, repo, git_remote, branch, by_path=by_path)
     if await _namespace_taken(input.org, namespace):
         raise ValidationError(
-            f"the namespace {namespace} that {repo} @ {branch} would get is taken in this org; "
-            "give the index another name",
+            f"the namespace {namespace} that {repo} @ {branch} would get is taken in this org"
+            + _other_namespace(),
             code="REPO_EXISTS",
         )
     # Again after the remote calls, the last step before the register: another add of
