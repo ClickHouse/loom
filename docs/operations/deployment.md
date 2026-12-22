@@ -1163,16 +1163,17 @@ CPU and at most one per GiB of memory, which is too many for these models).
 
 The memory was measured on a 32-CPU Arm (aarch64) machine at 4 threads, in a server
 process with a workers child beside it, as in a pod that leads the workers: loaded is
-after the boot, and the peak is the process's while it embedded texts of up to 90% of
-the input limit (16 at a time for `local:arctic-m-v2`) with searches beside them, plus
-what the last 10% added in a bare process. A workers child loads about 0.2 GB less and
-peaks at about 2.8 GB for `local:qwen3-0.6b` and 3.7 GB for `local:arctic-m-v2`. A
-process keeps its peak resident after the embed ends. In a bare process,
-`local:qwen3-0.6b` loads at about 1.7 GB and a 2048-token text adds about 0.9 GB, the
-same at 2 threads as at 4. The times were measured on a shared Arm server and are upper
-bounds. On x86 only `local:arctic-m-v2` is measured, in a bare process: 2 GB loaded, up
-to 2.66 GB with 8 streams and 3.3 GB with 16. On a CPU, a long text costs far more than
-a short one: attention memory and time grow with the square of the input.
+after the boot, and the peak is the process's while it embedded texts of up to 90% of the
+input limit (16 at a time for `local:arctic-m-v2`) with searches beside them, plus what
+the last 10% added in a bare process. A workers child loads about 0.2 GB less and peaks at
+about 2.8 GB for `local:qwen3-0.6b` and 3.7 GB for `local:arctic-m-v2`. A process keeps
+its peak resident after the embed ends. In a bare process, `local:qwen3-0.6b` loads at
+about 1.7 GB and a 2048-token text adds about 0.9 GB, the same at 2 threads as at 4. The
+times were measured on a shared Arm server and are upper bounds. On x86 only
+`local:arctic-m-v2`'s memory is measured, in a bare process: 2 GB loaded, and up to
+2.66 GB and 3.3 GB with 8 and 16 texts embedded at once, one thread each (the backfill's
+[streams](./code-index-operations.md#first-index)). On a CPU, a long text costs far more
+than a short one: attention memory and time grow with the square of the input.
 
 - **Prefetch.** The first check of either model downloads over a gigabyte. Fetch the
   files ahead, checked against their pins, with
@@ -1308,10 +1309,11 @@ a short one: attention memory and time grow with the square of the input.
   before (up to 5.4 s right after a cold load), and 3.1 to 5.4 s at the process's first
   step (16 to 19 s from a cold page cache). With the wait, a page takes 5 to 6 s beyond
   its texts' embedding time: at the table's times a rebuild of a table of short texts, one
-  to a row, takes about a fifth longer, and up to twice as long where a short text embeds
-  in under 0.1 s. A process's first page and the page after a cold load take up to 8.4 s
-  beyond that time, and a first page from a cold page cache 19 to 22 s. Until the rebuild
-  ends, data-plane requests get a retryable maintenance response ([provider
+  to a row, takes about a fifth longer, and about twice as long where a short text embeds
+  in 0.09 s (`local:arctic-m-v2` on a lightly loaded host), longer on a faster one. A
+  process's first page and the page after a cold load take up to 8.4 s beyond that time,
+  and a first page from a cold page cache 19 to 22 s. Until the rebuild ends, data-plane
+  requests get a retryable maintenance response ([provider
   reconfiguration](../architecture/provider-reconfiguration.md)), so switch a large store
   when it can wait.
 
