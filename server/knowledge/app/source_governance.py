@@ -1598,9 +1598,11 @@ async def _repair_removed(
                 lease.let_expire()
                 raise
             tally.retired_links += 1
-        wait_s = min(source_ops.SOURCES_LEASE_WAIT_S, budget.stop_after - time.monotonic())
+        wait_s = max(
+            0.0, min(source_ops.SOURCES_LEASE_WAIT_S, budget.stop_after - time.monotonic())
+        )
         try:
-            await source_ops.mark_removal_done(src, utc_now(), wait_s=max(0.0, wait_s))
+            await source_ops.mark_removal_done(src, utc_now(), wait_s=wait_s)
         except OverloadedError:
             tally.behind = True  # the namespace's sources lease is busy
 

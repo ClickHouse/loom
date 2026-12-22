@@ -587,37 +587,40 @@ failed carry is logged and the move stands.
 
 A sync turn of a `gdrive`, `notion` or `recording` source, unless the source is mirrored
 or a worker source, reads the derivation records of the stored copies it compares
-(`behind`). A copy whose record is missing, not `current`, or at another revision is
-behind: when it is unchanged upstream, the turn derives it again from its stored text
-once its listing ends (`catch_up`), 100 copies at a time under their claims, with no
-fetch. The catch-up runs after the turn's revalidation pass, on what the pass's bound
-leaves, so it never takes the bound from the source's own freshness, and it derives at
-most 2,000 copies a turn, so one source's backlog is bounded per turn. A wave whose
-claims are busy, and every copy past the turn's 2,000 or the pass's bound, waits for a
-later pass. In the waves the copies behind leave of the turn's 20, the catch-up then
-takes up, in address order, the items whose record the source wrote that read `pending`
-(`pending_items`): a failed wave's, and a deleted copy's, which no listing names. It
-reads them once the copies behind are derived and only while the pass's bound has room,
-and a failed read leaves those copies derived. The set index on `state` skips every
-granule that holds no `pending` version, so the read costs the granules of those records
-and of the recent writes, not the namespace's. Each wave derives the live items and
-retracts, by the row before it, each one whose head was deleted or is absent. A wave
-that fails once its heads are read marks its copies `pending`, as a failed document wave
-does. A failure no retry would pass, such as a contributor's error on one item's text or
-a refused insert, would fail the same way at every turn, so the wave is split in halves,
-each a wave of its own, until the copy that fails is alone, and only that copy stays
-`pending`. The halves count against the turn's 20 waves and take only the waves the
-turn's other copies leave, so a copy that always fails never holds back another wave,
-and a failure on every item costs a turn no more than its 20 waves. The halves run a
-level at a time, so the larger halves with no failing copy are derived first. A wave's
-copies that its halves did not reach in the turn are counted deferred, and the next
-turn, which reads them `pending`, splits them again, so the other copies of a wave with
-a few failing copies are derived over a few turns. Where ten or more copies of one wave
-always fail, its other copies can stay `pending` for as long as those copies fail. Any
-other failure stops the turn's waves. A `slack` or `linear` source, a mirrored source
-and a worker source mark no copy behind, so their catch-up takes up only their
-`pending` records. A source assigned to a worker subject runs no catch-up: its
-`pending` records wait for each item's next write.
+(`behind`). A copy whose record is missing, at another revision, or neither `current`
+nor set aside after a derive that failed alone (below) is behind: when it is unchanged
+upstream, the turn derives it again from its stored text once its listing ends
+(`catch_up`), 100 copies at a time under their claims, with no fetch. The catch-up runs
+after the turn's revalidation pass, on what the pass's bound leaves, so it never takes
+the bound from the source's own freshness, and it derives at most 2,000 copies a turn,
+so one source's backlog is bounded per turn. A wave whose claims are busy, and every
+copy past the turn's 2,000 or the pass's bound, waits for a later pass. In the waves the
+copies behind leave of the turn's 20, the catch-up then takes up, in address order, the
+items whose record the source wrote that read `pending` (`pending_items`): a failed
+wave's, and a deleted copy's, which no listing names. It reads them once the copies
+behind are derived and only while the pass's bound has room, and a failed read leaves
+those copies derived. The set index on `state` skips every granule that holds no
+`pending` version, so the read costs the granules of those records and of the recent
+writes, not the namespace's. Each wave derives the live items and retracts, by the row
+before it, each one whose head was deleted or is absent. A wave that fails once its
+heads are read marks its copies `pending`, as a failed document wave does. A failure no
+retry would pass, such as a contributor's error on one item's text or a refused insert,
+would fail the same way at every turn, so the wave is split in halves, each a wave of
+its own run before the next wave, the first half first, until the copy that fails is
+alone: seven waves at most from a whole wave. That copy's `pending` record counts
+`failed_alone`, and for an hour (`FAILED_RETRY_S`) neither `behind` at its revision nor
+`pending_items` takes it, so later turns reach the items past it. A new revision of the
+item is behind at once, and after the hour it is tried again, so a build that no longer
+fails on it derives it. The halves count against the turn's 20 waves, so a failure on
+every item costs a turn no more than its 20 waves, and a wave's copies that its halves
+did not reach in the turn are counted deferred and taken up by the next turn. A turn
+that runs its waves thus derives copies or sets one aside: a backlog with a copy that
+always fails in each wave sets aside one or two of them a turn, deriving the other
+copies of their waves, and derives the rest once they are set aside. Any other failure
+stops the turn's waves. A `slack` or `linear` source, a mirrored source and a worker
+source mark no copy behind, so their catch-up takes up only their `pending` records. A
+source assigned to a worker subject runs no catch-up: its `pending` records wait for
+each item's next write.
 
 Every write counts the rows it stored and tombstoned, the links refused as invalid (an
 attribute, an address, the validity, or an asserter outside the writer's classes or of no

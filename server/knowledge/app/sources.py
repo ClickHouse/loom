@@ -3449,8 +3449,8 @@ async def mark_removal_done(src: KnowledgeSource, at: datetime, *, wait_s: float
         detail = domain.json_object(state.get("detail", ""))
         if domain.removal_mark(detail.get(domain.REMOVAL_MARK), src.source_id) is None:
             return
-        detail[domain.REMOVAL_MARK]["done_at"] = at.isoformat()
-        await _write_state(src, state, detail)
+        mark = detail[domain.REMOVAL_MARK]
+        await _update_state(src, state, {domain.REMOVAL_MARK: {**mark, "done_at": at.isoformat()}})
 
 
 async def _retract_late_links(src: KnowledgeSource) -> None:
@@ -4100,12 +4100,6 @@ async def _update_state(
     for key in dropped:
         detail.pop(key, None)
     detail.update(changes)
-    await _write_state(src, state, detail)
-
-
-async def _write_state(src: KnowledgeSource, state: dict[str, str], detail: dict[str, Any]) -> None:
-    """Write `detail` as the source's sync state, keeping the stamp of the state `state`
-    read under the lease."""
     await store.write_state(
         src.org,
         src.namespace,

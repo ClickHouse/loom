@@ -44,6 +44,7 @@ from server.knowledge.app.source_governance import PassReads
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.item_links import (
     _SOURCE_KINDS,
+    FAILED_ALONE,
     LINK_STORE_MIGRATION,
     LINK_WRITE_MIGRATION,
     AliasAssertion,
@@ -183,9 +184,17 @@ class Store:
                 out.setdefault(r["owner_uri"], {})[row.key] = row
         return out
 
+    @staticmethod
+    def failed_alone(r: dict[str, Any]) -> int:
+        """The record's count of a derive that failed alone, as the read selects it."""
+        return r["counts"].get(FAILED_ALONE, 0)
+
     async def derivation_records(self, org: str, namespace: str, uris: Sequence[str], **_: Any):
         return {
-            r["source_uri"]: DerivationRecord(**{f: r[f] for f in DerivationRecord._fields})
+            r["source_uri"]: DerivationRecord(
+                **{f: r[f] for f in DerivationRecord._fields if f in r},
+                failed_alone=self.failed_alone(r),
+            )
             for r in self.newest_records().values()
             if (r["org"], r["namespace"]) == (org, namespace) and r["source_uri"] in uris
         }
@@ -285,10 +294,22 @@ class Store:
         return len(rows)
 
     async def pending_items(
-        self, org: str, namespace: str, source_name: str, *, limit: int, **_: Any
+        self,
+        org: str,
+        namespace: str,
+        source_name: str,
+        *,
+        limit: int,
+        failed_since: int,
+        **_: Any,
     ) -> list[str]:
         self.pending_reads.append((namespace, source_name, limit))
-        return sorted(self._source_records(org, namespace, source_name, "pending"))[:limit]
+        pending = self._source_records(org, namespace, source_name, "pending")
+        return sorted(
+            uri
+            for uri, r in pending.items()
+            if not (self.failed_alone(r) and r["version"] >= failed_since)
+        )[:limit]
 
     async def holds_items(self, org: str, namespace: str, source_name: str, **_: Any) -> bool:
         return bool(self._source_records(org, namespace, source_name, "pending", "current"))
@@ -1479,9 +1500,9 @@ async def test_a_wave_no_retry_would_pass_is_split_until_the_failing_copy_is_alo
     links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A contributor that fails on one item's text fails its wave the same way at every
-    turn: the wave is split in halves until that copy is alone, so it alone reads pending
-    and is counted deferred, and its wave's other copies and the waves after it are
-    derived."""
+    turn: the wave is split in halves until that copy is alone, so it alone reads pending,
+    counts the derive that failed alone and is counted deferred, and its wave's other
+    copies and the waves after it are derived."""
     heads.update({f"kb://docs/{n:03}.md": doc(f"kb://docs/{n:03}.md") for n in range(250)})
     deferred = _fails_on(monkeypatch, lambda uri: uri == "kb://docs/042.md")
     assert await catch_up(_source(), list(heads), lambda: False) == 249
@@ -1489,15 +1510,16 @@ async def test_a_wave_no_retry_would_pass_is_split_until_the_failing_copy_is_alo
     states = {uri: links.record(uri)["state"] for uri in heads}
     assert {uri for uri, state in states.items() if state != "current"} == {"kb://docs/042.md"}
     assert states["kb://docs/042.md"] == "pending"
+    assert {uri for uri in heads if Store.failed_alone(links.record(uri))} == {"kb://docs/042.md"}
 
 
 async def test_a_split_waves_halves_count_against_the_turns_waves(
     links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each half of a split wave is a wave of the turn's CATCH_UP_WAVES, run in the waves
-    the unsplit copies leave, so a failure on every item costs a turn no more than its
-    waves: every wave's copies read pending, and the halves left without a wave are
-    counted deferred."""
+    """Each half of a split wave is a wave of the turn's CATCH_UP_WAVES, run before the
+    next wave, so a failure on every item costs a turn no more than its waves: the first
+    wave's copies read pending, those its halves left alone are set aside, the halves left
+    without a wave are counted deferred, and the waves after it wait for a later turn."""
     heads.update({f"kb://docs/{n:03}.md": doc(f"kb://docs/{n:03}.md") for n in range(250)})
     deferred = _fails_on(monkeypatch, lambda uri: True)
     read, attempts = item_links_write.documents_store.get_many_by_uris, 0
@@ -1509,25 +1531,116 @@ async def test_a_split_waves_halves_count_against_the_turns_waves(
 
     monkeypatch.setattr(item_links_write.documents_store, "get_many_by_uris", counted)
     assert await catch_up(_source(), list(heads), lambda: False) == 0
-    assert (attempts, sum(deferred)) == (item_links_write.CATCH_UP_WAVES, 250)
-    assert {links.record(uri)["state"] for uri in heads} == {"pending"}
+    assert (attempts, sum(deferred)) == (item_links_write.CATCH_UP_WAVES, 100)
+    first, rest = list(heads)[:100], list(heads)[100:]
+    assert {links.record(uri)["state"] for uri in first} == {"pending"}
+    assert {uri for uri in first if Store.failed_alone(links.record(uri))} == set(first[:8])
+    assert all(links.record(uri) is None for uri in rest)
 
 
-async def test_copies_that_always_fail_hold_back_the_others_of_their_wave_one_turn(
+async def _sync_turn(heads: dict[str, DocumentRow]) -> int:
+    """A turn of a source that marks its copies behind: it lists the copies `behind`
+    marks, then catches up."""
+    copies = [{"source_uri": uri, "revision": str(r.revision)} for uri, r in heads.items()]
+    await item_links_write.behind(_source(), copies)
+    listed = [c["source_uri"] for c in copies if c.get("links_behind")]
+    return await catch_up(_source(), listed, lambda: False)
+
+
+async def test_copies_that_always_fail_are_set_aside_and_the_next_turn_derives_the_rest(
     links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Copies that always fail at the front of the address order lead every turn's first
-    wave. Their halves wait for the waves after it, and run each level before the next, so
-    the first turn derives every other wave and most of theirs, and the second, which
-    reads the rest pending, derives what is left: only the failing copies stay pending."""
+    """Copies that always fail at the front of the address order lead the first turn's
+    first wave, whose halves take its waves and set eight of them aside. The next turn
+    lists neither those nor the copies derived, sets the last two aside and derives the
+    rest, and the turn after it has nothing to derive: only the failing copies stay
+    pending."""
     heads.update({f"kb://docs/{n:03}.md": doc(f"kb://docs/{n:03}.md") for n in range(250)})
     failing = {f"kb://docs/{n:03}.md" for n in range(10)}
     _fails_on(monkeypatch, failing.__contains__)
-    assert await catch_up(_source(), list(heads), lambda: False) == 238
-    assert await catch_up(_source(), [], lambda: False) == 2
+    assert [await _sync_turn(heads) for _ in range(3)] == [0, 240, 0]
     states = {uri: links.record(uri)["state"] for uri in heads}
     assert {uri for uri, state in states.items() if state != "current"} == failing
     assert {states[uri] for uri in failing} == {"pending"}
+    assert all(Store.failed_alone(links.record(uri)) for uri in failing)
+
+
+async def test_a_backlog_with_a_failing_copy_in_every_wave_is_derived_past_them(
+    links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2,500 items read pending, one in each run of 100 of the first 2,000 always failing:
+    every wave of the first read fails. Each turn sets aside a failing copy or two and
+    derives the halves without one, and later turns read past those set aside, so the
+    backlog drains: every other item is derived, those past the first 2,000 among them,
+    and the next turn reads nothing to derive."""
+    rows = [doc(f"kb://docs/{n:04}.md") for n in range(2500)]
+    await on_wave([stored(r) for r in rows])
+    links.records += [
+        {**r, "state": "pending", "version": r["version"] + 1}
+        for r in links.newest_records().values()
+    ]
+    heads.update({r.source_uri: r for r in rows})
+    failing = {rows[n].source_uri for n in range(50, 2000, 100)}
+    _fails_on(monkeypatch, failing.__contains__)
+    derived = [await catch_up(_source(), [], lambda: False) for _ in range(17)]
+    assert all(derived[:-1]) and derived[-1] == 0 and sum(derived) == 2480
+    left = {uri: r for (_, _, uri), r in links.newest_records().items() if r["state"] != "current"}
+    assert left.keys() == failing
+    assert all(r["state"] == "pending" and Store.failed_alone(r) for r in left.values())
+
+
+async def test_a_listed_waves_halves_run_before_the_pending_items_are_read(
+    links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A listed wave that fails on one copy is split and its halves run before the next
+    wave: the pending items are read for the waves the halves leave, and the copy set
+    aside is not read among them."""
+    monkeypatch.setattr(item_links_write, "CATCH_UP_WAVES", 6)
+    rows = [doc(f"kb://docs/{n:03}.md") for n in range(400)]
+    await on_wave([stored(r) for r in rows[100:]])
+    for r in rows[100:]:
+        record = links.record(r.source_uri)
+        links.records.append({**record, "state": "pending", "version": record["version"] + 1})
+    heads.update({r.source_uri: r for r in rows})
+    _fails_on(monkeypatch, lambda uri: uri == "kb://docs/001.md")
+    listed = [r.source_uri for r in rows[:4]]
+    # the listed wave, its two halves, the halves of the failing one, then one pending wave
+    assert await catch_up(_source(), listed, lambda: False) == 103
+    assert links.pending_reads == [(NS, "docs", 104)]
+    states = [links.record(r.source_uri)["state"] for r in rows[:4] + rows[100:]]
+    assert states[:4] == ["current", "pending", "current", "current"]
+    assert set(states[4:104]) == {"current"} and set(states[104:]) == {"pending"}
+
+
+async def test_a_copy_set_aside_is_tried_again_once_its_retry_time_has_passed(
+    links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy whose derive failed alone is neither listed behind at its revision nor read
+    pending until FAILED_RETRY_S has passed; a new revision is behind at once. Then a
+    build that no longer fails on it derives it."""
+    row = doc("kb://docs/d.md")
+    heads[row.source_uri] = row
+    failing = {row.source_uri}
+    _fails_on(monkeypatch, failing.__contains__)
+    assert await catch_up(_source(), [row.source_uri], lambda: False) == 0
+    assert Store.failed_alone(links.record(row.source_uri))
+    copies = [
+        {"source_uri": row.source_uri, "revision": "1"},
+        {"source_uri": row.source_uri, "revision": "2"},
+    ]
+    await item_links_write.behind(_source(), copies)
+    assert [c.get("links_behind", "") for c in copies] == ["", "1"]
+    mark = links.mark()
+    assert await catch_up(_source(), [], lambda: False) == 0
+    assert links.since(mark) == []
+    failing.clear()
+    monkeypatch.setattr(item_links_write, "FAILED_RETRY_S", 0)
+    copies = [{"source_uri": row.source_uri, "revision": "1"}]
+    await item_links_write.behind(_source(), copies)
+    assert copies[0].get("links_behind") == "1"
+    assert await catch_up(_source(), [], lambda: False) == 1
+    record = links.record(row.source_uri)
+    assert (record["state"], Store.failed_alone(record)) == ("current", 0)
 
 
 async def test_a_failed_catch_up_defers_each_copy_once(

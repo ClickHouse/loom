@@ -26,6 +26,7 @@ from server.knowledge.domain.item_links import (
     ALIAS_TABLE,
     DERIVATION_TABLE,
     EPOCH,
+    FAILED_ALONE,
     LINK_TABLE,
     AliasKey,
     AliasReason,
@@ -408,13 +409,15 @@ class DerivationRecord(NamedTuple):
     user_id: str
     session_id: str
     version: int
+    failed_alone: int  # its last derive failed alone (`FAILED_ALONE`): 1, else 0
 
 
 _RECORD_COLUMNS: Final = (
     "source_uri, source_name, revision, content_sha256, profile_version, profile_digest, "
-    "toString(state) AS state, agent, user_id, session_id, version"
+    "toString(state) AS state, agent, user_id, session_id, version, "
+    f"counts['{FAILED_ALONE}'] AS failed_alone"
 )
-_RECORD_INTS: Final = frozenset({"revision", "profile_version", "version"})
+_RECORD_INTS: Final = frozenset({"revision", "profile_version", "version", "failed_alone"})
 
 
 def _record(r: dict[str, Any]) -> DerivationRecord:
@@ -449,10 +452,12 @@ _OF_SOURCE: Final = (
     "AND source_name = {src:String}"
 )
 # The items whose record the source wrote that read `pending`: a failed wave's, a deleted
-# copy's among them. The set index on `state` skips every granule that holds no pending
-# version, so the read costs the granules of those records and of the recent writes.
+# copy's among them, but not one whose derive failed alone since `failed_since`. The set
+# index on `state` skips every granule that holds no pending version, so the read costs
+# the granules of those records and of the recent writes.
 _PENDING_ITEMS: Final = (
     f"SELECT source_uri {_OF_SOURCE} AND state = 'pending' "
+    f"AND NOT (counts['{FAILED_ALONE}'] > 0 AND version >= {{failed_since:UInt64}}) "
     "ORDER BY source_uri LIMIT {limit:UInt32}"
 )
 # Whether the source still holds an item whose record is not retracted: a range of the
@@ -536,11 +541,24 @@ _RETRACT_BLOCKS: Final = {
 
 
 async def pending_items(
-    org: str, namespace: str, source_name: str, *, limit: int, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_name: str,
+    *,
+    limit: int,
+    failed_since: int,
+    ch: _CHClient | None = None,
 ) -> list[str]:
     """The first `limit` items, in address order, whose derivation record `source_name`
-    wrote and reads `pending`."""
-    params = {"org": org, "ns": namespace, "src": source_name, "limit": limit}
+    wrote and reads `pending`, leaving out a record whose derive failed alone
+    (`FAILED_ALONE`) at a version from `failed_since` on."""
+    params = {
+        "org": org,
+        "ns": namespace,
+        "src": source_name,
+        "limit": limit,
+        "failed_since": failed_since,
+    }
     rows = await (ch or _default_client()).query_all(_PENDING_ITEMS, params=params)
     return [str(r["source_uri"]) for r in rows]
 
