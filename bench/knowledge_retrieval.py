@@ -509,7 +509,8 @@ def search(
     if mode != "semantic" and not lexical_fired:
         raise SystemExit("the lexical leg never fired: the arm ran as semantic")
     # A `search.query` arm that leaves `rerank` out runs at the deployment default, which
-    # the report records in `settings`; every other arm names the reranker it ran with.
+    # the report records in `settings`; every other arm sends `rerank`, and
+    # `check_reranked` holds it to that value.
     if "rerank" in sent:
         check_reranked(sent["rerank"], reranked)
     return {

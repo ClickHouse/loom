@@ -2,8 +2,8 @@
 
 Six list operations the dashboard reads gain `fields`, resolved once and
 stamped on rows that extend `ProjectedRow`; unset, a page is byte-identical.
-The ratchet: every list-shaped input that takes `limit` either takes
-`fields` or is named below with a reason."""
+The ratchet: every list-shaped input the census finds (`_list_inputs`) that
+takes `limit` either takes `fields` or is named below with a reason."""
 
 from __future__ import annotations
 
@@ -98,8 +98,9 @@ def _list_inputs() -> dict[str, str]:
     """{class name: body} for every list-shaped input model on the wire."""
     out: dict[str, str] = {}
     # A list input's bases: a plain model, the code identity or one of the reply and
-    # per-item mixins first, then any further bases; an input led by another base is
-    # outside the census.
+    # per-item mixins first, then any further bases. An input led by another base
+    # (`_Caller`, `_Identity`, `CellActionInput`) is outside the census, and several of
+    # those take `limit` without `fields` or a reason named here.
     pat = re.compile(
         r"^class (\w*(?:List|Threads|Repos|History|Search)\w*Input)"
         r"\((?:BaseModel|_CodeIdentity|ReplyChars|ReplyResume|PerItemInput)(?:, \w+)*\):\n"

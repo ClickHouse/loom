@@ -467,16 +467,11 @@ def test_loom_search_output_schema_declares_all_returned_sections() -> None:
         "catalog",
         "namespaces_unread_count",
     }
-    assert "applied" not in schema.get("required", [])
-    assert "abstain_code" not in schema.get("required", [])
-    assert "set_changed" not in schema.get("required", [])
-    assert "catalog" not in schema.get("required", [])
-    assert "namespaces_unread_count" not in schema.get("required", [])
+    # None of these is required. Every answer of this build carries its coverage, but a
+    # strict client must still accept a previous build's answer, which has none during a
+    # rolling upgrade.
+    assert not set(schema.get("required", [])) - sections
     assert schema["properties"]["live"]["type"] == "object"
-    assert "live" not in schema.get("required", [])
-    # Every answer of this build carries its coverage, but a strict client must still
-    # accept a previous build's answer, which has none during a rolling upgrade.
-    assert "coverage" not in schema.get("required", [])
 
     payload = SearchOutput.model_validate(
         {**{key: {"results": []} for key in sections}, "coverage": SEARCHED}
