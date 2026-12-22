@@ -1537,8 +1537,9 @@ def test_a_single_trackers_held_vector_leg_is_left_out_over_http(
     """tracker.similar of a repository bound to one tracker, through the real op and its
     legs: the query is the item's own text, the tracker's, so a restricted tracker holds
     the embedding inside the vector leg with nothing sent. The leg reads
-    `tracker_unavailable`, `degraded` names it, and the lexical leg answers; an ordinary
-    tracker's item is embedded."""
+    `tracker_unavailable`, `degraded` names it, and the lexical leg answers; asked for the
+    vector leg alone, it answers no items and `tracker_unavailable`. An ordinary tracker's
+    item is embedded."""
     linked = {"n": ["secret"]}
     _wire_trackers(monkeypatch, linked)
     post = _similar_over_http(monkeypatch)
@@ -1550,6 +1551,10 @@ def test_a_single_trackers_held_vector_leg_is_left_out_over_http(
     assert (out["legs"]["lexical"], out["legs"]["vector"]) == ("served", "tracker_unavailable")
     assert [it["title"] for it in out["items"]] == ["a crash in secret"]
     assert not out["tracker_unavailable"]
+    alone = post({**asked, "legs": ["vector"]})
+    assert alone.status_code == 200, alone.text
+    assert sent == [] and _vector_dropped(alone.json()["degraded"])
+    assert (alone.json()["items"], alone.json()["tracker_unavailable"]) == ([], True)
     linked["n"] = ["qa-open"]
     went = post(asked)
     assert went.status_code == 200, went.text

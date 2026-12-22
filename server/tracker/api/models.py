@@ -548,8 +548,9 @@ class TrackerDuplicateCheckOutput(BaseModel):
     # per leg: served | empty | skipped | not_computed | tracker_unavailable
     legs: dict[str, str] = Field(default_factory=dict)
     # Per leg of every namespace read: status ok | degraded | skipped, reason and message,
-    # retried, ms. A transiently failed leg is degraded after its one retry (or the retry
-    # was skipped); one that failed for good is not retried.
+    # retried, ms. A leg that failed for a transient reason is retried once inside the
+    # budget and degraded if the retry fails or is skipped; any other failure degrades it
+    # unretried.
     leg_status: list[TrackerLegStatus] = Field(default_factory=list)
     # every leg failed to read: the verdict above is not a claim
     tracker_unavailable: bool = False

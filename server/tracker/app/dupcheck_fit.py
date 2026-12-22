@@ -174,7 +174,7 @@ async def replay_query(
         "held": next(
             (
                 str(r["name"])
-                for r in run.get("leg_status") or []
+                for r in run["leg_status"]
                 if r.get("cause") == "model_endpoint_insecure"
             ),
             "",
