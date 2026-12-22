@@ -16,7 +16,14 @@ import pytest
 
 from server.auth import reach
 from server.auth.jwt import AuthInfo
-from server.core.read_envelope import LEG_REASONS, NARROWING_REASONS, REASON_WORDS
+from server.core.read_envelope import (
+    ABSENCE_SENTENCE,
+    LEG_REASONS,
+    NARROWING_REASONS,
+    REASON_WORDS,
+    LegCoverage,
+    present_coverage,
+)
 from server.core.secrets_at_rest import SealingUnavailable, seal
 from server.knowledge.app import connected_accounts
 from server.live.app import broker, registrations
@@ -292,6 +299,28 @@ async def test_a_connected_leg_runs_only_in_its_owners_own_session(
     assert result.state == "searched"
     ctx = engine.contexts["live:docs"]
     assert ctx.identity == LegIdentity(run=True, person=OWNER) and ctx.hop_grant is None
+
+
+@pytest.mark.parametrize(
+    "case", [c for c in CASES if c.connected == _skip("owner")], ids=lambda c: c.name
+)
+async def test_a_connected_leg_skipped_with_owner_reads_the_same_whoever_asked(
+    engine: ScriptedEngine, case: Case
+) -> None:
+    """The coverage sentence of a connected leg skipped with `owner` holds for another
+    person and for the owner through another token or a bot alike: it never calls the
+    owner's own account another person's."""
+    reg = registration(credential_mode="connected", owner=OWNER)
+    result = await _run(engine, reg, _live(case.bound, _token(**case.token)))
+    skipped = LegCoverage(
+        leg=f"live:{result.source_name}", state=result.state, reason=result.reason
+    )
+    cov = present_coverage([skipped], empty=True, view="full")
+    assert cov.complete
+    assert cov.summary == (
+        "Searched nothing. Skipped by the request: live source docs (a connected account "
+        f"read only in its owner's own session). {ABSENCE_SENTENCE}"
+    )
 
 
 @pytest.mark.parametrize("mode", ["connected", "obo"])
