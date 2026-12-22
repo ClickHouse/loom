@@ -445,6 +445,46 @@ def test_an_added_suffixed_source_of_an_export_rebuilds_every_member(
     assert _targets(_runs(_run(tmp_path, repo, head, web, env))) == ["packages/lib"]
 
 
+@pytest.mark.parametrize("rewrite", ["0", "1"], ids=["linked", "rewrite"])
+@pytest.mark.parametrize("missed", ["project-alias", "no-empty-suffix"])
+def test_an_added_suffixed_source_rebuilds_a_member_whose_alias_resolves_to_no_file(
+    tmp_path: Path, rewrite: str, missed: str
+) -> None:
+    """`app`, CommonJS under NodeNext, takes `@x/lib` by its `require` export
+    `./src/index.js` through the workspace's link `node_modules/@x/lib` wherever the
+    alias in effect resolves to no file. Its own `paths` entry `@x/*` matches `@x/lib`, so
+    the paths rewrite writes no alias, and `./generated/*` names no file. Or its
+    `moduleSuffixes` hold no empty entry, so the compiler tries the alias
+    `src/import.ts` the rewrite writes, after the `import` export, only as
+    `src/import.native.ts`. Adding `src/index.native.ts` moves `app`'s import, though no
+    file of `app` and no manifest changed: the window rebuilds every member. An added
+    file of a suffix `app` does not set rebuilds `lib` alone."""
+    sources = {"import.ts": "export const b = 1;\n", "index.ts": "export const b = 1;\n"}
+    repo = _lib_workspace(tmp_path, sources)
+    conditions = {"import": "./src/import.js", "require": "./src/index.js"}
+    manifest = {"name": "@x/lib", "exports": {".": conditions}}
+    (repo / "packages/lib/package.json").write_text(json.dumps(manifest))
+    options: dict[str, Any] = {"module": "NodeNext", "moduleResolution": "NodeNext"}
+    if missed == "project-alias":
+        options |= {"moduleSuffixes": [".native", ""], "paths": {"@x/*": ["./generated/*"]}}
+    else:
+        options |= {"moduleSuffixes": [".native"]}
+    app = {"compilerOptions": options, "include": ["src"]}
+    (repo / "packages/app/tsconfig.json").write_text(json.dumps(app))
+    (repo / ".gitignore").write_text("node_modules/\n")  # installed, as a checkout's is
+    (repo / "node_modules/@x").mkdir(parents=True)
+    (repo / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    base = _commit(repo, "resolve through the workspace link")
+    (repo / "packages/lib/src/index.native.ts").write_text("export const b = 2;\n")
+    head = _commit(repo, "a suffixed source")
+    env = {"SCIP_TS_PATHS": rewrite}
+    members = ["packages/app", "packages/lib"]
+    assert _targets(_runs(_run(tmp_path, repo, base, head, env))) == members
+    (repo / "packages/lib/src/index.web.ts").write_text("export const b = 3;\n")
+    web = _commit(repo, "a suffix app does not set")
+    assert _targets(_runs(_run(tmp_path, repo, head, web, env))) == ["packages/lib"]
+
+
 @pytest.mark.parametrize(
     ("layout", "named"),
     [("referenced", True), ("referenced", False), ("unread", False)],

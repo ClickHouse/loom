@@ -3991,6 +3991,37 @@ def test_sources_moved_under_the_rewrite_reads_through_a_link_only_the_entries_i
     assert _MOD.sources_moved(tmp_path, base, changed, [], [], paths=True) is moved
 
 
+@pytest.mark.parametrize(
+    ("options", "held", "moved"),
+    [
+        ({**_NATIVE, "paths": {"@x/*": ["./generated/*"]}}, False, True),
+        ({**_NATIVE, "moduleSuffixes": [".native"]}, False, True),
+        ({**_NATIVE, "moduleSuffixes": [".native"]}, True, False),
+    ],
+    ids=["project-alias", "no-empty-suffix", "suffixed-alias"],
+)
+def test_sources_moved_under_the_rewrite_reads_through_a_link_an_alias_that_finds_no_file(
+    tmp_path: Path, options: dict[str, Any], held: bool, moved: bool
+) -> None:
+    """`app`, patched by the rewrite, reaches `@x/lib` through the workspace's link too,
+    and the compiler goes on to that link where the alias in effect finds no file. The
+    rewrite writes no alias where one `app` sets matches the specifier, such as `@x/*`,
+    whatever it resolves to; and the alias `src/import.ts` it writes, after the `import`
+    export, is tried only as `src/import.native.ts` where `app`'s suffixes hold no empty
+    entry. Either way adding `src/index.native.ts`, which the `require` export
+    `./src/index.js` takes through the link, moves the import; not where
+    `src/import.native.ts` is there at both ends, which the alias takes."""
+    app = {"tsconfig.json": {"compilerOptions": options, "include": ["src"]}}
+    _suffixed_workspace(tmp_path, {"exports": _CONDITIONS}, app)
+    if held:
+        _write(tmp_path, "packages/lib/src/import.native.ts", "export const b = 1;\n")
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/lib/src/index.native.ts", "export const b = 2;\n")
+    _commit(tmp_path, "head")
+    added = ["packages/lib/src/index.native.ts"]
+    assert _MOD.sources_moved(tmp_path, base, added, [], [], paths=True) is moved
+
+
 def _config_package(root: Path) -> None:
     """`@x/config`, installed, whose `exports` sends `./base` to a file TypeScript reads and
     the walk does not find by its path."""

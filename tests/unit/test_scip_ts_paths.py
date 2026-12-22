@@ -385,7 +385,8 @@ def test_module_suffixes_are_those_of_the_last_config_in_the_chain_that_sets_the
     """The compiler takes `moduleSuffixes` whole from the last config in the `extends`
     chain that sets them, the last entry of an array `extends` first. Empty ones, or none
     set, try each name as it is; a config that does not exist sets none. A chain the walk
-    cannot follow or a config it cannot parse leaves them unknown."""
+    cannot follow or a config it cannot parse leaves them unknown, and its aliases too.
+    An alias the config sets takes each specifier its key matches."""
     rewrite = _load("scip_ts_paths")
 
     def config(name: str, **fields: object) -> Path:
@@ -393,19 +394,27 @@ def test_module_suffixes_are_those_of_the_last_config_in_the_chain_that_sets_the
         path.write_text(json.dumps(fields))
         return path
 
+    def suffixes(path: Path) -> tuple[str, ...] | None:
+        options = rewrite.in_effect(path)
+        return None if options is None else options.tried
+
     native = {"moduleSuffixes": [".native", ""]}
     config("native.json", compilerOptions=native)
     config("ios.json", compilerOptions={"moduleSuffixes": [".ios"]})
     config("empty.json", compilerOptions={"moduleSuffixes": []})
     config("loop.json", extends="./loop.json")
-    assert rewrite.module_suffixes(config("a.json", extends="./native.json")) == (".native", "")
+    assert suffixes(config("a.json", extends="./native.json")) == (".native", "")
     both = config("b.json", extends=["./native.json", "./ios.json"])
-    assert rewrite.module_suffixes(both) == (".ios",)
+    assert suffixes(both) == (".ios",)
     own = config("c.json", extends="./native.json", compilerOptions={"moduleSuffixes": [".web"]})
-    assert rewrite.module_suffixes(own) == (".web",)
-    assert rewrite.module_suffixes(config("d.json", extends="./empty.json")) == ("",)
-    assert rewrite.module_suffixes(config("e.json", extends="./loop.json")) == ("",)
-    assert rewrite.module_suffixes(tmp_path / "absent.json") == ("",)
-    assert rewrite.module_suffixes(config("f.json", extends="./missing.json")) is None
+    assert suffixes(own) == (".web",)
+    assert suffixes(config("d.json", extends="./empty.json")) == ("",)
+    assert suffixes(config("e.json", extends="./loop.json")) == ("",)
+    assert suffixes(tmp_path / "absent.json") == ("",)
+    assert suffixes(config("f.json", extends="./missing.json")) is None
     (tmp_path / "broken.json").write_text("{")
-    assert rewrite.module_suffixes(tmp_path / "broken.json") is None
+    assert suffixes(tmp_path / "broken.json") is None
+    aliased = config("g.json", compilerOptions={"paths": {"@x/*": ["./generated/*"]}})
+    assert rewrite.in_effect(aliased).takes("@x/lib")
+    assert not rewrite.in_effect(aliased).takes("@y/lib")
+    assert not rewrite.in_effect(tmp_path / "absent.json").takes("@x/lib")

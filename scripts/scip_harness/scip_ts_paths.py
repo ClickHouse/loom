@@ -406,6 +406,17 @@ class InEffect(NamedTuple):
     # `compilerOptions.moduleSuffixes`, None where no config of the chain sets them
     suffixes: list[str] | None
 
+    @property
+    def tried(self) -> tuple[str, ...]:
+        """The module suffixes the compiler tries each name under: `("",)` where none are
+        set or they are empty, as it then tries each name as it is."""
+        return tuple(self.suffixes) if self.suffixes else ("",)
+
+    def takes(self, spec: str) -> bool:
+        """Whether an alias in effect takes the specifier `spec` (`_matched`), which
+        `_patch` then leaves to it."""
+        return _matched(spec, self.paths or {})
+
 
 def effective_options(
     cfg: dict[str, Any], cfg_dir: Path, leaf_dir: Path, seen: frozenset[Path] = frozenset()
@@ -455,20 +466,17 @@ def _read(tsconfig: Path) -> tuple[dict[str, Any], InEffect]:
     )
 
 
-def module_suffixes(config: Path) -> tuple[str, ...] | None:
-    """The `moduleSuffixes` in effect for the tsconfig `config` (`effective_options`), or
-    `("",)` where no config of its chain sets them or they are empty, as the compiler then
-    tries each name as it is. A config that does not exist, such as the one the harness
-    generates for a member with none, sets none. None where `config`, or a config of its
-    chain, cannot be read (`_read`), which `_patch` then leaves as it is: the suffixes are
-    unknown."""
+def in_effect(config: Path) -> InEffect | None:
+    """The options in effect for the tsconfig `config` (`effective_options`). A config
+    that does not exist, such as the one the harness generates for a member with none,
+    sets none. None where `config`, or a config of its chain, cannot be read (`_read`),
+    which `_patch` then leaves as it is: its suffixes and aliases are unknown."""
     if not os.path.isfile(config):
-        return ("",)
+        return InEffect(None, config.parent, None, None)
     try:
-        _cfg, options = _read(config)
+        return _read(config)[1]
     except (OSError, ValueError, ExtendsNotFollowed):
         return None
-    return tuple(options.suffixes) if options.suffixes else ("",)
 
 
 def _rebased(paths: dict[str, Any], from_dir: Path, to_dir: Path) -> dict[str, Any]:
