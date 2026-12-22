@@ -95,6 +95,15 @@ class AssistantSettings(BaseModel):
     # USD reservation ceiling per answer. Unknown usage retains the reserved cost
     # as an estimate; real unpriced models are refused before a send. Zero refuses calls.
     assistant_answer_ceiling_usd: float = Field(default=0.10, ge=0, le=10)
+    # Mark the answer loop's stable prompt prefix cacheable on the anthropic and bedrock routes;
+    # false sends no marker, and no answer waits on another.
+    assistant_prompt_cache: Annotated[bool, LIVE] = True
+    # How long the provider keeps a marked prefix: `5m` (its default, sent as no ttl) or `1h`;
+    # a model that refused the ttl is sent none.
+    assistant_prompt_cache_ttl: Annotated[Literal["1h", "5m"], LIVE] = "5m"
+    # Seconds an answer's first model call waits, at most, for the answer writing the same
+    # prompt prefix to the provider's cache to begin its response; 0 sends at once.
+    assistant_prompt_cache_wait_s: Annotated[float, LIVE] = Field(default=10.0, ge=0, le=60)
     # The online answer judge's input token budget, which its fingerprint names
     # (`answer_judge.fingerprint_in_force`).
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
@@ -956,6 +965,11 @@ OperatorProfile = Annotated[
     str, Field(pattern=r"^[A-Za-z0-9_]{0,64}$"), AfterValidator(_operator_profile)
 ]
 
+# The most named document sets one insights.query may ever name: the wire bound of
+# `doc_sets`, insights_doc_sets_max's ceiling, and the most sets an answer's ledger row
+# records.
+DOC_SETS_CEILING: Final = 32
+
 
 class ClickHouseSettings(BaseModel):
     """ClickHouse connection, query shaping and vector storage."""
@@ -1131,6 +1145,16 @@ class ClickHouseSettings(BaseModel):
     # computes' replicas: run it after setting this or changing either compute's number of
     # replicas.
     ch_analyst_host: str = ""
+    # --- document sets of insights.query (`doc_sets`) ---
+    # Most named document sets one insights.query statement reads; a request with more is
+    # refused (422 limit_exceeded naming this setting).
+    insights_doc_sets_max: Annotated[int, LIVE] = Field(default=8, ge=1, le=DOC_SETS_CEILING)
+    # Most documents one set holds; a set with more is cut here and flagged (`truncated`,
+    # `cut.reason: "cap"`), and the statement still runs.
+    insights_doc_set_max_documents: Annotated[int, LIVE] = Field(default=10_000, ge=100, le=50_000)
+    # Seconds the sets of one statement take to resolve; a set still resolving then joins
+    # the statement with what it holds, flagged (`truncated`, `cut.reason: "deadline"`).
+    insights_doc_set_resolve_timeout_s: Annotated[float, LIVE] = Field(default=5.0, ge=0.5, le=30.0)
 
     # --- traffic classes ---
     # JSON map {traffic class: ClickHouse settings} applied by
@@ -3611,6 +3635,9 @@ class KnowledgeSettings(BaseModel):
     # Seconds after which a source's next pass lists every file, not only those
     # changed since the last one: what finds a file trashed or moved out of a folder.
     knowledge_source_sync_full_interval_seconds: Annotated[int, LIVE] = Field(default=86400, ge=900)
+    # Hours before a rolling Drive source's window ends that a copy is derived again; at
+    # least 25, before its expire age (docs/architecture/source-governance.md#rolling-sources).
+    knowledge_source_rolling_margin_hours: Annotated[int, LIVE] = Field(default=48, ge=25, le=168)
     # Bytes of one file a sync downloads or exports; a larger file is not ingested.
     knowledge_source_sync_max_file_bytes: Annotated[int, LIVE] = Field(
         default=64 * 1024 * 1024, ge=1024 * 1024
@@ -3656,6 +3683,13 @@ class KnowledgeSettings(BaseModel):
     knowledge_relation_attributes_max: Annotated[int, LIVE] = Field(
         default=16, ge=1, le=RELATION_ATTRIBUTES_CEILING
     )
+    # The link rows one item may own over all its asserters, 100 to 20,000. Past it a
+    # write keeps its strong links first; the rest are counted in the source's
+    # `links_capped`, not stored.
+    knowledge_links_per_item_max: Annotated[int, LIVE] = Field(default=2_000, ge=100, le=20_000)
+    # Days a retired entity record still resolves its address, 1 to 3,650; a record
+    # retired longer ago reads as absent.
+    knowledge_entity_catalog_history_days: Annotated[int, LIVE] = Field(default=180, ge=1, le=3650)
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;
@@ -3864,6 +3898,14 @@ class McpSettings(BaseModel):
     # out when the request sets no `min_similarity`. A literal match (under `literal:
     # "auto"`, a words or key match too) is kept at any similarity.
     mcp_loom_search_knowledge_min_similarity: float = 0.30
+    # Whether search.query's first page carries the `catalog` section, the catalogue cards
+    # the query names or means.
+    mcp_loom_search_catalog_enabled: Annotated[bool, LIVE] = True
+    # Cosine similarity a catalogue card's line needs to be a loom_search hit; a card whose
+    # name the query names exactly is served whatever its similarity.
+    mcp_loom_search_catalog_min_similarity: Annotated[float, LIVE] = Field(
+        default=0.30, ge=0.0, le=1.0
+    )
     # loom_search's profile leg: sections the words missed pass by cosine
     # against `label\nvalue` at this hard floor. 0 = lexical only.
     mcp_loom_search_profile_min_similarity: float = 0.38
@@ -5089,6 +5131,16 @@ class MemorySearchSettings(BaseModel):
     # statement per namespace. A guard, not a tuning knob: set well above what one
     # person holds, so it bounds a runaway sweep rather than trimming normal ones.
     memory_search_fanout_max_namespaces: Annotated[int, LIVE] = Field(default=32, ge=1)
+    # Most hits a search.query section or a knowledge.search returns; a request past it is
+    # refused naming this setting, and loom_search clamps it. Raise it past 100 only once
+    # every replica runs a build that knows it.
+    search_top_k_max: Annotated[int, LIVE] = Field(default=100, ge=10, le=500)
+    # Most source names, and most source kinds, one search filters by (`sources`,
+    # `kinds`); a request past it is refused naming this setting.
+    search_sources_max: Annotated[int, LIVE] = Field(default=32, ge=1, le=1000)
+    # Most refs one search may name in `exclude`; a request past it is refused naming
+    # this setting.
+    search_exclude_max: Annotated[int, LIVE] = Field(default=200, ge=1, le=2000)
     # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
     # builtin:cohere, builtin:openai or builtin:local) may take to answer, connect
     # included; past it the search keeps its input order and says so in `degraded`. It
@@ -7946,6 +7998,13 @@ def alias_max_cap() -> int:
     `knowledge_identity_alias_max_per_person`, whatever its value now, since lowering the
     setting keeps the aliases held past it. A read of a tie's aliases is bounded by it."""
     return _upper_bound(KnowledgeSettings, "knowledge_identity_alias_max_per_person")
+
+
+def links_per_item_cap() -> int:
+    """The most links one item can hold: the upper bound of `knowledge_links_per_item_max`,
+    whatever its value now, since lowering the setting keeps the links an unchanged item
+    holds past it. A source's retraction sizes its first page of items by it."""
+    return _upper_bound(KnowledgeSettings, "knowledge_links_per_item_max")
 
 
 # ===== Task ===================================================================

@@ -18,6 +18,7 @@ One part of a stored bundle's tar, base64 (platform admin).
 | --- | --- | --- | --- |
 | `transfer_id` | `str` | required | The transfer's id. |
 | `seq` | `int` | required | The part's number: parts 0 to `parts` - 1 make the bundle's tar. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

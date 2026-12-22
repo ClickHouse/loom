@@ -581,7 +581,9 @@ def test_no_rerank_or_classify_endpoint_posts_off_the_gateways_hosts(
     candidates = [RerankCandidate("k", "ns", "text", "observation", 0.5)]
     for endpoint in ("direct", "builtin:cohere"):
         out = asyncio.run(
-            rerank.rerank(endpoint=endpoint, prompt_template="", query="q", candidates=candidates)
+            rerank.rerank(
+                endpoint=endpoint, prompt_template="", query="q", candidates=candidates, org="o"
+            )
         )
         assert out == candidates  # fails open, in input order
     for url in _OFF:

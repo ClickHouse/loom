@@ -38,6 +38,7 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
     ("server.knowledge.store.document_facets", "COLUMNS", "loom.document_facets", frozenset()),
     ("server.knowledge.store.link_audits", "COLUMNS", "loom.link_audit_labels", frozenset()),
     ("server.identity.store.ontology", "ROW_COLUMNS", "loom.namespace_ontology", frozenset()),
+    ("server.memory.store.entity_records", "COLUMNS", "loom.entity_records", frozenset()),
     ("server.knowledge.store.document_drafts", "COLUMNS", "loom.document_drafts", frozenset()),
     ("server.auth.local_orgs", "COLUMNS", "loom.org_directory", frozenset()),
     ("server.core.org_admins", "CH_COLUMNS", "loom.org_admins", frozenset()),
@@ -231,6 +232,29 @@ def test_the_row_type_is_the_tables(module: str, row: str, table: str) -> None:
     keys = set(get_type_hints(getattr(importlib.import_module(module), row)))
     schema = set(column_names(table.removeprefix("loom."), materialized=False))
     assert keys == schema, keys ^ schema
+
+
+# (row type, its keyed read, table): the newest version of an owned link or alias as the
+# write path reads it. With the owner's (org, namespace, owner_uri) it is every column of
+# the tombstone, the re-sent tombstone or the moved row `item_links.owned_row` builds.
+OWNED_ROWS: list[tuple[str, str, str]] = [
+    ("LiveRow", "_LIVE_OWNED", "loom.item_links"),
+    ("LiveAlias", "_LIVE_ALIASES", "loom.address_aliases"),
+]
+
+
+@pytest.mark.parametrize(("row", "read", "table"), OWNED_ROWS)
+def test_an_owned_row_with_its_owner_is_the_tables(row: str, read: str, table: str) -> None:
+    from server.knowledge.domain import item_links
+    from server.knowledge.store import item_links as store
+
+    fields = get_type_hints(getattr(item_links, row))
+    keys = {"org", "namespace", "owner_uri", *fields}
+    schema = set(column_names(table.removeprefix("loom."), materialized=False))
+    assert keys == schema, keys ^ schema
+    listed = getattr(store, read).split("SELECT ", 1)[1].split(" FROM ", 1)[0]
+    selected = {c.rsplit(" AS ", 1)[-1].strip() for c in listed.split(",")}
+    assert selected == {"owner_uri", *fields}, selected ^ {"owner_uri", *fields}
 
 
 async def test_source_push_put_carries_every_persisted_registration_column() -> None:

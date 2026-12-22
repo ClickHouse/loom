@@ -14,7 +14,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-from server.memory.domain import code_change, served_label
+from server.core.ifc import UNTRUSTED_CLASSES
+from server.memory.domain import code_change, prompt_fence, served_label
 from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import (
     author_label,
@@ -24,6 +25,7 @@ from server.memory.domain.context_layout import (
     unshown_note,
     unshown_notes,
 )
+from server.memory.domain.cut_mark import rest_mark
 
 READER_EXCERPT_CHARS = 2000
 
@@ -87,7 +89,10 @@ def render_reader_block(
     beside the label would be a second instruction on one line. An out-of-date or
     upstream-changed hit prints no code note, and an out-of-date one names the writer of a
     row the caller did not write after its type (`by=`, from its event's `writer`, set
-    only on a server with sign-in). The block then opens with what was compared
+    only on a server with sign-in). The text of a hit copied from outside Loom
+    (`UNTRUSTED_CLASSES`), and the body of another claim copied so (`DisputeItem.copied`),
+    is fenced as data under one nonce drawn for the block, its links written as text
+    (`prompt_fence.fence_data`). The block then opens with what was compared
     (`code_change.compared`) and the legend of the labels printed (`served_label.legend`).
 
     A definition whose guidance carries a dispute object is followed, inside its
@@ -122,6 +127,7 @@ def render_reader_block(
     labels = []
     writer_shown = False
     read_named = False
+    nonce = prompt_fence.new_nonce()
     for h, lead, claims, noted in zip(ordered, leads, under, unshown_notes(disputes), strict=True):
         key = str(_get(h, "memory_key") or "")
         raw_type = str(_get(h, "memory_type") or "")
@@ -147,6 +153,8 @@ def render_reader_block(
             str(_get(h, "content_excerpt") or ""), stage, raw_type, json_text=True
         )
         text = excerpt[:READER_EXCERPT_CHARS]
+        if _get(h, "source_class") in UNTRUSTED_CLASSES:
+            text = _fenced(text, rest_mark(h), nonce)
         guidance = _get(h, "use_guidance")
         step = _get(guidance, "next_step") if guidance and not lbl else ""
         use = f" [use: {step}]" if step else ""
@@ -159,7 +167,7 @@ def render_reader_block(
         checks = "".join(f"\n  {c}" for c in check_lines(_get(h, "check_flags") or ()))
         items = ""
         for claim in claims:
-            line = dispute_item_line(claim, body_chars=None, read=not read_named)
+            line = dispute_item_line(claim, body_chars=None, read=not read_named, nonce=nonce)
             # Each line of the item is indented under the paragraph's first.
             items += "\n  " + one_item(line).replace("\n", "\n  ")
             read_named = True
@@ -174,6 +182,16 @@ def render_reader_block(
     legend = served_label.legend(labels, writer_shown=writer_shown)
     opening = [x for x in (compared, legend) if x]
     return "\n\n".join([*opening, *parts])
+
+
+def _fenced(text: str, mark: str, nonce: str) -> str:
+    """The `text` of a hit copied from outside Loom fenced as data, its links written as
+    text; the cut `mark` that ends a row served short stays after the fence, since Loom
+    wrote it."""
+    cut = bool(mark) and text.endswith(mark)
+    body = text.removesuffix(mark) if cut else text
+    block = prompt_fence.fence_data("content", body, nonce)
+    return block + mark if cut else block
 
 
 def _restatement_note(h: Any, keys_in_block: set[str]) -> str:

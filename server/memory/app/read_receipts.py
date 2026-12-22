@@ -763,6 +763,16 @@ def _document_items(hits: Iterable[Any], namespace: str) -> list[Item]:
     return [item for hit in hits if (item := document_item(hit, namespace)) is not None]
 
 
+def _documents_and_copies(hits: Iterable[Any], namespace: str) -> list[Item]:
+    """The document chunks `hits` are, each followed by the copies it lists in its
+    `alternates`, at the chunk and revision each names: the answer names a copy's
+    passage and serves its text, the same or its replacement, and `exclude` takes the
+    copy as read."""
+    return _document_items(
+        (each for hit in hits for each in (hit, *(_field(hit)("alternates") or ()))), namespace
+    )
+
+
 def search_items(input: Any, out: Any) -> list[Item]:
     """memory.search: the hits the answer returns, its taken-up hits with them, each
     under the namespace that holds it."""
@@ -786,13 +796,13 @@ def brief_items(input: Any, out: Any) -> list[Item]:
 
 
 def search_query_items(input: Any, out: Any) -> list[Item]:
-    """search.query: the hits its memory and knowledge sections kept. The memory hits are
-    the search's models (`_memory_hits`, one per row of the section in its order), not the
-    section's dumped rows, as many as the section holds: a reply cut to its budget holds
-    fewer (`_kept_view`)."""
+    """search.query: the hits its memory and knowledge sections kept, and the copies the
+    document hits list. The memory hits are the search's models (`_memory_hits`, one per
+    row of the section in its order), not the section's dumped rows, as many as the
+    section holds: a reply cut to its budget holds fewer (`_kept_view`)."""
     rows = (out.memory or {}).get("results") or []
     knowledge = [h for h in (out.knowledge or {}).get("results") or [] if isinstance(h, dict)]
-    return _hit_items(out._memory_hits[: len(rows)], input.namespace) + _document_items(
+    return _hit_items(out._memory_hits[: len(rows)], input.namespace) + _documents_and_copies(
         knowledge, input.namespace
     )
 
@@ -806,8 +816,8 @@ def pack_items(input: Any, out: Any) -> list[Item]:
 
 
 def knowledge_items(input: Any, out: Any) -> list[Item]:
-    """knowledge.search: the chunks the answer returns."""
-    return _document_items(out.results, input.namespace)
+    """knowledge.search: the chunks the answer returns, and the copies they list."""
+    return _documents_and_copies(out.results, input.namespace)
 
 
 def _stored_item(kind: str, doc: ReceiptedDocument) -> Item:

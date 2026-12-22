@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
 from server.insights.domain.objectives import BurnState, ObjectiveName
+from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
 
@@ -40,7 +41,7 @@ class OpsHealthOutput(BaseModel):
     overall: Literal["ok", "warn", "fail"]
 
 
-class ProjectionFailureListInput(BaseModel):
+class ProjectionFailureListInput(PerItemInput):
     org: str
     namespace: str | None = None
     # Only failures of this projection (the derived table, such as `memory_chunks` or
@@ -252,9 +253,10 @@ class OpsIncident(BaseModel):
     # (the org holds 80% or more of a limit that holds on this deployment) or
     # `source_contract` (a document source that breaks its contract: `deletion_lag`, one
     # shown to every reader of its namespace with no complete listing within twice its
-    # deletion bound, or `card_probe_failing`, one whose card's examples last found
-    # nothing or rely on a field its last complete listing lacked; listed to a caller that
-    # reads the org whole).
+    # deletion bound, `card_probe_failing`, one whose card's examples last found
+    # nothing or rely on a field its last complete listing lacked, or `requalify_failed`,
+    # a worker source whose qualification run no longer proves a word an earlier run
+    # proved; listed to a caller that reads the org whole).
     kind: Literal["readiness", "provider", "worker", "requests", "quota", "source_contract"]
     # Which one: the readiness check, the provider, the worker, the SLO class (`code`,
     # `search`, `read`, `write`, `admin`), the limit's unit (`memories`, `documents`,

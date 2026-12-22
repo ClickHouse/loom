@@ -90,6 +90,9 @@ Native assistant admission, tool and model budgets.
 | `LOOM_ASSISTANT_BUDGET_SHARE` | `float` | `0.5` |  | The share of a namespace's daily model cost cap the assistant may spend, so questions cannot spend what the capped workers and request steps need. |
 | `LOOM_ASSISTANT_CONCURRENT_ANSWERS` | `int` | `2` |  | Answers one web process runs at once per namespace (a replica runs its web workers' count times this); bounds how far answers that each passed the cap check can overshoot it. |
 | `LOOM_ASSISTANT_ANSWER_CEILING_USD` | `float` | `0.1` |  | USD reservation ceiling per answer. Unknown usage retains the reserved cost as an estimate; real unpriced models are refused before a send. Zero refuses calls. |
+| `LOOM_ASSISTANT_PROMPT_CACHE` | `bool` | `True` | live | Mark the answer loop's stable prompt prefix cacheable on the anthropic and bedrock routes; false sends no marker, and no answer waits on another. |
+| `LOOM_ASSISTANT_PROMPT_CACHE_TTL` | `'1h' \| '5m'` | `'5m'` | live | How long the provider keeps a marked prefix: `5m` (its default, sent as no ttl) or `1h`; a model that refused the ttl is sent none. |
+| `LOOM_ASSISTANT_PROMPT_CACHE_WAIT_S` | `float` | `10.0` | live | Seconds an answer's first model call waits, at most, for the answer writing the same prompt prefix to the provider's cache to begin its response; 0 sends at once. |
 | `LOOM_ANSWER_JUDGE_MAX_INPUT_TOKENS` | `int` | `32000` | live | The online answer judge's input token budget, which its fingerprint names (`answer_judge.fingerprint_in_force`). |
 
 ## Auth
@@ -273,6 +276,14 @@ Caps and pacing for insights.query. The statement caps are pinned as a MAX in th
 | `LOOM_CH_ANALYSIS_PROBE_INTERVAL_S` | `float` | `60.0` | live | Seconds between two probes of the analyst user in each web process; a problem an admin fixes, or a repair a write makes, shows within one interval. |
 | `LOOM_CH_PROFILE_ANALYST` | `str` | `''` |  | The operator's settings profile that insights.query's and the SQL surface's profiles inherit first, under Loom's pins and caps, which win. Empty = none. |
 | `LOOM_CH_ANALYST_HOST` | `str` | `''` |  | Host of a second compute, on the same storage and access entities, for every statement run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty = LOOM_CH_HOST. Under the Postgres authority `loom migrate` splits the SQL surface's connections over both computes' replicas: run it after setting this or changing either compute's number of replicas. |
+
+### Document sets of insights.query (`doc_sets`)
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_INSIGHTS_DOC_SETS_MAX` | `int` | `8` | live | Most named document sets one insights.query statement reads; a request with more is refused (422 limit_exceeded naming this setting). |
+| `LOOM_INSIGHTS_DOC_SET_MAX_DOCUMENTS` | `int` | `10000` | live | Most documents one set holds; a set with more is cut here and flagged (`truncated`, `cut.reason: "cap"`), and the statement still runs. |
+| `LOOM_INSIGHTS_DOC_SET_RESOLVE_TIMEOUT_S` | `float` | `5.0` | live | Seconds the sets of one statement take to resolve; a set still resolving then joins the statement with what it holds, flagged (`truncated`, `cut.reason: "deadline"`). |
 
 ### Traffic classes
 
@@ -1301,6 +1312,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_MAX_BYTES` | `int` | `21474836480` | live | Bytes the upload parts of one chat archive import may hold together; a dry run past it is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes. |
 | `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_JOBS_MAX_PER_ORG` | `int` | `2` | live | Archive import jobs of one org that may be previewing, queued, running, waiting to undo or undoing at once; a dry run past it answers OVERLOADED (busy) and writes nothing. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` | `int` | `86400` | live | Seconds after which a source's next pass lists every file, not only those changed since the last one: what finds a file trashed or moved out of a folder. |
+| `LOOM_KNOWLEDGE_SOURCE_ROLLING_MARGIN_HOURS` | `int` | `48` | live | Hours before a rolling Drive source's window ends that a copy is derived again; at least 25, before its expire age (docs/architecture/source-governance.md#rolling-sources). |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES` | `int` | `67108864` | live | Bytes of one file a sync downloads or exports; a larger file is not ingested. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_CAP_SHARE` | `float` | `0.25` | live | The share of a namespace's daily LLM cost cap the sync may spend mining changed documents for decisions, counted over its own calls; the rest stays for requests. |
 | `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS` | `int` | `10` | live | Days a Slack source's token may stay revoked before its copies are deleted for good; a rotation before then deletes nothing. |
@@ -1316,6 +1328,8 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_REPLACES_MAX` | `int` | `10` | live | The most documents one `replaces` list names (add, upsert, a bulk_add entry, update_metadata), 1 to 100; more is refused with 422 `replaces_limit`. Frontmatter `replaces` and `supersedes` entries past it are stored, not linked, with a warning. |
 | `LOOM_KNOWLEDGE_RELATIONS_MAX` | `int` | `256` | live | The most relations (relation_verb entries not tombstoned, memory verbs included) a namespace registers, 16 to 4,096; a new one past it is refused with 422 `relations_max`. |
 | `LOOM_KNOWLEDGE_RELATION_ATTRIBUTES_MAX` | `int` | `16` | live | The most typed attributes one relation declares, 1 to 64; more is refused with 422 `relation_attributes_max`. |
+| `LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX` | `int` | `2000` | live | The link rows one item may own over all its asserters, 100 to 20,000. Past it a write keeps its strong links first; the rest are counted in the source's `links_capped`, not stored. |
+| `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` | `int` | `180` | live | Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent. |
 
 ## Live
 
@@ -1351,6 +1365,8 @@ The MCP transport: tool listing, lean results, session runs.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY` | `float` | `0.3` |  | loom_search's default floor: a knowledge hit under this cosine similarity is left out when the request sets no `min_similarity`. A literal match (under `literal: "auto"`, a words or key match too) is kept at any similarity. |
+| `LOOM_MCP_LOOM_SEARCH_CATALOG_ENABLED` | `bool` | `True` | live | Whether search.query's first page carries the `catalog` section, the catalogue cards the query names or means. |
+| `LOOM_MCP_LOOM_SEARCH_CATALOG_MIN_SIMILARITY` | `float` | `0.3` | live | Cosine similarity a catalogue card's line needs to be a loom_search hit; a card whose name the query names exactly is served whatever its similarity. |
 | `LOOM_MCP_LOOM_SEARCH_PROFILE_MIN_SIMILARITY` | `float` | `0.38` |  | loom_search's profile leg: sections the words missed pass by cosine against `label\nvalue` at this hard floor. 0 = lexical only. |
 | `LOOM_MCP_LOOM_SEARCH_PROFILE_SOFT_SIMILARITY` | `float` | `0.3` |  | Cosine floor of loom_search's profile leg for a question about the user only (the soft tier). |
 | `LOOM_MCP_LOOM_SEARCH_PROFILE_MARGIN` | `float` | `0.08` |  | Lead a profile section must have over the namespace's runner-up to pass loom_search's soft tier. |
@@ -1827,6 +1843,9 @@ memory.search: legs, fusion, ranking and gates.
 | `LOOM_MEMORY_SEARCH_DEFAULT_NAMESPACE_SCOPE` | `'this' \| 'all_mine'` | `'this'` | live | Default `namespace_scope` when a request leaves it unset. "this" reads the addressed namespace only; "all_mine" also reads the caller's own namespaces (the MCP loom_search asks for it by name), see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. memory.for_file follows it for a request that names its repository: under "all_mine" it also serves the rows the caller wrote in their other namespaces. |
 | `LOOM_MEMORY_SEARCH_FANOUT_KINDS` | `str` | `'memory'` | live | Namespace kinds an all_mine fan-out spans (memory.search, conversation.search, MCP loom_search; knowledge.search reads knowledge_search_fanout_kinds): comma list over loom.namespaces.kind; a namespace with no kind row stays; "" = every kind. Code and QA indexes are reached by name or their own tools (measured sweep of 24 namespaces: 6.2 s). |
 | `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES` | `int` | `32` | live | Upper bound on how many of the caller's namespaces an all_mine fan-out reads besides the addressed one; memory.search names the rest in `namespaces_skipped`, and search.query, conversation.search and skill.list in a `fanout_limit` coverage leg. Every memory leg issues at least one statement per namespace. A guard, not a tuning knob: set well above what one person holds, so it bounds a runaway sweep rather than trimming normal ones. |
+| `LOOM_SEARCH_TOP_K_MAX` | `int` | `100` | live | Most hits a search.query section or a knowledge.search returns; a request past it is refused naming this setting, and loom_search clamps it. Raise it past 100 only once every replica runs a build that knows it. |
+| `LOOM_SEARCH_SOURCES_MAX` | `int` | `32` | live | Most source names, and most source kinds, one search filters by (`sources`, `kinds`); a request past it is refused naming this setting. |
+| `LOOM_SEARCH_EXCLUDE_MAX` | `int` | `200` | live | Most refs one search may name in `exclude`; a request past it is refused naming this setting. |
 | `LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S` | `float` | `8.0` | live | Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json, builtin:cohere, builtin:openai or builtin:local) may take to answer, connect included; past it the search keeps its input order and says so in `degraded`. It also bounds builtin:local for code.search. |
 | `LOOM_MEMORY_SEARCH_CODE_CHANGED_PLACES` | `int` | `3` | live | Places a memory or knowledge search hit moves down within the served results when its linked code (or a knowledge hit's section's described code) changed, was not found again or is gone, and a memory hit when a memory it rests on changed after it was written or last confirmed, or when it is a refuted hypothesis or a row set aside (0 moves nothing). |
 | `LOOM_MEMORY_SEARCH_KEY_AXIS` | `'auto' \| 'on' \| 'off'` | `'auto'` | live | Key-embedding axis on the fact leg: "on" scores least(value_dist, key_dist) and reads both vector columns (measured 399 vs 203 MB/query on a 30k-row namespace); "off" reads the value vector only; "auto" turns it on per namespace when its key-reuse share is at or above memory_search_key_axis_auto_reuse_share (re-read in the background once memory_search_key_axis_auto_ttl_seconds old; a failed first probe reads as off). A per-request `key_axis` wins. |

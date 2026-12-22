@@ -198,8 +198,9 @@ LOOM_EMBEDDING_MODEL=local
 ```
 
 The server image carries the local model; a source install needs the `local-embedder`
-extra and downloads missing model files on first use. On the released stack it is
-already the embedder ([keep it](#recommended-use-the-dashboard)).
+extra and downloads missing model files on first use, or reads them from a directory
+copied in ([run with no network](../operations/run-with-no-network.md)). On the released
+stack it is already the embedder ([keep it](#recommended-use-the-dashboard)).
 
 For another service that implements the OpenAI embeddings API, configure its API
 root, model ID and native output width:

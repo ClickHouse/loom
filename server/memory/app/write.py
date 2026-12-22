@@ -31,6 +31,7 @@ from server.memory.api.models_crud import (
 )
 from server.memory.app import blacklist_guard, kind_status, pg_admission, scan_ceiling
 from server.memory.app import provenance as app_provenance
+from server.memory.app.provenance import stored_evidence_class
 from server.memory.app.reused_vectors import ReusedVectors
 from server.memory.app.set_commit import (
     VerdictStale,
@@ -62,7 +63,7 @@ from server.memory.domain.value_shape import value_shape_advisories
 from server.memory.store import key_write_lock, pg_memory, review_gate
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import ContendedBeforeCommitError, HeadMoved
-from server.memory.store.rows import next_version, version_over
+from server.memory.store.rows import MemoryRow, next_version, version_over
 from server.observability import degradations
 from server.settings import settings
 
@@ -612,6 +613,9 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "source_trace": source_trace,
         "actor": writer_actor,
         "source_class": source_class,
+        # A new value states its own class: one the caller left out stores '', and a
+        # restatement keeps the live value's (`_evidence_class`).
+        "evidence_class": w.evidence_class,
         # The embedding row below carries it too; the row every mirror copies from must.
         "source_resource_id": input.source_resource_id,
         "version": version,
@@ -757,6 +761,17 @@ async def _verdict_generations(w: _SetWrite) -> dict[tuple[str, str], int]:
     return {**captured, **w.policy}
 
 
+async def _evidence_class(input: MemorySetInput, restated: MemoryRow | None) -> str:
+    """The evidence class a set stores: the caller's (`stored_evidence_class`), else, on a
+    restatement of the live value, the class that value holds, so a reinforcement that
+    states none, or one before every live process stores the class, keeps what its first
+    writer stated; else ''."""
+    declared = await stored_evidence_class(input.evidence_class)
+    if not declared and restated is not None:
+        return restated.evidence_class
+    return declared or ""
+
+
 async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> MemorySetOutput:
     """One pass of memory.set's phases. The shared request state is `w` (_SetWrite).
     Early returns: a lock/pin refusal, the non-embedded path, a dry-run 'rejected', a
@@ -795,6 +810,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         expires_at=expires_at,
         restated=_restated,
         head=head,
+        evidence_class=await _evidence_class(input, existing if _restated else None),
     )
     if pg.enabled():
         # Before the guards: what they checked is what the commit holds the write to.

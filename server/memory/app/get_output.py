@@ -104,6 +104,7 @@ def row_output(
         verified_by=row.verified_by,
         actor=row.actor,
         source_class=row.source_class,
+        evidence_class=row.evidence_class,
         source_trace=trace_body(row.source_trace),
         source_resource_id=row.source_resource_id,
         **_lock.lock_state(row),

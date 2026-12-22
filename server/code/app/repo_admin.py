@@ -65,7 +65,7 @@ from server.code.domain.index.remote import (
 )
 from server.code.domain.index.repos import registry_repos
 from server.core import governance_journal, leases, org_quota, pg_registry, write_deadline
-from server.core.ch import decision_reads, own_write_reads, sequential_reads
+from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -290,12 +290,8 @@ async def _register(
     # check. Taken before the namespace's own claim in every add path, so none waits on
     # another.
     async with account_change(org, _branch_claim_key(repo, git_remote, branch)):
-        # A fresh registry, read under the claim: an add that finished meanwhile is seen. A
-        # failed read keeps the last snapshot, which may not hold it: no add on that. Its
-        # answer decides the duplicate check, so the condition cache is off for it.
-        with decision_reads():
-            read = await reg.read_registry()
-        if not read:
+        # A failed refresh keeps the old snapshot, which can miss a competing add.
+        if not await reg.read_registry():
             raise GrantBusyError("the self-service registry cannot be read; retry shortly")
         if _indexed(org, repo, git_remote, branch):
             # The namespace that holds it may be restricted: it is not named.

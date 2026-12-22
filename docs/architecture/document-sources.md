@@ -308,10 +308,11 @@ worker starts at most 8.
 Some kinds list or feed changes in a way that cannot report a deletion, a move, or an edit
 to a child record that leaves the parent's revision alone. Such a kind registers a
 revalidator (`server/knowledge/app/revalidation.py`), and each turn of one of its sources
-ends with a revalidation pass: the turn's last phase, inside the turn's sync gate and on
-the turn's [upstream budget](upstream-budgets.md). The pass runs only after a turn that
-ended `ok`, while the pass's document and time bounds are not reached. A mirrored source
-runs none.
+ends with a revalidation pass: the turn's last phase that reads the upstream, inside the
+turn's sync gate and on the turn's [upstream budget](upstream-budgets.md); only the
+[links catch-up](links.md#writing-links), which fetches nothing, runs after it. The pass
+runs only after a turn that ended `ok`, while the pass's document and time bounds are
+not reached. A mirrored source runs none.
 
 - **What it hands over.** The pass reads the source's copies in address order from where
   the last pass stopped, 500 addresses a read and at most 40 reads a pass, so a source
@@ -379,6 +380,49 @@ kind raises. Each `RevalidationCopy` carries the copy's address, item id, revisi
 when its live version was written and the string values of its metadata, never its text.
 `run.turn` is the turn's record, which the kind's write path takes, and `run.cut_by()`
 names the turn's bound once it is reached.
+
+### A source past its deletion bound
+
+A namespace admin can set the deletion action of a source shown to every reader of its
+namespace to `withhold` (`deletion_lag_action`,
+[the admin's choice](source-contract.md#the-admins-choice)). While its deletion clock is
+past its bound ([the withhold action](source-contract.md#the-withhold-action)), its
+documents are left out of every served read, as a worker's copies are past their withhold
+bound ([copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)):
+a search, grep, a list, a page of hits, the read of one document, the documents
+`knowledge.inspect` names, the worklist and the agents' drafts. A document is the
+source's when its stored rows carry the tag `source:<name>`. The rows are not changed,
+so the documents are served again once a full listing brings the clock within its bound.
+With `flag`, the default, the clock shows `behind` and the documents are served. A
+mirrored source or a worker copy follows its own rule, and the action leaves it out.
+
+A process reads a namespace's withhold cards, with their sources and the sources' newest
+clocks rows, beside the copy stamps but apart from them, keeps the answer for 30 s, and
+judges each clock on every request. Requests that miss the same namespace at the same
+moment share one read. A card applies on every process, the one that wrote it included,
+within 30 s. While a withhold applies in a namespace, a statement over its documents
+leaves the source out by a subquery over the documents table, and a read of named
+addresses reads their tags once for the list. A search of the namespace scans instead of
+reading the vector index, and the vector leg names it in `skipped` as `filtered`, which
+costs more CPU for each search.
+
+A read that cannot learn what is withheld leaves documents out rather than serve them,
+keeps nothing of it, and its `degraded` notes say `knowledge: source_withhold_unread`:
+
+- **Cards.** A card read that fails answers a namespace from its last answer up to 600 s
+  old; a namespace with none leaves out every document that carries a `source:` tag.
+- **Sources.** A registry read that fails withholds every source whose card says
+  `withhold`.
+- **Clocks.** A clocks read that fails withholds every live native source whose card says
+  `withhold`; a mirrored source, a worker copy and a removed source stay out of it.
+- **Tags.** A tags read that fails leaves out every address it asked that is no copy
+  address.
+
+A reader to which a missing address means a deleted document, such as
+`knowledge.access.explain` or the head read of a stored reference, refuses instead for an
+address that is no copy address in a namespace whose card read failed with no last answer,
+or whose registry, clocks or tags read failed. Copy stamps that cannot be read leave out
+copy addresses alone, as they always do.
 
 ## A source a worker syncs for an agent
 
@@ -1151,8 +1195,9 @@ embedding: by the next request on the process that took the worker's commit, and
 
 The address decides: a document a member stored under the source's address prefix
 (`source-doc:<source id>:`) in the source's namespace is withheld with the copies and
-stays stored. An address of any other form is never withheld, and a read of one costs no
-statement.
+stays stored. An address of any other form is never withheld with the copies; a source
+set to withhold leaves its own documents out by their tag
+([a source past its deletion bound](#a-source-past-its-deletion-bound)).
 
 A withheld copy is still seen by the readers that do not serve it, each for one reason:
 
@@ -1778,7 +1823,9 @@ document. Between the owner's retirement and the other source's next listing of 
 file, the document is missing; that gap is the cost of keeping one owner per address
 there. A mirror stores duplicate chunks for a file two mirrored sources reach instead,
 and a later copy reuses the vectors an earlier copy of the same file already stored
-([vector cost](failure-and-recovery.md#vector-cost)).
+([vector cost](failure-and-recovery.md#vector-cost)), except a Drive copy: a Drive source
+is rolling and reuses no stored vector, and derives each copy again before its window
+ends ([rolling sources](source-governance.md#rolling-sources)).
 
 A mirrored predecessor never makes `add` of its name answer `SOURCE_DELETE_PENDING`,
 since mirror ownership goes by source id, and it counts toward no source quota while it
@@ -2226,7 +2273,12 @@ the public fallback. No reranking provider receives the provisional pools.
   records, of recall credit (it writes none to `loom.memory_usage_events`), nor a
   generation's captured text, depends on the mirror. Every request that runs a mirror
   leg is marked, whether or not anything was admitted, since marking on admission would
-  tell existence. The costs are accepted:
+  tell existence. A count of the copies a call's per-item scope leaves out reads the
+  mirror and is no mirror leg: it serves no copy, counts only copies the caller's own
+  check admits, runs as private work, and its number reaches the answer's `applied`
+  entry alone, so it leaves the request unmarked whatever the mirror holds ([which reads
+  serve per-item
+  content](access-lists.md#which-reads-serve-per-item-content)). The costs are accepted:
   - `knowledge.reads` names no address a marked request read, a namespace document's
     included;
   - every marked knowledge read drops out of `cost.summary` by `user_id`, `operation`
@@ -2241,10 +2293,12 @@ the public fallback. No reranking provider receives the provisional pools.
     `unsupported`;
   - the assistant's step list cannot say a marked tool call failed;
   - every session whose request runs a mirror leg is flagged, and a prompt-recall
-    `context.pack` runs one, so while a namespace lists an active mirrored source every
-    Loom hook of a session over it stops after its first recall, reads included, and a
-    browser that has shown a flagged answer in the dashboard sends no `ui.vitals`
-    ([the session rule](#the-session-rule)).
+    `context.pack` that sends `include_per_item: true` runs one, so while a namespace
+    lists an active mirrored source every Loom hook of a session over it stops after
+    that recall, reads included, and a browser that has shown a flagged answer in the
+    dashboard sends no `ui.vitals` ([the session rule](#the-session-rule)). A pack that
+    does not send it serves no mirrored passage and only counts them, so it flags no
+    session and the hooks go on.
 
   The assistant front end's token record of a marked answer is a spend row under
   exception 2 that only the deployment's operator reads; the conversation itself lives
@@ -4001,15 +4055,15 @@ requests. That design has to answer what this page found:
 
 ClickHouse, additive migrations:
 
-| Table                              | Key                                                           | Holds                                                                                                                                                                                                                                                                                                                                                               |
-| ---------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.knowledge_sources` (columns) | `(org, namespace, name)`                                      | `source_kind`, `credential_mode` (default `shared`), `access` (default `namespace`), `owner_subject`, `items_json`, `options_json` (a crawl's `directory_subject` and `subjects`; `mine_decisions: false` on a shared source whose mining is off; a shared native source's `kind_options`), `secret_enc`                                                            |
-| `loom.knowledge_mirrors`           | `(org, namespace, mirror)`                                    | `deleted` (written once a namespace erasure or the mirror-erase command has erased the mirror); at most one live mirror per namespace                                                                                                                                                                                                                               |
-| `loom.knowledge_mirror_latch`      | one row                                                       | `set_at`: the deployment once had the switch on; the mirror-erase command deletes it last. It holds no memory content. Under the Postgres authority it is a Postgres row, which also holds the boot copy's `keeper_copied_at`, and the erase clears `set_at` and keeps the row ([the latch under the Postgres authority](#the-latch-under-the-postgres-authority)). |
-| `loom.documents` (column)          | as today; in a mirror `source_uri` is `<address>#<source id>` | `access_json`: a mirrored document's permission list (`emails`, `owner`, `groups`, `domains`, `anyone`, `unread`); empty elsewhere; under the Postgres authority it rides in the head's `row` jsonb, no migration                                                                                                                                                   |
-| `loom.knowledge_source_listings`   | `(org, namespace, source_id)`                                 | `name`, `started_at` (the start of the source's last complete listing), `version`; `namespace` is the mirror                                                                                                                                                                                                                                                        |
-| `loom.knowledge_group_members`     | `(org, namespace, source_id, group)`                          | `name`, `members`, `read_at`, `deleted`, `version`; `namespace` is the mirror                                                                                                                                                                                                                                                                                       |
-| `loom.connected_accounts`          | `(org, subject, kind)`                                        | `connection_id`, `account_id`, `workspace_id`, `account_email_enc`, `scopes`, `credential_enc`, `active`, `refresh_id`, `connected_at`, `disconnected_at`, `version`                                                                                                                                                                                                |
+| Table                              | Key                                                           | Holds                                                                                                                                                                                                                                                                                                                                                                       |
+| ---------------------------------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.knowledge_sources` (columns) | `(org, namespace, name)`                                      | `source_kind`, `credential_mode` (default `shared`), `access` (default `namespace`), `owner_subject`, `items_json`, `options_json` (a crawl's `directory_subject` and `subjects`; `mine_decisions: false` on a shared source whose mining is off; a shared native source's `kind_options`, a Drive source's `rolling_days` and `rolling_rederive` among them), `secret_enc` |
+| `loom.knowledge_mirrors`           | `(org, namespace, mirror)`                                    | `deleted` (written once a namespace erasure or the mirror-erase command has erased the mirror); at most one live mirror per namespace                                                                                                                                                                                                                                       |
+| `loom.knowledge_mirror_latch`      | one row                                                       | `set_at`: the deployment once had the switch on; the mirror-erase command deletes it last. It holds no memory content. Under the Postgres authority it is a Postgres row, which also holds the boot copy's `keeper_copied_at`, and the erase clears `set_at` and keeps the row ([the latch under the Postgres authority](#the-latch-under-the-postgres-authority)).         |
+| `loom.documents` (column)          | as today; in a mirror `source_uri` is `<address>#<source id>` | `access_json`: a mirrored document's permission list (`emails`, `owner`, `groups`, `domains`, `anyone`, `unread`); empty elsewhere; under the Postgres authority it rides in the head's `row` jsonb, no migration                                                                                                                                                           |
+| `loom.knowledge_source_listings`   | `(org, namespace, source_id)`                                 | `name`, `started_at` (the start of the source's last complete listing), `version`; `namespace` is the mirror                                                                                                                                                                                                                                                                |
+| `loom.knowledge_group_members`     | `(org, namespace, source_id, group)`                          | `name`, `members`, `read_at`, `deleted`, `version`; `namespace` is the mirror                                                                                                                                                                                                                                                                                               |
+| `loom.connected_accounts`          | `(org, subject, kind)`                                        | `connection_id`, `account_id`, `workspace_id`, `account_email_enc`, `scopes`, `credential_enc`, `active`, `refresh_id`, `connected_at`, `disconnected_at`, `version`                                                                                                                                                                                                        |
 
 This is an authentication control registry, keyed by canonical sign-in owner across
 namespaces, like the sign-in and revocation registries. It is not a memory-content row:

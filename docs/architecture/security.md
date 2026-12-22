@@ -435,7 +435,8 @@ A restricted namespace's note is its gate's (`_check_restricted`): on a reposito
 which a token wielding the role reads on its own authority whether or not the claim
 names the repository, and on the own-role factor when the direct grant reaches the role;
 any other restricted namespace the claim does not name refuses without it, and an update
-of a restricted namespace reads the gate's answer (`authz.restricted_refusal`). The
+of a restricted namespace and the restriction of a standard one
+(`namespace.admit_restrict`) read the gate's answer (`authz.restricted_refusal`). The
 gate's message is a missing name's for a token whose claim does not cover the
 namespace, and the generic line for one whose claim covers it (by name or `*`), so its
 note is the one thing that tells a token holding the role whether a restricted
@@ -457,7 +458,8 @@ that decides it):
 - the MCP refusals of a namespace, collection, code or tracker index the token may not
   read (`mcp_auth._not_accessible_result`, `access_refusal.refusal`);
 - the update of an existing namespace (`registration.not_admin_error`) and, on the
-  restricted gate's own-role factor only, of a restricted one;
+  restricted gate's own-role factor only, the update of a restricted one and the
+  restriction of a standard one;
 - a shared document source, a tracker source's rotation or removal, an inbox's owner or
   admin side, a post to an inbox and a task watch;
 - a copy, a copy rule's save, run or deletion, a cross-promotion, a procedure fork, a
@@ -866,6 +868,10 @@ names the namespace, so a caller whose token does not name it has the call run. 
 retry of `tracker.source.remove` that is not served its stored answer answers
 `NOT_A_SOURCE` once the removal landed, and a client reads that as done; a retry of
 `tracker.source.set_mapping` writes the same mapping again.
+`namespace.register` records at admin the check that admits turning a namespace
+restricted. For the owner a first write named, who completes the registration without
+the admin check, it is the only one the call makes. A repeat by a caller the restricted
+gate does not admit at admin there has the call run, and the handler refuses the update.
 
 The answer of a row-scoped op also records the namespace its handler admitted the caller
 on as the one that holds the row, and a repeat of the key is served it only once
@@ -3808,7 +3814,9 @@ while it starts: a send made before that, such as the fetch of a missing local m
 file, goes by the process's startup settings. A run that must send nothing sets both
 `LOOM_OUTBOUND_HOSTS_MODE=enforce` and `LOOM_OUTBOUND_HOSTS_IMPLICIT=false` in its
 environment, or `outbound_hosts_mode` and `outbound_hosts_implicit` in its settings
-file.
+file. A start whose model file is missing, and whose fetch is refused or fails, logs one
+line that names the directory to copy in and
+[run with no network](../operations/run-with-no-network.md), which gives that setup.
 
 Saving false is refused (409 `PRECONDITION_FAILED`, reason `fleet_not_ready`) while a
 live process runs a release that does not read the setting, which would keep listing the

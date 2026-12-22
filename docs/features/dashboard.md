@@ -917,7 +917,7 @@ The states of a filtered search:
   "No passage matches." An answer that is missing a part and lists no passage shows its
   count over the notice of what is missing, and neither sentence.
 - **Refused.** The server's words show under the control the refusal is about: the order
-  (`ORDER_RECENT_NEEDS_LEXICAL`, `ORDER_RECENT_NEEDS_A_WORD`), the date range
+  (`ORDER_RECENT_NEEDS_A_WORD`), the date range
   (`DATE_RANGE_EMPTY`) or the query (`TOO_MANY_TOKENS`). The passages on screen stay.
   A search that names live sources takes no filter on stored passages, and its refusal
   shows as the panel's own line.
@@ -928,7 +928,8 @@ The states of a filtered search:
   next page and adds it, takes no second press while the page loads, and is gone after
   the last page. A cursor refused as made for other filters (`CURSOR_FILTERS_CHANGED`)
   starts the list again from its first page. In the other order **Show more** asks for
-  ten more passages, up to a hundred.
+  ten more passages, up to a hundred, or up to the server's `search_top_k_max` once a
+  request past that setting was refused.
 
 An answered search has **Report missing knowledge…** in its status row, with passages or
 with none, which files the search as Recall's button does. A collection's search, the
@@ -2059,22 +2060,50 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   reads), progress, who reads it and its last successful sync. A field the server does
   not send reads "—". The [sources table](knowledge.md#document-sources) says who changes
   them.
-- **Catalogue** and **Live** say what they will show once the server serves it, and read
-  nothing.
+- **Catalogue**: each source's [catalogue card](knowledge.md#catalogue) as the server
+  answers the reader, read each time the tab opens and on **Refresh**, never on the
+  Library's load: the name, kind and type, the mode, the quality tier, the state and the
+  authority grade in words (each with what it means in a tooltip), then the description,
+  tags, document count, the four clocks (each "<Clock>: <state> · at <time> · within
+  <bound>"), capability words, archive, the first 10 items (**Show all** lists the rest),
+  the summary line of a source that follows more channels than it lists, waiting
+  channels, and a warning when the card's examples found nothing or its fields are no
+  longer provided. The repository document sets and the pushed sets follow. A namespace
+  admin's cards add the spend over 30 days, the upstream rate and the card's lint
+  findings, and **Edit card…** on a source's card; the tab shows only what the answer
+  carries, so a reader sees what the API answers them. With no source it names
+  `knowledge.source.add`; past 20 pages of cards it says more exist and names
+  `loom sources catalog`; a failed read shows the error with its request id, and a
+  server without the catalogue has no Catalogue tab.
+- **Live** says what it will show once the server serves it, and reads nothing.
 
 All documents, **My files** and a repository's trunk have no document sources of their
 own: opened there, the panel says so.
 
 A source's name opens its details in fixed sections. Every reader of the place sees
-**Overview** (its kind and what it reads, who connected or added it, its last sync, the
-opt-out line of a Slack source and the documents it wrote) and **Coverage** (how far its
-import has come). The place's administrator also sees **Contract**, **Access** (who reads
+**Overview** (its card, then its kind and what it reads, who connected or added it, its
+last sync, the opt-out line of a Slack source and the documents it wrote) and **Coverage**
+(how far its import has come). The card shows the description, tags, authority grade and
+archive, and the four clocks and the quality tier from one catalogue read of the source,
+the details' only clocks; a failed read says "Clocks could not be read" with its request
+id. The place's administrator also sees **Contract**, **Access** (who reads
 its copies, its legal holds, its retention and the **Excluded** list), **Content** (the
 files a required regression suite holds) and **Jobs**, and in **Coverage** a Slack
 source's channels with **Read again…** and **Remove from this source**. **Access** also
 shows to a reader who may change an assigned source's **Excluded** list: the subject that
 assigned it and a platform administrator. A section a
 reader does not see is not drawn, and one with nothing in it yet says so.
+
+**Edit card…**, at the end of the Overview's card for the place's administrator and on a
+source's card in the Catalogue, opens one dialog for every text field of the card: the
+description (500 characters), up to 8 tags, the authority grade, the examples as a JSON
+list (a parse error names its line and column), **Archived on** and **Preferred
+sources**, and each item's description and, on a channel, its tags, in pages of 50 with a
+filter. The items are the card's own, so a followed channel has its row. Save sends only
+the changed fields in one call. A refusal of the card lint shows the server's sentence
+and each finding, and nothing is saved; advice is shown before the dialog closes. When
+a server a release behind ignores a field, the dialog names it ("Saved without the
+authority grade. Try again after the upgrade.") and stays open.
 
 In **Access**, **Explain access** takes an item (its address as its source names it) and a
 person (an email or a sign-in subject), and says whether that person can read the item
@@ -2344,12 +2373,20 @@ links), each citation drawn as a number by where it first appears, as the search
 numbers it, then its **Sources**, one row per citation as the server checked it, led by the
 same number, which in the text links to its row once the check ends, named as the reader
 knows it (a memory by its key, with its kind and version in the row's tooltip), a memory
-or document citation found in Loom opening where the dashboard shows it (named, and opening
-nothing, while the conversation is about another namespace than the header's), a help citation
-found in the build's docs linking its section on the docs site, and any citation not found
-reading "not confirmed" with why, and a label for the answer's
+found in Loom opening in the drawer (named, and opening nothing, while the conversation is
+about another namespace than the header's), a document found in Loom named by its title and
+any section it cites ("Refund policy § Refunds"), then its date's month and year ("Mar 2026";
+the tooltip says whether it was created or last changed then), linking to its page at its
+source in a new tab when it has an https link, else to the document in the Library (in
+place for the header's namespace, otherwise loading the Library on the namespace it was read
+in), a help citation found in the build's
+docs linking its section on the docs site, and any citation not found reading "not
+confirmed" with why, linking nowhere, and a label for the answer's
 [support](../architecture/assistant.md#support), none on an answer that makes no claim,
-such as a greeting or an abstention. While it answers, its working line names the latest call
+such as a greeting or an abstention. An abstention lists, before any sources, what it
+searched ("Searched: Wiki; all sources") and each part it did not search, with its state and
+any reason ("Not searched: conversations (cut off: ran out of time)"), by
+[one rule](../architecture/assistant.md#what-an-abstention-lists). While it answers, its working line names the latest call
 it made ("Read the audit"), or "Answering…" before the first; a call that failed or was refused
 reads "Couldn't read …", muted. Under the finished answer the disclosure **What it read (n)**
 lists every call (see [steps](../architecture/assistant.md#steps)). **Stop** ends an answer;
@@ -2593,7 +2630,8 @@ entity type draft has a tick box, **Accept** and **Reject**, each named by the e
 ("Accept customer"); above the drafts, **Select all**, **Accept selected** and **Reject
 selected** count the ones ticked. Accept sends the draft's own
 `namespace.register_ontology` write, one draft at a time, and then shows "customer:
-Accepted" in place of the buttons; a bulk accept says "Accepted 1 of 2…" as it goes and
+Accepted" in place of the buttons; a bulk accept says "Accepted 1 of 2…" as it goes,
+keeps each draft it has still to send out of the selection with its buttons locked, and
 names each draft that failed. Reject shows "customer: Rejected" at once and raises a notice
 with **Undo**, which has no clock: the rejects are held while it shows, and Undo sends
 nothing and gives the drafts their buttons back. They are sent when the notice leaves (its
@@ -3988,6 +4026,13 @@ routes serve the dashboard; they are not an integration surface.
 - `collection.document_rules_set` (hidden from MCP): a collection's **Document rules…**
   dialog saves with it, and its **Apply to child collections** calls it once per child
   the person administers that lacks a rule ([document rules](#document-rules-and-protection)).
+- `knowledge.catalog`: the Document sources' **Catalogue** tab reads its pages, up to
+  20, each time the tab opens, at **Refresh** and when an Edit card dialog it opened
+  closes, with the viewer role on the namespace and, for a namespace admin, the card
+  lint. A source's details read its card's clocks and tier with it when they open, and
+  the Edit card dialog its items, both for that one source. A repository's **Markdown
+  files as documents** reads its document set's card when **Description and tags…**
+  opens.
 - `knowledge.source.worker_capabilities`: the **What this server supports** panel reads
   it each time it opens, for the person's own worker account, and keeps no answer.
 - `knowledge.source.worker_resources`: **Pick from a list**, in the dialogs that take a

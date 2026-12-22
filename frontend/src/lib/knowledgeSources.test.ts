@@ -29,6 +29,13 @@ import {
   folderIds,
   formFollowStore,
   hasExclusionList,
+  hasMiningSwitch,
+  isRolling,
+  rollingChoice,
+  rollingDaysValid,
+  rollingLine,
+  ROLLING_DAYS_MAX,
+  ROLLING_DEFAULT_LINE,
   INCLUDE_OPTIONS,
   kindLabel,
   databaseIds,
@@ -835,6 +842,59 @@ describe("the comments choice", () => {
     expect(commentsChoice({ kind: "gdrive", kind_options: { author_tags: null } })).toBeNull();
     expect(commentsChoice({ kind: "gdrive", kind_options: null })).toBeNull();
     expect(commentsChoice({ kind: "slack", kind_options: { include_comments: null } })).toBeNull();
+  });
+});
+
+describe("a rolling Drive source", () => {
+  const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace", mine_decisions: true } as const;
+
+  it("is every Drive source but one assigned to a worker subject, and has no mining switch", () => {
+    expect(isRolling({ kind: "gdrive" })).toBe(true);
+    expect(isRolling({ kind: "gdrive", worker_subject: "sa:reader" })).toBe(false);
+    expect(isRolling({ kind: "notion" })).toBe(false);
+    expect(hasMiningSwitch(shared)).toBe(false);
+    expect(hasMiningSwitch({ ...shared, kind: "notion" })).toBe(true);
+  });
+
+  it("answers its window only where the server states it", () => {
+    expect(rollingChoice({ kind: "gdrive", kind_options: { rolling_days: 14, rolling_rederive: false } })).toEqual({
+      days: 14,
+      rederive: false,
+    });
+    expect(rollingChoice({ kind: "gdrive", kind_options: { rolling_days: 28, rolling_rederive: null } })).toEqual({
+      days: 28,
+      rederive: true,
+    });
+    // A connected or crawl source takes no options, and an older server answers none.
+    expect(rollingChoice({ kind: "gdrive", kind_options: null })).toBeNull();
+    expect(rollingChoice({ kind: "gdrive", kind_options: { include_comments: true } })).toBeNull();
+    expect(rollingChoice({ kind: "slack", kind_options: { rolling_days: 14 } })).toBeNull();
+  });
+
+  it("keeps a window of 2 to 30 days", () => {
+    expect(ROLLING_DAYS_MAX).toBe(30);
+    expect(["2", " 30 ", "28"].map(rollingDaysValid)).toEqual([true, true, true]);
+    expect(["1", "31", "", "ten", "2.5", "-3"].map(rollingDaysValid)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  it("says in its details whether copies are derived again, and a connected source's defaults", () => {
+    const options = { rolling_days: 14, rolling_rederive: true };
+    expect(rollingLine({ ...shared, kind_options: options, sync: { rederived_total: 3 } })).toBe(
+      "Copies re-derived before they are 14 days old; 3 re-derived",
+    );
+    expect(rollingLine({ ...shared, kind_options: { ...options, rolling_rederive: false } })).toBe(
+      "14-day window; copies are not re-derived",
+    );
+    for (const mode of ["connected", "crawl"] as const)
+      expect(rollingLine({ kind: "gdrive", credential_mode: mode, kind_options: null })).toBe(ROLLING_DEFAULT_LINE);
+    expect(rollingLine({ kind: "notion", credential_mode: "connected", kind_options: null })).toBe("");
   });
 });
 

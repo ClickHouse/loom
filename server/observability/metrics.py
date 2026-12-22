@@ -59,6 +59,7 @@ _search_session_truncated: Any = None
 _search_session_hits: Any = None
 _search_coverage_incomplete: Any = None
 _reply_cut: Any = None
+_search_collapsed: Any = None
 _memory_writes: Any = None
 _paid_errors: Any = None
 _meter_lost: Any = None
@@ -74,6 +75,8 @@ _extract_cost_per_row: Any = None
 _memory_drops: Any = None
 _links_refused: Any = None
 _vocabulary_reads: Any = None
+_links_written: Any = None
+_links_deferred: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -90,6 +93,7 @@ _hidden_recheck: Any = None
 _stt_jobs: Any = None
 _stt_audio_seconds: Any = None
 _document_purge: Any = None
+_rolling_documents: Any = None
 _ontology_refs_owed: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
@@ -234,6 +238,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_hidden_text_instruments(meter)
         _init_screen_instruments(meter)
         _init_document_purge_instruments(meter)
+        _init_rolling_instruments(meter)
         _init_ontology_refs_instruments(meter)
         _init_lineage_instruments(meter)
         _init_discussion_instruments(meter)
@@ -272,7 +277,7 @@ def _init_search_instruments(meter: Any) -> None:
     global _search_results, _search_top_similarity, _search_confidence
     global _search_judged_relevance, _search_judge_verdict, _search_abstain
     global _search_plane_hits, _search_assist, _search_session_truncated, _search_session_hits
-    global _search_coverage_incomplete, _reply_cut
+    global _search_coverage_incomplete, _reply_cut, _search_collapsed
     # --- Retrieval quality -------------------------------------------
     # The core question: did the search find anything, and did it know
     # how sure it was?
@@ -364,13 +369,22 @@ def _init_search_instruments(meter: Any) -> None:
         description="Read replies cut to their reply budget, by reply shape and reason",
         unit="1",
     )
+    # Document hits folded into a hit an answer serves: a copy of the same passage, or
+    # under `collapse_documents` another passage of the same document. Tells how much of
+    # a page copies would otherwise fill.
+    _search_collapsed = meter.create_counter(
+        name="loom.search.collapsed_total",
+        description="Document hits folded into another hit, by reason",
+        unit="1",
+    )
 
 
 def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
-    global _suggestion_events, _links_refused, _vocabulary_reads
+    global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
+    global _links_deferred
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -413,10 +427,24 @@ def _init_memory_instruments(meter: Any) -> None:
         unit="1",
     )
 
-    # Links refused at write; `reason` is a closed enum (`self_link`).
+    # Links refused at write; `reason` is a closed enum (`self_link`, the relation
+    # registry's `relation_unknown`, `relation_retired` and `endpoint_type`, and
+    # `source_unknown`: a mirrored copy no registered source names, not derived).
     _links_refused = meter.create_counter(
         name="loom.links.refused",
         description="Links refused at write, by reason",
+        unit="1",
+    )
+    # Link rows an owner's write stored, by relation (a seed relation's name, `other` for
+    # a namespace's own) and authority; and the document waves whose links were deferred.
+    _links_written = meter.create_counter(
+        name="loom.links.written",
+        description="Link rows owners' writes stored, by relation and authority",
+        unit="1",
+    )
+    _links_deferred = meter.create_counter(
+        name="loom.links.derive_deferred",
+        description="Documents and copies whose links, aliases and record were deferred",
         unit="1",
     )
 
@@ -631,6 +659,18 @@ def _init_document_purge_instruments(meter: Any) -> None:
         description="Documents removed for privacy that a knowledge_document_purge pass "
         "handled, by outcome: purged (every version and copy gone), left (rows still "
         "readable, purged again at a later pass)",
+        unit="1",
+    )
+
+
+def _init_rolling_instruments(meter: Any) -> None:
+    """The instrument of the copies a rolling source's turns derive again."""
+    global _rolling_documents
+    _rolling_documents = meter.create_counter(
+        name="loom.knowledge.rolling.documents",
+        description="Copies of rolling sources a sync turn handled before their window "
+        "ended, by outcome: rederived (fetched, converted and embedded again), gone (the "
+        "file is gone, trashed or out of the source's reach, so it was not derived again)",
         unit="1",
     )
 
@@ -1754,6 +1794,22 @@ def record_reply_cut(op_class: str, reason: str) -> None:
         pass
 
 
+@public_only
+def record_search_collapsed(folded: Mapping[str, int]) -> None:
+    """The document hits one answer serves folded into another, by reason: `same_text`,
+    `same_link` or `replaced` for a copy in a hit's `alternates` (`dedupe`), `document`
+    for another passage of the hit's document (`collapse_documents`). Counts only;
+    never raises."""
+    if _search_collapsed is None:
+        return
+    try:
+        for reason, n in folded.items():
+            if n > 0:
+                _search_collapsed.add(n, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def coverage_reasons(cov: Coverage) -> list[str]:
     """Why `cov` is not complete, each reason once, in the block's order."""
     reasons = [
@@ -2090,6 +2146,31 @@ def record_vocabulary_read(read: str, result: str) -> None:
 
 
 @public_only
+def record_links_written(written: Mapping[tuple[str, str], int]) -> None:
+    """Count stored link rows by (relation, authority), both bounded. Never raises."""
+    if _links_written is None:
+        return
+    try:
+        for (relation, authority), n in written.items():
+            attrs = {"relation": str(relation)[:64], "authority": str(authority)[:8]}
+            _links_written.add(int(n), attributes=attrs)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_links_deferred(n: int) -> None:
+    """Count `n` documents of a write, or copies of a sync's catch-up, whose links were
+    deferred. Never raises."""
+    if _links_deferred is None:
+        return
+    try:
+        _links_deferred.add(int(n))
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_instruction_plan(*, outcome: str) -> None:
     """Count one memory.instructions_plan answer: "added" (a rule added), "changed" (lines
     only rewritten, removed or marked), "counted" (count_only), or the reason nothing was
@@ -2320,6 +2401,18 @@ def record_document_purge(*, purged: int, left: int) -> None:
         for outcome, n in (("purged", purged), ("left", left)):
             if n:
                 _document_purge.add(n, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_rolling(*, rederived: int = 0, gone: int = 0) -> None:
+    """Count a rolling source's turn's copies by outcome: rederived or gone."""
+    if _rolling_documents is None:
+        return
+    try:
+        for outcome, n in (("rederived", rederived), ("gone", gone)):
+            if n:
+                _rolling_documents.add(n, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

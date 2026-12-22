@@ -23,6 +23,7 @@ Accept a triaged task into the inbox's backlog (owner side), optionally setting 
 | `priority` | `int \| None` | `None` | Optional edits the approver makes while accepting. |
 | `constraints` | `str \| None` | `None` | Text stored in the brief as `constraints`, replacing any there; None leaves the brief alone. |
 | `note` | `str` | `''` | Free text stored on the `accepted` event. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -44,6 +45,7 @@ Mark a task blocked, releasing its lease, with the reason and what it is blocked
 | `fence` | `int` | required | The fence token the claim returned; a stale one (the lease moved on) answers 409. |
 | `reason` | `str` | required | Why the task cannot proceed; stored on the row and the event. |
 | `blocked_on` | `Literal['sender', 'human', 'external']` | `'human'` | Who must act: `sender` (the poster may then unblock it), `human` or `external`. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -64,6 +66,7 @@ A transition anyone entitled may make, with a reason; ``fence`` is required only
 | `task_id` | `str` | required | The task to move: an unfinished one, or a failed, wont_do or cancelled one for `task.reopen`. |
 | `reason` | `str` | required | Why; stored on the row and the event. |
 | `fence` | `int \| None` | `None` | The claim's fence, checked against an `in_progress` task when given; None skips the check. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -83,6 +86,7 @@ Claim a todo task under a lease; the returned fence guards every later progress,
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The `todo` task to claim; one whose `not_before` is still ahead answers 409. |
 | `lease_seconds` | `int \| None` | `None` | Lease length; None uses the inbox's `default_lease_seconds`. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -104,6 +108,7 @@ WHAT: Finish a task you claimed: pass the fence from task.pull and an outcome (l
 | `fence` | `int` | required | The fence token the claim returned; a stale one (the lease moved on) answers 409. |
 | `outcome` | `dict[str, Any]` | *(computed)* | The result as a JSON object, stored on the task. |
 | `note` | `str` | `''` | Free text stored on the `done` event. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -124,6 +129,7 @@ Count tasks by status for one inbox or every inbox of a namespace.
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `inbox` | `str \| None` | `None` | Count one inbox; None counts every inbox owned by `namespace`. |
 | `question_namespaces` | `list[str]` | *(computed)* | Also count the open questions of these namespaces, at most 20, in one read; a namespace you cannot read is left out. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -154,6 +160,7 @@ Count tasks by status for one inbox or every inbox of a namespace.
 | `parent_task_id` | `str \| None` | `None` | The task this one follows from (a task id); None for a top-level task. |
 | `idempotency_key` | `str` | `''` | A retry by the same poster with the same key into the same inbox returns the first task with `created=false`; another poster's same key stores its own task; "" never deduplicates. |
 | `from_subject` | `str` | `''` | Dev mode only (no token): who is posting. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -177,6 +184,7 @@ WHAT: Put a claimed task back with a resume_at; the sweeper returns it to the qu
 | `fence` | `int` | required | The fence token the claim returned; a stale one (the lease moved on) answers 409. |
 | `reason` | `str` | required | Why the task is parked; stored on the row and the event. |
 | `resume_at` | `datetime \| None` | `None` | When the sweeper returns it to `todo`; None parks it until `task.resume`. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -198,6 +206,7 @@ WHAT: Mark a claimed task failed with a reason; the owner side may reopen it, an
 | `fence` | `int` | required | The fence token the claim returned; a stale one (the lease moved on) answers 409. |
 | `reason` | `str` | required | Why it failed; stored on the row and the event. |
 | `outcome` | `dict[str, Any]` | *(computed)* | Any partial result as a JSON object, stored on the task. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -217,6 +226,7 @@ One task by `task_id`: its state, lease, poster, result and history.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The task to read. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -237,6 +247,7 @@ WHAT: Renew the lease on a task you claimed (fence from task.pull) and optionall
 | `task_id` | `str` | required | The `in_progress` task this owner write addresses. |
 | `fence` | `int` | required | The fence token the claim returned; a stale one (the lease moved on) answers 409. |
 | `lease_seconds` | `int \| None` | `None` | Extend the lease this many seconds from now; None uses the inbox default. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -257,6 +268,7 @@ Return a task's event history (posted, accepted, claimed, progress, finished, ..
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The task whose events to read. |
 | `limit` | `int` | `200` | At most this many events, 1-1000, oldest first. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -285,6 +297,7 @@ Tasks in ``inbox`` (owner side) or, with ``posted_by_me``, the tasks the caller 
 | `fields` | `list[str]` | *(computed)* | Columns to return per row (identity columns always ride along, unknown names are dropped); empty returns full task payloads. |
 | `newest_first` | `bool` | `False` | Newest first instead of the work-queue order. |
 | `for_me` | `bool` | `False` | Only tasks for you: questions addressed to you or to nobody, and every task of another kind. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -305,6 +318,7 @@ Record a progress note on a claimed task without extending its lease.
 | `task_id` | `str` | required | The `in_progress` task this owner write addresses. |
 | `fence` | `int` | required | The fence token the claim returned; a stale one (the lease moved on) answers 409. |
 | `note` | `str` | required | Progress text recorded on a `progress` event; the lease is not extended. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -328,6 +342,7 @@ Record a progress note on a claimed task without extending its lease.
 | `wait_seconds` | `int` | `0` | Seconds to long-poll while nothing is available, up to 30; 0 returns at once. |
 | `lease_seconds` | `int \| None` | `None` | Lease length of each claim; None uses the inbox's `default_lease_seconds`. |
 | `status` | `Literal['todo', 'triage']` | `'todo'` | `todo` claims tasks under a lease; `triage` lists review items without claiming. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -350,6 +365,7 @@ Owner side: cancel here, re-post into another inbox as a child task (the destina
 | `task_id` | `str` | required | The unfinished task to move; it is cancelled in its current inbox. |
 | `to_inbox` | `str` | required | The destination; the caller must be able to post to it (as for task.create), it must accept the task's disclosure, and its policy for the original poster decides `todo` or `triage`. |
 | `reason` | `str` | required | Why; stored on both the cancelled task and the replacement. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -370,6 +386,7 @@ A transition anyone entitled may make, with a reason; ``fence`` is required only
 | `task_id` | `str` | required | The task to move: an unfinished one, or a failed, wont_do or cancelled one for `task.reopen`. |
 | `reason` | `str` | required | Why; stored on the row and the event. |
 | `fence` | `int \| None` | `None` | The claim's fence, checked against an `in_progress` task when given; None skips the check. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -389,6 +406,7 @@ A deferred task back to ``todo`` now, ahead of its ``resume_at``.
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The `deferred` task to return to `todo`. |
 | `note` | `str` | `''` | Free text stored on the `resumed` event. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -408,6 +426,7 @@ Move a blocked task back to todo; the inbox's owner side, or the poster when the
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `task_id` | `str` | required | The `blocked` task to return to `todo`. |
 | `note` | `str` | `''` | Free text stored on the `unblocked` event. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -435,6 +454,7 @@ Edit the brief.
 | `clear_deadline` | `bool` | `False` | True removes the deadline; wins over `deadline`. |
 | `clear_not_before` | `bool` | `False` | True removes `not_before`; wins over `not_before`. |
 | `note` | `str` | `''` | Free text stored on the `updated` event; a note alone is a valid update. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -459,6 +479,7 @@ The sender's cursor: events on tasks this caller posted (or, with ``inbox``, eve
 | `limit` | `int` | `200` | At most this many events per call, 1-1000. |
 | `wait_seconds` | `int` | `0` | Seconds to long-poll while no event is available, up to 30; 0 returns at once. |
 | `from_subject` | `str` | `''` | Dev mode only (no token): whose posts to follow; a token's subject wins. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -480,6 +501,7 @@ A transition anyone entitled may make, with a reason; ``fence`` is required only
 | `task_id` | `str` | required | The task to move: an unfinished one, or a failed, wont_do or cancelled one for `task.reopen`. |
 | `reason` | `str` | required | Why; stored on the row and the event. |
 | `fence` | `int \| None` | `None` | The claim's fence, checked against an `in_progress` task when given; None skips the check. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

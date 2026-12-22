@@ -59,7 +59,8 @@ function unseenOf(e: ApiError): { ref: string; commit: string }[] {
  * holds is sent once more, unless Cancel, Escape or closing the panel ends the wait first. A
  * refusal for a change the person did not read lists the changes, takes the focus and reads
  * the list again, so the panel shows the new change. A server that does not serve the op yet
- * is said so.
+ * is said so. The list hears the server's answer even when the panel closed while the
+ * request ran: the server may have applied it.
  */
 export function StaleTermPanel({
   id,
@@ -76,8 +77,10 @@ export function StaleTermPanel({
   /** The role a confirmation needs, when the caller lacks it; null for an admin. */
   roleReason: string | null;
   /** The server answered the confirmation, `confirmed: false` when nothing was flagged any
-   *  more: the row says so in place of this panel. */
-  onConfirmed: (entry: OntologyEntry, answer: ConfirmAnswer) => void;
+   *  more. `drawn` is false when the panel closed while the request ran (What changed, a
+   *  filter, Find): the person has moved on, so the row says it in place of this panel only
+   *  when it is still drawn. */
+  onConfirmed: (entry: OntologyEntry, answer: ConfirmAnswer, drawn: boolean) => void;
   /** A ref changed at a commit the panel did not show: the list is read again. */
   onChanged: () => void;
 }) {
@@ -165,14 +168,16 @@ export function StaleTermPanel({
           setStatus("");
         },
       });
-      if (mounted.current) onConfirmed(entry, answer);
+      onConfirmed(entry, answer, mounted.current);
     } catch (e) {
+      // The list is the parent's, still drawn when this panel is not: a change the person did
+      // not read is read into it either way.
+      const changed = e instanceof ApiError && e.detail.reason === "ontology_changed_since_seen";
+      if (changed) onChanged();
       if (!mounted.current || stop.signal.aborted) return;
       focusNext.current = ids.failed;
-      if (e instanceof ApiError && e.detail.reason === "ontology_changed_since_seen") {
-        setFailed({ text: e.serverMessage, unseen: unseenOf(e) });
-        onChanged();
-      } else if (isRepositoryBusy(e))
+      if (changed) setFailed({ text: e.serverMessage, unseen: unseenOf(e) });
+      else if (isRepositoryBusy(e))
         setFailed({ text: t("ui.structure.confirm_busy", { repo: busyRepo(e) }), unseen: [] });
       // The op has no 404 of its own: a replica a release behind, during an upgrade.
       else if (isOpAbsent(e)) setFailed({ text: t("ui.structure.confirm_unsupported"), unseen: [] });

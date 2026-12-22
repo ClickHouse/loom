@@ -692,6 +692,15 @@ its attached documents, as **Markdown files as documents**:
   extension**, **Index names** and **Path facets**. The section names the collection the
   documents are in, says so without its name to a reader who cannot read it, warns while
   the collection takes no documents, and says while documents leave a namespace.
+- **Description and tags…** reads the document set's
+  [catalogue card](../knowledge.md#catalogue) where its documents go and opens its
+  **Description** and **Tags** (comma-separated, at most 8), saved with the rest; only a
+  changed one is sent. A set the catalogue does not list yet, before its documents are
+  counted, offers no field and says so: the catalogue serves no card of it then, so a save
+  could replace a card stored before then without showing it. A read that left the cards
+  unread offers no field either. A refusal of the card lint shows the server's sentence
+  and each finding, advice is listed after the save, and a server that ignores either
+  field says it was not saved.
 - A reader of the repository sees the same state with the switch disabled and the role
   it needs, and the excluded paths as a line. A server that does not serve the option
   shows no section.
@@ -812,11 +821,11 @@ former one:
 
 An entry's `indexer` key says who builds its index: `local` (the default) or `external`. An
 `external` entry is not cloned, fetched or indexed by this deployment's workers, and no
-replica keeps a mirror of it: another Loom instance builds its index. This build stages what
-that instance ships (`code.paths_ingest`) and applies none of it, so such an entry has no
-index. `code.repos` and `code.index_status` report the entry's `indexer`. A value that is
-neither skips the entry: the server logs the reason once and counts the entry in
-`loom.code.repos_config_errors`. What such an entry refuses is in the
+replica keeps a mirror of it: another Loom instance builds its index, ships it
+(`code.paths_ingest`), and the `code_paths_apply` worker applies it here. `code.repos` and
+`code.index_status` report the entry's `indexer`. A value that is neither skips the entry:
+the server logs the reason once and counts the entry in `loom.code.repos_config_errors`.
+What such an entry refuses, and how its shipments are applied, is in the
 [runbook](../../operations/code-index-operations.md#an-entry-indexed-by-another-loom-instance).
 
 ## Who can read

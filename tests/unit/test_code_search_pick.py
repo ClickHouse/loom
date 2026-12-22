@@ -157,7 +157,7 @@ def test_a_budget_shorter_than_a_model_call_skips_the_pick() -> None:
         ):
             plan = cs_rerank._rerank_plan("builtin:pick", units, {}, prose=True, issue=True)
             ranked, ordered = asyncio.run(
-                cs_rerank._rerank_stage(plan, ISSUE, list(units), {}, result)
+                cs_rerank._rerank_stage(plan, ISSUE, list(units), {}, result, org="o")
             )
         assert len(ordered) == len(model.calls)
         return ranked, result
@@ -345,6 +345,7 @@ def _handle(
     monkeypatch.setattr(memo, "put", lambda *a, **k: puts.append(a))
     monkeypatch.setattr(handler, "CodeRepo", lambda: ChunkRepo())
     monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(handler, "embedding_coverage_note", no_coverage_note)
     monkeypatch.setattr(handler, "resolve_code_thresholds", thresholds)
     if literal_cut:

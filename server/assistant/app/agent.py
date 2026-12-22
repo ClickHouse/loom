@@ -4,21 +4,24 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
-from server.assistant.app import service
+from server.assistant.app import prompt_cache, service
 from server.assistant.app.search_results import documents
 from server.assistant.app.tools import Receipt, Tools
 from server.assistant.domain import context
 from server.code.app.history import holds_tracker_records
+from server.core import cut_deadline
 from server.core.ch import set_query_tag
 from server.core.errors import AssistantUpstreamError
 from server.llm import agent as models
 from server.llm import endpoint_posture
+from server.memory.domain import prompt_fence
 from server.memory.domain.ask_record_keys import record_kind
 from server.observability import cost_accumulator, genai, provider_budget
 from server.settings import settings
@@ -30,6 +33,10 @@ class State:
     receipts: list[Receipt] = field(default_factory=list)
     input_tokens: int = 0
     output_tokens: int = 0
+    # Input tokens the provider read from its prompt cache, and wrote to it (both
+    # lifetimes), over the answer's model turns.
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
     spent: float = 0.0
     turns: int = 0
     # The (org, namespace) pairs beyond the answer's own whose text its receipts hold:
@@ -37,6 +44,11 @@ class State:
     carried: set[tuple[str, str]] = field(default_factory=set)
     # The provider citation spans of the answer's turns, unchecked until its checks run.
     spans: list[models.CitationSpan] = field(default_factory=list)
+    # The answer's fence nonce: random, drawn once, so text a tool returned cannot know
+    # the marker that closes the block it sits in (`prompt_fence.fence_untrusted`).
+    nonce: str = field(default_factory=prompt_fence.new_nonce)
+    # The loop time the answer is cut at (`runtime._stream`), declared to its tool calls.
+    ends: float = math.inf
 
 
 def _event(obj: str, state: State, **fields: Any) -> dict[str, Any]:
@@ -105,6 +117,8 @@ def _account(
     )
     state.input_tokens += usage.total_input
     state.output_tokens += usage.output
+    state.cache_read_tokens += usage.cache_read
+    state.cache_write_tokens += usage.cache_write_5m + usage.cache_write_1h
     state.spent += cost_accumulator.turn_cost_usd(
         model,
         input_tokens=usage.input,
@@ -206,13 +220,16 @@ def _append(
     calls: list[models.ToolCall],
     receipts: list[Receipt],
     *,
+    nonce: str,
     vertex_parts: list[dict[str, Any]] | None = None,
     sends_search_results: bool = False,
 ) -> None:
-    """The model's tool calls and their results. On a route that sends search results, a
-    document read's message also carries the documents it read as `search_results` and
-    the rest of its result as `details`; its `content` stays whole, for the context
-    bound."""
+    """The model's tool calls and their results, the text of each item copied from outside
+    Loom or read live fenced with the answer's `nonce` (`prompt_fence.fence_untrusted`).
+    On a route that sends search results, a document read's message also carries the
+    documents it read as `search_results`, the provider's own document blocks, and the
+    rest of its result as `details`, both built from the fenced result; its `content`
+    stays whole, for the context bound."""
     message: dict[str, Any] = {
         "role": "assistant",
         "content": "",
@@ -222,13 +239,14 @@ def _append(
         message["vertex_parts"] = vertex_parts
     messages.append(message)
     for call, receipt in zip(calls, receipts, strict=True):
+        fenced, _ = prompt_fence.fence_untrusted(receipt.result, nonce)
         tool_message: dict[str, Any] = {
             "role": "tool",
             "tool_call_id": call.id,
-            "content": json.dumps(receipt.result, ensure_ascii=False),
+            "content": json.dumps(fenced, ensure_ascii=False),
         }
         if sends_search_results:
-            sent, details = documents(receipt.op, receipt.result)
+            sent, details = documents(receipt.op, fenced)
             if sent:
                 tool_message |= {"search_results": sent, "details": details}
         messages.append(tool_message)
@@ -242,7 +260,12 @@ async def _call(
     from server.assistant.app.runtime import _afford
 
     await _afford(tools.org, tools.namespace)
-    with provider_budget.limited(settings.assistant_answer_ceiling_usd - state.spent) as budget:
+    with (
+        provider_budget.limited(settings.assistant_answer_ceiling_usd - state.spent) as budget,
+        # the answer's cut, which does not move: a search's wait for the local reranker's
+        # slot ends before it, and no wait is taken for an inference that would end past it
+        cut_deadline.cut_at(state.ends),
+    ):
         try:
             receipt = await tools.call(op, args, origin=origin)
         finally:
@@ -273,7 +296,16 @@ def _records_held(receipt: Receipt) -> set[endpoint_posture.RecordKind | Literal
     return {record_kind(str(key)) or "unknown" for key in keys} or {"unknown"}
 
 
+# The arguments that would name what a call reaches. No offered tool takes one and no
+# host plan sends one, so a model turn that sends one copied it from a tool result: it is
+# refused, so text a tool returned cannot point a call at another operation or address.
+_ADDRESS_ARGS: Final = frozenset({"operation", "spec", "endpoint", "url"})
+
+
 def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict[str, Any]:
+    """The arguments of a model's tool call: refused for a tool outside the answer's
+    offered set, fixed before any tool result existed, a reused call id, arguments that
+    are no object, and an address argument (`_ADDRESS_ARGS`)."""
     if call.name not in offered:
         raise AssistantUpstreamError(
             "the model requested a tool outside its context", reason="model_failed"
@@ -288,6 +320,10 @@ def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict
         raise AssistantUpstreamError(
             "the model returned malformed tool arguments", reason="model_failed"
         ) from e
+    if _ADDRESS_ARGS.intersection(arguments):
+        raise AssistantUpstreamError(
+            "the model sent an address argument no offered tool takes", reason="model_failed"
+        )
     seen.add(call.id)
     return arguments
 
@@ -318,13 +354,25 @@ async def run(
     # so a live change of provider or model applies from the next answer.
     definition = service.current_definition()
     sends_search_results = definition.provider in models.SEARCH_RESULT_PROVIDERS
+    # The prefix every answer shares, which the provider caches: the tools, then the system
+    # block of instructions alone. What differs per caller or question follows it, so the
+    # asker line opens the question.
+    asked = history[-1]
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": definition.instructions + "\nCaller context: " + asker},
-        *history,
+        {"role": "system", "content": definition.instructions},
+        *history[:-1],
+        {**asked, "content": f"Caller context: {asker}\n\n{asked['content']}"},
     ]
     plan = context.initial([m["content"] for m in history if m["role"] == "user"])
-    descriptors = tools.descriptors(context.relevant({op for op, _ in plan}))
+    # Built once and sent unchanged on every turn: the same tools in the same order.
+    # Fixed here, before any tool result exists: nothing a result says adds a tool.
+    descriptors = tools.descriptors(context.ROSTER)
     offered = {t["function"]["name"] for t in descriptors}
+    digest = prompt_cache.prefix_digest(
+        f"{definition.provider}:{definition.model}", descriptors, definition.instructions
+    )
+    # The marker a route that takes markers puts on the prefix, None with caching off.
+    marker = models.cache_marker(definition.model)
     call_ids = {f"host-context-{index}" for index in range(len(plan))}
     # Host-owned retrieval happens before the first model request. No model must
     # choose to load context, and no secondary model is invoked to make the plan.
@@ -336,7 +384,13 @@ async def run(
         name = OPERATIONS_BY_NAME[op].mcp_tool_name
         receipt = await _call(tools, name, args, origin="host_context", state=state)
         call = models.ToolCall(f"host-context-{index}", name, json.dumps(args))
-        _append(messages, [call], [receipt], sends_search_results=sends_search_results)
+        _append(
+            messages,
+            [call],
+            [receipt],
+            nonce=state.nonce,
+            sends_search_results=sends_search_results,
+        )
         yield _event(
             "loom.context",
             state,
@@ -344,13 +398,22 @@ async def run(
             origin=receipt.origin,
             duration_ms=receipt.duration_ms,
         )
-    for _ in range(settings.assistant_max_steps):
+    for step in range(settings.assistant_max_steps):
         turn = models.Turn()
-        async with contextlib.aclosing(
-            _model(state, messages, descriptors, turn, definition)
-        ) as output:
-            async for frame in output:
-                yield frame
+        # The first model call writes the prefix or waits for the answer writing it; the
+        # host's reads above never wait.
+        gate = (
+            prompt_cache.turn(digest, prompt_cache.lifetime_s(definition.provider, marker))
+            if step == 0 and marker is not None
+            else contextlib.nullcontext(None)
+        )
+        async with gate as started:
+            turn.on_stream = started
+            async with contextlib.aclosing(
+                _model(state, messages, descriptors, turn, definition)
+            ) as output:
+                async for frame in output:
+                    yield frame
         if not turn.calls:
             yield _event(
                 "chat.completion.chunk",
@@ -396,6 +459,7 @@ async def run(
             messages,
             turn.calls,
             receipts,
+            nonce=state.nonce,
             vertex_parts=turn.vertex_parts,
             sends_search_results=sends_search_results,
         )

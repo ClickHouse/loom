@@ -186,6 +186,8 @@ class MemoryRow(BaseModel):
     # observed | derived | imported | external).
     actor: str = ""
     source_class: str = ""
+    # How the writer knows the content: '' (not stated) | firsthand | reported | inferred.
+    evidence_class: str = ""
     # The integration a captured-credential write came from ('' = none or unknown), read
     # only while `capture_sha256` (the content hash it was stamped for) matches the row's.
     capture_origin: str = ""
@@ -278,6 +280,9 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
             # The stamp of the request that wrote the version, not its state: a build
             # without the column hashes the same state.
             "client_op_id",
+            # Added after the hashes a delete stores for its recovery: a build without
+            # the column hashes the same state.
+            "evidence_class",
         }
     )
     state["value"] = compared_value(row)
@@ -369,6 +374,7 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     "sensitivity",
     "actor",
     "source_class",
+    "evidence_class",
     "lock_mode",
     "lock_reason",
     "lock_until",
@@ -401,6 +407,7 @@ _NON_NULLABLE_STRING_COLS = frozenset(
         "superseded_by",
         "actor",
         "source_class",
+        "evidence_class",
         "lock_mode",
         "lock_reason",
         "locked_by",
@@ -564,6 +571,8 @@ REVISION_RESETS: dict[str, Any] = {
     "temporal_confidence": 0.0,
     # The resource the old value was extracted from.
     "source_resource_id": "",
+    # How the writer knew the old value; the new value states its own.
+    "evidence_class": "",
 }
 # A first write carries no attestation. A revision keeps the live row's
 # attestation even when it changes the content: verified_sha256 names the
@@ -1112,6 +1121,7 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         grounding=row.get("grounding", "") or "",
         actor=row.get("actor", "") or "",
         source_class=row.get("source_class", "") or "",
+        evidence_class=row.get("evidence_class", "") or "",
         **_bound_capture(row),
         evidence=row.get("evidence", "") or "",
         sensitivity=str(row.get("sensitivity", "") or ""),

@@ -9,12 +9,13 @@ from pydantic import BaseModel, Field
 
 from server.identity.api.models_namespace_catalog import _OntologyKind, _OntologyRef
 from server.identity.domain.vocabulary import CODE_REFS_MAX
+from server.operations.arguments import PerItemInput
 
 # not a setting: the wire's bound on a confirmation's note
 CONFIRM_NOTE_MAX = 300
 
 
-class NamespaceConfirmOntologyInput(BaseModel):
+class NamespaceConfirmOntologyInput(PerItemInput):
     """Record that a possibly stale vocabulary entry still matches its code: its changed
     refs are re-baselined at the commits you read, and the entry stops being flagged.
     Refused when a ref changed at a commit you did not read, or a ref is Missing."""
