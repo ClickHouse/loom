@@ -162,6 +162,15 @@ BAD_RESUME = (
     "returned, unchanged"
 )
 Key = tuple[str, str]  # (namespace, source_uri)
+# What the continuation of a read at a past time counts on each form of its answer: the
+# text's characters, or the passages of an earlier ingestion.
+_PAST_UNITS: Mapping[str, Literal["chars", "passages"]] = {
+    "exact": "chars",
+    "identified": "passages",
+}
+# The fields a continuation of a read at a past time sends: without them it reads from
+# the start.
+_CONTINUATION = ("reply_offset", "reply_set", "reply_unit")
 
 
 async def rolling_window(
@@ -1070,10 +1079,16 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     _check_machine(input, past=past)
     if past:  # marks describe the document now: a read of the past carries none
         output = await past_time.get_past(input)
-        if output.as_recorded == "exact":
-            _fit_page(output, _counted_in(output, input, "chars"))
-        elif output.as_recorded == "identified":
-            _fit_passages(output, _counted_in(output, input, "passages"))
+        unit = _PAST_UNITS.get(output.as_recorded)
+        if unit is not None and input.reply_unit not in (None, unit):
+            # The document was written again between two pages and the answer changed
+            # form: the continuation counts nothing of it, so the read starts again.
+            output.set_changed = True
+            input = input.model_copy(update=dict.fromkeys(_CONTINUATION))
+        if unit == "chars":
+            _fit_page(output, input)
+        elif unit == "passages":
+            _fit_passages(output, input)
         return output
     key = (input.namespace, input.source_uri)
     # Beside the row's read: the namespace's own document is the usual answer.
@@ -1745,19 +1760,6 @@ def _next_call(
     return NextCall(op="knowledge.get", arguments=arguments)
 
 
-def _counted_in(
-    output: KnowledgeGetOutput, input: KnowledgeGetInput, unit: Literal["chars", "passages"]
-) -> KnowledgeGetInput:
-    """`input`, whose continuation counts `unit`s of `output`; else, when it counts the
-    other unit (the document was written again between two pages of a read at a past
-    time, which changed the answer's form), `input` read from the start, with `output`
-    saying `set_changed`."""
-    if input.reply_unit in (None, unit):
-        return input
-    output.set_changed = True
-    return input.model_copy(update={"reply_offset": None, "reply_set": None, "reply_unit": None})
-
-
 def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     """Serve in `output`, a read at a past time held as passages of an earlier ingestion,
     the passages from `reply_offset` on that the reply budget leaves room for once every
@@ -1770,7 +1772,7 @@ def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     with `ReplyBudgetTooSmallError`. The passages are digested only for a `reply_set` to
     compare or a cut to name."""
     budget = current_budget()
-    if budget.chars is None and input.reply_offset is None and input.reply_set is None:
+    if budget.chars is None and input.reply_offset is None:
         return  # nothing to cut, skip or compare
     held = output.passages or []
     digest = _passages_digest(held) if input.reply_set is not None else None

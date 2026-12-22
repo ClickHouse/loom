@@ -883,6 +883,106 @@ def test_the_model_reads_the_rest_of_any_cut_reply_by_its_position(
     assert {k: asked[1][k] for k in follow} == follow
 
 
+# Where a cut code read's `cut.next` reads on from.
+_CODE_POSITION = {"reply_offset": 3, "reply_set": "b" * 32}
+
+
+def _cut_code_read() -> tuple[dict[str, Any], dict[str, Any]]:
+    """The arguments of a cut `code.symbol` reply's `cut.next`, which repeat what the host
+    and the connection set on the call (the token budget, the code plane's namespace and
+    the memory home its lessons read), and that reply."""
+    bound = settings.assistant_max_tool_result_chars
+    follow = {
+        "name": "authorize_request",
+        "org": "org",
+        "namespace": "code-plane",
+        "lesson_namespaces": ["ns"],
+        "token_budget": bound // 8,
+        "consumer": "loom-assistant",
+        "reply_chars": bound,
+        **_CODE_POSITION,
+    }
+    first = {
+        "definitions": [{"name": "authorize_request", "body": "first"}],
+        "cut": {
+            "reason": "reply_budget",
+            "dropped": 3,
+            "next": {"tool": "loom_code_symbol", "arguments": follow},
+        },
+    }
+    return follow, first
+
+
+def test_the_model_reads_the_rest_of_a_cut_code_read_by_its_position(
+    offline: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the `cut.next` of a cut code read is refused as an input outside the
+    tool's schema or as a change of the answer's scope, or is sent on with what the host
+    and the connection set on the call in place of what they set again."""
+    bound = settings.assistant_max_tool_result_chars
+    _, first = _cut_code_read()
+    rest = {"definitions": [{"name": "authorize_request", "body": "rest"}]}
+    asked: list[dict[str, Any]] = []
+
+    async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name != "loom_code_symbol":
+            return {"results": []}
+        asked.append(args)
+        return rest if "reply_offset" in args else first
+
+    class Replay:
+        async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
+            turn.sent = turn.usage_complete = True
+            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            if not asked:
+                call = '{"name":"authorize_request"}'
+                turn.calls = [model.ToolCall("a", "loom_code_symbol", call)]
+            elif len(asked) == 1:
+                nxt = json.loads(messages[-1]["content"])["cut"]["next"]
+                turn.calls = [model.ToolCall("b", nxt["tool"], json.dumps(nxt["arguments"]))]
+            else:
+                turn.stop, turn.text = "stop", "It checks the token's scope."
+                yield turn.text
+
+    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(model, "model_for", lambda *_: Replay())
+    state, _ = run()
+    assert state.turns == 3 and len(asked) == 2
+    first_call, continued = asked
+    assert {k: continued[k] for k in _CODE_POSITION} == _CODE_POSITION
+    assert continued["token_budget"] == first_call["token_budget"] == bound // 8
+    assert continued["reply_chars"] == bound
+    assert not {"namespace", "lesson_namespaces"} & continued.keys()
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [{"namespace": "other"}, {"lesson_namespaces": ["other"]}, {"token_budget": 1}],
+    ids=["namespace", "lesson-namespaces", "token-budget"],
+)
+def test_a_code_read_unlike_the_cut_next_a_reply_named_is_checked_as_sent(
+    offline: list, monkeypatch: pytest.MonkeyPatch, changed: dict[str, Any]
+) -> None:
+    """Fails when what the host and the connection set on a code read is accepted from a
+    call other than the `cut.next` a reply named: another namespace changes the answer's
+    scope, and the others are no input the tool offers."""
+    follow, first = _cut_code_read()
+
+    async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return first
+
+    monkeypatch.setattr(tools.Tools, "_request", request)
+
+    async def scenario() -> None:
+        tool = tools.Tools("org", "ns", "t", "run")
+        await tool.call("loom_code_symbol", {"name": "authorize_request"}, origin="model_tool")
+        with pytest.raises(AssistantUpstreamError, match="a tool"):
+            await tool.call("loom_code_symbol", {**follow, **changed}, origin="model_tool")
+        await tool.call("loom_code_symbol", follow, origin="model_tool")
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("name", ["loom_assistant_ask", "loom_memory_set", "loom_token_mint"])
 def test_model_cannot_expand_the_tool_roster(
     offline: list, monkeypatch: pytest.MonkeyPatch, name: str

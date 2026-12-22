@@ -1271,8 +1271,9 @@ class KnowledgeGetInput(ReplyResume, PerItemInput):
     # Sent by the `cut.next` of a read at a past time, never set by a caller: what its
     # `reply_offset` counts, characters of the span the read asks for (`chars`) or
     # passages of an earlier ingestion (`passages`); a read of now counts characters. A
-    # continuation of another unit than the answer's, whose document was written again
-    # between pages, is served from the start with `set_changed`.
+    # document written again between pages can change the answer's form: a continuation
+    # that counts the other unit is then served from the start with `set_changed`, and
+    # one with `lines` or `chars` that meets passages is refused (PAST_TIME_UNSUPPORTED).
     reply_unit: Literal["chars", "passages"] | None = Field(
         default=None, json_schema_extra=MCP_HIDDEN
     )
