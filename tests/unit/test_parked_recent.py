@@ -232,14 +232,22 @@ class _Listing:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, written: bool = False) -> None:
         self.asked: list[tuple[SearchInput, str | None]] = []
+        # The named sets the plan was handed, checked already.
+        self.named: list[plan.Named | None] = []
         self.searched = 0
         self.request = RepoSearchRequest(_scoped(), None, "", 0.0)
 
         async def build(
-            input: SearchInput, *, cursor: str | None = None, continued: bool = False, **_k: Any
+            input: SearchInput,
+            *,
+            cursor: str | None = None,
+            continued: bool = False,
+            named: plan.Named | None = None,
+            **_k: Any,
         ) -> Any:
             assert continued, "a page selects what is left of its sources, never refused"
             self.asked.append((input, cursor))
+            self.named.append(named)
             return SimpleNamespace(knowledge=(self.request, ReadPlan(ORG)))
 
         async def search(plan_: Any, deadline: Any) -> tuple[dict[str, Any], Coverage]:
@@ -309,6 +317,26 @@ async def test_a_page_serves_its_refs_then_the_documents_after_the_cursor(
     cut = page.knowledge["cut"]
     assert cut.next is not None and cut.next.arguments["page"].startswith("page/")
     assert "set_changed" in page.model_dump(mode="json")
+
+
+async def test_a_page_of_a_named_set_checks_its_names_once(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """Fails when a page of a listing over named namespaces checks them again for the
+    documents after the cursor, after checking them for its refs."""
+    listing = _Listing(monkeypatch)
+    checked: list[list[str]] = []
+
+    async def readable_named(org: str, namespace: str, names: list[str]) -> Any:
+        checked.append(names)
+        return names, 0
+
+    monkeypatch.setattr(plan, "readable_named", readable_named)
+    blob = {**_blob([_ref("doc://a")]), "args": {**_note().args, "namespaces": [NS]}}
+    page = await parked.search_query_recent_page(_call(), ("page/x", 0, blob))
+    assert page is not None and listing.searched == 1
+    assert checked == [[NS]]
+    assert listing.named == [plan.Named((NS,), 0)]
 
 
 async def test_a_page_whose_refs_fill_top_k_keeps_the_cursor(

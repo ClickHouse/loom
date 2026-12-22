@@ -21460,6 +21460,7 @@ type RerankLeg struct {
 	Endpoint string           `json:"endpoint"`
 	State    string           `json:"state"`
 	Reason   Optional[string] `json:"reason,omitempty"`
+	Words    Optional[string] `json:"words,omitempty"`
 }
 
 // ResolutionActionWire is a model used by Loom operations.
@@ -22645,6 +22646,7 @@ type SearchInput struct {
 	ExcludeTags       *[]string          `json:"exclude_tags,omitempty"`
 	KindsFirst        *[]string          `json:"kinds_first,omitempty"`
 	NamespaceScope    Optional[string]   `json:"namespace_scope,omitempty"`
+	Namespaces        *[]string          `json:"namespaces,omitempty"`
 	KnownAsOf         Optional[string]   `json:"known_as_of,omitempty"`
 	AsOf              Optional[string]   `json:"as_of,omitempty"`
 	Since             Optional[string]   `json:"since,omitempty"`
@@ -22670,26 +22672,37 @@ type SearchInput struct {
 	CollapseDocuments *bool              `json:"collapse_documents,omitempty"`
 	Prefer            *[]string          `json:"prefer,omitempty"`
 	Rewrite           *string            `json:"rewrite,omitempty"`
+	SearchMode        *string            `json:"search_mode,omitempty"`
+	LexicalWeight     *float64           `json:"lexical_weight,omitempty"`
+	NarrowSpans       *bool              `json:"narrow_spans,omitempty"`
+	CollapseSections  *bool              `json:"collapse_sections,omitempty"`
+	SessionIds        *[]string          `json:"session_ids,omitempty"`
+	SourceClasses     *[]string          `json:"source_classes,omitempty"`
+	Formats           *[]string          `json:"formats,omitempty"`
+	BlockTypes        *[]string          `json:"block_types,omitempty"`
+	BruteForce        *bool              `json:"brute_force,omitempty"`
+	Rerank            *string            `json:"rerank,omitempty"`
 	IncludePerItem    json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // SearchOutput is a model used by Loom operations.
 type SearchOutput struct {
-	IgnoredArgs   *[]string                            `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string                   `json:"did_you_mean,omitempty"`
-	Mirrored      *bool                                `json:"mirrored,omitempty"`
-	Degraded      *[]string                            `json:"degraded,omitempty"`
-	Coverage      Optional[Coverage]                   `json:"coverage,omitempty"`
-	Tracker       Optional[map[string]json.RawMessage] `json:"tracker,omitempty"`
-	Live          Optional[LiveSearchResults]          `json:"live,omitempty"`
-	Applied       *[]Applied                           `json:"applied,omitempty"`
-	AbstainCode   Optional[string]                     `json:"abstain_code,omitempty"`
-	SetChanged    Optional[bool]                       `json:"set_changed,omitempty"`
-	Memory        *SearchSection                       `json:"memory,omitempty"`
-	Knowledge     *SearchSection                       `json:"knowledge,omitempty"`
-	Profile       *map[string]json.RawMessage          `json:"profile,omitempty"`
-	Conversations *map[string]json.RawMessage          `json:"conversations,omitempty"`
-	Catalog       Optional[CatalogSearchSection]       `json:"catalog,omitempty"`
+	IgnoredArgs           *[]string                            `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string                   `json:"did_you_mean,omitempty"`
+	Mirrored              *bool                                `json:"mirrored,omitempty"`
+	Degraded              *[]string                            `json:"degraded,omitempty"`
+	Coverage              Optional[Coverage]                   `json:"coverage,omitempty"`
+	NamespacesUnreadCount Optional[int64]                      `json:"namespaces_unread_count,omitempty"`
+	Tracker               Optional[map[string]json.RawMessage] `json:"tracker,omitempty"`
+	Live                  Optional[LiveSearchResults]          `json:"live,omitempty"`
+	Applied               *[]Applied                           `json:"applied,omitempty"`
+	AbstainCode           Optional[string]                     `json:"abstain_code,omitempty"`
+	SetChanged            Optional[bool]                       `json:"set_changed,omitempty"`
+	Memory                *SearchSection                       `json:"memory,omitempty"`
+	Knowledge             *SearchSection                       `json:"knowledge,omitempty"`
+	Profile               *map[string]json.RawMessage          `json:"profile,omitempty"`
+	Conversations         *map[string]json.RawMessage          `json:"conversations,omitempty"`
+	Catalog               Optional[CatalogSearchSection]       `json:"catalog,omitempty"`
 }
 
 // SearchQueryInput is the request to search.query.
@@ -25433,14 +25446,20 @@ type TrunkChange struct {
 
 // TryEntry is a model used by Loom operations.
 type TryEntry struct {
-	Kind        string             `json:"kind"`
-	Name        string             `json:"name"`
-	Status      Optional[string]   `json:"status,omitempty"`
-	Description Optional[string]   `json:"description,omitempty"`
-	UsageNotes  Optional[string]   `json:"usage_notes,omitempty"`
-	CodeRefs    Optional[[]string] `json:"code_refs,omitempty"`
-	Transitive  Optional[bool]     `json:"transitive,omitempty"`
-	Aliases     Optional[[]string] `json:"aliases,omitempty"`
+	Kind           string                          `json:"kind"`
+	Name           string                          `json:"name"`
+	Status         Optional[string]                `json:"status,omitempty"`
+	Description    Optional[string]                `json:"description,omitempty"`
+	UsageNotes     Optional[string]                `json:"usage_notes,omitempty"`
+	CodeRefs       Optional[[]string]              `json:"code_refs,omitempty"`
+	Transitive     Optional[bool]                  `json:"transitive,omitempty"`
+	Inverse        Optional[string]                `json:"inverse,omitempty"`
+	Direction      Optional[string]                `json:"direction,omitempty"`
+	AuthorityClass Optional[string]                `json:"authority_class,omitempty"`
+	FromTypes      Optional[[]string]              `json:"from_types,omitempty"`
+	ToTypes        Optional[[]string]              `json:"to_types,omitempty"`
+	Attributes     Optional[[]RelationAttributeIn] `json:"attributes,omitempty"`
+	Aliases        Optional[[]string]              `json:"aliases,omitempty"`
 }
 
 // TryPreview is a model used by Loom operations.

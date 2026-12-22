@@ -12,7 +12,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 Remove the scope's policy.
 
-`POST /v1/extraction_policy.clear` · MCP `loom_extraction_policy_clear` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/extraction_policy.clear` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -61,7 +61,7 @@ The scope's policy and the one its extractions run under: the org's admin reads 
 
 Set the scope's policy, replacing the one it held.
 
-`POST /v1/extraction_policy.set` · MCP `loom_extraction_policy_set` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/extraction_policy.set` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

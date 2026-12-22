@@ -338,6 +338,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.core.read_envelope:NextCall.arguments": "cursor",
     "server.core.read_envelope:NextCall.op": "enum",
     "server.core.read_envelope:RerankLeg.endpoint": "config",
+    "server.core.read_envelope:RerankLeg.words": "server_text",
     "server.core.read_envelope:VectorLeg.method": "enum",
     "server.core.read_envelope:VectorLeg.skipped": "enum",
     "server.erasure.api.erasure:CopyReachedOut.note": "server_text",
