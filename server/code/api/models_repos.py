@@ -17,6 +17,7 @@ from server.code.domain.index.repo_documents import (
 )
 from server.code.domain.pr_decisions import ReadBackCause
 from server.core.naming import NAMESPACE_MAX_LEN
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.erasure.api.erasure import NAMESPACE_LIST_MAX
 from server.knowledge.api.models_catalog import CardTag, ItemText, RepoItemKey, SourceCardSummary
 from server.knowledge.domain.catalog_card import DESCRIPTION_MAX, ITEM_CARD_ENTRIES_MAX, TAGS_MAX
@@ -34,7 +35,7 @@ _GIT_PROXY_IDENTITY_OR_EMPTY = f"^(?:{GIT_PROXY_IDENTITY.pattern})?$"
 # ============================================================
 
 
-class CodeReposInput(_CodeIdentity, ReplyResume, PerItemInput):
+class CodeReposInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """List readable repositories and permitted request-only or adoption metadata.
 
     Each row names its organization. Rows with readable=False expose namespace
@@ -316,7 +317,7 @@ class CodeRepoSummary(ProjectedRow):
     checkout_slug: str | None = None
 
 
-class CodeReposOutput(BaseModel):
+class CodeReposOutput(AudienceEcho):
     # Readable entries and permitted request-only or adoption metadata, narrowed to
     # the `repo` / `repos` match when either was given; [] when none.
     repos: list[CodeRepoSummary]
@@ -359,8 +360,8 @@ class CodeRepoAddInput(BaseModel):
     )
     # `open`: any org member joins at once; `approval`: a maintainer approves each
     # request. A `restricted` repository is registered as `approval`, or `closed` when
-    # its name is taken back from a closed one, and so is a repository added by path,
-    # whatever is sent.
+    # its name is taken back from a closed restricted one, and so is a repository added
+    # by path, whatever is sent.
     join_policy: Literal["open", "approval"] = "open"
     # `standard` or `restricted` (a reader needs an approved grant and a token that
     # names the namespace). A name taken back from a soft-deleted restricted row stays
@@ -623,7 +624,7 @@ class CodeRepoSetSourceOutput(BaseModel):
     warning: str = ""
 
 
-class CodeRepoSetDocumentsInput(PerItemInput):
+class CodeRepoSetDocumentsInput(PerItemInput, AudienceInput):
     """A maintainer turns a repository's Markdown files into documents, or off again.
     `namespace` is the repository's trunk code namespace, where the documents are
     written unless `collection` names a collection; `code.repos` names where they are in
@@ -691,7 +692,7 @@ class CodeRepoSetDocumentsInput(PerItemInput):
     )
 
 
-class CodeRepoSetDocumentsOutput(BaseModel):
+class CodeRepoSetDocumentsOutput(AudienceEcho):
     org: str
     namespace: str
     # The option as written.
@@ -863,8 +864,8 @@ class CodeRepoAddOutput(BaseModel):
     # The branch the new index follows.
     branch: str
     # The join policy as registered (`approval` for a restricted repository and for a
-    # path `code.repo.add` registers, `closed` for a branch of a closed one or a name
-    # taken back from a closed one).
+    # path `code.repo.add` registers, `closed` for a branch `code.repo.add_branch` adds to
+    # a closed one and for a name taken back from a closed restricted one).
     join_policy: str
     # The classification as registered: `standard` or `restricted`.
     classification: str

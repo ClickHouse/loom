@@ -206,8 +206,9 @@ LOOM_AUTH_REQUIRED=true
 LOOM_SELF_SIGNUP=open
 ```
 
-Keep the generated `COMPOSE_PROJECT_NAME` and `LOOM_JWT_SECRET`. Then pull and start
-the stack (with your own ClickHouse, run `ch-setup` first, as the installer said):
+Keep the generated `COMPOSE_PROJECT_NAME`, `LOOM_JWT_SECRET` and `LOOM_SEALING_SECRET`.
+Then pull and start the stack (with your own ClickHouse, run `ch-setup` first, as the
+installer said):
 
 ```bash
 docker compose --project-directory "$HOME/.loom" pull
@@ -243,7 +244,10 @@ loom up
 
 1. Creates the two files git does not track: `.env` from `.env.example`, and
    `deploy/clickhouse-config/named_collections.xml` from its template. It never
-   overwrites either; it gives an existing `.env` without an extractor token one.
+   overwrites either; it gives an existing `.env` without an extractor token one. An
+   existing `.env` without `LOOM_SEALING_SECRET` gets its `LOOM_JWT_SECRET` as one with
+   auth off; with auth on `loom up` stops and prints how to move the stored credentials
+   first.
 2. Runs the dev compose stack with `--build`.
 3. Polls `http://localhost:7777/v1/health` until the server is ready, printing the
    pending-migration count. It gives up after `--timeout` (300 s) with the last health
@@ -290,9 +294,9 @@ leaves it empty and infers the same mode from `LOOM_AUTH_REQUIRED=false`.
 | `LOOM_EMBEDDING_MODEL=fake-ngram-3072`, `LOOM_EMBEDDING_DIM=3072` (checkout) | fake embedder | Search ranks by character n-grams. Enough to check wiring, not recall.                                                              |
 
 Both installers generate a unique `COMPOSE_PROJECT_NAME`, a random JWT signing secret, a
-random extractor token, and `LOOM_BIND_HOST=127.0.0.1`. Separate clones therefore do not
-silently share ClickHouse volumes, and Loom plus ClickHouse are reachable only from this
-computer.
+random sealing root, a random extractor token, and `LOOM_BIND_HOST=127.0.0.1`. Separate
+clones therefore do not silently share ClickHouse volumes, and Loom plus ClickHouse are
+reachable only from this computer.
 
 For real providers, open **Settings → Models & keys**, choose your providers and models,
 enter their API keys, then click **Test & apply**. One OpenAI API key can serve both the
@@ -407,7 +411,8 @@ LOOM_SELF_SIGNUP=open
 
 Setting only `LOOM_AUTH_REQUIRED=true` is insufficient when `single-user` is explicitly
 selected: that mode keeps authentication off. Keep the installer's generated
-`LOOM_JWT_SECRET` and existing volumes, then recreate the server to load the environment:
+`LOOM_JWT_SECRET`, `LOOM_SEALING_SECRET` and existing volumes, then recreate the server
+to load the environment:
 
 ```bash
 # Released stack:

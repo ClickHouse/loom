@@ -31,7 +31,7 @@ groups:
           job: __JOB__
         annotations:
           summary: "The {{ $labels.kind }} upstream's {{ $labels.method_class }} budget is exhausted"
-          description: "For 30 minutes callers stopped on the budget, or the upstream kept answering rate limits. Library → Sources shows which source is paused or throttled; the runbook lists the paused and throttled budgets by org and credential."
+          description: "For 30 minutes callers stopped on the budget, or the upstream kept answering rate limits. Health → Sources filtered to Paused lists the paused sources of the namespaces you administer, with their end times, and Library → Sources shows a namespace's; the runbook lists the paused and throttled budgets by org and credential."
           runbook_url: __RUNBOOK_URL__#loomupstreamthrottled
       - alert: LoomCatalogCardProbeFailing
         expr: max(loom_catalog_cards_probe_failing{job="__JOB__"}) > 0

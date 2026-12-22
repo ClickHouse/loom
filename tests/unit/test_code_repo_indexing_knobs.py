@@ -892,3 +892,18 @@ async def test_an_ignore_file_is_read_however_its_name_is_spelled(tmp_path: Any,
 @pytest.mark.parametrize("name", ["", ".", "..", "../x", "/", "d/../../x"])
 def test_an_ignore_file_name_that_leaves_the_tree_honours_none(name: str) -> None:
     assert repo_config(ignore_file=name).ignore_file == ""
+
+
+def test_the_dashboard_index_name_rule_is_the_servers() -> None:
+    """Fails when the Add-repository dialog's rule for an index name and
+    `CodeRepoAddInput.name` differ in pattern or in length: the dialog would hold a name
+    the server takes, or send one the server refuses. The dialog's pattern has no empty
+    alternative, since it sends no empty name."""
+    root = Path(__file__).resolve().parents[2]
+    view = (root / "frontend/src/views/Code.tsx").read_text()
+    pattern = re.search(r"^const INDEX_NAME = /\^(.+)\$/;$", view, flags=re.M)
+    longest = re.search(r"^const INDEX_NAME_MAX = (\d+);$", view, flags=re.M)
+    assert pattern and longest  # both literals are present and readable
+    field = CodeRepoAddInput.model_json_schema()["properties"]["name"]
+    assert field["pattern"] == f"^({pattern.group(1)})?$"
+    assert field["maxLength"] == int(longest.group(1))

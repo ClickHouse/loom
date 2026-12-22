@@ -347,11 +347,11 @@ def _reindex_cursor(p: ReindexPosition, scope: tuple[str, ...]) -> str:
     """The bound cursor of a reindex position, its identity sealed: a cursor names no
     key or user."""
     from server.core.cursors import encode_bound_cursor
-    from server.core.secrets_at_rest import seal
+    from server.core.secrets_at_rest import seal_handle
 
     at = datetime.fromtimestamp(p.at, UTC)
     identity = json.dumps([p.agent, p.user, p.session, p.key])
-    return encode_bound_cursor(scope, at, seal(_REINDEX_POSITION, identity))
+    return encode_bound_cursor(scope, at, seal_handle(_REINDEX_POSITION, identity))
 
 
 def _reindex_position(cursor: str, scope: tuple[str, ...]) -> ReindexPosition:

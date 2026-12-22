@@ -15,12 +15,13 @@ server/memory/app/review_queue.py for decision.review_queue.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_discussion import LowConfidenceSpan
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_common import FileRefs, IdentityName, RecordTime
@@ -35,7 +36,7 @@ from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars, ReplyResume
 
 
-class DecisionRecordInput(PerItemInput):
+class DecisionRecordInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str
@@ -126,7 +127,7 @@ class RestingDocumentOut(BaseModel):
     title: str
 
 
-class DecisionRecordOutput(BaseModel):
+class DecisionRecordOutput(AudienceEcho):
     # The decision's key, derived from category + scenario; pass it to
     # `decision.outcome` and `memory.chain`.
     memory_key: str
@@ -219,7 +220,7 @@ class DecisionRow(DecisionTrustOut):
     record_id: str = ""
 
 
-class DecisionPrecedentsInput(ReplyChars, PerItemInput):
+class DecisionPrecedentsInput(ReplyChars, PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str = "*"
@@ -233,17 +234,29 @@ class DecisionPrecedentsInput(ReplyChars, PerItemInput):
     with_outcome_only: bool = False
     # Other namespaces to search besides `namespace`, each one you can read; up to 10.
     namespaces: Annotated[NamedNamespaces, Field(max_length=10)] = Field(default_factory=list)
+    # A page an earlier answer's `cut.next` names: the precedents a reply budget left out
+    # of it, each read again by key under the caller's access now, with no search. Empty
+    # searches. An unknown or expired page answers no precedents, with `decision.precedents:
+    # page_expired` in `degraded`.
+    page: str = Field(default="", max_length=120, json_schema_extra=MCP_HIDDEN)
 
 
-class DecisionPrecedentsOutput(BaseModel):
+class DecisionPrecedentsOutput(AudienceEcho):
     # Active past decisions of every namespace searched, the most similar decision
     # statement first, `top_k` in all.
     precedents: list[DecisionRow]
-    # The embedder the underlying memory search used.
+    # The embedder the underlying memory search used; '' on a page.
     embedding_model: str = ""
+    # The memory search hit each precedent was read from, in the same order: a reply
+    # budget's cut parks those of the precedents it leaves out
+    # (`search_pages.hit_list_parker`).
+    _hits: list[Any] = PrivateAttr(default_factory=list)
+    # On a page, the notes the page carried from the answer its hits were ranked in, which
+    # a cut of the page parks again in place of the request's own; None for a first answer.
+    _page_notes: list[str] | None = PrivateAttr(default=None)
 
 
-class DecisionOutcomeInput(PerItemInput):
+class DecisionOutcomeInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The active decision to update; answers 404 when there is none, or when the record's
@@ -257,7 +270,7 @@ class DecisionOutcomeInput(PerItemInput):
     agent: str = Field(default="*")
 
 
-class DecisionOutcomeOutput(BaseModel):
+class DecisionOutcomeOutput(AudienceEcho):
     # The decision's key, echoed.
     memory_key: str
     # Always true: a missing decision answers 404 instead.
@@ -348,7 +361,7 @@ class DecisionReviewOutput(BaseModel):
     as_admin: bool = False
 
 
-class DecisionReviewQueueInput(ReplyResume, PerItemInput):
+class DecisionReviewQueueInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # meeting or chat; unset lists both (with marked_wrong, every origin).
@@ -465,7 +478,7 @@ class QueueRow(DecisionTrustOut):
     use_guidance: UseGuidance | None = None
 
 
-class DecisionReviewQueueOutput(BaseModel):
+class DecisionReviewQueueOutput(AudienceEcho):
     # Newest meeting or conversation first; with marked_wrong, newest mark first.
     rows: list[QueueRow]
     # About how many decisions the filters select, all pages: an upper bound, since a

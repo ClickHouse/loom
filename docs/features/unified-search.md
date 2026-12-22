@@ -148,8 +148,10 @@ configuration. Another person's registration or a shared ingestion credential is
 never used for this leg.
 
 The optional `live` section contains hits marked `live=true`, with their provider,
-identifier, title and URL, at most `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS`. Results are
-returned to the caller and never ingested or stored. Every registration searched, at
+identifier, title and URL, and the connected source each came from (`source`: its
+namespace and name), at most `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS`. Results are returned to
+the caller and never ingested; only a reply cut to its budget stores the live hits it left
+out, as a short-lived live handle ([paging](#paging)). Every registration searched, at
 most `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_SOURCES`, runs at once as its own leg under one
 deadline (`LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S`); `live_deadline_ms` asks for a
 different one, clamped to `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_MAX_S` and reported in
@@ -403,6 +405,14 @@ An answer names the call that reads more in a `next`, which a client makes as it
   again under the caller's access at that time, in the order of the first answer, without running a search. A hit that
   changed or that the caller can no longer read is counted in `coverage.withheld.changed_since_page`
   ([parked continuation](../reference/read-envelope.md#parked-continuation)).
+- `cut.next_live`: the cut left out hits of the `live` section, which are served after every other section. They are
+  never parked: one live handle holds them, each under the namespace of its source, and `cut.next_live` is the
+  `live.query` call that pages it (`loom_query` on a `context` connection, through `loom_op` where that routes it). Live
+  hits continue through `cut.next_live` until the handle expires (`LOOM_LIVE_HANDLE_TTL_S`, 900 seconds by default), and
+  only the caller who made the cut reads it. A cut whose handle is not stored, past the org's handle bytes
+  (`LOOM_LIVE_HANDLE_MAX_BYTES_PER_ORG`), while the fleet is still upgrading, when the write fails, or when no hit's
+  source names a namespace the handle can file it under, keeps its counts with no `cut.next_live`, and its `degraded`
+  says so (`<op>: live_handle_unstored`) ([live queries](live-queries.md#handles-from-a-search)).
 - `memory.cut.next`: `memory.search` ranked more hits than the memory section served. Its page continues the home
   search alone (`sections: ["memory"]`) and counts its matches only.
 - `knowledge.cut.next`: a search [ordered by date](#an-empty-query-and-the-order-by-date) found more documents than
@@ -525,6 +535,17 @@ sessions were searched ([searching past sessions](./conversations-and-sessions.m
 structured hit keeps `ref`, `thread_id`, `said`, `ts` to the minute, `title`, `by`, `content_excerpt` and a non-home
 `namespace`, each only when set, and `msg_id` only under `bodies` `full` or `unit`. Unlike `context.pack`, the section
 can hold a turn of the current session: an MCP call carries no client session id.
+
+On a `?toolset=context` connection the arguments take the options its `loom_search`
+lists ([the `context` toolset](../reference/mcp.md#the-context-toolset)). This call lists
+documents, one passage each, and past-session turns newest first, and skips memory, the
+profile and the tracker:
+
+<!-- example: tool=loom_search toolset=context -->
+
+```json
+{ "query": "when can we deploy?", "top_k": 5, "order": "recent", "collapse_documents": true }
+```
 
 ### `search.query` over HTTP and the SDKs
 
@@ -978,6 +999,13 @@ working memory, profile, pins or a guide change.
 - `stable_sections`, `stable_prefix_chars` and `stable_hash` describe that prefix. Put a prompt-cache breakpoint at
   `stable_prefix_chars`; compare the hash to see whether the prefix moved. The Python SDK splits it as
   `pack.stable_prefix` and `pack.volatile_suffix`.
+- A section that prints text copied from outside Loom or read live (`source_class` `imported` or `external`) is
+  fenced in `rendered`: its body sits inside its tags between `<<data SECTION NONCE>>` and `<</data NONCE>>`
+  ([copied text](./provenance.md#copied-text-reaching-a-model)). The nonce is drawn from the server's fence secret
+  and the section's text, so the same section is the same bytes in every pack and the stable prefix holds. The
+  section's budget counts the markers, the pack's own cut never leaves a fence open, and the pack's first line says
+  what the markers mean. `sections` and `blocks` hold each body unfenced, and `section_meta.<section>.copied` is
+  true for a fenced section.
 - A pack makes no LLM call in any mode; it costs embeddings and ClickHouse reads. Its memory search keeps the mode's
   recipe (`balanced` for `task` and `handoff`, `quality` for `debug`, `fast` for `startup`) for its planes and pool
   width, but runs none of the recipe's LLM steps (HyDE, graph triples, the retry judge, an LLM count intent or verb

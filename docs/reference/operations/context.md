@@ -16,6 +16,7 @@ Read back a parked result by key: a character slice (offset/limit) or only the l
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -32,6 +33,7 @@ Read back a parked result by key: a character slice (offset/limit) or only the l
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False when no live, unexpired blob has this key in the namespace. |
 | `blob_key` | `str` | Echo of the input `blob_key`. |
 | `content` | `str` | The character slice, or with `pattern` the matching lines as `lineno: text`. |
@@ -52,6 +54,7 @@ Park a large tool result (log, page, diff, query output) outside the model conte
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -67,6 +70,7 @@ Park a large tool result (log, page, diff, query output) outside the model conte
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `blob_key` | `str` | The key to fetch the content by: the one given, or `blob/<sha256 prefix>`. |
 | `content_bytes` | `int` | Size of the stored content in UTF-8 bytes. |
 | `content_chars` | `int` | Length of the stored content in characters. |
@@ -83,6 +87,7 @@ Retrieve task context by passing the task as `query`.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -122,9 +127,10 @@ Retrieve task context by passing the task as `query`.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rendered` | `str` | The pack as one text: each non-empty section in a `<name>` tag, in block order, cut to `token_budget` plus the `skills`, `other_namespaces` and `taken_up_memories` sections (at most 200, 400 plus 500 its guides share, and 300 tokens). |
-| `sections` | `dict[str, str]` | Each section's body by name, in block order; sections that rendered nothing are absent. |
-| `blocks` | `list[ContextBlock]` | One entry per non-empty section: label, body, token estimate, citations, source count, and `priority` (its position in block order). |
+| `sections` | `dict[str, str]` | Each section's body by name, in block order, unfenced; sections that rendered nothing are absent. |
+| `blocks` | `list[ContextBlock]` | One entry per non-empty section: label, body (unfenced), token estimate, citations, source count, and `priority` (its position in block order). |
 | `use_guidance` | `list[ContextUseGuidance]` | Guidance for the cited items retained in the rendered pack. |
 | `discussion` | `list[ContextDiscussion]` | Who said each retained item cited from a meeting or chat, and when. |
 | `section_meta` | `dict[str, dict[str, Any]]` | Per-section details by name: source count, citations, whether it was cut, its size, its token budget and fill ratio (above 1.0 means it was cut). |

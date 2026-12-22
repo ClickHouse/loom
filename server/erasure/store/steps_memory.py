@@ -33,6 +33,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.preflight import ACCESS_DENIED, lacks
+from server.core.state_keys import org_parts, scope_of
 from server.core.vectors.index import pg_state
 from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import ERASED
@@ -54,6 +55,7 @@ from server.erasure.store.mutations import (
 from server.erasure.store.predicates import (
     CHUNK_KEYS_IN,
     CONSOLIDATED_IN,
+    EVENT_AUDIENCE_USER,
     JOB_PERSON,
     NS_EQ,
     NS_IN,
@@ -85,7 +87,15 @@ from server.knowledge.domain.chunk_terms import CHUNK_ROWS, FENCE_SECONDS, TERM_
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.memory.domain import spelling_rollup_sql
-from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY, rescan_key, seq_key
+from server.memory.domain.code_link_keys import (
+    IDENTITY,
+    LINK_KEY,
+    REF_KEY,
+    RESCAN_PREFIX,
+    SEQ_PREFIX,
+    rescan_key,
+    seq_key,
+)
 from server.memory.domain.entity_identity import PERSON_KINDS
 from server.memory.domain.link_suggestions import JOBS_TABLE, REJECTIONS_TABLE
 from server.memory.domain.link_suggestions import TABLE as SUGGESTIONS_TABLE
@@ -228,13 +238,19 @@ _EVENT_REFS_SCRUB = (
 )
 # One UPDATE: the identity column and what the row pointed at.
 EVENTS_SCRUB_MUTATION = f"UPDATE user_id = '{ERASED}', {_EVENT_REFS_SCRUB}"
+# A user erasure's ledger rows: the user's own calls, by `user_id` or as the end user
+# (`subject` `user:<user_id>`), and the calls answered to them under any of their spellings.
+_USER_EVENTS = (
+    "org = {org:String} AND (user_id = {uid:String} OR subject = {p:String} "
+    f"OR {EVENT_AUDIENCE_USER})"
+)
 # The user erasure's: a call answered to the user keeps its caller's `user_id` and
 # `subject`, so erasing one user never rewrites another's identity.
 _USER_EVENTS_SCRUB = (
     f"UPDATE user_id = if(user_id = {{uid:String}} OR subject = {{p:String}}, "
     f"'{ERASED}', user_id), {_EVENT_REFS_SCRUB}, "
     f"subject = if(subject = {{p:String}}, '{ERASED}', subject), "
-    f"audience = if(audience = {{p:String}}, '{ERASED}', audience)"
+    f"audience = if({EVENT_AUDIENCE_USER}, '{ERASED}', audience)"
 )
 
 
@@ -246,6 +262,7 @@ EVENT_TABLES = ("loom.agent_events", "loom.agent_events_private")
 async def scrub_events_by_user(
     org: str,
     user_id: str,
+    spellings: Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> int:
@@ -253,24 +270,21 @@ async def scrub_events_by_user(
     `memory_key` column and the identifier entries of `args` that named the
     subject's rows; on an end user's own calls, the `subject` that
     names them (`user:<user_id>`) too. A call another caller made and answered to them
-    loses the `audience` that names them and what it pointed at, since what it read was
-    read for them, and keeps its caller's `user_id` and `subject`. Preserves aggregate
-    cost rollups; removes the identity and what it pointed at. Then the user's rows of
-    the hourly spend rollup (`_delete_spend`), which hold the user_id in their sort
-    key."""
+    loses the `audience` that names them under one of `spellings` (the user's, lower-cased)
+    and what it pointed at, since what it read was read for them, and keeps its caller's
+    `user_id` and `subject`. Preserves aggregate cost rollups; removes the identity and
+    what it pointed at. Then the user's rows of the hourly spend rollup (`_delete_spend`),
+    which hold the user_id in their sort key."""
     ch = ch or _default_client()
-    where = (
-        "org = {org:String} AND (user_id = {uid:String} OR subject = {p:String} "
-        "OR audience = {p:String})"
-    )
+    params = {"org": org, "uid": user_id, "p": "user:" + user_id, "spellings": list(spellings)}
     total = 0
     for table in EVENT_TABLES:
         total += await count_then_mutate(
             table,
-            count_where=where,
+            count_where=_USER_EVENTS,
             mutation=_USER_EVENTS_SCRUB,
-            mutation_where=where,
-            params={"org": org, "uid": user_id, "p": "user:" + user_id},
+            mutation_where=_USER_EVENTS,
+            params=params,
             final=False,
             ch=ch,
         )
@@ -1771,24 +1785,26 @@ async def _scrub_link_cursors(
 ) -> None:
     """Rewrite the link worker's cursors that name an erased memory, and delete every
     older version of them: one not yet merged away may name it while the current one
-    does not. Of the per-repository checkpoints it reads `org`'s alone: another org's
-    names no memory of this one, and every cursor read costs a synchronous delete."""
+    does not. Of the per-repository checkpoints it reads those under each spelling of
+    `org`'s name (`state_keys.org_parts`). A checkpoint of another org under one of them
+    is left, by the org of the link it holds. No other checkpoint names a memory of this
+    org, and every cursor read costs a synchronous delete."""
     ch = ch or _default_client()
+    prefixes = [f"{_SEEN_PREFIX}{part}/" for part in org_parts(org)]
+    rows: dict[str, dict[str, Any]] = {}
     # The worker writes the `_LINK_CURSOR_KEYS` cursors under the lease this step holds, and
     # only a sequential read is sure to see its last write of them: an older version read
     # here would leave the newest one naming the erased memory.
     with sequential_reads():
-        rows = await ch.query_all(
-            f"SELECT state_key, state_value, version FROM {_CURSORS} FINAL "
-            "WHERE org = '' AND namespace = {ns:String} "
-            "AND (state_key IN {keys:Array(String)} OR startsWith(state_key, {seen:String}))",
-            params={
-                "ns": _LINK_CURSOR_NS,
-                "keys": list(_LINK_CURSOR_KEYS),
-                "seen": f"{_SEEN_PREFIX}{org}/",
-            },
-        )
-    for r in rows:
+        for seen in prefixes:
+            found = await ch.query_all(
+                f"SELECT state_key, state_value, version FROM {_CURSORS} FINAL "
+                "WHERE org = '' AND namespace = {ns:String} "
+                "AND (state_key IN {keys:Array(String)} OR startsWith(state_key, {seen:String}))",
+                params={"ns": _LINK_CURSOR_NS, "keys": list(_LINK_CURSOR_KEYS), "seen": seen},
+            )
+            rows.update((str(r["state_key"]), r) for r in found)
+    for r in rows.values():
         version = int(r["version"])
         value = _scrubbed(str(r["state_key"]), str(r["state_value"]), org, namespaces, user_id)
         if value is not None:
@@ -1807,20 +1823,27 @@ async def _scrub_link_cursors(
 async def _scrub_rescan_entries(
     org: str, namespaces: set[str], user_id: str, ch: _CHClient
 ) -> None:
-    """Under Postgres, the org's rescan entries (`code_link_keys.rescan_key`) whose `after`
-    names an erased memory read their range again from its start, and every older version of
-    the org's entries is deleted: one insert, and one delete for each group of entries a
-    parameter carries, however many entries the org has. An entry's key names a range, never
-    a memory."""
+    """Under Postgres, the rescan entries under the org's name whose `after` names an
+    erased memory read their range again from its start, and every older version of the
+    entries read is deleted: one insert, and one delete for each group of entries a
+    parameter carries, however many entries there are. The entries are read under each
+    spelling of the org's name (`state_keys.org_parts`). An entry of another org under
+    one of them keeps its `after`, by the org of the identity it holds.
+    The worker rescans from its start the scope a rewritten entry's key names, which can
+    be another one's, and reads no entry whose key names none. An entry's key names a
+    range, never a memory."""
+    prefixes = [f"{RESCAN_PREFIX}{part}/" for part in org_parts(org)]
+    rows: list[dict[str, Any]] = []
     # The worker writes the entries under the lease this step holds, and a sequential read
     # sees its last write, so each version read is the newest: the delete keeps it alone.
     with sequential_reads():
-        rows = await ch.query_all(
-            f"SELECT state_key, state_value, version FROM {_CURSORS} FINAL "
-            "WHERE org = '' AND namespace = {ns:String} "
-            "AND startsWith(state_key, {entries:String})",
-            params={"ns": _LINK_CURSOR_NS, "entries": rescan_key(org)},
-        )
+        for entries in prefixes:
+            rows += await ch.query_all(
+                f"SELECT state_key, state_value, version FROM {_CURSORS} FINAL "
+                "WHERE org = '' AND namespace = {ns:String} "
+                "AND startsWith(state_key, {entries:String})",
+                params={"ns": _LINK_CURSOR_NS, "entries": entries},
+            )
     current: list[tuple[str, int]] = []
     rewritten: list[dict[str, Any]] = []
     for r in rows:
@@ -1863,9 +1886,17 @@ async def _delete_namespace_cursors(org: str, namespaces: set[str], ch: _CHClien
     """Under Postgres, the erased namespaces' cursors over their revisions and their rescan
     entries: the next pass reads each namespace from seq 0, past the erased seqs, which
     read empty, and rescans it once its cursor passes a journal floor above zero, which
-    erasure keeps."""
-    keys = sorted(k for ns in namespaces for k in (seq_key(org, ns), rescan_key(org, ns)))
-    for part in chunks(keys):
+    erasure keeps. A build that writes names as they are keeps the two under the org's
+    and the namespace's names joined as they are. Such a key goes too where it names no
+    scope (`state_keys.scope_of`): the worker reads it for none. Where it names a scope it
+    is that scope's and stays, since deleting it would restart that scope's cursor or lose
+    the rescan it is owed; `_scrub_rescan_entries` rewrites such an entry that names an
+    erased memory."""
+    keys = {k for ns in namespaces for k in (seq_key(org, ns), rescan_key(org, ns))}
+    for prefix in (SEQ_PREFIX, RESCAN_PREFIX):
+        as_named = (f"{prefix}{org}/{ns}" for ns in namespaces)
+        keys.update(k for k in as_named if scope_of(k, prefix) is None)
+    for part in chunks(sorted(keys)):
         await ch.execute(
             f"DELETE FROM {_CURSORS} WHERE org = '' AND namespace = {{ns:String}} "
             "AND state_key IN {keys:Array(String)} SETTINGS lightweight_deletes_sync = 2",
@@ -2286,7 +2317,13 @@ async def _kept(
 
 
 async def _delete_user_rows(
-    org: str, user_id: str, pairs: list[_Original], bucket: str, ch: _CHClient
+    org: str,
+    user_id: str,
+    pairs: list[_Original],
+    bucket: str,
+    ch: _CHClient,
+    *,
+    rows_only: bool = False,
 ) -> int:
     """Delete the catalog rows of `pairs` but those naming a write another user's
     upload record locates, so that user's row stays while their document is still to
@@ -2298,7 +2335,7 @@ async def _delete_user_rows(
     before its delete. One original's writes alone (about 1,800 of them) fail the step
     until they age. Under the Postgres authority the catalog rows are Postgres's, deleted
     after this table's (the bytes rows, and the rows the first boot copied) by the same
-    rule, which the delete itself reads there."""
+    rule, which the delete itself reads there. With `rows_only` Postgres's stay."""
     kept = await _kept(org, user_id, pairs, ch) if bucket else {}
 
     def widths(pair: _Original) -> tuple[int, int]:
@@ -2326,7 +2363,7 @@ async def _delete_user_rows(
             final=False,
             ch=ch,
         )
-    if pg.enabled():
+    if pg.enabled() and not rows_only:
         n += await pg_steps.delete_user_catalog_rows(org, user_id, pairs)
     return n
 
@@ -2376,11 +2413,18 @@ async def _delete_rows_naming(
     return n
 
 
-async def erase_blobs_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+async def erase_blobs_by_user(
+    org: str, user_id: str, *, rows_only: bool = False, ch: _CHClient | None = None
+) -> int:
     """Delete the user's uploaded originals no other writer shares (their
     objects first, then the rows naming them), stamp `blob_erased_at` on every
     document of the user's that had one, then delete the record of their
     uploads. Returns the catalog rows deleted.
+
+    With `rows_only`, for a replay after a ClickHouse restore, the originals are those
+    the restored ClickHouse rows name, and only this store's rows of them are deleted
+    (`_erase_user_originals_by_batch`); the stamp and the delete of loom.blob_uploads
+    are ClickHouse's and run as in the erasure's own run.
 
     The originals are the user's while no other writer's live document names
     the same bytes; each batch is read again right before its delete. Another
@@ -2396,7 +2440,7 @@ async def erase_blobs_by_user(org: str, user_id: str, *, ch: _CHClient | None = 
     leave its bytes with nothing left to find them by."""
     ch = ch or _default_client()
     with sequential_reads():
-        n = await _erase_user_originals_by_batch(org, user_id, ch)
+        n = await _erase_user_originals_by_batch(org, user_id, ch, rows_only=rows_only)
         await count_then_mutate(
             "loom.documents",
             count_where=_USERS_UNERASED,
@@ -2466,7 +2510,9 @@ async def _others_owed_originals(org: str, user_id: str, pairs: list[_Original])
     return {(str(r["namespace"]), str(r["sha"])) for r in rows}
 
 
-async def _erase_user_originals_by_batch(org: str, user_id: str, ch: _CHClient) -> int:
+async def _erase_user_originals_by_batch(
+    org: str, user_id: str, ch: _CHClient, *, rows_only: bool = False
+) -> int:
     """The user's originals, read, then a batch at a time, each batch read again right
     before it is deleted, so an original another writer's document named since stays.
     With a bucket, its objects go before and after its rows, but for the writes other
@@ -2474,8 +2520,15 @@ async def _erase_user_originals_by_batch(org: str, user_id: str, ch: _CHClient) 
     a deleted object goes last. Under the Postgres authority the originals of the user's
     upload records are read from Postgres, beside those of loom.blob_uploads, and filtered
     a batch at a time (`_still_own`); each batch's catalog rows are Postgres's, deleted
-    where this table's are."""
-    uploads = await pg_steps.uploaded_by(org, user_id) if pg.enabled() else []
+    where this table's are.
+    With `rows_only`, for a replay after a ClickHouse restore: the bucket and Postgres
+    were not restored and hold what the user uploaded after the erasure completed, the
+    same bytes among it. The originals are those the restored ClickHouse rows name
+    alone, with no read of the user's upload records in Postgres, and of each batch
+    still the user's alone (`_still_own`, which still reads what other writers' commits,
+    jobs and uploads in Postgres owe) only this table's rows are deleted, every one:
+    no object is listed or deleted, and no Postgres row."""
+    uploads = await pg_steps.uploaded_by(org, user_id) if pg.enabled() and not rows_only else []
     sql, held_params = _users_own_originals()
     rows = await ch.query_all(sql, params={"org": org, "uid": user_id, **held_params})
     pairs = sorted({(str(r["namespace"]), str(r["sha"])) for r in rows} | set(uploads))
@@ -2484,6 +2537,9 @@ async def _erase_user_originals_by_batch(org: str, user_id: str, ch: _CHClient) 
     for part in chunks(pairs):
         batch = await _still_own(org, user_id, part, ch)
         if not batch:
+            continue
+        if rows_only:
+            n += await _delete_user_rows(org, user_id, batch, "", ch, rows_only=True)
             continue
         bucket = await _erasure_bucket(org, ch, pairs=batch)
         gone: list[str] = []
@@ -2507,16 +2563,23 @@ _UNERASED_BLOBS = (
 
 
 async def delete_document_blobs_by_namespace(
-    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    rows_only: bool = False,
+    ch: _CHClient | None = None,
 ) -> int:
     """Every uploaded original stored for the scope: every object of the scope
-    under its prefixes, then the loom.document_blobs rows."""
+    under its prefixes, then the loom.document_blobs rows. With `rows_only`, for a
+    replay after a ClickHouse restore, the rows alone: the bucket was not restored and
+    holds what was uploaded into the scope after the erasure completed, so no object is
+    listed or deleted."""
     ch = ch or _default_client()
     names = namespaces_of(namespace)
     # Sequential: a replica behind a row naming an object outside the bucket
     # would let the step pass instead of failing closed.
     with sequential_reads():
-        bucket = await _erasure_bucket(org, ch, namespaces=names)
+        bucket = "" if rows_only else await _erasure_bucket(org, ch, namespaces=names)
     if bucket:
         own = set(names)
         f = current_doc_filter()

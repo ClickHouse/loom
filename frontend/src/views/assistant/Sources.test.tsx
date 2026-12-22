@@ -291,6 +291,9 @@ describe("Sources of a document citation", () => {
 // the cases every client shares (lib/abstention.ts). null in a frontend-only checkout,
 // which has no tests tree.
 type Lines = { searched: string | null; not_searched: string[] };
+// The scope of an answer that searched nothing and did not wrap up.
+const NO_SCOPE: AnswerScope = { searched: [], coverage: [], wrappedUp: false, notChecked: [] };
+
 const fixtureText = await repositoryText("tests/fixtures", "abstention_lines.json");
 const parity = fixtureText
   ? (JSON.parse(fixtureText) as { cases: { id: string; scope: AnswerScope; lines: Lines }[] }).cases.find(
@@ -316,14 +319,62 @@ describe("Sources of an abstention", () => {
   );
 
   it("shows nothing for an answer that searched nothing, such as a greeting", () => {
-    render(<Sources citations={[]} support="none" scope={{ searched: [], coverage: [] }} answer={1} />);
+    render(<Sources citations={[]} support="none" scope={NO_SCOPE} answer={1} />);
     expect(screen.queryByTestId("assistant-sources")).toBeNull();
   });
 
   it("lists nothing on an answer with support", () => {
-    const skipped: AnswerScope = { searched: ["Wiki"], coverage: [{ leg: "knowledge", state: "skipped", reason: "" }] };
+    const skipped: AnswerScope = {
+      ...NO_SCOPE,
+      searched: ["Wiki"],
+      coverage: [{ leg: "knowledge", state: "skipped", reason: "" }],
+    };
     render(<Sources citations={[cite(true)]} support="supported" scope={skipped} answer={1} />);
     expect(screen.queryByTestId("assistant-abstention")).toBeNull();
+  });
+});
+
+describe("Sources of an answer that wrapped up", () => {
+  const wrapped: AnswerScope = {
+    ...NO_SCOPE,
+    wrappedUp: true,
+    notChecked: [{ op: "memory.search", label: "Searching memories" }],
+  };
+
+  it("says it stopped early and what it did not check, after its label and before any sources", () => {
+    render(<Sources citations={[cite(true)]} support="supported" scope={wrapped} answer={1} />);
+    const line = screen.getByTestId("assistant-wrapped-up");
+    expect(line).toHaveTextContent("I stopped early; not checked: Searching memories.");
+    expect(line.parentElement).toBe(screen.getByTestId("assistant-sources"));
+    const before = screen.getByTestId("assistant-support").compareDocumentPosition(line);
+    expect(before & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const after = line.compareDocumentPosition(screen.getByText("Sources"));
+    expect(after & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("says it stopped early before what an abstaining answer searched", () => {
+    const abstaining: AnswerScope = {
+      ...wrapped,
+      searched: ["Wiki"],
+      coverage: [{ leg: "knowledge", state: "skipped", reason: "" }],
+    };
+    render(<Sources citations={[]} support="none" scope={abstaining} answer={1} />);
+    const line = screen.getByTestId("assistant-wrapped-up");
+    expect(line.parentElement).toBe(screen.getByTestId("assistant-sources"));
+    const after = line.compareDocumentPosition(screen.getByTestId("assistant-abstention"));
+    expect(after & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows the line alone on an answer with nothing else to list", () => {
+    render(<Sources citations={[]} scope={{ ...NO_SCOPE, wrappedUp: true }} answer={1} />);
+    const line = screen.getByTestId("assistant-wrapped-up");
+    expect(line).toHaveTextContent("I stopped early.");
+    expect([...screen.getByTestId("assistant-sources").children]).toEqual([line]);
+  });
+
+  it("says nothing on an answer that did not wrap up", () => {
+    render(<Sources citations={[cite(true)]} support="supported" scope={NO_SCOPE} answer={1} />);
+    expect(screen.queryByTestId("assistant-wrapped-up")).toBeNull();
   });
 });
 

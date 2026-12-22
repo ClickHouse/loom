@@ -463,7 +463,7 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
     from server.observability.event_args import IDENTITY_KEYS
 
     ch = _RecCH(count=5)
-    n = asyncio.run(memory_steps.scrub_events_by_user("o", "alice", ch=ch))
+    n = asyncio.run(memory_steps.scrub_events_by_user("o", "alice", ["alice"], ch=ch))
     assert n == 10
     *scrubs, (wait, _) = ch.commands  # then the spend rollup's wait, with no row to delete
     assert wait == "SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh"
@@ -486,14 +486,21 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
         ):
             assert f"'{key}'" in sql, key
         # A gateway's end user is named by its subject too, and a call answered to the
-        # user by its audience.
+        # user by its audience, under any of their spellings.
+        audience = (
+            "has(arrayMap(s -> concat('user:', s), {spellings:Array(String)}), lowerUTF8(audience))"
+        )
         assert (
             "WHERE (org = {org:String} AND (user_id = {uid:String} OR subject = {p:String} "
-            "OR audience = {p:String}))" in sql
+            f"OR {audience}))" in sql
         )
         assert "subject = if(subject = {p:String}, '<erased>', subject)" in sql
-        assert "audience = if(audience = {p:String}, '<erased>', audience)" in sql
-        assert (params["uid"], params["p"]) == ("alice", "user:alice")
+        assert f"audience = if({audience}, '<erased>', audience)" in sql
+        assert (params["uid"], params["p"], params["spellings"]) == (
+            "alice",
+            "user:alice",
+            ["alice"],
+        )
     # the identity tuple never reaches args (event_args strips it); the scrub list is the rest
     assert not (set(memory_steps.ARGS_SCRUB_KEYS) & IDENTITY_KEYS)
     assert erasure_census.STEP_ONLY_TABLES["agent_events.scrub"] == (

@@ -108,6 +108,17 @@ class AssistantSettings(BaseModel):
     # Seconds a completed answer's turn key keeps refusing a repeat of its question, at
     # most the idempotency store's 24 h row lifetime, so its marker expires with the row.
     assistant_turn_key_window_s: Annotated[int, LIVE] = Field(default=3600, ge=60, le=86400)
+    # Characters of the source catalogue in a corpus answer's system block; past it, item
+    # descriptions, then item names, then counts and dates are left out, and a line says so.
+    assistant_catalog_chars: Annotated[int, LIVE] = Field(default=12000, ge=1000, le=64000)
+    # Characters of the namespace guide in a corpus answer's system block, its heading and
+    # fence included, cut at a line break with a note when longer; 0, or a bound too small
+    # to hold the heading and the fence, leaves the guide out.
+    assistant_guide_chars: Annotated[int, LIVE] = Field(default=8000, ge=0, le=32000)
+    # Share of each hard answer budget (model steps, tool calls, tokens, context, cost,
+    # time) past which the answer is asked to finish from the evidence it holds; the
+    # budgets themselves still end it.
+    assistant_wrap_up_share: Annotated[float, LIVE] = Field(default=0.8, ge=0.5, le=0.95)
     # The online answer judge's input token budget, which its fingerprint names
     # (`answer_judge.fingerprint_in_force`).
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
@@ -490,20 +501,32 @@ class AuthSettings(BaseModel):
             )
         return self
 
-    # The root secret, and the one secret a deployment carries: it signs tokens
-    # as kid `default` and seals every stored credential and every signing key
-    # in loom.signing_keys (`loom signing-key rotate` adds those). Required when
-    # auth is on. The default is the checked-in DEV secret anyone can mint
-    # with: a deployment with auth on refuses to start with it, except the
-    # `make dev` stack (`loom doctor` warns everywhere else). A non-loopback bind
-    # refuses an HMAC secret under 32 bytes or an RSA key under 2048 bits.
+    # The signing root: it signs tokens as kid `default` and seals the cookies and
+    # cursors a caller hands back; it opens no stored credential (LOOM_SEALING_SECRET
+    # seals those). Required when auth is on. The default is the checked-in DEV
+    # secret anyone can mint with: a deployment with auth on refuses to start with
+    # it, except the `make dev` stack (`loom doctor` warns everywhere else). A
+    # non-loopback bind refuses an HMAC secret under 32 bytes or an RSA key under
+    # 2048 bits.
     jwt_secret: str = DEV_JWT_SECRET
-    # The root secret LOOM_JWT_SECRET replaced, while a rotation is under way:
-    # credentials and signing keys sealed under it still open (tokens it signed
-    # as kid `default` do not verify: a leaked root mints nothing). `loom
-    # secrets reseal` rewrites the stored ones under the new root; then remove
-    # this. "" = none.
-    jwt_secret_previous: str = ""
+    # The sealing root: every stored credential, signing key and the audit key is
+    # sealed under it, so a leaked signing root opens nothing stored. At least 32
+    # bytes and, with auth on, different from LOOM_JWT_SECRET. Required, or
+    # LOOM_SEALING_KMS_KEY, when auth is on: readiness refuses otherwise. "" = none,
+    # and with auth off nothing sealed can be stored: credentials, model settings, the
+    # spans a document's screening holds and the insights analyst's secrets.
+    sealing_secret: str = ""
+    # The sealing root LOOM_SEALING_SECRET replaced, while `loom secrets reseal`
+    # moves values off it; then remove it. It opens values and seals none, so the
+    # next root rolls out here first, beside the current one. "" = none.
+    sealing_secret_previous: str = ""
+    # The sealing root wrapped by an external key manager; LOOM_SEALING_KMS_COMMAND
+    # unwraps it at start. "" = none.
+    sealing_kms_key: str = ""
+    # JSON array: the argv that unwraps LOOM_SEALING_KMS_KEY, which it reads on
+    # stdin, writing the root to stdout and exiting 0. Run once per process, then
+    # on a backoff after a failure. "" = none.
+    sealing_kms_command: Annotated[str, JsonArray] = ""
     # Seconds between re-reads of loom.signing_keys in every process (at least
     # 1); `loom signing-key rotate` waits out two of the slowest process's.
     jwt_keyring_refresh_seconds: float = Field(default=30.0, ge=1.0)
@@ -3721,6 +3744,11 @@ class KnowledgeSettings(BaseModel):
     # Most aliases (extra email addresses an org admin enters for a person) one person holds,
     # pending and verified together; an alias past it is refused.
     knowledge_identity_alias_max_per_person: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
+    # Groups of one person counted for an audience that names them; past it no group grant
+    # counts, only what the person's own grants and everyone's admit.
+    knowledge_identity_max_groups_per_reader: Annotated[int, LIVE] = Field(
+        default=2000, ge=1, le=100_000
+    )
     # Maximum team and member rows read for one project's complete permission list.
     # A larger list refuses publication rather than granting from a partial page.
     knowledge_source_acl_max_entries: int = Field(default=10000, ge=1)
@@ -3758,6 +3786,9 @@ class KnowledgeSettings(BaseModel):
     # at once (what a released legal hold let go beyond one pass's share); a pass with
     # nothing left waits the worker's 900 s interval.
     knowledge_source_governance_behind_interval_seconds: int = Field(default=30, ge=1)
+    # Seconds from learning that a rolling source's credential was revoked until its copies
+    # are purged; the floor covers one governance interval, one pass and the purge's deletes.
+    rolling_revocation_purge_s: Annotated[int, LIVE] = Field(default=3600, ge=1800, le=86400)
     # Seconds the store check waits after a pass that left checking to do (a check or a
     # follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s
     # interval.
@@ -4161,10 +4192,11 @@ class McpSettings(BaseModel):
     #                 policy-shaped descriptions.
     #   "readonly"  — the "all" listing without the tools whose readOnlyHint is false;
     #                 loom_op routes read ops only.
-    #   "context"   — the typed read tools loom_search and loom_fetch, each with its fixed
-    #                 set of options, and loom_op, which routes read ops only. It joins
-    #                 any curated roster: "core+context" and "coding+context" keep their
-    #                 other part's tools and route writes by role.
+    #   "context"   — the typed read tools loom_search, loom_fetch and loom_query, each
+    #                 with its fixed set of options, and loom_op, which routes read ops
+    #                 only. It joins any curated roster: "core+context" and
+    #                 "coding+context" keep their other part's tools and route writes by
+    #                 role.
     #   "assistant" — MCP_ASSISTANT_OPS only, and only those are callable on a connection
     #                 that resolves to it. Not a server-wide read-only switch: a request
     #                 naming another toolset gets it, and the token is the boundary.

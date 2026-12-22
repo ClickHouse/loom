@@ -870,6 +870,39 @@ read. `loom workers status` shows the passes of `knowledge_source_sync` and
 `knowledge_source_governance`. Rotate a refused credential or wait out the rate limit;
 lower `rolling_days` only with the content owner's agreement.
 
+## LoomRevocationPurgeOverdue
+
+One or more rolling sources whose credential was revoked still hold copies past their
+purge bound, for 10 minutes (gauge `loom.knowledge.revocation_purge_overdue`, counted by
+each `knowledge_source_governance` pass). When a connected account stops or a worker
+reports its access withdrawn, Loom queues the source; the pass removes and purges every
+copy within `LOOM_ROLLING_REVOCATION_PURGE_S` of that moment
+([revocation of a rolling source](../architecture/source-governance.md#revocation-of-a-rolling-source)).
+
+First steps: the gauge names no source, so find the overdue entries, each with its org,
+namespace and source:
+
+```sql
+SELECT org, namespace, JSONExtractString(detail, 'name') AS source,
+       JSONExtractString(detail, 'due_by') AS due_by
+FROM loom.code_index_state FINAL
+WHERE startsWith(state_key, 'knowledge_source_revocation:') AND state_value = 'pending'
+ORDER BY due_by
+```
+
+`knowledge.source.list` of that namespace, read by one of its admins, answers each
+entry's state and due time: in the source's `sync.revocation` while it is listed, else in
+`revoked_sources` (a connected source whose account was disconnected). The worker's
+`last_outcome` in `loom workers status` counts `revocations_pending`, and of those
+`mode_unread`, `holds_unread` and `failed`.
+
+Causes:
+
+- **The legal holds or the source's settings cannot be read.** The entry stays pending
+  and nothing is purged. Look for `revocation purge` lines in the server log.
+- **A purged copy's residue never reads clean**, or an unfinished mutation of a purged
+  table stops the leg before its purge: the causes of LoomDocumentPurgeBehind.
+
 ## LoomErasureCompactionBehind
 
 No compaction pass without a failed mask has run for more than two hours past
@@ -1449,10 +1482,12 @@ source worker reports for its turns
 ([remote holders](../architecture/upstream-budgets.md#remote-holders)). The metrics count
 draws outside private work only, so a connected source's draws raise nothing here.
 
-First step: as a namespace admin, the Library's Sources page shows a Rate column. A paused
-source reads "Paused until" with the time its budget lets the next request out, the same
-time its sync status names; a throttled one reads how many rate limits it met in 24
-hours. `loom knowledge source list` answers each entry's `rate` in its JSON, and
+First step: for an org admin, Health → Sources with its State filter set to Paused lists
+the paused sources of the namespaces the admin administers. A paused source's Rate column
+reads "Paused until" with the time its budget lets the next request out, the same time its
+sync status names; a throttled one reads how many rate limits it met in 24 hours. A
+namespace admin finds the same Rate column on the Library's Sources page.
+`loom knowledge source list` answers each entry's `rate` in its JSON, and
 `loom knowledge source inspect` prints a `rate:` line.
 
 Across the deployment: the alert's labels name only the upstream (`kind`) and the method

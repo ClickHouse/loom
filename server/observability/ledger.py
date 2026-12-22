@@ -78,8 +78,9 @@ class TurnIdentity:
 
     prompt_id: str = ""
     tool_call_id: str = ""
-    # The bot the call ran as and the principal its answer reached; '' until a writer
-    # records them.
+    # The bot behind the call, by its name, and the principal its answer reached; ''
+    # outside a bound request, and the audience '' until the reach records it
+    # (`Reach.recorded`).
     bot: str = ""
     audience: str = ""
 
@@ -87,12 +88,19 @@ class TurnIdentity:
 def turn_identity() -> TurnIdentity:
     """The turn the call in flight serves, as its caller declared it: the ids
     `invocation` kept after checking each against `naming.DECLARED_ID`, so a malformed
-    id reads '' and never fails the call. '' outside a call."""
+    id reads '' and never fails the call; and, from the request's bound reach, the bot
+    behind the call (`agents.bot_of`, the one its read receipts and its quota name) and,
+    once the reach records it, the audience its answer reached (`Audience.wire`). ''
+    outside a call."""
+    from server.auth import reach
     from server.observability import invocation
 
+    bound = reach.current()
     return TurnIdentity(
         prompt_id=invocation.declared("prompt_id"),
         tool_call_id=invocation.declared("tool_call_id"),
+        bot=bound.bot if bound is not None else "",
+        audience=bound.audience.wire() if bound is not None and bound.recorded else "",
     )
 
 
@@ -225,6 +233,38 @@ def _error_args(error: BaseException | str, *, keep_error_message: bool) -> dict
     return out
 
 
+def _judged_call_read(op_name: str, raw_args: dict[str, Any]) -> dict[str, Any]:
+    """`raw_args` as the row of a call of `op_name` reads them. A `policy.check` call
+    holds under `args` the arguments of the call it judges: they are read as the row of
+    that call reads them, so without its credential, and without the keys the server
+    reads only of the call it serves (`event_args.held_args`). They are left out when
+    `operation` names no op, an op whose row keeps no argument (`retains_no_payload`) or
+    `policy.check` itself, whose `args` hold a call in turn that no model reads and no
+    rule judges, and when they are no object or cannot be read. Of the arguments
+    `policy.check` does not declare, only a key the server reads of any op stays
+    (`event_args.declared_args`), whatever its value: the projection of the row keeps it
+    only with a value the server reads there (`event_args.read_args`). An `operation`
+    that names no op is left out too. A judged call sent under another name than `args`,
+    beside `operation` or as its value lands there, and what stays of `operation` is the
+    name of an op."""
+    if op_name != "policy.check":
+        return raw_args
+    from server.observability.event_args import declared_args, held_args
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    declared = declared_args(raw_args, OPERATIONS_BY_NAME[op_name].input_model)
+    named, judged = declared.get("operation"), declared.get("args")
+    op = OPERATIONS_BY_NAME.get(named) if isinstance(named, str) else None
+    left_out = {"args"} if op is not None else {"args", "operation"}
+    rest = {key: value for key, value in declared.items() if key not in left_out}
+    if op is None or op.retains_no_payload or named == op_name or not isinstance(judged, dict):
+        return rest
+    try:
+        return {**rest, "args": held_args(judged, op.input_model)}
+    except Exception:  # noqa: BLE001 — the row is written, without what could not be read
+        return rest
+
+
 def emit_agent_event(
     *,
     op_name: str,
@@ -283,7 +323,8 @@ def emit_agent_event(
 
     Absent accumulator → zero cost/token attribution. `raw_args` is the
     request's argument object; only its allow-listed projection reaches the
-    row (event_args.project_args). Never the text.
+    row (event_args.project_args). Never the text, and nothing of a field the
+    op marks as carrying a credential (`event_args.read_args`).
     """
     from server.observability.consumer import startup_recall
 
@@ -316,9 +357,12 @@ def emit_agent_event(
     args = (
         project_args(
             redact_args(
-                raw_args, str(identity.get("org") or ""), str(identity.get("namespace") or "")
+                _judged_call_read(op_name, raw_args),
+                str(identity.get("org") or ""),
+                str(identity.get("namespace") or ""),
             )
-            or {}
+            or {},
+            op.input_model if op is not None else None,
         )
         if raw_args
         else {}

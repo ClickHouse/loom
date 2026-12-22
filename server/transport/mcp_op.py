@@ -30,8 +30,7 @@ from __future__ import annotations
 import difflib
 import re
 import textwrap
-from collections.abc import Mapping, Set
-from types import MappingProxyType
+from collections.abc import Set
 from typing import Any
 
 from server.core.invisible_chars import json_literal
@@ -54,6 +53,7 @@ from server.operations.toolsets import (
     toolset_parts,
 )
 from server.transport.mcp_config import _TRANSPORT_ERROR_ID, _ok
+from server.transport.mcp_descriptions import EMPTY_RESULT_RULE, HELP_ONLY_ARGS, TOOL_DESCRIPTIONS
 from server.transport.mcp_ledger import emit_token_refusal
 
 LOOM_OP_TOOL_NAME = "loom_op"
@@ -78,8 +78,6 @@ def _stray(args: dict[str, Any], reads: frozenset[str]) -> list[str]:
 def _purpose(op: Any) -> str:
     """The catalog's line for an op: the first sentence of its MCP description, which is
     written for an agent, else of its input model's docstring, else of its handler's."""
-    from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
-
     text = TOOL_DESCRIPTIONS.get(op.name, "")
     if not text:
         for doc in (op.input_model.__doc__, op.handler.__doc__):
@@ -106,7 +104,6 @@ def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
     The row names every arg the listed schema has, then the hidden ones
     `HELP_ONLY_ARGS` names, so the call after a help call needs no second help."""
     from server.transport.arg_feedback import optional_args, shaped
-    from server.transport.mcp_descriptions import HELP_ONLY_ARGS
 
     model = op.input_model
     row: dict[str, Any] = {"op": op.name, "required": [shaped(model, n) for n in _required(op)]}
@@ -162,18 +159,9 @@ def callable_on_listing(op: Operation, listed: Set[str], *, writes: bool) -> boo
     return op.mcp_tool_name in listed or (LOOM_OP_TOOL_NAME in listed and _routed(op, writes))
 
 
-# A tool's former name → the op that now serves it under another. A call to the former
-# name runs as the op's tool, and no listing names it, so a client listed by a replica
-# that still lists the old name keeps working while both builds serve (rule 457 of
-# docs/architecture/rolling-upgrades.md). The release after the rename removes it.
-RENAMED_TOOLS: Mapping[str, str] = MappingProxyType({"loom_knowledge_get": "knowledge.get"})
-
 # Tool name → op: how a `tools/call` resolves its op, and how prose naming a
-# tool is read back to its op. A former name resolves too; listings read the registry.
-TOOLS_BY_NAME: dict[str, Operation] = {
-    **{old: OPERATIONS_BY_NAME[op] for old, op in RENAMED_TOOLS.items()},
-    **{op.mcp_tool_name: op for op in ALL_OPERATIONS},
-}
+# tool is read back to its op. Listings read the registry.
+TOOLS_BY_NAME: dict[str, Operation] = {op.mcp_tool_name: op for op in ALL_OPERATIONS}
 # A dotted op name as prose spells it (`memory.set`, `knowledge.source.add`).
 OP_MENTION = r"[a-z_]+(?:\.[a-z_]+){1,2}"
 # What may follow a name before its marker: a closing backtick, a possessive.
@@ -248,16 +236,30 @@ _EXAMPLES: tuple[tuple[str, str], ...] = (
 )
 
 
-def loom_op_description(listed: Set[str], *, writes: bool) -> str:
+def loom_op_description(listed: Set[str], *, writes: bool, read_surface: bool = False) -> str:
     """`loom_op`'s text for a listing whose tool names are ``listed`` and whose
-    `routes_writes` is ``writes``."""
+    `routes_writes` is ``writes``. ``read_surface``: the listing has a `context` part, so
+    the text routes counts of documents matching text to `insights.query` document sets,
+    says issues and releases are read with the typed tools, names the help call and gives
+    a catalogue read as its example, with no memory example and no namespace sentence; the
+    empty-result rule follows the example. It names no write op on either listing."""
+    kind = "op" if writes else "read op"  # a read-only connection routes reads only
+    if read_surface:
+        # compact keeps about the first 280 characters: the routing, the help call and the
+        # example
+        return (
+            f"Run a Loom {kind} by its dotted name. Count documents matching text with "
+            "insights.query doc_sets. Issues and releases are read with loom_search and "
+            'loom_fetch. Unsure? {"op": "help", "query": "<words>"} lists ops.\n'
+            'Example: {"op": "knowledge.catalog", "arguments": {}}. Prefer a listed tool when '
+            f"one fits. {EMPTY_RESULT_RULE}"
+        )
     shown = []
     for name, what in _EXAMPLES:
         op = OPERATIONS_BY_NAME[name]
         if op.mcp_tool_name not in listed and _routed(op, writes):
             shown.append(f"{what} ({name})")
     such_as = f" Also: {'; '.join(shown)}." if shown else ""
-    kind = "op" if writes else "read op"  # a read-only connection routes reads only
     # compact keeps about the first 280 chars, so the help call, the example call and
     # what this connection routes come first.
     return (
@@ -701,6 +703,11 @@ _PERSON_FIELD_INSTEAD = {
         "audience, in the dashboard (Add a source, Private channels) or with `loom knowledge "
         "source add --namespace <ns> --name <source> --private-channels namespace "
         f"--audience-attested`. {_NO_WORKAROUND}"
+    ),
+    "private_repositories_attested": (
+        "A person attests that the namespace's readers may read the source's private "
+        "repositories with `loom knowledge source add` (or `update`) `--namespace <ns> "
+        f"--name <source> --private-repositories-attested`. {_NO_WORKAROUND}"
     ),
     "classification": (
         "A person restricts a namespace over HTTP, with `loom namespace set <namespace> "

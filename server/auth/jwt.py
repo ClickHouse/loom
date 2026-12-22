@@ -125,6 +125,20 @@ class KeyringUnavailable(AuthUnavailable):
     `jwt_revocation_max_stale_seconds`, so a retired kid may not be known."""
 
 
+class SealingRootUnavailable(KeyringUnavailable):
+    """The token's signing key may be sealed under the sealing root, which the key manager
+    has not unwrapped in this process (`server.auth.sealing`): the keyring is read again
+    once it answers."""
+
+    retry_after_s = 30
+
+    def __init__(self, kid: str) -> None:
+        super().__init__(
+            f"signing key {kid!r} does not open until the key manager unwraps the sealing "
+            "root; retry shortly"
+        )
+
+
 def _key_fingerprint(key: Any) -> str:
     value = key.encode() if isinstance(key, str) else key
     if not isinstance(value, bytes):
@@ -280,6 +294,9 @@ class AuthorizationClaims:
     # served only with a proof of that key (`server.auth.dpop.enforce`); '' for a bearer
     # token. Never carried to a token minted from this one.
     bound_key: str = ""
+    # `aud_principal` claim: the audience every content read of the token is answered for
+    # (server/auth/reach.py), as a request names it; '' for a token bound to none.
+    aud_principal: str = ""
     # `iat` as unix seconds; None for an identity no token backs (dev mode).
     issued_at: int | None = None
     # `exp` as unix seconds; None for a token without one.
@@ -426,6 +443,7 @@ def mint_token(
     delegation_id: str | None = None,
     cnf_jkt: str = "",
     consent_exp: int | None = None,
+    aud_principal: str = "",
 ) -> str:
     """Mint a JWT for service accounts, user onboarding, and tests.
 
@@ -456,7 +474,9 @@ def mint_token(
     token reads as the person for, as RFC 8693's `act` object, and the consent it reads
     under (`consent.exchange`); `consent_exp`, when that consent expires (unix seconds),
     which `/v1/whoami` answers with no read. `cnf_jkt`: the thumbprint of the proof key the
-    token is bound to (`server.auth.dpop`), as RFC 9449's `cnf` object.
+    token is bound to (`server.auth.dpop`), as RFC 9449's `cnf` object. `aud_principal`:
+    the audience every content read of the token is answered for
+    (`reach.parse_audience`), written only when set.
     """
     refused = subject_refusal(subject)
     if refused:
@@ -520,6 +540,8 @@ def mint_token(
     payload.update(_delegation_token_claims(act, delegation_id, consent_exp))
     if cnf_jkt:
         payload["cnf"] = {"jkt": cnf_jkt}
+    if aud_principal:
+        payload["aud_principal"] = aud_principal
     if ttl_seconds is not None:
         payload["exp"] = now + ttl_seconds
     if secret is not None:
@@ -564,6 +586,8 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         if algorithm not in keyring.ALGORITHMS or not isinstance(token_kid, str):
             raise TokenError(f"token alg {algorithm!r} is not one of {keyring.ALGORITHMS}")
         candidates = keyring.verification_keys(token_kid, algorithm)
+        if not candidates and keyring.awaits_sealing_root(token_kid):
+            raise SealingRootUnavailable(token_kid)
         if not candidates:
             raise TokenError(f"token kid {token_kid!r} has no {algorithm} key")
     else:
@@ -619,6 +643,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         _check_org_admin_kept(decoded, org)
     _check_org_scim(decoded, org)
     act, delegation_id = _delegation_claims(decoded)
+    aud_principal = _aud_principal_claim(decoded)
     exp = decoded.get("exp")
     flags = bot_flags.from_claim(decoded.get(bot_flags.CLAIM))
     ns_roles = [(str(k), str(v)) for k, v in ns_roles_claim.items()]
@@ -659,6 +684,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         act=act,
         delegation_id=delegation_id,
         bound_key=_bound_key_claim(decoded),
+        aud_principal=aud_principal,
         issued_at=_iat_of(decoded),
         expires_at=int(exp) if exp is not None else None,
         signing_authority=(
@@ -691,7 +717,8 @@ def open_artifact(token: str, *, audience: str, allow_expired: bool = False) -> 
     that is malformed, signed by no key of this deployment, for another audience or by
     another issuer, and with reason `expired` past its `exp` unless `allow_expired`, which
     returns it and leaves the caller to compare `exp` with its clock; KeyringUnavailable
-    while the keyring cannot tell a retired key."""
+    while the keyring cannot tell a retired key, or while its key waits for the sealing
+    root."""
     from server.auth import keyring
 
     if not keyring.loaded() or keyring.stale():
@@ -704,6 +731,8 @@ def open_artifact(token: str, *, audience: str, allow_expired: bool = False) -> 
     if algorithm not in keyring.ALGORITHMS or not isinstance(kid, str):
         raise TokenError(f"alg {algorithm!r} is not one of {keyring.ALGORITHMS}")
     keys = keyring.verification_keys(kid, algorithm)
+    if not keys and keyring.awaits_sealing_root(kid):
+        raise SealingRootUnavailable(kid)
     if not keys:
         raise TokenError(f"kid {kid!r} has no {algorithm} key")
     try:
@@ -867,6 +896,7 @@ _NOT_FOR_END_USERS = (
     # own, past any bound on that party.
     "act",
     "delegation_id",
+    "aud_principal",
 )
 
 
@@ -1153,6 +1183,20 @@ def _optional_str_claim(decoded: dict[str, Any], claim: str) -> str:
         return ""
     if not isinstance(value, str):
         raise TokenError(f"claim {claim!r} must be a string")  # 0 / false read as unset
+    return value
+
+
+def _aud_principal_claim(decoded: dict[str, Any]) -> str:
+    """The audience the token is bound to, '' for none; a value that names no audience is
+    refused: read as none it would widen every content read of the token."""
+    from server.auth.reach import parse_audience
+    from server.core.errors import ValidationError
+
+    value = _optional_str_claim(decoded, "aud_principal")
+    try:
+        parse_audience(value)
+    except ValidationError:
+        raise TokenError("invalid aud_principal claim") from None
     return value
 
 

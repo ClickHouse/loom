@@ -307,7 +307,7 @@ async def test_a_root_recorded_before_the_copy_stays(admin: Any, ch: Any) -> Non
 async def test_reseal_seals_the_keys_again_and_leaves_the_root_record(
     admin: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    old = settings.jwt_secret
+    old = settings.sealing_secret
     seeded = await _copied(ch)
     plain = {
         kid: unseal("signing_key", row["sealed_key"])
@@ -315,24 +315,21 @@ async def test_reseal_seals_the_keys_again_and_leaves_the_root_record(
         if kid != "default"
     }
     new = secrets.token_urlsafe(48)
-    monkeypatch.setattr(settings, "jwt_secret", new)
-    monkeypatch.setattr(settings, "jwt_secret_previous", secrets.token_urlsafe(48))
-    with pytest.raises(secrets_cli.NotTheRoot):
-        await secrets_cli._check_previous(ch)
-    monkeypatch.setattr(settings, "jwt_secret_previous", old)
-    assert await secrets_cli._check_previous(ch)
+    monkeypatch.setattr(settings, "sealing_secret", new)
+    monkeypatch.setattr(settings, "sealing_secret_previous", old)
 
     counts, lost = await secrets_cli.reseal_postgres(dry_run=False)
     assert counts["loom.signing_keys.sealed_key"] == len(plain)
     assert "loom.signing_keys.sealed_key" not in lost
     rows = await _postgres_rows(admin)
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     for kid, value in plain.items():
         assert unseal("signing_key", rows[kid]["sealed_key"], warn=False) == value
+    # The signing root's record is no sealed value: it stays.
     assert rows["default"]["sealed_key"] == seeded["default"]["sealed_key"]
     # Nothing sealed under the old root is left in either store.
-    monkeypatch.setattr(settings, "jwt_secret", old)
+    monkeypatch.setattr(settings, "sealing_secret", old)
     assert not [kid for kid in plain if unseal("signing_key", rows[kid]["sealed_key"], warn=False)]
     assert await _clickhouse_kids(ch, sorted(plain)) == []
-    monkeypatch.setattr(settings, "jwt_secret", new)
+    monkeypatch.setattr(settings, "sealing_secret", new)
     assert (await secrets_cli.reseal_postgres(dry_run=True))[0]["loom.signing_keys.sealed_key"] == 0

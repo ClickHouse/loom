@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -63,7 +64,7 @@ from tests.fixtures.live.remote import FakeTarget
 from tests.unit.clock_fake import ManualClock
 
 ROOT = Path(__file__).resolve().parents[2]
-PURPOSE = remote_clickhouse.CREDENTIAL_PURPOSE
+PURPOSE = sources.CREDENTIAL_PURPOSE
 PUBLIC = "203.0.113.10"
 
 
@@ -268,9 +269,9 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
     async def erasure_since(org: str, ns: str, started: int, people: set[str]) -> bool:
         return s.erasing
 
-    async def vet(org: str, host: str) -> tuple[str, str]:
+    async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
         s.vetted.append((org, host))
-        return "", s.addresses.get(host, PUBLIC)
+        return "", (s.addresses.get(host, PUBLIC),)
 
     @asynccontextmanager
     async def connection(
@@ -390,6 +391,16 @@ async def test_first_add_needs_credential(store: Store) -> None:
     assert e.message == "credential: required on a first add"
     assert e.extra["reason"] == handlers.CREDENTIAL_REQUIRED
     assert store.rows == [] and store.connects == []
+
+
+async def test_add_without_a_sealing_root_is_refused_and_stores_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a deployment with no sealing root answers a credential with a 500."""
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    e = await _refusal(handlers.handle_add(_first()))
+    assert (e.status_code, e.to_detail()["code"]) == (422, "NO_ROOT_SECRET")
+    assert store.rows == []
 
 
 async def test_first_add_stores_every_field(store: Store) -> None:
@@ -559,8 +570,8 @@ async def test_plain_http_only_to_loopback(store: Store) -> None:
 async def test_a_refused_host_names_no_address(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def vet(org: str, host: str) -> tuple[str, str]:
-        return f"{host} resolves to a private or local address; loom reaches only public hosts", ""
+    async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
+        return f"{host} resolves to a private or local address; loom reaches only public hosts", ()
 
     monkeypatch.setattr(registrations, "vet", vet)
     e = await _refusal(handlers.handle_add(_first()))
@@ -1191,6 +1202,25 @@ async def test_a_card_a_released_hold_kept_goes_with_the_next_remove(
     assert stored == {"live-card:other:db.t"}
     last = await handlers.handle_remove(_remove(apply=True))
     assert last.summary == "No live source named events in team; nothing was removed."
+    # The audit row of the remove that retired the card tells it from the one that found
+    # nothing, and a dry run from an applied remove.
+    found_nothing = {
+        "org": "acme",
+        "namespace": "team",
+        "name": "events",
+        "removed": False,
+        "dry_run": False,
+        "operations": 0,
+        "cards_retired": 0,
+        "cards_kept": 0,
+    }
+    for answer, row in (
+        (last, found_nothing),
+        (again, found_nothing | {"cards_retired": 1}),
+        (dry, found_nothing | {"cards_retired": 1, "dry_run": True}),
+    ):
+        asked = _remove(apply=not answer.dry_run)
+        assert handlers.remove_audit_subject(asked, answer.model_dump(mode="json")) == row
 
 
 async def test_add_and_rotate_schedule_a_cards_run(store: Store) -> None:
@@ -1495,15 +1525,17 @@ async def test_registration_hosts_vet_through_one_function(store: Store) -> None
     row = SourceRow.of(store.rows[-1])
     pinned = await registrations.pin(row)
     assert (pinned.host, pinned.address, pinned.refusal) == ("db.example.com", PUBLIC, "")
+    assert pinned.addresses == (PUBLIC,)
     await registrations.pin(row)
     assert store.vetted[-1] == ("acme", "db.example.com") and len(store.vetted) == 3
+    vetting = re.compile(r"\bvet_host\w*\(")
     callers = [
         p.relative_to(ROOT).as_posix()
         for p in (ROOT / "server" / "live").rglob("*.py")
-        if "vet_host(" in p.read_text()
+        if vetting.search(p.read_text())
     ]
     assert callers == ["server/live/app/registrations.py"]
-    assert (ROOT / "server/live/app/registrations.py").read_text().count("vet_host(") == 1
+    assert len(vetting.findall((ROOT / "server/live/app/registrations.py").read_text())) == 1
 
 
 async def test_hosts_are_vetted_at_once(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1511,13 +1543,13 @@ async def test_hosts_are_vetted_at_once(store: Store, monkeypatch: pytest.Monkey
     started: list[str] = []
     every = asyncio.Event()
 
-    async def vet(org: str, host: str) -> tuple[str, str]:
+    async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
         # Each lookup waits for every other to start: one at a time, the first never ends.
         started.append(host)
         if len(started) == len(hosts):
             every.set()
         await asyncio.wait_for(every.wait(), 1)
-        return ("" if host == hosts[0] else f"{host} is refused"), PUBLIC
+        return ("", (PUBLIC,)) if host == hosts[0] else (f"{host} is refused", ())
 
     monkeypatch.setattr(registrations, "vet", vet)
     e = await _refusal(handlers.handle_add(_first(replica_hosts=hosts[1:])))
@@ -1577,21 +1609,36 @@ async def test_no_password_anywhere(store: Store, caplog: pytest.LogCaptureFixtu
 async def test_reseal_registry_reseals_under_the_claim(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A credential under another root is resealed under the registration's claim; once it
+    is under the current seal root, a reseal takes no claim and writes nothing."""
     store.seed(credential_enc=seal(PURPOSE, "kept"))
     store.seed(source_name="gone", deleted=1, credential_enc="")
 
     async def sealed_keys(*, ch: Any = None) -> list[dict[str, Any]]:
-        return [{"org": "acme", "namespace": "team", "source_name": "events"}]
+        head = [r for r in store.rows if r["source_name"] == "events"][-1]
+        key = {"org": "acme", "namespace": "team", "source_name": "events"}
+        return [key | {"credential_enc": head["credential_enc"]}]
+
+    claims: list[tuple[str, str]] = []
+    writing = registrations.writing
+
+    def claimed(org: str, namespace: str, **kw: Any) -> Any:
+        claims.append((org, namespace))
+        return writing(org, namespace, **kw)
 
     monkeypatch.setattr(sources, "sealed_keys", sealed_keys)
-    monkeypatch.setattr(settings, "jwt_secret_previous", settings.jwt_secret)
-    monkeypatch.setattr(settings, "jwt_secret", "another-root-secret-of-enough-length-000")
+    monkeypatch.setattr(registrations, "writing", claimed)
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "another-root-secret-of-enough-length-000")
     assert await handlers.reseal_registry(dry_run=True, ch=None) == (1, [])
     assert len(store.rows) == 2
     assert await handlers.reseal_registry(dry_run=False, ch=None) == (1, [])
     new = store.rows[-1]
     assert unseal(PURPOSE, new["credential_enc"]) == "kept"
     assert (new["actor"], new["updated_at"], new["generation"]) == ("explicit", _T, 3)
+    claims.clear()
+    assert await handlers.reseal_registry(dry_run=False, ch=None) == (0, [])
+    assert claims == [] and len(store.rows) == 3
 
 
 def test_check_items_round_trip_through_the_row_model() -> None:

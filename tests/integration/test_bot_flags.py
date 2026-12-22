@@ -423,7 +423,7 @@ def test_a_grants_only_bot_reads_nothing_and_calls_no_other_op(
     who = _whoami(base, granter).json()
     assert who["bot_flags"] == "enforced"
     assert who["flags"] == bot_flags.flags_out(BotFlags(grants_only=True), row=False)
-    assert "acting_for_mode" not in who
+    assert (who["act"], who["acting_for_mode"]) == ("", "own")
 
     operator = mint_test_token(
         org=org, roles=["platform_admin"], subject="ops@example.com", is_service_account=False

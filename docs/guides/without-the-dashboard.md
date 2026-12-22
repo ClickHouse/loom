@@ -27,9 +27,12 @@ with the one-time code and ends with `Signed in to <server-url> as <subject> (<o
 ended on its server. `loom whoami` prints the session as JSON: its `profile`, its `server` and who the server says the
 token signs in as. With no `--profile` it asks with the credential `loom call` would send, at the same server: where
 that is not a stored session, it prints `credential` (`LOOM_API_KEY`, `LOOM_CLIENT_ID` or `~/.loom/token`) in place of
-the profile. `loom logout` ends the session on the server and forgets it here, and prints `Signed out.`, or
-`Signed out here; the server did not confirm.` when the server did not confirm, or the profile held no session. All
-three take `--profile`; the default profile is `LOOM_PROFILE`, else `default`.
+the profile. It also takes `--server`, and `--on-behalf-of <subject>` and `--audience <principal>`, which it sends as
+`X-Loom-On-Behalf-Of` and `X-Loom-Audience`; the rest of what it prints is `/v1/whoami`'s answer as the server sent it,
+so its `act`, `acting_for_mode` and `audience` are the server's. `loom logout` ends the session on the server and
+forgets it here, and prints `Signed out.`, or `Signed out here; the server did not confirm.` when the server did not
+confirm, or the profile held no session. All three take `--profile`; the default profile is `LOOM_PROFILE`, else
+`default`.
 
 One session signs both kinds of command: the Python SDK's (`loom call`, `loom history`, `loom reports` and the rest of
 this page) and the server package's client commands (`loom knowledge source`, `loom knowledge schema-checks`,

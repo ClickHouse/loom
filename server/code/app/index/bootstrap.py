@@ -39,7 +39,7 @@ from server.code.app.index.mirror_locks import (
     partial_temp_dir,
 )
 from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, repo_dir_mode, set_repo_dir_mode
-from server.code.domain.index.repos import INDEXED_ELSEWHERE, externally_indexed
+from server.code.domain.index.repos import INDEXED_ELSEWHERE, externally_indexed, token_refusal
 from server.code.domain.index.state import (
     CLONE_TIMED_OUT,
     SANDBOX_REQUIRED_REFUSAL,
@@ -350,7 +350,8 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
     clone got there first), else why not. The processes of one host share the
     mirror directory, so one clones while the others wait on its lock file. With
     `pin`, a clone this call made then pins the ledger merges it lacks. An entry
-    another Loom instance indexes is not cloned: no lock is taken and no directory made."""
+    another Loom instance indexes is not cloned, nor one whose stored token has not opened
+    (`repos.token_refusal`): no lock is taken and no directory made."""
     from server.code.app.index.git_proxy import GitProxyRefused, refused_by_proxy
     from server.code.app.index.gitrepo import (
         PATH_NOT_MOUNTED,
@@ -365,6 +366,8 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
 
     if externally_indexed(cfg):
         return INDEXED_ELSEWHERE
+    if reason := token_refusal(cfg):
+        return reason
     git_dir = cfg.git_dir
     # Absolute: the macOS sandbox runs the job in its scratch directory, where a relative
     # target would receive the clone and leave `tmp` empty.
@@ -438,11 +441,14 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
 
 async def fetch_mirror(cfg: Any) -> str:
     """Bring `cfg`'s mirror up to its remote branch; '' on success, else why not. An
-    entry another Loom instance indexes is not fetched."""
+    entry another Loom instance indexes is not fetched, nor one whose stored token has not
+    opened (`repos.token_refusal`)."""
     from server.code.app.index import gitrepo
 
     if externally_indexed(cfg):
         return INDEXED_ELSEWHERE
+    if reason := token_refusal(cfg):
+        return reason
     try:
         async with fetch_lock(cfg.git_dir):
             await gitrepo.fetch(
@@ -597,12 +603,13 @@ async def mirror_job(name: str, run: Any, cfg: Any, wait_s: float) -> bool:
 
 def network_refusal(cfg: Any) -> str:
     """Why this host must not clone or fetch `cfg` for a read, '' when it may: the
-    ingest pass's rule (`compiler_tier.unsandboxed_skip` for a `git_only` caller), so
-    a self-registered remote is reached by a plain process without the egress proxy
-    only where LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED says so."""
+    ingest pass's rules (a stored token that has not opened, `repos.token_refusal`, and
+    `compiler_tier.unsandboxed_skip` for a `git_only` caller), so a self-registered
+    remote is reached by a plain process without the egress proxy only where
+    LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED says so."""
     from server.code.app.index.compiler_tier import unsandboxed_skip
 
-    return unsandboxed_skip(cfg, "history_read", git_only=True)
+    return token_refusal(cfg) or unsandboxed_skip(cfg, "history_read", git_only=True)
 
 
 async def mirror_ready(

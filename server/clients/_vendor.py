@@ -1,5 +1,6 @@
 """What the knowledge-source clients share: their errors, the mapping from an HTTP
-answer to one, a JSON request, a bearer GET, a token exchange and a size-capped body read.
+answer to one, a JSON request, a bearer GET, a token exchange, the scopes its answer
+grants and a size-capped body read.
 
 Errors carry the HTTP status, never the vendor's response body, which can name
 documents, people or the vendor's own hosts. A rate limit raises `RateLimited`, a
@@ -346,6 +347,16 @@ async def exchange_token(
     if not isinstance(token, str) or not token:
         raise VendorError(f"{what}: no access_token in the answer")
     return answer
+
+
+def granted_scopes(stated: Any) -> frozenset[str] | None:
+    """The scopes a token answer's `scope` grants: a string split at whitespace (RFC 6749
+    section 3.3), or a list or tuple of strings; None for anything else."""
+    if isinstance(stated, str):
+        return frozenset(stated.split())
+    if isinstance(stated, (list, tuple)) and all(isinstance(s, str) for s in stated):
+        return frozenset(stated)
+    return None
 
 
 async def get_capped(

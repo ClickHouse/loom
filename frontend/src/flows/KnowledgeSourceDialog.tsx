@@ -56,14 +56,15 @@ import {
   CHANNEL_SHORT,
   channelLabel,
   channelName,
+  CLEARED_CREDENTIAL,
   copiesWords,
-  credentialLabel,
   emptyAssignmentDraft,
   emptySourceForm,
   formFollowStore,
   isRequesterInvalid,
   KIND_FORM,
   KIND_OPTIONS,
+  linearTeams,
   missingScopeLine,
   normalisedName,
   NOTHING_CHANGED,
@@ -73,6 +74,7 @@ import {
   removedForGoodMessage,
   retiredMessage,
   retireRetentionLines,
+  rotateCredentialLabel,
   sharedOnlyKind,
   slackFollowOnly,
   slackFormChange,
@@ -398,7 +400,7 @@ function SourceRegistration({
       slackFormChange(f, {
         ...f,
         [key]: value,
-        ...(switched ? { credential: "" } : {}),
+        ...(switched ? CLEARED_CREDENTIAL : {}),
         ...(key === "kind" && sharedOnlyKind(String(value)) ? { credentialMode: "shared" } : {}),
       }),
     );
@@ -419,7 +421,7 @@ function SourceRegistration({
       ...f,
       kind: sharedOnlyKind(f.kind) ? emptySourceForm().kind : f.kind,
       credentialMode: "connected",
-      credential: "",
+      ...CLEARED_CREDENTIAL,
       membersNotified: false,
     }));
     setError(saveSaid);
@@ -469,12 +471,18 @@ function SourceRegistration({
   const followOnly = slackFollowOnly(form);
   // Private channels: offered on a fixed place the deployment allows them on, once
   // `namespace.get` answers it restricted; namespace access also needs the audience statement.
+  // A tracker source of teams reads customer requests on a restricted place alone.
   const classification = useClassification(
     org,
     namespace,
-    slackPrivateChannels && !destination && slack && form.credentialMode === "shared",
+    !destination && form.credentialMode === "shared" && ((slackPrivateChannels && slack) || linearTeams(form)),
   );
-  const privateOffered = classification === "restricted";
+  const privateOffered = slack && classification === "restricted";
+  const restricted = classification === "restricted";
+  useEffect(() => {
+    if (!restricted && form.linearInclude.includes("customer_requests"))
+      setForm((f) => ({ ...f, linearInclude: f.linearInclude.filter((d) => d !== "customer_requests") }));
+  }, [restricted, form.linearInclude]);
   useEffect(() => {
     if (!privateOffered && (form.privateChannels !== "" || form.audienceAttested))
       setForm((f) => slackFormChange(f, { ...f, privateChannels: "", audienceAttested: false }));
@@ -694,6 +702,7 @@ function SourceRegistration({
         allowShared={allowShared}
         destination={destination}
         repos={repos}
+        restricted={restricted}
         slackPrivate={
           <SlackPrivateChannels
             form={form}
@@ -755,7 +764,11 @@ function SourceRegistration({
           connected={connected}
           slack={slack}
           probe={slack ? { ...checked.probe, channels: checked.channels } : checked.probe}
-          subject={slack ? KIND_FORM.slack.reads : `${KIND_FORM[form.kind].reads}: ${normalisedName(form.name)}`}
+          subject={
+            slack
+              ? KIND_FORM.slack.reads
+              : `${linearTeams(form) ? "The credential reads the teams" : KIND_FORM[form.kind].reads}: ${normalisedName(form.name)}`
+          }
           before={
             destination && (
               <>
@@ -1072,7 +1085,7 @@ export function RotateSourceDialog({
       }
     >
       <PasswordField
-        label={credentialLabel(kind)}
+        label={rotateCredentialLabel(kind)}
         value={credential}
         autoComplete="new-password"
         onChange={setCredential}

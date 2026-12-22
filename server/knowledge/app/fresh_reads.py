@@ -22,17 +22,20 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Sequence
-from typing import Final
+from typing import Any, Final
 
 from server.auth.context import current_auth
 from server.code.domain import units
 from server.core.escaped_text import fitting_end
 from server.core.fresh import Fresh, FreshUnavailable, outcome
+from server.core.ifc import UNTRUSTED_CLASSES
+from server.core.read_envelope import current_budget
 from server.knowledge.api.models_knowledge import DocumentAnswer
 from server.knowledge.app import screening
 from server.knowledge.domain.source_fields import display_link
 from server.knowledge.store.documents import DocumentRow
 from server.live.app import broker, fresh
+from server.memory.domain import prompt_fence
 from server.observability import metrics
 from server.observability.budgets import request_time_left_s
 from server.settings import settings
@@ -41,8 +44,9 @@ log = logging.getLogger(__name__)
 
 # The latency budget shape of a read with `fresh`, which waits on its sources.
 FRESH_SHAPE: Final = "fresh"
-# not a setting: the most a fresh answer takes in a reply, its key included, which a read
-# of several documents holds for each before any is read again
+# not a setting: the most a fresh answer takes in a reply, its key included and, over MCP
+# on a copied document, its fences too, which a read of several documents holds for each
+# before any is read again
 FRESH_CHARS: Final = 1024
 # What a fresh answer that outgrows `FRESH_CHARS` leaves out first, in order, before its
 # title is cut.
@@ -80,7 +84,9 @@ async def verify(
         log.debug("fresh read in %s: missing", namespace)
         return False
     if isinstance(result, Fresh):
-        output.fresh = await _served(org, namespace, row.tags, result)
+        # Over MCP a copied document's fresh text is fenced, and its room holds the fences.
+        fenced = current_budget().fences_copied_text and row.source_class in UNTRUSTED_CLASSES
+        output.fresh = await _served(org, namespace, row.tags, result, fenced=fenced)
         label = outcome(result.state, result.changed)
     else:
         output.fresh_unavailable = label = result.reason
@@ -96,12 +102,15 @@ def unbound(output: DocumentAnswer) -> None:
     metrics.record_fetch_fresh(outcome="no_binding")
 
 
-async def _served(org: str, namespace: str, tags: Sequence[str], result: Fresh) -> Fresh:
+async def _served(
+    org: str, namespace: str, tags: Sequence[str], result: Fresh, *, fenced: bool
+) -> Fresh:
     """`result` as a read serves it: its title masked as a write masks a title, its link
-    only when a read would serve it as a document's stored link, within `FRESH_CHARS`."""
+    only when a read would serve it as a document's stored link, within `FRESH_CHARS` as
+    the reply sends it, fenced when `fenced`."""
     title = await _masked_title(org, namespace, tags, result.title)
     served = result.model_copy(update={"title": title, "permalink": display_link(result.permalink)})
-    return _within_room(served)
+    return _within_room(served, fenced=fenced)
 
 
 async def _masked_title(
@@ -127,24 +136,32 @@ async def _masked_title(
     return allowed
 
 
-def _within_room(result: Fresh) -> Fresh:
-    """`result` in at most `FRESH_CHARS` of a reply: while the rest does not fit without
-    its title, its link, then its revision and status, are left out, and the title is cut
-    to the room left. The time, the state and whether the copy changed always fit."""
-    if _taken(result) <= FRESH_CHARS:
+def _within_room(result: Fresh, *, fenced: bool) -> Fresh:
+    """`result` in at most `FRESH_CHARS` of a reply, fenced when `fenced`: while the rest
+    does not fit without its title, its link, then its revision and status, are left out,
+    and the title is cut to the room left beside its fence. The time, the state and
+    whether the copy changed always fit."""
+    if _taken(result, fenced) <= FRESH_CHARS:
         return result
     title = result.title or ""
     result = result.model_copy(update={"title": None})
     for name in _YIELDING:
-        if _taken(result) <= FRESH_CHARS:
+        if _taken(result, fenced) <= FRESH_CHARS:
             break
         result = result.model_copy(update={name: None})
-    room = FRESH_CHARS - _taken(result)
+    # A one-character title measures the field's key and, when fenced, its fence; a link
+    # the fence writes as text is never longer, so the cut title fits beside it.
+    room = FRESH_CHARS - _taken(result.model_copy(update={"title": "x"}), fenced) + 1
     cut = title[: fitting_end(title, 0, len(title), room)] if room > 0 else ""
     return result.model_copy(update={"title": cut or None})
 
 
-def _taken(result: Fresh) -> int:
+def _taken(result: Fresh, fenced: bool) -> int:
     """What `result` takes in an answer, its key included, as `units.reply_chars` measures
-    a reply."""
-    return units.reply_chars({"fresh": result.model_dump(mode="json")})
+    a reply; when `fenced`, as the MCP fence of a copied document sends it."""
+    sent: dict[str, Any] = {"fresh": result.model_dump(mode="json")}
+    if fenced:
+        nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
+        copied, _ = prompt_fence.fence_untrusted({**sent, "source_class": "imported"}, nonce)
+        sent = {"fresh": copied["fresh"]}
+    return units.reply_chars(sent)

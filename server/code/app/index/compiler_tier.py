@@ -44,7 +44,12 @@ from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
 from server.code.app.index.scip_delta import DELTA_VERSIONS
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
-from server.code.domain.index.repos import checkout_for, entry_checkout, externally_indexed
+from server.code.domain.index.repos import (
+    checkout_for,
+    entry_checkout,
+    externally_indexed,
+    token_refusal,
+)
 from server.code.domain.index.tier_health import REFUSAL_HELD
 from server.core import org_registry, pg
 from server.core.errors import EgressRefused, caller_text
@@ -203,7 +208,8 @@ async def run_tier[R: TierResult](
             if (
                 skip := "being erased"
                 if erased
-                else unsandboxed_skip(cfg, worker, runs_repo_code=worker in BUILDS_REPO_CODE)
+                else token_refusal(cfg)
+                or unsandboxed_skip(cfg, worker, runs_repo_code=worker in BUILDS_REPO_CODE)
             ):
                 result.skipped.append(f"{cfg.namespace}: {skip}")
                 continue

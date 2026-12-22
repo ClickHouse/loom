@@ -1286,6 +1286,18 @@ def test_every_route_wants_the_scim_token(client: TestClient, header: str | None
         assert r.json()["schemas"] == ["urn:ietf:params:scim:api:messages:2.0:Error"]
 
 
+@pytest.mark.parametrize("path", ["/Users", "/Groups"])
+def test_an_audience_header_is_refused_once_the_token_passes(client: TestClient, path: str) -> None:
+    """Fails when a SCIM route serves a request whose `X-Loom-Audience` names an audience,
+    which no SCIM answer is kept to, or refuses one with a bad token 403 before its 401."""
+    audience = {"X-Loom-Audience": "everyone"}
+    refused = client.get(f"/scim/v2{path}", headers=audience)
+    assert refused.status_code == 403
+    assert "keep its answer to an audience" in refused.text
+    bad = client.get(f"/scim/v2{path}", headers={**audience, "Authorization": "Bearer wrong"})
+    assert bad.status_code == 401
+
+
 def test_either_listed_token_is_taken_while_one_is_rotated(client: TestClient, monkeypatch) -> None:
     new = "n" * 40
     # A token mounted from a file keeps its trailing newline.

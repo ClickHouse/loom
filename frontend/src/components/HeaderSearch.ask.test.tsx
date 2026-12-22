@@ -64,7 +64,7 @@ const panelViolations = async () =>
   );
 
 /** The scope of an answer that made no search. */
-const NO_SCOPE = { searched: [], coverage: [] };
+const NO_SCOPE = { searched: [], coverage: [], wrappedUp: false, notChecked: [] };
 
 /** The chat request answered: `text`, a supported label for one found source, the end. */
 async function answer(text: string) {

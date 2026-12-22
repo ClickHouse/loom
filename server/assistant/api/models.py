@@ -14,8 +14,9 @@ from server.assistant.domain.limits import (
     TURN_KEY_PATTERN,
 )
 from server.assistant.domain.outcomes import AnswerOutcome
+from server.assistant.domain.steps import LABEL_MAX
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_docset import DateBasis
 from server.operations.arguments import PerItemInput
 
@@ -69,7 +70,7 @@ class AskOptions(BaseModel):
 NO_OPTIONS: Final = AskOptions()
 
 
-class _AskFields(PerItemInput):
+class _AskFields(PerItemInput, AudienceInput):
     org: str
     namespace: str
     question: str = Field(
@@ -272,7 +273,13 @@ class AssistantCompletion(BaseModel):
     )
     usage: AssistantUsage
     steps: int = Field(ge=0, description="The answer's model turns.")
-    tool_calls: int = Field(ge=0, description="The tool calls it made, the host's and the model's.")
+    tool_calls: int = Field(
+        ge=0,
+        description=(
+            "The tool calls its tool budget counted: host context and calls refused as the "
+            "model can correct; not repeats or calls refused after the wrap-up."
+        ),
+    )
     run_id: str = Field(description="The answer's id: its tool calls' run_id on the ledger.")
     model: str = Field(description="The model that answered.")
     request_id: str = Field(description="The request's id, as its response header echoes it.")
@@ -298,7 +305,25 @@ class AssistantCompletion(BaseModel):
         return self
 
 
-class AssistantAskOutput(BaseModel):
+# The most calls an answer lists as not checked.
+NOT_CHECKED_MAX: Final = 64
+
+
+class AssistantNotChecked(BaseModel):
+    """A call an answer asked for after it began wrapping up, which was not sent."""
+
+    op: str = Field(..., max_length=64, description="The op it would have called.")
+    label: str = Field(
+        ...,
+        max_length=LABEL_MAX,
+        description=(
+            "Its step's one-line label, from catalogue names and fixed words, such as "
+            "'Searching Wiki'."
+        ),
+    )
+
+
+class AssistantAskOutput(AudienceEcho):
     mirrored: bool = Field(
         default=False,
         description=(
@@ -331,6 +356,21 @@ class AssistantAskOutput(BaseModel):
         description=(
             "The union of the coverage blocks of the answer's searches; null when it made "
             "no search that reports one."
+        ),
+    )
+    wrapped_up: bool = Field(
+        default=False,
+        description=(
+            "True when the answer was asked to finish from the evidence it held before a "
+            "hard budget ended it; false by default."
+        ),
+    )
+    not_checked: list[AssistantNotChecked] = Field(
+        default_factory=list,
+        max_length=NOT_CHECKED_MAX,
+        description=(
+            "The calls the answer asked for after it began wrapping up, which were not "
+            "sent, in call order, at most 64; empty by default."
         ),
     )
     completion: AssistantCompletion | None = Field(
