@@ -16,7 +16,8 @@ private channels go only to an admin.
 A mirrored source's counts live in its namespace's mirror. They are read once the
 request's mirror plan is prepared, which marks the request, only for a platform admin or
 a source the plan binds, inside the private scope, and each access list is judged by
-`ReadPlan.admits`. A count that cannot be read admits nobody and counts nothing.
+`ReadPlan.admits`. A count that cannot be read, or an access list that cannot be judged,
+admits nobody and counts nothing (`container_counts_unread`).
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from server.core.ch import sequential_reads
 from server.core.diagnostics import private_work
 from server.knowledge.api.models_sources import KnowledgeSourceChannel
 from server.knowledge.app import mirrors, source_access
-from server.knowledge.app.source_access import ReadPlan
+from server.knowledge.app.source_access import AccessSet, ReadPlan
 from server.knowledge.domain import listing_visibility
 from server.knowledge.domain.catalog_card import (
     CHANNEL_ITEM,
@@ -42,12 +43,18 @@ from server.knowledge.domain.catalog_card import (
     private_item,
     visible_item,
 )
-from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource, private_slack
+from server.knowledge.domain.sources import (
+    CHAT_KIND,
+    NAMESPACE_ACCESS,
+    KnowledgeSource,
+    private_slack,
+)
 from server.knowledge.store.catalog import ShownStat
 from server.observability import degradations
 from server.settings import settings
 
-CHAT_KIND = "slack"
+# The count rows of sources of one namespace, by source id (`catalog.counted_rows`).
+CountedRows = Callable[[str, str, Sequence[str]], Awaitable[dict[str, list[ShownStat]]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,10 +83,12 @@ class _Counts:
 @dataclass(frozen=True, slots=True)
 class Seen:
     """What one caller may see of the channels of its namespace's chat sources: who it
-    reads as, the mirror plan that judged its counts, and each source's counts by source
-    id, absent for one whose copies were not counted or could not be read."""
+    reads as, the op whose answer it is (which names a degraded read), the mirror plan
+    that judged its counts, and each source's counts by source id, absent for one whose
+    copies were not counted or could not be read."""
 
     viewer: Viewer
+    op: str
     plan: ReadPlan | None = None
     counts: Mapping[str, _Counts] = field(default_factory=dict)
 
@@ -130,10 +139,10 @@ async def read(
         and authz.is_platform_admin(current_auth()),
     )
     if not chat:
-        return Seen(viewer, plan)
+        return Seen(viewer, op, plan)
     if plan is None and any(s.access != NAMESPACE_ACCESS for s in chat):
         plan = await source_access.prepare(org, [namespace])
-    return Seen(viewer, plan, await _counts(org, namespace, chat, viewer, plan, op=op))
+    return Seen(viewer, op, plan, await _counts(org, namespace, chat, viewer, plan, op=op))
 
 
 def apply_channels(
@@ -143,13 +152,12 @@ def apply_channels(
     listing state; a hidden one is left out."""
     out = []
     for c in channels:
-        entry = c.model_dump() | {
-            "documents": view.documents.get(c.id),
-            "listing_state": view.listing_state,
-        }
-        shown = listing_visibility.project(entry, view.visibility.get(c.id, "hidden"))
-        if shown is not None:
-            out.append(KnowledgeSourceChannel.model_validate(shown))
+        shown = view.visibility.get(c.id, "hidden")
+        counted = {"documents": view.documents.get(c.id), "listing_state": view.listing_state}
+        if shown == "full":
+            out.append(c.model_copy(update=counted))
+        elif (entry := listing_visibility.project(c.model_dump() | counted, shown)) is not None:
+            out.append(KnowledgeSourceChannel.model_validate(entry))
     return out
 
 
@@ -203,31 +211,44 @@ async def _counts(
     if not mirrored or plan is None or not plan.marked:
         return out
     try:
-        out |= await _mirrored_counts(org, namespace, mirrored, viewer, plan)
-    except Exception as e:  # noqa: BLE001 — unread counts admit nobody and count nothing
-        degradations.partial(op, "container_counts_unread", e)
+        out |= await _mirrored_counts(
+            org, namespace, mirrored, viewer, plan, catalog.counted_rows, op=op
+        )
+    except Exception:  # noqa: BLE001 — unread counts admit nobody and count nothing
+        # No error text: it may name the mirror, as the catalogue's mirror legs note none.
+        degradations.partial(op, "container_counts_unread")
     return out
 
 
 async def _mirrored_counts(
-    org: str, namespace: str, source_ids: Sequence[str], viewer: Viewer, plan: ReadPlan
+    org: str,
+    namespace: str,
+    source_ids: Sequence[str],
+    viewer: Viewer,
+    plan: ReadPlan,
+    counted_rows: CountedRows,
+    *,
+    op: str,
 ) -> dict[str, _Counts]:
     """The counts of the mirrored sources `source_ids` from their rows in the namespace's
     live mirror, read for a platform admin (every row counted) and for a source the
     caller's marked `plan` binds (its rows counted when their access list admits the
-    caller); none for another source, or in a namespace with no mirror."""
-    from server.knowledge.app import catalog  # it reaches this module through catalog_stats
-
+    caller); none for another source, or in a namespace with no mirror. Access lists the
+    plan fails to judge admit nobody, and `op` names that."""
     mirror = await mirrors.live_mirror(org, namespace)
     shown = [sid for sid in source_ids if viewer.platform_admin or (mirror, sid) in plan.sources]
     if not mirror or not shown:
         return {}
     with sequential_reads(), private_work():
-        found = await catalog.counted_rows(org, mirror, shown)
+        found = await counted_rows(org, mirror, shown)
     sets = [
         (r["namespace"], r["source_id"], r["access_json"]) for rows in found.values() for r in rows
     ]
-    admitted = await plan.admits(sets) if sets and not viewer.platform_admin else frozenset()
+    admitted: frozenset[AccessSet] = frozenset()
+    if sets and not viewer.platform_admin:
+        admitted = await plan.admits(sets)
+        if plan.failed:
+            degradations.partial(op, "container_counts_unread")
     return {
         sid: _Counts(
             _summed(rows),

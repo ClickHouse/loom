@@ -71,6 +71,16 @@ class _Plan:
         return frozenset(s for s in sets if s[2] in self.lists)
 
 
+class _FailingPlan(_Plan):
+    """A plan whose evidence read fails while it judges the access lists: it admits
+    nothing and is failed from then on, as `ReadPlan.admits` leaves it."""
+
+    async def admits(self, sets: Sequence[tuple[str, str, str]]) -> frozenset[Any]:
+        self.asked.append(list(sets))
+        self.failed = True
+        return frozenset()
+
+
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The count rows by namespace (`rows`; an exception raises), the plan `prepare`
@@ -176,6 +186,35 @@ async def test_counts_that_cannot_be_read_admit_nobody_and_count_nothing(
     view = await _view(MEMBERS, admin=admin)
     assert set(view.visibility.values()) == {"name_only" if admin else "hidden"}
     assert view.documents == {}
+    assert noted == [("knowledge.source.list", "container_counts_unread")]
+
+
+async def test_access_lists_the_plan_cannot_judge_admit_nobody_and_are_named(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a member's channel vanishes without a word: the counts were read, but
+    the evidence read that judges their access lists failed, so they admit nobody, and
+    the answer names it as it names a count read that failed."""
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda op, effect, *_: noted.append((op, effect)))
+    world["plan"] = _FailingPlan(lists=[MEMBER])
+    view = await _view(MEMBERS)
+    assert view.visibility == {SECRET: "hidden", QUIET: "hidden"} and view.documents == {}
+    assert world["plan"].asked and view.listing_state == "unknown"
+    assert noted == [("knowledge.source.list", "container_counts_unread")]
+
+
+@pytest.mark.parametrize("src", [PUBLIC, ATTESTED], ids=["public", "attested"])
+async def test_a_namespace_count_that_cannot_be_read_shows_the_channels_with_no_count(
+    world, src: KnowledgeSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source every reader of the namespace reads shows them its channels whether or
+    not its copies were counted: a failed count read leaves `documents` out and is named."""
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda op, effect, *_: noted.append((op, effect)))
+    world["rows"][NS] = RuntimeError("the stats table did not answer")
+    view = await _view(src)
+    assert view.visibility == {SECRET: "full", QUIET: "full"} and view.documents == {}
     assert noted == [("knowledge.source.list", "container_counts_unread")]
 
 

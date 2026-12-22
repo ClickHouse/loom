@@ -842,14 +842,14 @@ describe("a slack source's details", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows each channel's copies and its access list's state in words, never the code", async () => {
+  it("shows each channel's copies and the access lists' state once, in words, never the code", async () => {
     const from = "2026-11-01T00:00:00+00:00";
     const detail: KnowledgeSourceDetail = {
       ...SOURCE,
       channels: [
         { ...channel("G0123ABCD", "roadmap-private", "ok", from), documents: 12, listing_state: "stale" },
-        // An admin shown the channel by name alone gets no count.
-        { ...channel("G0456EFGH", "eng-private"), documents: null, listing_state: "fresh" },
+        // An admin shown the channel by name alone gets no count; the state is the source's.
+        { ...channel("G0456EFGH", "eng-private"), documents: null, listing_state: "stale" },
       ],
       documents: [],
     };
@@ -868,11 +868,8 @@ describe("a slack source's details", () => {
     expect(await screen.findByText("#roadmap-private (G0123ABCD)")).toBeInTheDocument();
     expect(screen.getByText("12 copies in Loom")).toBeInTheDocument();
     expect(screen.getAllByText(/copies in Loom$/)).toHaveLength(1);
-    expect(screen.getByText(CONTAINER_STATE_WORDS.stale)).toBeInTheDocument();
-    expect(screen.getByText(CONTAINER_STATE_WORDS.fresh)).toBeInTheDocument();
-    const text = document.body.textContent ?? "";
-    expect(text).not.toMatch(/\bstale\b/);
-    expect(text).not.toMatch(/\bfresh\b/);
+    expect(screen.getAllByText(CONTAINER_STATE_WORDS.stale)).toHaveLength(1);
+    expect(document.body.textContent ?? "").not.toMatch(/\bstale\b/);
   });
 });
 

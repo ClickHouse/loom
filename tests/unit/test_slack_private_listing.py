@@ -24,11 +24,19 @@ from server.knowledge.app import catalog, slack_sources, source_access, source_t
 from server.knowledge.app import sources as app
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.listing_visibility import NAME_ONLY_FIELDS
+from server.observability import degradations
 from tests.unit.test_knowledge_source_slack import _stored, _update, _World
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
 from tests.unit.test_knowledge_sources import NS, ORG
-from tests.unit.test_slack_private_options import MEMBERS, MIRROR, NAMESPACE, SECRET, _added
+from tests.unit.test_slack_private_options import (
+    MEMBERS,
+    MIRROR,
+    NAMESPACE,
+    OTHER_SECRET,
+    SECRET,
+    _added,
+)
 from tests.unit.test_slack_private_options import private as private
 
 MEMBER = to_json(AccessList(emails=("member@example.com",)))
@@ -193,6 +201,9 @@ def test_every_reader_of_an_attested_source_sees_its_channels_with_their_count(
 def test_an_update_answers_the_admin_who_sent_it_as_list_shows_an_admin(
     world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when an update's `channels`, `items` or `added` show the admin who sent it
+    more of a channel than list and inspect show that admin: a reading position of a
+    channel its copies do not admit the admin to."""
     monkeypatch.setattr(source_access, "admin_reads_listing", lambda auth, src: True)
     monkeypatch.setattr(slack_sources, "mark_mirrored", lambda: True)
     _added(world, MEMBERS)
@@ -201,12 +212,46 @@ def test_an_update_answers_the_admin_who_sent_it_as_list_shows_an_admin(
     )
     [channel] = out.channels
     assert (channel.id, channel.documents, channel.read_from) == (SECRET, None, "")
+    assert out.items == [{"type": "channel", "id": SECRET}]
     seen["lists"] = (MEMBER,)
     out = asyncio.run(
         app.handle_knowledge_source_update(_update(backfill_days=60, members_notified=True))
     )
     [channel] = out.channels
     assert (channel.documents, bool(channel.read_from)) == (2, True)
+    [item] = out.items
+    assert (item["id"], bool(item["read_from"])) == (SECRET, True)
+    # A channel this call adds holds no copy yet, so none admits the admin to it.
+    world.slack.channel(OTHER_SECRET, "secret-two", private=True)
+    added = _update(add_items=[{"type": "channel", "id": OTHER_SECRET}], members_notified=True)
+    out = asyncio.run(app.handle_knowledge_source_update(added))
+    assert out.added == [{"type": "channel", "id": OTHER_SECRET}]
+    assert [i for i in out.items if i["id"] == OTHER_SECRET] == out.added
+
+
+def test_a_mirror_state_that_cannot_be_read_fails_no_answer_and_is_named(
+    world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirror state read that fails takes list or inspect down with it: the
+    source is answered without its channels' state, so the admin sees each channel by
+    the id its item names and nothing more, nobody else sees any, and the answer names
+    the read."""
+    _added(world, MEMBERS)
+
+    async def unread(src: Any) -> dict[str, str]:
+        raise RuntimeError("the mirror did not answer")
+
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(slack_sources, "state_of", unread)
+    monkeypatch.setattr(degradations, "partial", lambda op, effect, *_: noted.append((op, effect)))
+    for answer in _answers():
+        assert (answer.channels, answer.items) == ([], [])
+    seen["admin"] = True
+    for answer in _answers():
+        assert [(c.id, c.name, c.documents) for c in answer.channels] == [(SECRET, "", None)]
+        assert answer.items == [{"type": "channel", "id": SECRET}]
+    for op in ("knowledge.source.list", "knowledge.source.inspect"):
+        assert (op, "container_state_unread") in noted
 
 
 def _follows(name: str = "eng-slack") -> tuple[Any, Any]:

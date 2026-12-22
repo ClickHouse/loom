@@ -455,9 +455,9 @@ operation.
   assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`.
 - A Slack source's channels as `knowledge.source.list`, `inspect` and `update` show them to
   each caller ([channels per viewer](#channels-per-viewer)): in the dashboard, a source's
-  details → Coverage, each channel with the copies its viewer may read and its access
-  list's state in words; `loom knowledge source inspect`, whose channel rows end with the
-  count and the listing state; over MCP through `loom_op`, which answers what the op
+  details → Coverage, the source's access list state in words, then each channel with the
+  copies its viewer may read; `loom knowledge source inspect`, whose channel rows end with
+  the count and the listing state; over MCP through `loom_op`, which answers what the op
   answers the same caller over HTTP.
 - `knowledge.source.remove` ([reference](../reference/operations/knowledge.md#knowledgesourceremove)):
   in the dashboard, a source's Retire… with **Remove its documents for good**;
@@ -4431,9 +4431,9 @@ does.
 
 #### Channels per viewer
 
-`knowledge.source.list`, `knowledge.source.inspect` and the channels an update answers
-show each channel of a source that reads private channels to each caller as the copies
-allow ([a private container in listings](../architecture/document-sources.md#a-private-container-in-listings)):
+`knowledge.source.list`, `knowledge.source.inspect` and the channels and items an update
+answers show each channel of a source that reads private channels to each caller as the
+copies allow ([a private container in listings](../architecture/document-sources.md#a-private-container-in-listings)):
 
 | Caller                                      | What it is shown of a channel                                                                                                              |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |

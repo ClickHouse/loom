@@ -57,6 +57,7 @@ from server.knowledge.domain.source_contract import (
     default_bounds,
 )
 from server.knowledge.domain.sources import (
+    CHAT_KIND,
     NAMESPACE_ACCESS,
     KnowledgeSource,
     always_withholds,
@@ -83,7 +84,6 @@ STATS_TTL_S = 7 * 86_400  # not a setting: the stats table's TTL, which its migr
 STANDS_MAX_S = STATS_TTL_S - 86_400  # not a setting: a generation stands a day short of the TTL
 REFRESH_AFTER_S = 900  # not a setting: the worker's cadence; a newer clocks row is not refreshed
 CLOCKS: tuple[ClockName, ...] = get_args(ClockName)
-CHAT_KIND = "slack"
 
 
 async def require_stats_fleet() -> bool:

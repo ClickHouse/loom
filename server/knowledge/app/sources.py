@@ -1560,8 +1560,9 @@ async def handle_knowledge_source_list(
         admin=lambda: viewer.admin(found[0]),
         op="knowledge.source.list",
     )
-    # What the caller is shown of the chat sources' channels: one mirror plan and one
-    # count read for the page.
+    # What the caller is shown of the chat sources' channels, read once for the page: the
+    # catalogue's count rows of the namespace and of its mirror (a clocks and a rows
+    # statement each), and for a mirrored source a mirror plan and its evidence read again.
     seen = await source_items_view.read(
         input.org,
         input.namespace,

@@ -102,6 +102,7 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.store import sources as store
 from server.memory.app.provenance import writer_actor
+from server.observability import degradations
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -816,12 +817,19 @@ async def listed(
     reaction): the notice is '' without it or when its controls did not decode, and the
     read floor is the window alone. `whole` (inspect): `channels` holds every followed
     channel and `follow` names the ones past the follow limit; else (list, whose page
-    holds many sources) only the followed channels read, and the rest are counted."""
+    holds many sources) only the followed channels read, and the rest are counted. A
+    mirrored source's state that cannot be read is answered as empty, so its channels show
+    as its items name them, with no followed channel, and `seen.op` names it."""
     if src.kind != "slack":
         return {}
     if domain.slack_mirrored(src):
-        with private_work():
-            state = await state_of(src)
+        try:
+            with private_work():
+                state = await state_of(src)
+        except Exception:  # noqa: BLE001 — a mirror state read must not fail the source answer
+            # No error text: it may name the mirror.
+            degradations.partial(seen.op, "container_state_unread")
+            state = {}
     detail = domain.json_object((state or {}).get("detail", ""))
     backfill = config_of(src, detail)["backfill_days"]
     if src.namespace not in titles:
@@ -866,13 +874,13 @@ async def listed(
     }
 
 
-async def _update_answered(
+async def _update_view(
     src: KnowledgeSource, channels: list[KnowledgeSourceChannel]
-) -> list[KnowledgeSourceChannel]:
-    """`src`'s channels as an update answers them to the admin who sent it, who sees them
-    as list and inspect show them to an admin (`source_items_view`): as one where an
-    admin may read a listing at all (`source_access.admin_reads_listing`), on a request
-    that can be marked."""
+) -> source_items_view.ItemsView:
+    """What the admin who sent an update is shown of `src`'s `channels` and the items that
+    name them, as list and inspect show them to an admin (`source_items_view`): as one
+    where an admin may read a listing at all (`source_access.admin_reads_listing`), on a
+    request that can be marked."""
 
     async def admin(s: KnowledgeSource) -> bool:
         return source_access.admin_reads_listing(current_auth(), s) and mark_mirrored()
@@ -880,7 +888,7 @@ async def _update_answered(
     seen = await source_items_view.read(
         src.org, src.namespace, [src], admin=admin, op="knowledge.source.update"
     )
-    return source_items_view.apply_channels(channels, seen.view(src, channels))
+    return seen.view(src, channels)
 
 
 def follow_answer(
@@ -1390,20 +1398,19 @@ async def _confirm(
         keys |= request
     detail |= keys
     retention = controls.retention_days if controls is not None else 0
+    stored = channels_answer(
+        fresh, detail, backfill_days=backfill, retention_days=retention, notice=notice
+    )
+    view = await _update_view(fresh, stored)
     return KnowledgeSourceUpdateOutput(
         name=fresh.name,
-        items=fresh.items,
+        items=source_items_view.apply_items(fresh.items, view),
         include=[],
         config={},
         repo=fresh.repo,
         **source_ops.options_shown(fresh),
         confirmed=ids,
-        channels=await _update_answered(
-            fresh,
-            channels_answer(
-                fresh, detail, backfill_days=backfill, retention_days=retention, notice=notice
-            ),
-        ),
+        channels=source_items_view.apply_channels(stored, view),
         backfill_days=backfill,
         read_floor_days=slack_domain.read_floor_days(backfill, retention),
         notice=notice,
@@ -1516,22 +1523,21 @@ async def update(
         audience=audience_of(updated.kind_options),
     )
     retention = in_force.retention_days if in_force is not None else 0
+    channels = channels_answer(
+        updated, detail, backfill_days=backfill, retention_days=retention, notice=notice
+    )
+    view = await _update_view(updated, channels)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
-        items=updated.items,
+        items=source_items_view.apply_items(updated.items, view),
         include=[],
         config={},
-        added=shown,
+        added=source_items_view.apply_items(shown, view),
         removed=change.removed,
         probe=change.probe,
         repo=updated.repo,
         **source_ops.options_shown(updated),
-        channels=await _update_answered(
-            updated,
-            channels_answer(
-                updated, detail, backfill_days=backfill, retention_days=retention, notice=notice
-            ),
-        ),
+        channels=source_items_view.apply_channels(channels, view),
         backfill_days=backfill,
         read_floor_days=slack_domain.read_floor_days(backfill, retention),
         notice=notice,

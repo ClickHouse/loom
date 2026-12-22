@@ -15327,6 +15327,21 @@ in ClickHouse as before.
      that a labelled memory and document keep their label through a version write by each
      build.
 
+606. **A private chat channel in a source's answer, per viewer** (no migration; no stored
+     shape; wire change on `knowledge.source.list`, `.inspect` and `.update`). N shows a
+     private channel of a chat source, in `channels` and in `items`, in full to a reader
+     one of its copies' access lists admits, with `documents` counted over those copies;
+     to a namespace admin no list admits, by its name-only fields and `listing_state`; in
+     full to a platform admin; and to anyone else not at all. N-1 shows such a channel in
+     full only to a platform admin and by name only to a namespace admin, so neither
+     build shows a caller more than N does: until every replica runs N, a member sees the
+     channel on N's replicas alone. N-1 neither sends nor reads `documents` and
+     `listing_state`, and an older SDK ignores them. Nothing is stored, so a rollback
+     leaves nothing behind. `tests/unit/test_source_items_view.py` and
+     `tests/unit/test_slack_private_listing.py` check N's side, and the mixed-version gate
+     checks that N-1's answer to a platform admin and to a namespace admin is within N's
+     and that neither shows a viewer the channel (`private_channels_across`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -15368,6 +15383,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   its text and `fresh_unavailable: no_binding`, over HTTP and the MCP fetch tool, and a
   base build without `fresh` serves the text and names the field in `ignored_args` on
   both (`fetch_fresh_across`, rule 652);
+- a chat source whose private channels' copies their members read answers
+  `knowledge.source.list` and `inspect` to a platform admin and to the namespace's admin on
+  the base build within what this build answers the same caller, channel by channel and
+  field by field, this build shows that admin the channel by name, and neither build
+  shows a viewer the channel or its id (`private_channels_across`, rule 606; skipped
+  where the base build reads no private channel);
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is not
   live are stored by neither on a build that knows `expected_revision`, which answers
   `conflict`; a base build that does not names the field in `ignored_args` on the upsert

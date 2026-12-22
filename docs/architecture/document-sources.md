@@ -2321,8 +2321,8 @@ gate still refuses every mirror name; the cleanup only deletes.
 ### A private container in listings
 
 A chat source's channel is a container: its id and its name tell of it as its copies do.
-`knowledge.source.list`, `inspect` and the channels an `update` answers judge each channel
-by `catalog_card.visible_item`, the catalogue's rule, through `source_items_view`:
+`knowledge.source.list`, `inspect` and the channels and items an `update` answers judge each
+channel by `catalog_card.visible_item`, the catalogue's rule, through `source_items_view`:
 
 | Viewer                                                    | What it sees of a private channel                                                                                                                                            |
 | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2342,16 +2342,18 @@ later reaches that administrator only once the list names it. The follow item, a
 follow block's patterns and channel names, of a source of private channels go to the two
 kinds of administrator alone; a member of one of its channels gets the counts.
 
-The counts are the catalogue's count rows: a namespace-wide source's from the namespace,
-a mirrored source's from its mirror, read once per answer after the request's mirror plan
-is prepared, which marks the request, only for a platform admin or a source the plan
-binds, in the private scope, each access list judged by `ReadPlan.admits`. A listing past
+The counts are the catalogue's count rows: a namespace-wide source's from the namespace, a
+mirrored source's from its mirror, read once per answer after the request's mirror plan is
+prepared, which marks the request, only for a platform admin or a source the plan binds,
+in the private scope, each access list judged by `ReadPlan.admits`. A listing past
 `knowledge_source_acl_stale_seconds` binds no source, so its copies admit nobody and the
-channel's `listing_state` reads `stale`. A count that cannot be read admits nobody and
-counts nothing (`container_counts_unread`). With sign-in off no caller is such an
-administrator and no list admits anyone, so every private channel is hidden. An agent
-that calls these ops through `loom_op` gets the answer the same caller gets over HTTP:
-the handlers apply the view, and the transport adds and removes nothing.
+channel's `listing_state` reads `stale`. A count that cannot be read, or an access list
+the plan fails to judge, admits nobody and counts nothing (`container_counts_unread`). A
+mirrored source's state that cannot be read fails no answer: its channels show as its
+items name them, with no followed channel (`container_state_unread`). With sign-in off no
+caller is such an administrator and no list admits anyone, so every private channel is
+hidden. An agent that calls these ops through `loom_op` gets the answer the same caller
+gets over HTTP: the handlers apply the view, and the transport adds and removes nothing.
 
 ### The mirror
 
@@ -3982,7 +3984,7 @@ namespace only on a person's statement that its readers are the channels' audien
   if the app rejoins. Removing a deleted channel from the source retires its copies. A
   private-channel add refuses such a channel as `not_in_channel`.
 - **Who sees a private source's channels.** `knowledge.source.list`, `inspect` and the
-  channels an `update` answers show each channel per viewer
+  channels and items an `update` answers show each channel per viewer
   ([A private container in listings](#a-private-container-in-listings)): a member its
   channels counted over the copies that admit it, a platform admin every channel, a
   namespace admin the others by name and state alone, and anyone else nothing, with the
