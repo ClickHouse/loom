@@ -347,6 +347,39 @@ class QualificationView(BaseModel):
     requalify: bool = False
 
 
+class LinkPatternView(BaseModel):
+    # The link template the spec declares, with one {id}: a link it matches names the
+    # document whose upstream id stands where {id} is.
+    pattern: str
+    # Whether the harness's check of it on the spec's recorded fixtures passed under the
+    # spec's digest; only then does a link resolve through it.
+    proven: bool
+    # When the report that holds the passed check ran; null while unproven.
+    proven_at: datetime | None = None
+    # Why the check failed, the rule and the fixture file, as
+    # `link_pattern:no_match (fixture e0/page-2.json)`; '' when it passed or has not run.
+    reason: str = ""
+
+
+class RevisionView(BaseModel):
+    # The SHA-256 of the revision of the spec a namespace admin asked to qualify, mounted
+    # beside the assigned spec.
+    spec_digest: str
+    # When the qualification was asked for.
+    requested_at: datetime
+    # Each capability word as the revision's report holds it; nothing proven before it.
+    words: dict[str, WordView] = Field(default_factory=dict)
+    # The revision's link pattern and its check; null when it declares none.
+    link_pattern: LinkPatternView | None = None
+    # The revision's qualification report; null before one is stored.
+    qualification: QualificationView | None = None
+    # Whether knowledge.source.worker_assign with this digest would pass now.
+    approvable: bool = False
+    # Why it would not: revision_unqualified, link_pattern_failed or rung_unproven; ''
+    # when approvable.
+    refusal: str = ""
+
+
 class ContractView(BaseModel):
     # The contract's format.
     version: Literal[2] = 2
@@ -375,6 +408,12 @@ class ContractView(BaseModel):
     # reported on: it runs at the worker's next turn. Null when none waits, and for anyone
     # but a namespace admin.
     qualify_requested_at: datetime | None = None
+    # The link pattern the assigned spec declares and its fixture check; null when it
+    # declares none.
+    link_pattern: LinkPatternView | None = None
+    # The revision of the spec a namespace admin asked to qualify, to a namespace admin;
+    # null for anyone else and when none waits for approval.
+    revision: RevisionView | None = None
 
 
 class CatalogItem(BaseModel):

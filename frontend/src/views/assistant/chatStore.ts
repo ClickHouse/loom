@@ -4,7 +4,7 @@
 // page hides (./conversations.ts).
 import { create } from "zustand";
 import { isAuthDisabled, isProxyMode, storedToken } from "../../api";
-import { type ChatMessage, type Support, streamAssistantChat } from "../../api/assistantChat";
+import { type ChatMessage, type Step, type Support, streamAssistantChat } from "../../api/assistantChat";
 import { ApiError, isLostConnection } from "../../lib/errors";
 import { ERROR_CODE_PREFIXES, humanizeError, joinSentence } from "../../lib/errorWords";
 import type { Owner } from "../../lib/assistantStorage";
@@ -344,10 +344,15 @@ export function newConversationLine(now: string, old: string): string {
   return isCollectionName(old) ? `New chat in ${now}.` : `New chat in ${now}; the one about ${old} is in History.`;
 }
 
-/** The words of the answer's latest step while it streams, or null before the first. */
+/** What the answer read: its steps but the server's own (`host`), such as starting the text. */
+export function readSteps(t: Turn): Step[] {
+  return (t.steps ?? []).filter((s) => s.origin !== "host");
+}
+
+/** The label of the answer's latest step while it streams, or null before the first. */
 export function latestStep(t: Turn): string | null {
   const steps = t.steps ?? [];
-  return steps.length > 0 ? steps[steps.length - 1].text : null;
+  return steps.length > 0 ? steps[steps.length - 1].label : null;
 }
 
 /** Start a new conversation in `header` when the one shown is about another namespace and

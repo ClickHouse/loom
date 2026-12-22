@@ -36,7 +36,8 @@ class SyncBackend(Protocol):
     `still_bound` says whether that binding still holds; `qualification_plan` answers
     what the conformance harness qualifies for the source, None when its spec claims no
     capability word; `declared_contract` answers the contract the bound spec declares,
-    as a done commit sends it, None when it declares none."""
+    as a done commit sends it, None when it declares none; `link_pattern` the link
+    pattern it declares, '' for none."""
 
     async def bind(self, binding: SyncBinding) -> SourceReader: ...
 
@@ -45,3 +46,5 @@ class SyncBackend(Protocol):
     def qualification_plan(self, binding: SyncBinding) -> Subject | None: ...
 
     def declared_contract(self, binding: SyncBinding) -> dict[str, Any] | None: ...
+
+    def link_pattern(self, binding: SyncBinding) -> str: ...

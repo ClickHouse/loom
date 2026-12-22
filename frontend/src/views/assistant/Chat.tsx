@@ -20,6 +20,7 @@ import {
   editLast,
   lastAskedOf,
   latestStep,
+  readSteps,
   retry,
   sentQuestion,
   stop,
@@ -48,11 +49,11 @@ function completionLine(c: Completion): string {
   return `${cost} · Took ${fmtDuration(c.durationMs)}`;
 }
 
-/** "What it read (n)"'s list: the answer's tool calls, a disclosure under it once it ends,
- *  opened by the answer's cost and time. A call that failed or was refused is muted, not an
+/** "What it read (n)"'s list: the labels of the answer's steps, a disclosure under it once
+ *  it ends, opened by the answer's cost and time. A step that failed is muted, not an
  *  error: the answer may still stand. */
 function StepsList({ turn, open, id }: { turn: Turn; open: boolean; id: string }) {
-  const steps = turn.steps ?? [];
+  const steps = readSteps(turn);
   return (
     <div id={id} hidden={!open}>
       {turn.completion && <p className="mt-1 text-xs text-text-muted">{completionLine(turn.completion)}</p>}
@@ -60,7 +61,7 @@ function StepsList({ turn, open, id }: { turn: Turn; open: boolean; id: string }
         {steps.map((step, i) => (
           // A step's words repeat when the answer made one call twice: keyed by place.
           <li key={i} className={step.ok ? "text-text" : "text-text-muted"} data-ok={step.ok ? "" : undefined}>
-            {step.text}
+            {step.label}
           </li>
         ))}
         {turn.stepsCut && <li className="text-text-muted">and more</li>}
@@ -116,7 +117,8 @@ function AnswerActions({
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
-  const steps = turn.state === "done" && (turn.steps?.length ?? 0) > 0;
+  const read = readSteps(turn).length;
+  const steps = turn.state === "done" && read > 0;
   const ran = turn.state === "done" && !steps ? turn.completion : undefined;
   if (!steps && !ran && !canCopy && !askAgain) return null;
   return (
@@ -131,7 +133,7 @@ function AnswerActions({
             aria-controls={id}
             onClick={() => setOpen((v) => !v)}
           >
-            {`What it read (${turn.steps?.length}${turn.stepsCut ? "+" : ""})`}
+            {`What it read (${read}${turn.stepsCut ? "+" : ""})`}
           </Button>
         )}
         {ran && <span className="text-xs text-text-muted">{completionLine(ran)}</span>}

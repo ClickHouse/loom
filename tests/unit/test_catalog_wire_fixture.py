@@ -39,11 +39,13 @@ from server.knowledge.api.models_catalog import (
     KnowledgeCatalogOutput,
     KnowledgeSourceRate,
     LagBoundsView,
+    LinkPatternView,
     ModeView,
     PendingItem,
     ProbeView,
     PushedSet,
     QualificationView,
+    RevisionView,
     RungView,
     SourceCardSummary,
     TermsView,
@@ -77,8 +79,23 @@ def _contract(
     words: dict[str, WordView], mode: ModeView, *, qualified: bool = False
 ) -> ContractView:
     """The contract a card's mode, words and data set are read from; `qualified` fills
-    the qualification report and the waiting request a worker source's contract carries
-    to an admin, so the fixture types every field."""
+    the qualification report, the waiting request, the link pattern and the revision a
+    worker source's contract carries to an admin, so the fixture types every field."""
+    pattern = LinkPatternView(
+        pattern="https://docs.example.com/pages/{id}", proven=True, proven_at=AT
+    )
+    revision = RevisionView(
+        spec_digest="cd" * 32,
+        requested_at=AT,
+        words=words,
+        link_pattern=LinkPatternView(
+            pattern="https://docs.example.com/p/{id}",
+            proven=False,
+            reason="link_pattern:no_match (fixture e0/page-2.json)",
+        ),
+        qualification=QualificationView(stage="live", api_version="v2", ran_at=AT),
+        refusal="link_pattern_failed",
+    )
     return ContractView(
         engine="native",
         words=words,
@@ -94,6 +111,8 @@ def _contract(
             else None
         ),
         qualify_requested_at=AT if qualified else None,
+        link_pattern=pattern if qualified else None,
+        revision=revision if qualified else None,
     )
 
 
@@ -390,6 +409,8 @@ MIRRORED: dict[str, type[BaseModel]] = {
     "LagBoundsView": LagBoundsView,
     "TermsView": TermsView,
     "QualificationView": QualificationView,
+    "LinkPatternView": LinkPatternView,
+    "RevisionView": RevisionView,
     "ContractView": ContractView,
     "CatalogItem": CatalogItem,
     "PendingItem": PendingItem,

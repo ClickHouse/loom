@@ -539,7 +539,7 @@ Raised in `server/knowledge/app/assigned_sources.py`, `server/knowledge/app/sour
 
 #### `BAD_NAMESPACE`
 
-Raised in `server/tracker/app/sources.py`.
+Raised in `server/code/app/repo_admin.py`, `server/tracker/app/sources.py`.
 
 #### `BAD_PATTERN`
 
@@ -1415,7 +1415,7 @@ Raised in `server/memory/app/promote.py`.
 
 #### `SHIPMENTS_OFF`
 
-Raised in `server/code/app/paths_ingest.py`.
+Raised in `server/code/app/paths_ingest.py`, `server/code/app/repo_admin.py`.
 
 #### `SIGNUP_IN_PROGRESS`
 
