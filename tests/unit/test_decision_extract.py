@@ -5774,7 +5774,7 @@ async def test_a_meeting_decision_takes_effect_when_its_outcome_was_said(monkeyp
 async def test_a_document_that_is_no_discussion_reads_no_map_and_sets_no_time(monkeypatch) -> None:
     world = _World(monkeypatch, [_candidate()])
     reads = _meeting(monkeypatch, world)
-    world.metadata = {"source_kind": "gdrive", "ingested_format": "markdown"}
+    world.metadata = {"source_kind": "notion", "ingested_format": "markdown"}
     await _run()
     (inp,) = world.recorded
     assert inp.valid_at is None

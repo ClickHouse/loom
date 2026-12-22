@@ -361,7 +361,10 @@ which opens in a new tab, and the date as its **Source date**, and its row shows
 source date in place of the upload time. A document with neither shows no link and no
 source date. A passage that **Find a passage** finds is headed by its document's title;
 one whose document has a source date shows it as **Source date**, and one whose document
-has a link has **Source link** beside it, which opens that link in a new tab. **Edit
+has a link has **Source link** beside it, which opens that link in a new tab. A passage
+and the preview of its document both show **Created** when the source says when the item
+was created, where a copy was synced from and when that was last checked, and the
+source's grade as **Authority** unless it is `unrated`. **Edit
 content** fills the link from the document and sends the document's source date back
 with the new content, because a write that leaves either out stores the document without
 it. See [source link and source date](knowledge.md#source-link-and-source-date).
@@ -896,18 +899,32 @@ Under the query the panel has one row of filters, each a field of `knowledge.sea
 - **All of these tags** keeps the documents that carry every tag the list is filtered by
   (`tags` with `tags_every`). It is off, and cannot be set, until the list is filtered by
   a tag; while it is off the search reads every document, whatever the tag filter.
+- **Dates by** is **Modified**, the date at the source, else the upload time, or
+  **Created**, when each document was created at its source (`date: "created"`, sent
+  with a day set), which leaves out a document whose source does not say. It is not
+  offered for a search at a record time, which compares the last change.
 - **Folder** keeps the documents whose address starts with the text typed
   (`uri_prefix`).
-- **Match** is **Meaning and words** or **Words** (`search_mode: "lexical"`). In **Words**
-  the row also has **Order**, **Most relevant** or **Newest at the source**
-  (`order: "recent"`, one passage per document). The order is offered in **Words** alone,
-  and not for a search at a record time. **All words** (`match: "all"`) and **Exact
-  text** (`contains`, at most 200 characters) are offered in both modes.
+- **Match** is **Meaning and words** or **Words** (`search_mode: "lexical"`). **Order** is
+  **Most relevant** or **Newest at the source** (`order: "recent"`, one passage per
+  document), offered in both modes and not for a search at a record time; newest first
+  matches by words only, as the line under it says. **All words** (`match: "all"`) and
+  **Exact text** (`contains`, at most 200 characters) are offered in both modes.
+- **Whole identifier** matches the exact text only as a whole identifier
+  (`contains_whole`): `x-ab-12` but not `x-ab-123`. It is sent only with an exact text,
+  and says so while the field is empty.
+- **Source** keeps the documents of the sources ticked (`sources`), from the sources of
+  the place shown, read again when the place changes. It is not offered for a search at a
+  record time.
 
 A change to the row searches the query on screen again from its first page, and the row
-is in the page's address (`passage_from`, `passage_to`, `passage_tags`, `passage_folder`,
-`passage_mode`, `passage_order`, `passage_match`, `passage_text`), so a reload and a
-copied link keep it.
+is in the page's address (`passage_from`, `passage_to`, `passage_date`, `passage_tags`,
+`passage_folder`, `passage_source`, `passage_mode`, `passage_order`, `passage_match`,
+`passage_text`, `passage_whole`), so a reload and a copied link keep it. A search at a
+record time leaves the order, sources and creation date there unsent, and they apply
+again once the time is cleared. An answer whose coverage is not complete, a source
+behind or a count withheld, shows the server's sentence for it under the passages, and
+a search that lists no passage then shows its count of none.
 The states of a filtered search:
 
 - **Loading.** The passages on screen stay, dimmed, and the row's controls stay
@@ -922,8 +939,8 @@ The states of a filtered search:
   A search that names live sources takes no filter on stored passages, and its refusal
   shows as the panel's own line.
 - **Not applied.** A server a release behind names the filters it did not read in
-  `ignored_args`. The panel then says "Not every filter was applied. Search again." above
-  the passages and offers no **Show more**.
+  `ignored_args`. The panel then says "Not every filter was applied. Search again.",
+  lists no passage and offers no **Show more**.
 - **More.** A search by date is paged by the server's cursor: **Show more** reads the
   next page and adds it, takes no second press while the page loads, and is gone after
   the last page. A cursor refused as made for other filters (`CURSOR_FILTERS_CHANGED`)
@@ -2135,6 +2152,20 @@ agents** or **Hide from agents** beside each, **Show all to agents** and **Reset
 is said not to be available); the text shows each passage dimmed, struck through while
 agents do not read it ([hidden text](knowledge.md#hidden-text)).
 
+A preview reads a long document a page at a time: a line under its header says which
+characters it holds of how many ("Characters 1–100,000 of 150,000"), then **Complete**, or
+**Read more**, which reads the next page and adds it to the text. A page that fails keeps
+the text with the failure's request id and **Retry**; a document that changed between two
+pages says to reopen it, and so does a next page that does not start where the text ends,
+as a replica of an earlier build answers it during a rolling upgrade. While the preview
+holds part of the text, **Replace…** starts from an empty text, not from that part, and
+**Check a quote** finds a quote in the whole document but shows where it stands only in
+the part read. A document whose original hid text is read whole, since a choice of the
+passages agents read sends every one shown, and so is one with open marks, so each callout
+sits at its section; a first page that finds either, which the list did not name, has the
+document read again whole. A preview at a record time or of one revision is read whole,
+with no line, as is one from a server that serves no range.
+
 See [knowledge](knowledge.md).
 
 ### Document writes and the revision you opened
@@ -2386,12 +2417,14 @@ confirmed" with why, linking nowhere, and a label for the answer's
 such as a greeting or an abstention. An abstention lists, before any sources, what it
 searched ("Searched: Wiki; all sources") and each part it did not search, with its state and
 any reason ("Not searched: conversations (cut off: ran out of time)"), by
-[one rule](../architecture/assistant.md#what-an-abstention-lists). While it answers, its working line shows the label of its
-latest step ("Searching Issues, Wiki", "Reading Release checklist", then "Writing the answer"
-once its text starts), or "Answering…" before the first. Under the finished answer the
-disclosure **What it read (n)** opens with a muted line that says what the answer cost and
-how long it took, "Cost $0.0123 · Took 4s": "(estimated)" follows a cost that holds an
-estimate, and "Cost unknown" stands in for a cost Loom could not price
+[one rule](../architecture/assistant.md#what-an-abstention-lists). When the answer's reads
+were not complete, a source behind or a count withheld, the server's sentence for it follows
+the sources. While it answers, its working line shows the label of its latest step
+("Searching Issues, Wiki", "Reading Release checklist", then "Writing the answer" once its
+text starts), or "Answering…" before the first. Under the finished answer the disclosure
+**What it read (n)** opens with a muted line that says what the answer cost and how long it
+took, "Cost $0.0123 · Took 4s": "(estimated)" follows a cost that holds an estimate, and
+"Cost unknown" stands in for a cost Loom could not price
 ([how an answer ran](../architecture/assistant.md#how-an-answer-ran)). The label of every
 call follows it, a call that failed muted ("A read failed") (see
 [steps](../architecture/assistant.md#steps)). An answer that read nothing shows the same line

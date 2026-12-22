@@ -20,6 +20,7 @@ import {
 import { readIndex } from "./storedIndex";
 import {
   amountOf,
+  coverageOf,
   scopeOf,
   type AnswerScope,
   type Citation,
@@ -28,6 +29,7 @@ import {
   type Support,
 } from "../../api/assistantChat";
 import { isRecord } from "../../lib/guards";
+import type { ReadCoverage } from "../../api/knowledge";
 import type { AskContext } from "./pageContext";
 import { storedCard, type TurnCard } from "./cards/types";
 
@@ -55,6 +57,9 @@ export interface Turn {
   unknownNames?: string[];
   /** What the answer's searches covered; absent until the answer ends. */
   scope?: AnswerScope;
+  /** What the answer's reads covered; absent until the answer ends, or from a server that
+   *  sends none. */
+  coverage?: ReadCoverage;
   /** What the answer read: the latest list while it streams, then the server's once it ends;
    *  absent from a server that sends none. */
   steps?: Step[];
@@ -179,6 +184,15 @@ function storedScope(t: Turn): Turn {
   return isRecord(scope) ? { ...rest, scope: scopeOf(scope.searched, scope.coverage) } : rest;
 }
 
+/** A stored turn with its coverage read as an answer's is: one this dashboard cannot read
+ *  is dropped. */
+function storedCoverage(t: Turn): Turn {
+  if (t.coverage === undefined) return t;
+  const { coverage, ...rest } = t;
+  const read = coverageOf(coverage);
+  return read ? { ...rest, coverage: read } : rest;
+}
+
 /** A stored completion that reads as one, rebuilt from its checked fields alone, else
  *  none: a copy another build wrote, or one edited by hand, shows no line rather than a
  *  wrong one. */
@@ -226,7 +240,7 @@ export function readConversation(
           t.state === "answering" && (answering === "stopped" || Date.now() - t.at > ANSWER_MAX_MS) ? cutOffTurn(t) : t,
         )
         .filter((t) => answering !== "omit" || t.state !== "answering")
-        .map(storedScope),
+        .map((t) => storedCoverage(storedScope(t))),
     };
   } catch {
     return null;

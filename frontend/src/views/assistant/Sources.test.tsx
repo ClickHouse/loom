@@ -326,3 +326,38 @@ describe("Sources of an abstention", () => {
     expect(screen.queryByTestId("assistant-abstention")).toBeNull();
   });
 });
+
+describe("Sources and what the answer's reads covered", () => {
+  const BEHIND = "Source wiki is behind: its newest changes may be missing.";
+
+  // Fails when the server's sentence is reworded, shown for a complete answer, or lost with
+  // an answer that cites nothing.
+  it("says the server's sentence under the sources when the reads were not complete", () => {
+    const { rerender } = render(
+      <Sources
+        citations={[cite(true)]}
+        support="supported"
+        answer={1}
+        coverage={{ complete: false, summary: BEHIND }}
+      />,
+    );
+    const said = screen.getByText(BEHIND);
+    expect(said).toHaveAttribute("role", "status");
+    expect(screen.getByRole("list", { name: "Sources" }).compareDocumentPosition(said)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    rerender(
+      <Sources
+        citations={[cite(true)]}
+        support="supported"
+        answer={1}
+        coverage={{ complete: true, summary: "Every source read is current." }}
+      />,
+    );
+    expect(screen.queryByText("Every source read is current.")).toBeNull();
+    rerender(<Sources citations={[]} support="none" answer={1} coverage={{ complete: false, summary: BEHIND }} />);
+    expect(screen.getByText(BEHIND)).toBeVisible();
+    rerender(<Sources citations={[]} support="none" answer={1} coverage={null} />);
+    expect(screen.queryByTestId("assistant-sources")).toBeNull();
+  });
+});

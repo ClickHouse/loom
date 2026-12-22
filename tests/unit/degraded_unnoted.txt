@@ -229,6 +229,8 @@ server/knowledge/app/removal_requests.py::release_for_erasure::1                
 server/knowledge/app/reports.py::_settled::1                                           write  # the taken version is written and answered; a finishing hook or the next resolve settles the request
 server/knowledge/app/restore.py::_erasure_found::1                                     write  # the undo after a failed restore; the row goes back retired and the failure answers
 server/knowledge/app/revalidation.py::run_phase::1                                     logged_only_nonanswer  # the sync turn's revalidation pass; recorded as its error, the rotation kept, retried next turn
+server/knowledge/app/rolling_release.py::rolling_expired::1                            logged_only_nonanswer  # the release leg's rolling evaluator: unread heads keep the records deferred for the next pass
+server/knowledge/app/rolling_sweep.py::run_once::1                                     logged_only_nonanswer  # the governance worker's rolling leg; one source's failure is noted on the pass
 server/knowledge/app/screening.py::HeldWrite.undo::1                                   write  # taking back the held rows of a write whose document row did not land; the write answers with its own error
 server/knowledge/app/screening.py::_detect_all::1                                      fail_closed  # a detector failure holds the whole text, or refuses it before the rollout gate; no part is stored readable
 server/knowledge/app/screening.py::_screen_all::1                                      fail_closed  # a screening failure holds the whole text, or refuses it before the rollout gate; no part is stored readable
