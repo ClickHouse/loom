@@ -80,6 +80,10 @@ _CLASSIFIED: dict[str, str] = {
     "server/code/store/index/base.py:_fenced_insert": "the insert itself: routes rows to their table",
     "server/code/app/index/scip_delta.py:_publish": "writes symbols and edges, never chunks",
     "server/code/app/index/store_sweep.py:_free_claimed": "frees the store's own rows",
+    "server/code/app/index/paths_apply.py:_apply_chunks": (
+        "writes the rows a shipment gives its entry, under its own namespace: an entry another "
+        "instance ships to is added with rows of its own and never shares"
+    ),
     "server/code/app/index/store_sweep.py:held_stores": "lists the stores themselves",
     "server/code/app/index/store_fill.py:_newest": "reads the newest version of the index's own rows",
     "server/code/app/index/store_fill.py:_next_batch": (
