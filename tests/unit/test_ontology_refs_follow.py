@@ -17,7 +17,9 @@ at when that was its baseline's, whose fingerprint it takes under new rules, and
 a new change when that text has left the mirror too), while a change behind them is still
 found, also when the backlog outlasts a slice. A class docstring added, removed or edited
 and a method body edited in one pass are quiet together, as each is alone, while a string
-after a class's field, a Python `# type:` comment and a Go directive are code."""
+after a class's field or method, a field's `# type:` comment and a Go directive are code
+and flag the ref; a `# type:` comment in a method's body and the statements of a class
+that declares no member read quiet."""
 
 from __future__ import annotations
 
@@ -58,13 +60,27 @@ ACCOUNT = '''class Account:
         return True
 '''
 UNDOCUMENTED_ACCOUNT = ACCOUNT.replace('    """A billing account."""\n\n', "")
-# a class with a string after a field (an attribute docstring) and a `# type:` comment
+# a class with a string after a field (an attribute docstring) and after a method, and a
+# `# type:` comment on a field and in a method's body
 INVOICE = '''class Invoice(BaseModel):
     """A bill."""
 
     total: int
     """The total, in cents."""
     paid = 0  # type: int
+
+    def lines(self):
+        found = []  # type: list[str]
+        return found
+
+    """Each line is billed in one currency."""
+'''
+# a class that declares no member: it has no own print
+HANDLER = '''class Handler(Base):
+    """Handles a payout."""
+
+    register("payout")
+    """Registered once."""
 '''
 PAY_GO = """package billing
 
@@ -408,21 +424,59 @@ async def test_a_class_flagged_by_its_docstring_under_prints_version_3_reads_cur
     [
         ("in cents", "in euros"),
         ('\n    """The total, in cents."""', ""),
+        ("in one currency", "in the payer's currency"),
         ("# type: int", "# type: float"),
     ],
-    ids=["attribute-docstring-edited", "attribute-docstring-removed", "type-comment-edited"],
+    ids=[
+        "attribute-docstring-edited",
+        "attribute-docstring-removed",
+        "string-after-a-method-edited",
+        "type-comment-edited",
+    ],
 )
-async def test_a_string_after_a_field_or_a_type_comment_edited_in_a_referenced_class_flags_it(
+async def test_a_string_after_a_member_or_a_type_comment_edited_in_a_referenced_class_flags_it(
     table: RefsTable, repo: _Repo, old: str, new: str
 ) -> None:
-    """Only a class's first statement is its docstring: a string after a field (an
-    attribute docstring) is a statement of the class's own, and a `# type:` comment is
-    code, so editing either reads as a change of the class's members."""
+    """Only a class's first statement is its docstring: a string after a field or a
+    method (after a field, an attribute docstring) is a statement of the class's own, and
+    a field's `# type:` comment is code, so editing either reads as a change of the
+    class's members."""
     c0 = repo.commit({"a.py": INVOICE})
     await _baselined(table, c0, "a.py", "Invoice", kind="class", def_kind="container")
     c1 = repo.commit({"a.py": INVOICE.replace(old, new)})
     row, result = await _followed(table, c0, c1)
     assert (row["shown_state"], row["change_kind"], result.flagged) == ("changed", "members", 1)
+
+
+@pytest.mark.parametrize(
+    ("source", "name", "old", "new"),
+    [
+        (INVOICE, "Invoice", "list[str]", "list[bytes]"),
+        (HANDLER, "Handler", "Registered once.", "Registered at start."),
+        (HANDLER, "Handler", '"payout"', '"refund"'),
+    ],
+    ids=[
+        "type-comment-in-a-method-body",
+        "string-in-a-class-with-no-member",
+        "call-in-a-class-with-no-member",
+    ],
+)
+async def test_an_edit_outside_the_own_print_of_a_referenced_class_is_quiet(
+    table: RefsTable, repo: _Repo, source: str, name: str, old: str, new: str
+) -> None:
+    """A `# type:` comment in a method's body is a body edit, which the own print leaves
+    as the method's placeholder; a class that declares no member has no own print, so an
+    edit of its own statements leaves the prints a container is compared by."""
+    c0 = repo.commit({"a.py": source})
+    await _baselined(table, c0, "a.py", name, kind="class", def_kind="container")
+    c1 = repo.commit({"a.py": source.replace(old, new)})
+    row, result = await _followed(table, c0, c1)
+    assert (row["shown_state"], row["change_kind"], result.quiet, result.flagged) == (
+        "current",
+        "",
+        1,
+        0,
+    )
 
 
 async def test_a_go_directive_added_to_a_referenced_function_reads_a_signature_change(
