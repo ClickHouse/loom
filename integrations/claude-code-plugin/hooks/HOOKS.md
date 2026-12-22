@@ -710,8 +710,9 @@ in.
   (`namespace_scope: "taken_up"`), whose matching rows print under
   `taken_up_memories` less each row the pinned rows of `other_namespaces`
   already show: a hit counts as shown when its citation is a pin's, or a
-  pin's followed by `#`, so a key `a#b` goes too when `a` is pinned
-  (`primerPackText`).
+  pin's followed by `#`, so a key `a#b` goes too when `a` is pinned; a
+  fenced section keeps its markers around what is left, and a fence with no
+  line left goes with its section (`primerPackText`).
   When a new or cleared conversation (`source`
   `startup` or `clear`) is served a working-memory note that names another
   branch than `git symbolic-ref HEAD` does under `refs/heads/`, the hook asks
@@ -738,7 +739,9 @@ in.
   Code shows a text past 10,000 characters only as a saved file and its first
   2,000) gives way to one sentence naming `loom_code_read` with `prefix=""`,
   and a primer still past it loses whole trailing lines of its pack text,
-  inside the recalled-data block, and one line after the block says
+  inside the recalled-data block (a fence keeps its closing marker while a
+  line of its text stays, and goes whole once none does), and one line after
+  the block says
   `loom_search` reaches the rest (a primer whose other lines leave no room for
   that cut is printed uncut);
   the task inbox line, which leaves out the question inboxes
@@ -965,8 +968,8 @@ in.
   capture review gap, the out-of-date gap) prints one line, its first item's; the others are counted and keep no
   marker, so a later start prints them. It counts
   inside `LOOM_CONTEXT_TOKEN_BUDGET`: a primer over the budget loses whole
-  trailing lines of the pack text, inside the recalled-data block, and
-  nothing else. A primer already over it without
+  trailing lines of the pack text, inside the recalled-data block, a fence
+  cut as above, and nothing else. A primer already over it without
   the section (the pack serves some sections on top of the budget) loses only
   the section's size. The first slot holds the startup pack's
   `out_of_date.items` (`lib/out-of-date.mjs`): the user's own memories of the

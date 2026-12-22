@@ -1527,6 +1527,7 @@ def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
         supersedes_kind=r.get("supersedes_kind") or "",
         matched_files=[str(f) for f in (r.get("matched_files") or [])],
         source_resource_id=str(r.get("source_resource_id") or ""),
+        source_class=str(r.get("source_class") or ""),
         verification=row_verification(r),
         code_state=r.get("code_state", ""),
         use_guidance=r["use_guidance"],
@@ -1679,12 +1680,10 @@ def _with_ids(hit: _MemoryForFileHit, row: dict[str, Any]) -> dict[str, Any]:
     `code_changed_since` (the commit that put its worst link in a changed, unresolved or
     missing state), `code_rev` (the commit that link was anchored at), `created_at`
     (when the row was first written), `links` (its links to code in the file, which
-    the line of a fix record names), `contradicted_by_user` (the day a user said the
-    row is wrong, `user_contradicted.mark_rows`) and `source_class` (which marks an
-    unverified PR author's row, `_unverified_pr`)."""
+    the line of a fix record names) and `contradicted_by_user` (the day a user said the
+    row is wrong, `user_contradicted.mark_rows`)."""
     return hit.model_dump() | {
         "memory_id": str(row.get("memory_id") or ""),
-        "source_class": str(row.get("source_class") or ""),
         "supersedes_ids": row.get("supersedes_ids") or [],
         "code_changed_since": row.get("code_changed_since", ""),
         "code_rev": row.get("code_rev", ""),
@@ -1707,9 +1706,9 @@ def _as_printed(row: dict[str, Any]) -> dict[str, Any]:
 
 def _joined(memory: str, documents: str, *, one_note: bool) -> str:
     """`rendered`: the memory block, then the documents part after a blank line. With
-    `one_note` (MCP, whose reply serves `rendered` alone), the documents part leaves out
-    the sentence on the fence markers when the memory block says it. Otherwise each part
-    keeps its own: the file hook finds the memory block by taking `documents_rendered` off
+    `one_note` (MCP, whose reply serves the documents part only in `rendered`), that part
+    leaves out the sentence on the fence markers when the memory block says it. Otherwise
+    each part keeps its own: the file hook finds the memory block by taking `documents_rendered` off
     the end of `rendered`, and prints either part without the other when the session
     holds every row of one."""
     if not memory:

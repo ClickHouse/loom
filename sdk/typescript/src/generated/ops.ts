@@ -16526,6 +16526,7 @@ export interface MemoryForFileHit {
   supersedes_kind?: "rule" | "decision" | "";
   matched_files?: string[];
   source_resource_id?: string;
+  source_class?: string;
   verification?: "human" | "process" | "stale" | "none";
   code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "";
   use_guidance?: UseGuidance | null;
