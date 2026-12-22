@@ -36,11 +36,6 @@ class Hold:
     until: datetime
     backoff_s: float
 
-    @property
-    def set_at(self) -> datetime:
-        """When this hold was set or last renewed: its backoff before its end."""
-        return self.until - timedelta(seconds=self.backoff_s)
-
     def record(self) -> dict[str, str | float]:
         """The hold as a sync state stores it and the surfaces show it."""
         return {
@@ -71,8 +66,7 @@ def hold_shared(dep: Dependency) -> Hold:
     last = _LAST.get(dep)
     if last is not None and last.until > now:
         return last
-    if last is not None and now - last.until > timedelta(seconds=failures.HOLD_MAX_S):
-        last = None
+    last = _same_outage(last, now)
     held = _after(dep, last, now)
     _LAST[dep] = held
     # Once per hold this process starts, not per job or turn that confirms it.
@@ -87,8 +81,19 @@ def hold_shared(dep: Dependency) -> Hold:
 
 def renew_upstream(previous: Hold | None) -> Hold:
     """A source's upstream hold from now: `previous`, the one its sync state keeps,
-    renewed for the next backoff with its start kept. Nothing is kept here."""
-    return _after("upstream", previous, utc_now())
+    renewed for the next backoff with its start kept, unless it ended more than
+    `failures.HOLD_MAX_S` ago: that was another outage, so the backoff starts over, as a
+    shared hold's does. Nothing is kept here."""
+    now = utc_now()
+    return _after("upstream", _same_outage(previous, now), now)
+
+
+def _same_outage(last: Hold | None, now: datetime) -> Hold | None:
+    """`last`, unless it ended more than `failures.HOLD_MAX_S` before `now`: a hold that
+    old belongs to another outage, so the next one starts over."""
+    if last is not None and now - last.until > timedelta(seconds=failures.HOLD_MAX_S):
+        return None
+    return last
 
 
 def _after(dep: Dependency, last: Hold | None, now: datetime) -> Hold:

@@ -308,9 +308,9 @@ operation.
   the turns of a map written before author kinds were kept, answer an empty string.
 - `knowledge.ingest_retry` ([reference](../reference/operations/knowledge.md#knowledgeingest_retry)):
   in the dashboard, a failed upload's **Retry** in Add document, for a namespace admin;
-  `loom call knowledge.ingest_retry ingestion_id=<id>`; over MCP, through `loom_op`. A
-  failed row of a batch upload, and a failed upload of anyone else, shows the job's
-  `ingestion_id` with **Copy** ([retrying a failed job](#retrying-a-failed-job)).
+  `loom call knowledge.ingest_retry --namespace <ns> ingestion_id=<id>`; over MCP, through
+  `loom_op`. A failed row of a batch upload, and a failed upload of anyone else, shows
+  the job's `ingestion_id` with **Copy** ([retrying a failed job](#retrying-a-failed-job)).
 - `knowledge.catalog` ([reference](../reference/operations/knowledge.md#knowledgecatalog)):
   `loom sources catalog`, with `--lint` for a card's findings; over MCP, through `loom_op`.
   Not in the dashboard yet.

@@ -19,7 +19,7 @@ export function useAdministers(namespace: string): boolean {
 /** What a namespace admin, or anyone else, does with a failed job: the line after its error. */
 export function retryLine(ingestionId: string, namespace: string, admin: boolean): string {
   return admin
-    ? `To retry later: loom call knowledge.ingest_retry ingestion_id=${ingestionId}`
+    ? `To retry later: loom call knowledge.ingest_retry --namespace ${namespace} ingestion_id=${ingestionId}`
     : `An admin of ${namespace} can retry it by its id.`;
 }
 

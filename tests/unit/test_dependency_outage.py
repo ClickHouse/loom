@@ -116,6 +116,18 @@ def test_a_hold_that_ended_long_ago_was_another_outage(clock: _Clock) -> None:
     assert later.backoff_s == failures.HOLD_FIRST_S and later.since > first.since
 
 
+def test_an_upstream_hold_that_ended_long_ago_was_another_outage(clock: _Clock) -> None:
+    """A source's stored upstream hold doubles while the outage lasts, and one that ended
+    more than `HOLD_MAX_S` before starts the backoff over with its own start."""
+    first = dependency_holds.renew_upstream(None)
+    clock.t += first.backoff_s + failures.HOLD_MAX_S
+    renewed = dependency_holds.renew_upstream(first)
+    assert (renewed.backoff_s, renewed.since) == (2 * failures.HOLD_FIRST_S, first.since)
+    clock.t += renewed.backoff_s + failures.HOLD_MAX_S + 1
+    later = dependency_holds.renew_upstream(renewed)
+    assert later.backoff_s == failures.HOLD_FIRST_S and later.since > first.since
+
+
 def test_the_held_shared_dependency_is_the_one_held_longest(clock: _Clock) -> None:
     clock.t += dependency_holds.hold_shared("store").backoff_s
     dependency_holds.hold_shared("store")  # 60 s
@@ -687,6 +699,35 @@ def test_a_request_the_held_turn_tried_does_not_end_the_renewed_hold(
     assert _detail(world)["dependency_hold"]["backoff_s"] == 120.0
 
 
+def test_a_request_recorded_during_the_held_turn_ends_its_hold(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request recorded after the turn read its state, before the turn set the hold, is
+    not the one the turn tried: the hold keeps the request the turn read, and the next pass
+    gives the source its turn."""
+    checks: list[str] = []
+
+    async def down(dep: str, **_: Any) -> bool:
+        checks.append(dep)
+        if len(checks) == 1:  # a person asks for a sync while the first turn runs
+            stored = {**_detail(world), **source_ops._asked(full=False)}
+            # a new row: the turn keeps the one it read at its start
+            world.states["decks"] = {**world.states["decks"], "detail": json.dumps(stored)}
+        return True
+
+    monkeypatch.setattr(dependency_checks, "down", down)
+    world.states["decks"] = {"state_value": "", "detail": "{}"}
+    world.files = [_file("bad1", DOCS, "2026-01-01T00:00:00.000Z")]
+    world.file_answers["bad1"] = httpx.Response(503)
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world)
+    assert detail["requested_at"] and detail["dependency_hold"]["request_read"] == ""
+    asyncio.run(source_sync.run_sync())
+    assert _fetched(world, "bad1") == 2 and len(checks) == 2
+    renewed = _detail(world)["dependency_hold"]
+    assert renewed["request_read"] == detail["requested_at"], "the request this turn tried"
+
+
 def _upstream_hold_record() -> dict[str, Any]:
     """An upstream hold set 10 s ago for its first backoff."""
     set_at = datetime.now(UTC) - timedelta(seconds=10)
@@ -735,8 +776,9 @@ def test_a_mirrored_source_s_readers_see_its_upstream_hold_and_none_of_its_count
 def test_a_mirrored_turn_keeps_its_upstream_hold_in_the_namespace_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The namespace row a pass reads keeps the upstream hold beside the mirror's row; a
-    shared hold is the process's, and a turn that set none clears it."""
+    """The namespace row a pass reads keeps the upstream hold beside the mirror's row,
+    with the request the turn read; a shared hold is the process's, and a turn that set
+    none clears it."""
     writes: dict[tuple[str, str], dict[str, Any]] = {}
 
     async def write_state(org: str, namespace: str, key: str, **kw: Any) -> None:
@@ -746,9 +788,11 @@ def test_a_mirrored_turn_keeps_its_upstream_hold_in_the_namespace_row(
     src = _source()
     held = source_sync.TurnResult(mirror="mirror")
     held.set_dependency_hold(_upstream_hold_record())
-    asyncio.run(source_sync._write_mirrored_state(src, {}, held, {}, {}))
+    read = {"detail": json.dumps(source_ops._asked(full=False))}
+    asyncio.run(source_sync._write_mirrored_state(src, read, held, read, {}))
     row = writes[(src.namespace, src.name)]
-    assert (row["status"], row["dependency_hold"]) == ("dependency_hold", held.dependency_hold)
+    kept = {**held.dependency_hold, "request_read": row["requested_at"]}
+    assert (row["status"], row["dependency_hold"]) == ("dependency_hold", kept)
     assert writes[("mirror", src.source_id)]["dependency_hold"] == held.dependency_hold
     stored = {"detail": json.dumps(row)}
     for record in (dependency_holds.hold_shared("store").record(), None):

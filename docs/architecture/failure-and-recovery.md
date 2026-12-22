@@ -313,10 +313,13 @@ format no extractor takes is.
   stored in its sync state (`sync.dependency_hold`).
 - **What a shared hold stops.** An embedder, extractor or store hold stops every ingest
   and sync pass of the process, work that needs no extractor included (a chat or page
-  source, a Markdown upload). The passes check one hold before they take work, not each
-  item's route: a hold costs one check per pass, and nothing is sent to a service found
-  down. A hold charges nothing and ends at most 5 minutes after its dependency answers
-  again, so the work it stops is delayed by the outage, never failed by it.
+  source, a Markdown upload). The passes read one hold before they take work, not each
+  item's route, so a held pass sends nothing to a service found down. An outage costs one
+  dependency check per failed run: each ingest run that fails on a dependency asks one
+  (`ingest_run._after_failure`), so jobs that fail together each ask, and a sync turn
+  asks after three such failures in a row and at its end. A hold charges nothing and
+  ends at most 5 minutes after its dependency answers again, so the work it stops is
+  delayed by the outage, never failed by it.
 - **An ingest job** that a hold stops goes back to `pending` with `error_code`
   `dependency_hold`, its next try at the hold's end, and its attempt refunded. A
   transcription whose call reached its transcriber keeps its attempt, since that call
@@ -342,9 +345,9 @@ format no extractor takes is.
 - **The sync pass** a shared hold stops starts no other source and marks itself behind,
   so the next pass runs after `knowledge_source_sync_held_interval_seconds` (60 s), not
   the sync interval or its idle interval; a source with an upstream hold is skipped until
-  the hold ends or a sync request is recorded after the hold was last set, renewals
-  included, so a request the held turn already tried does not end it (a call that finds a
-  full request waiting that already covers it records none; `sync_now` with `full`, and a
+  the hold ends or a sync request other than the one the held turn read is recorded, so
+  a request the held turn already tried does not end it (a call that finds a full
+  request waiting that already covers it records none; `sync_now` with `full`, and a
   configuration change that asks for a sync, always record one).
 - **Recovery.** A clean turn after a dependency recovered (the one the source's last turn
   was held on, or a shared one whose hold ended since that turn), on a source holding

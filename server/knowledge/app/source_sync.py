@@ -732,8 +732,8 @@ async def run_sync(
     for each (`source_ops.request_full_sync`), as `sync_now(full=true)` does. While an
     embedder, extractor or store outage holds this process (`dependency_holds`), no turn,
     mirrored leg or mining starts (`_held`); a source whose upstream its last turn held
-    waits out the hold unless a sync request was recorded after it was last set
-    (`_upstream_held`)."""
+    waits out the hold unless a sync request other than the one that turn read was
+    recorded (`_upstream_held`)."""
     result = PassResult()
     run = Pass(budget=_budget(), left=int(settings.knowledge_source_sync_documents_per_pass))
     found = await store.all_active_sources()
@@ -805,20 +805,19 @@ def _held(result: PassResult, hold: dependency_holds.Hold) -> PassResult:
 
 
 def _upstream_held(states: dict[str, dict[str, str]], src: KnowledgeSource, now: datetime) -> bool:
-    """Whether the source's last turn held its upstream past `now` and no sync request was
-    recorded since that hold was set: a request recorded since ends it. A held turn keeps
-    the request it read, and a renewal keeps the outage's start, so the request is
-    compared with when the hold was last set (`Hold.set_at`): one the held turn already
-    tried does not turn the source at every pass of the outage. The hold is never longer
-    than `failures.HOLD_MAX_S`, so the source turns again within a pass or two. Read from
-    the namespace row, which a mirrored source's turn writes the hold to as well
-    (`_write_mirrored_state`)."""
+    """Whether the source's last turn held its upstream past `now` and the sync request
+    waiting is the one that turn read (`_upstream_kept`), none included: any other request
+    ends the hold. A held turn keeps the request it read, so that request never ends the
+    hold it led to, and one recorded during the turn, before the hold was set, does. The
+    hold is never longer than `failures.HOLD_MAX_S`, so the source turns again within a
+    pass or two. Read from the namespace row, which a mirrored source's turn writes the
+    hold to as well (`_write_mirrored_state`)."""
     detail = json_object(states.get(_cursor_of(src), {}).get("detail", ""))
     hold = _stored_hold(detail)
     if hold is None or hold.until <= now:
         return False
-    asked = parse_iso_aware(detail.get("requested_at"))
-    return asked is None or asked <= hold.set_at
+    read = detail["dependency_hold"].get("request_read")
+    return str(detail.get("requested_at") or "") == str(read or "")
 
 
 async def _sync_order(
@@ -1423,6 +1422,17 @@ async def resolve_uncharged(src: KnowledgeSource, turn: TurnResult) -> None:
             _cursor_of(src),
             hold.until.isoformat(),
         )
+
+
+def _upstream_kept(turn: TurnResult, asked: object) -> dict[str, Any] | None:
+    """The upstream hold the turn set, as the source's namespace row keeps it: with the
+    sync request the turn read at its start (`request_read`, '' for none), which a pass
+    compares with the request waiting (`_upstream_held`). None for a shared hold, the
+    process's, or none."""
+    held = turn.dependency_hold
+    if held is None or held.get("dependency") != "upstream":
+        return None
+    return {**held, "request_read": str(asked or "")}
 
 
 def _stored_hold(detail: dict[str, Any]) -> dependency_holds.Hold | None:
@@ -3241,6 +3251,8 @@ async def _write_state(
         detail = json_object(current.get("detail", ""))
         now = _now_iso()
         _record_turn(detail, turn, now)
+        if (held := _upstream_kept(turn, asked)) is not None:
+            detail["dependency_hold"] = held
         if unfollowed:
             slack_follow.clear_follow_state(detail)
         # With the turn's own stamp, on every turn: a reader is shown the reason of the
@@ -3418,7 +3430,7 @@ async def _write_mirrored_state(
     shown: dict[str, Any] = {k: stored[k] for k in kept if k in stored}
     asked = json_object(read.get("detail", "")).get("requested_at")
     shown.update(last_synced_at=now, status=turn.status)
-    if (held := turn.dependency_hold) is not None and held.get("dependency") == "upstream":
+    if (held := _upstream_kept(turn, asked)) is not None:
         shown["dependency_hold"] = held
     if HINTED_AT in turn.kind_state:
         shown[HINTED_AT] = turn.kind_state[HINTED_AT]

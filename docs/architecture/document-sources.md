@@ -102,10 +102,10 @@ pass marks itself behind, so the next one runs after
 interval or the idle interval: the first turn after the dependency recovers starts at most
 the hold's longest backoff (300 s) plus that wait after it. A source whose upstream did
 not answer holds itself (`sync.dependency_hold`) and is skipped until its hold ends or a
-sync request is recorded after the hold was last set, while the pass goes on with the
-other sources. A held turn keeps the request it read and a renewal keeps the outage's
-start (`since`), so the pass compares the request with `until` less `backoff_s`: a request
-the held turn already tried does not end the renewed hold. A call that finds a full
+sync request other than the one the held turn read is recorded, while the pass goes on
+with the other sources. The hold keeps that request (`request_read`, empty for none): a
+held turn keeps the request it read, so that request never ends the hold it led to, and
+one recorded during the turn, before the hold was set, does. A call that finds a full
 request waiting that already covers it records none (`sources.request_over`), so it does
 not end the hold; `sync_now` with `full`, and a configuration change that asks for a sync
 (`sources.request_for_change`), always record one. A mirrored source is skipped the same

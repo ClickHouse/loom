@@ -335,7 +335,9 @@ describe("AddDocumentDialog", () => {
     const user = await pick("spec.pdf");
     await user.click(within(dialog).getByRole("button", { name: "Upload" }));
     const alert = await within(dialog).findByRole("alert");
-    expect(alert).toHaveTextContent("To retry later: loom call knowledge.ingest_retry ingestion_id=job-1");
+    expect(alert).toHaveTextContent(
+      "To retry later: loom call knowledge.ingest_retry --namespace n ingestion_id=job-1",
+    );
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(onAdded).toHaveBeenCalled());
     expect(retryIngestion).toHaveBeenCalledWith(identity, "job-1");
