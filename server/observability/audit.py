@@ -362,11 +362,11 @@ def digest(value: Any) -> dict[str, Any]:
 NAMED_CHARS = 256
 
 
-def _kept(text: str, whole: str) -> dict[str, Any]:
-    """`text`, the part of `whole` a subject names, cut to `NAMED_CHARS` characters, with
-    the digest of `whole`: two values the same in the part kept read apart."""
+def _kept(text: str) -> dict[str, Any]:
+    """`text` cut to `NAMED_CHARS` characters, with its digest: two values with one
+    beginning read apart."""
     cut = text if len(text) <= NAMED_CHARS else text[: NAMED_CHARS - 1] + "…"
-    return {"text": cut, **digest(whole)}
+    return {"text": cut, **digest(text)}
 
 
 def named(value: Any) -> Any:
@@ -376,15 +376,16 @@ def named(value: Any) -> Any:
     characters ending in `…`, and the digest of the whole. Any other value as given."""
     if not isinstance(value, str) or len(value) <= NAMED_CHARS:
         return value
-    return _kept(value, value)
+    return _kept(value)
 
 
 def named_url(value: Any) -> Any:
     """A URL a subject names in clear (a key URL, an identity provider's issuer): as
     `named` keeps it when it holds no userinfo, query or fragment. Those can carry a
-    credential, so a URL with one is `{"text", "sha256", "chars"}`: its scheme, host, port
-    and path, and the digest of the whole. Text with no scheme and host is a digest alone.
-    Any other value as given."""
+    credential, which the row leaves out and does not hash: a hash beside the rest of the
+    URL confirms a guess of it. A URL with one is `{"text", "sha256", "chars"}` of its
+    scheme, host, port and path alone, so two URLs that differ only in the parts left out
+    read alike. Text with no scheme and host is a digest alone. Any other value as given."""
     if not isinstance(value, str):
         return value
     try:
@@ -396,14 +397,7 @@ def named_url(value: Any) -> Any:
         return digest(value)
     if not (at or parts.query or parts.fragment):
         return named(value)
-    return _kept(urlunsplit((parts.scheme, host_port, parts.path, "", "")), value)
-
-
-def answered(response: Any, field: str) -> Any:
-    """`field` of an op's answer as the transport dumped it, for a subject that records
-    the call's outcome; None for an answer that is not an object or holds no such field,
-    so the subject does not raise on it."""
-    return response.get(field) if isinstance(response, dict) else None
+    return _kept(urlunsplit((parts.scheme, host_port, parts.path, "", "")))
 
 
 def _shape(model: type[BaseModel], dumped: dict[str, Any]) -> dict[str, Any]:

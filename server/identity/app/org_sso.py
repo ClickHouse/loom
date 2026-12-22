@@ -13,7 +13,6 @@ sealed at rest and never answered or logged.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any
 
 from server.auth import org_connections
@@ -145,44 +144,34 @@ async def handle_delete(input: OrgSsoDeleteInput) -> OrgSsoDeleteOutput:
 
 
 def _domains(stored: list[Any]) -> list[Any]:
-    """A connection's email domains for its audit row: a domain in clear, as
-    `mail_domains.normalized` spells it, and any other entry (an address typed there, text
-    past `audit.NAMED_CHARS`) as a digest: `loom.audit_log` outlives an erasure."""
+    """A connection's email domains for its audit row: an entry that is a domain name
+    (`mail_domains.normalized`) in clear as stored, the text a sign-in's address is matched
+    against, and any other entry (an address typed there, text past `audit.NAMED_CHARS`)
+    as a digest: `loom.audit_log` outlives an erasure."""
     return [
-        (isinstance(d, str) and len(d) <= audit.NAMED_CHARS and mail_domains.normalized(d))
-        or audit.digest(d)
+        d
+        if isinstance(d, str) and len(d) <= audit.NAMED_CHARS and mail_domains.normalized(d)
+        else audit.digest(d)
         for d in stored
     ]
-
-
-# How the audit row keeps the fields of a connection it names in clear.
-_NAMED: dict[str, Callable[[Any], Any]] = {
-    "issuer": audit.named_url,
-    "client_id": audit.named,
-    "email_domains": _domains,
-}
 
 
 def set_audit_subject(input: OrgSsoSetInput, output: Any) -> dict[str, Any]:
     """What org.sso.set's audit row records: the connection the answer names, as it lists
     it, so the id a create made and each field's value, set, kept or defaulted, with the
-    issuer, the client id and the email domains in clear and bounded (`_NAMED`); `created`,
-    false for a change of a stored connection; never the secret, which no answer holds."""
-    connection_id = audit.answered(output, "connection_id") or input.connection_id
-    written = next(
-        (
-            c
-            for c in audit.answered(output, "connections") or []
-            if c.get("connection_id") == connection_id
-        ),
-        {"connection_id": connection_id},  # deleted again before the answer was read
-    )
-    named = {f: keep(written[f]) for f, keep in _NAMED.items() if f in written}
+    issuer, the client id and the email domains in clear and bounded; `created`, false for
+    a change of a stored connection; never the secret, which no answer holds."""
+    connection_id = output["connection_id"]
+    outcome = {"secret_changed": bool(input.client_secret), "created": not input.connection_id}
+    written = next((c for c in output["connections"] if c["connection_id"] == connection_id), None)
+    if written is None:  # deleted again before the answer was read
+        return {"connection_id": connection_id, **outcome}
     return {
         **written,
-        **named,
-        "secret_changed": bool(input.client_secret),
-        "created": not input.connection_id,
+        "issuer": audit.named_url(written["issuer"]),
+        "client_id": audit.named(written["client_id"]),
+        "email_domains": _domains(written["email_domains"]),
+        **outcome,
     }
 
 
@@ -193,7 +182,7 @@ def delete_audit_subject(input: OrgSsoDeleteInput, output: Any) -> dict[str, Any
     subject = {
         "org": input.org,
         "connection_id": input.connection_id,
-        "deleted": audit.answered(output, "deleted"),
+        "deleted": output.get("deleted"),
     }
     if input._removed is not None:
         issuer, client_id = input._removed

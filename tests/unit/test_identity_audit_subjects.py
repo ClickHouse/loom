@@ -40,17 +40,18 @@ PERSON = "robin.person"
 ADDRESS = "robin@other.example"
 VERIFIED_AT = "2030-01-02T03:04:05+00:00"
 
-# What a row says of the call's outcome: one of these keys, named as the op's answer names it.
-OUTCOME = {"changed", "created", "deleted", "removed", "revoked", "verified_at"}
+# What a row says of the call's outcome: one of these keys.
+OUTCOME = {"changed", "created", "deleted", "removed", "revoked"}
 
-# The audited ops of the `org` and `person` groups whose row records no outcome: no case
-# below covers them, and their answer holds no field named in `OUTCOME`. An op leaves the
-# list when its row records one.
+# The audited ops of the `org` and `person` groups whose row records no outcome: their
+# answer holds no field named in `OUTCOME`. An op leaves the list when its row records one.
 NO_OUTCOME = {
     "org.admin.add",
     "org.admin.remove",
     "org.create",
     "org.delete",
+    # Its `verified_at` tells no first claim from a repeat: the router moves the time on each.
+    "org.domain.verify",
     "org.scim.issue",
     "org.set_model_calls",
     "org.set_retention",
@@ -74,13 +75,11 @@ def _subject(name: str, sent: Sent, answer: Any) -> dict[str, Any]:
     return stored
 
 
-def _cut(whole: str, text: str | None = None) -> dict[str, Any]:
-    """What a row holds of a value it does not keep whole: the part it names, cut to the
-    bound, and the digest of the whole."""
-    kept = whole if text is None else text
-    if len(kept) > audit.NAMED_CHARS:
-        kept = kept[: audit.NAMED_CHARS - 1] + "…"
-    return {"text": kept, **audit.digest(whole)}
+def _cut(text: str) -> dict[str, Any]:
+    """What a row holds of text it does not keep as given: the text cut to the bound, and
+    its digest."""
+    kept = text if len(text) <= audit.NAMED_CHARS else text[: audit.NAMED_CHARS - 1] + "…"
+    return {"text": kept, **audit.digest(text)}
 
 
 def _deleting(issuer: str, client_id: str) -> OrgSsoDeleteInput:
@@ -131,23 +130,26 @@ def _alias(changed: bool) -> AliasAddOutput:
     return AliasAddOutput(person=PERSON, alias=alias, changed=changed)
 
 
-def _removal(*, removed: bool, dry_run: bool, operations: int) -> LiveSourceRemoveOutput:
-    return LiveSourceRemoveOutput(
-        removed=removed, dry_run=dry_run, name="events", operations=operations, summary="said"
-    )
+def _removal(**answered: Any) -> LiveSourceRemoveOutput:
+    return LiveSourceRemoveOutput(name="events", summary="said", **answered)
 
 
 _ISSUER_ROW = {"org": "acme", "issuer": ISSUER, "jwks_url": JWKS, "audiences": ["api", "loom"]}
 _PERSON_ROW = {"org": "acme", "person": audit.digest(PERSON), "address": audit.digest(ADDRESS)}
 _SOURCE = {"org": "acme", "namespace": "team", "name": "events"}
+# What a removal answers, and its row records: of a source it removed, and of a name no
+# source holds with no card left under it.
+_REMOVED = {"removed": True, "dry_run": False, "operations": 2, "cards_retired": 3, "cards_kept": 1}
+_NOTHING = _REMOVED | {"removed": False, "operations": 0, "cards_retired": 0, "cards_kept": 0}
 _ALIAS = {"org": "acme", "person": PERSON, "address": ADDRESS}
 # A key URL with a credential in its userinfo and in its query, and what the row names of it.
 KEYED_JWKS = f"https://reader:{SECRET}@keys.acme.example/jwks.json?subscription-key={SECRET}"
-_KEYED_ROW = {"jwks_url": _cut(KEYED_JWKS, "https://keys.acme.example/jwks.json")}
-# Entries of a connection's email domains as the handler stores them: two domains, an
+_KEYED_ROW = {"jwks_url": _cut("https://keys.acme.example/jwks.json")}
+# Entries of a connection's email domains as the handler stores them: three domains, one
+# with a trailing dot and one not in its ASCII form, which the row keeps as stored, an
 # address and text that is no domain.
-LISTED = ["acme.example", "bücher.example", ADDRESS, "d" * 300]
-_LISTED_ROW = ["acme.example", "xn--bcher-kva.example", audit.digest(ADDRESS)]
+LISTED = ["acme.example", "acme.example.", "bücher.example", ADDRESS, "d" * 300]
+_LISTED_ROW = ["acme.example", "acme.example.", "bücher.example", audit.digest(ADDRESS)]
 _LISTED_ROW.append(audit.digest("d" * 300))
 
 # One row per call: the op, what was sent, the answer and the subject its row stores.
@@ -229,7 +231,7 @@ CASES = [
         _deleting(f"https://reader:{SECRET}@idp.acme.example", CLIENT),
         OrgSsoDeleteOutput(deleted=True, takes_effect_within_s=30.0),
         {"org": "acme", "connection_id": CONNECTION, "deleted": True, "client_id": CLIENT}
-        | {"issuer": _cut(f"https://reader:{SECRET}@idp.acme.example", IDP)},
+        | {"issuer": _cut(IDP)},
         id="a connection deleted",
     ),
     pytest.param(
@@ -287,22 +289,29 @@ CASES = [
     pytest.param(
         "live.source.remove",
         _SOURCE | {"apply": True},
-        _removal(removed=True, dry_run=False, operations=2),
-        _SOURCE | {"removed": True, "dry_run": False, "operations": 2},
+        _removal(**_REMOVED),
+        _SOURCE | _REMOVED,
         id="a source removed",
     ),
     pytest.param(
         "live.source.remove",
         _SOURCE | {"apply": True},
-        _removal(removed=False, dry_run=False, operations=0),
-        _SOURCE | {"removed": False, "dry_run": False, "operations": 0},
+        _removal(**_NOTHING),
+        _SOURCE | _NOTHING,
         id="no source to remove",
     ),
     pytest.param(
         "live.source.remove",
+        _SOURCE | {"apply": True},
+        _removal(**_NOTHING | {"cards_retired": 2}),
+        _SOURCE | _NOTHING | {"cards_retired": 2},
+        id="the cards left under a name no source holds, retired",
+    ),
+    pytest.param(
+        "live.source.remove",
         _SOURCE,
-        _removal(removed=True, dry_run=True, operations=2),
-        _SOURCE | {"removed": True, "dry_run": True, "operations": 2},
+        _removal(**_REMOVED | {"dry_run": True}),
+        _SOURCE | _REMOVED | {"dry_run": True},
         id="a removal's dry run",
     ),
     pytest.param(
@@ -340,13 +349,12 @@ def test_no_row_holds_a_secret_a_person_or_an_address_in_clear(
 def test_an_issuer_the_answer_does_not_list_is_named_as_sent_without_its_credential() -> None:
     sent = {"org": "acme", "issuer": ISSUER, "jwks_url": KEYED_JWKS, "audiences": ["loom"]}
     unlisted = OrgIssuersOutput(org="acme", issuers=[], takes_effect_within_s=30.0)
-    for answer in (unlisted, None):
-        stored = _subject("org.issuers.set", sent, answer)
-        assert stored == {"org": "acme", "issuer": ISSUER, "audiences": ["loom"]} | _KEYED_ROW | {
-            "enabled": None,
-            "required_claims": None,
-        }
-        assert SECRET not in json.dumps(stored)
+    stored = _subject("org.issuers.set", sent, unlisted)
+    assert stored == {"org": "acme", "issuer": ISSUER, "audiences": ["loom"]} | _KEYED_ROW | {
+        "enabled": None,
+        "required_claims": None,
+    }
+    assert SECRET not in json.dumps(stored)
 
 
 def test_a_row_holds_no_token_and_no_source_credential() -> None:
@@ -360,15 +368,6 @@ def test_a_row_holds_no_token_and_no_source_credential() -> None:
     rotated = {"source_id": "s-1", "engine": "clickhouse", "generation": 2, "check_state": "ok"}
     stored = _subject("live.source.rotate", _SOURCE | {"credential": SECRET}, rotated)
     assert stored == _SOURCE | rotated
-
-
-@pytest.mark.parametrize(("name", "sent", "answer", "stored"), CASES)
-@pytest.mark.parametrize("unread", [None, {}])
-def test_a_row_is_written_for_an_answer_that_cannot_be_read(
-    name: str, sent: Sent, answer: BaseModel, stored: dict[str, Any], unread: Any
-) -> None:
-    # The transport stores `{}` for a subject that raised.
-    assert _subject(name, sent, unread)
 
 
 def test_a_value_past_the_bound_is_its_beginning_and_the_digest_of_the_whole() -> None:
@@ -397,9 +396,10 @@ def test_a_value_past_the_bound_is_its_beginning_and_the_digest_of_the_whole() -
     # A sign-in connection's issuer and client id, in a set's row and in a delete's.
     long_idp, long_client = "https://idp.acme.example/" + "t" * 900, "c" * 400
     made = _connections(_connection(issuer=long_idp, client_id=long_client))
+    removed = OrgSsoDeleteOutput(deleted=True, takes_effect_within_s=30.0)
     for row in (
         _subject("org.sso.set", {"org": "acme", "connection_id": CONNECTION}, made),
-        _subject("org.sso.delete", _deleting(long_idp, long_client), None),
+        _subject("org.sso.delete", _deleting(long_idp, long_client), removed),
     ):
         assert (row["issuer"], row["client_id"]) == (_cut(long_idp), _cut(long_client))
     # A value within the bound is kept whole.
@@ -427,7 +427,29 @@ def test_a_value_past_the_bound_is_its_beginning_and_the_digest_of_the_whole() -
     ],
 )
 def test_a_url_is_named_without_its_userinfo_query_and_fragment(url: str, named: str) -> None:
-    assert audit.named_url(url) == {"text": named, **audit.digest(url)}
+    assert audit.named_url(url) == {"text": named, **audit.digest(named)}
+
+
+def test_urls_that_differ_only_in_the_parts_left_out_have_one_row() -> None:
+    # A digest or a length of the whole URL would confirm a guess of the credential.
+    kept = "https://keys.acme.example/jwks.json"
+    for url in (
+        f"https://reader:{SECRET}@keys.acme.example/jwks.json",
+        "https://reader:another-password@keys.acme.example/jwks.json",
+        f"{kept}?subscription-key={SECRET}",
+        f"{kept}#{SECRET}",
+    ):
+        assert audit.named_url(url) == _cut(kept), url
+    # In a row: two key URLs with different passwords.
+    rows = [
+        _subject(
+            "org.issuers.set",
+            {"org": "acme", "issuer": ISSUER, "jwks_url": url},
+            _issuers(version=2, jwks_url=url),
+        )
+        for url in (KEYED_JWKS, KEYED_JWKS.replace(SECRET, "another-password"))
+    ]
+    assert rows[0] == rows[1] and rows[0]["jwks_url"] == _cut(kept)
 
 
 @pytest.mark.parametrize(
@@ -446,11 +468,11 @@ def test_every_audited_org_and_person_op_records_an_outcome() -> None:
         op.name for op in ALL_OPERATIONS if op.audit and op.name.split(".")[0] in ("org", "person")
     }
     cases = [case.values for case in CASES if case.values[0] in audited]
-    recorded = {name for name, *_ in cases}
-    # An op of the groups is in one of the two: a case here, or the list above.
-    assert not recorded & NO_OUTCOME
-    assert audited == recorded | NO_OUTCOME
+    # An op of the groups has a case here whose row records an outcome, or is in the list
+    # above, where a case's row records none.
+    assert audited == {name for name, *_ in cases} | NO_OUTCOME
     for name in sorted(NO_OUTCOME):
         assert OUTCOME.isdisjoint(OPERATIONS_BY_NAME[name].output_model.model_fields), name
     for name, sent, answer, _stored in cases:
-        assert OUTCOME & _subject(name, sent, answer).keys(), name
+        recorded = OUTCOME & _subject(name, sent, answer).keys()
+        assert bool(recorded) == (name not in NO_OUTCOME), name

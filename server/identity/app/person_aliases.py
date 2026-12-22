@@ -106,7 +106,7 @@ def _alias_subject(input: Any, response: Any, outcome: str) -> dict[str, Any]:
     return {
         **audit.input_subject(input),
         "address": audit.digest(input.address.lower()),
-        outcome: audit.answered(response, outcome),
+        outcome: response.get(outcome),
     }
 
 

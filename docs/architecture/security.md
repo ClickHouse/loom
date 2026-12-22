@@ -2504,8 +2504,9 @@ Under the Postgres memory authority, with org hosts on, an org's admin issues th
 SCIM token with `org.scim.issue` (rows of `loom.org_scim_tokens`,
 `server/auth/org_scim_tokens.py`) and revokes one, or every one, with `org.scim.revoke`. The
 token, `lsco_` and 64 hex characters, is answered once, with the SCIM URL on the org's host.
-Loom stores only its SHA-256, which is its `token_id`, and the audit row records the id
-alone. The SCIM routes take the token on the org's host alone: on any other host, the
+Loom stores only its SHA-256, which is its `token_id`. An issue's audit row records that id and
+never the token, and a revoke's the id the call named and `revoked`, how many live tokens it
+revoked. The SCIM routes take the token on the org's host alone: on any other host, the
 deployment's own included, it is refused 401 as any unknown bearer is. An org with no host
 on the server, such as one whose name is reserved or is not a DNS label (`org_host.serves`),
 is refused 409 by `org.scim.issue`, and no reader looks for the revocations of an org whose

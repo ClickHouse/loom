@@ -86,7 +86,7 @@ def set_audit_subject(input: OrgIssuersSetInput, response: Any) -> dict[str, Any
         "enabled": input.enabled,
     }
     written = next(
-        (i for i in audit.answered(response, "issuers") or [] if i.get("issuer") == input.issuer),
+        (i for i in response["issuers"] if i["issuer"] == input.issuer),
         sent,  # deleted again before the answer was read: what the call sent
     )
     audiences = written.get("audiences")
@@ -109,7 +109,7 @@ def delete_audit_subject(input: OrgIssuersDeleteInput, response: Any) -> dict[st
     return {
         "org": input.org,
         "issuer": audit.named(input.issuer),
-        "deleted": audit.answered(response, "deleted"),
+        "deleted": response.get("deleted"),
     }
 
 

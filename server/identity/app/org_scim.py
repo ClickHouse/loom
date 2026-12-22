@@ -22,7 +22,6 @@ from server.identity.api.models_org_scim import (
     OrgScimRevokeOutput,
 )
 from server.identity.app.org_admin import one_org, own_authority
-from server.observability import audit
 
 
 def _require_postgres() -> None:
@@ -73,8 +72,4 @@ def revoke_audit_subject(input: OrgScimRevokeInput, output: Any) -> dict[str, An
     """What org.scim.revoke's audit row records: the org, the id it named, in clear as the
     issue's row records it, '' for every token of the org, and how many live tokens the
     call revoked, 0 when none was live."""
-    return {
-        "org": input.org,
-        "token_id": input.token_id,
-        "revoked": audit.answered(output, "revoked"),
-    }
+    return {"org": input.org, "token_id": input.token_id, "revoked": output.get("revoked")}

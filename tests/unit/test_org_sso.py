@@ -482,12 +482,16 @@ async def test_the_audit_row_records_the_connection_as_written_never_its_secret(
 
 
 async def test_the_audit_row_names_a_domain_and_digests_any_other_entry(table: _Table) -> None:
-    made = _set(email_domains=["@Acme.example", "Robin@Other.example", "d" * 5000])
+    listed = ["@Acme.example", "Acme.example.", "Robin@Other.example", "d" * 5000]
+    made = _set(email_domains=listed)
     subject = org_sso.set_audit_subject(
         made, (await org_sso.handle_set(made)).model_dump(mode="json")
     )
+    # A domain is named as stored, the text a sign-in's address is matched against: the
+    # entry with a trailing dot admits nobody at acme.example, and the row shows the dot.
     assert subject["email_domains"] == [
         "acme.example",
+        "acme.example.",
         audit.digest("d" * 5000),
         audit.digest("robin@other.example"),
     ]

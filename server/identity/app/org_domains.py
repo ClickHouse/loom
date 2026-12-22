@@ -132,19 +132,20 @@ async def handle_remove(input: OrgDomainRemoveInput) -> OrgDomainRemoveOutput:
     return OrgDomainRemoveOutput(org=input.org, domain=domain, removed=removed)
 
 
-def _domain_subject(input: Any, response: Any, outcome: str) -> dict[str, Any]:
+def _domain_subject(input: Any, response: Any, field: str) -> dict[str, Any]:
     """The domain as stored, in clear (`audit.named`: a mail domain is configuration, no
-    secret), else as sent where the answer cannot be read, and the answer's `outcome`."""
+    secret), and `field` of the answer."""
     return {
         "org": input.org,
-        "domain": audit.named(audit.answered(response, "domain") or input.domain),
-        outcome: audit.answered(response, outcome),
+        "domain": audit.named(response.get("domain")),
+        field: response.get(field),
     }
 
 
 def verify_audit_subject(input: OrgDomainVerifyInput, response: Any) -> dict[str, Any]:
-    """What org.domain.verify's audit row records: the domain and when the call recorded
-    the org's claim of it."""
+    """What org.domain.verify's audit row records: the domain and the time of the org's
+    claim of it. A repeat by the org moves that time, so the row does not tell a first
+    claim from a repeat."""
     return _domain_subject(input, response, "verified_at")
 
 

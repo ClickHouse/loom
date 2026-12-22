@@ -89,7 +89,7 @@ from server.live.store.remote_clickhouse import CREDENTIAL_PURPOSE
 from server.live.store.specs import ActiveOp
 from server.memory.app.provenance import acting_actor, writer_actor
 from server.memory.domain.provenance import source_class_for
-from server.observability import audit, degradations, metrics
+from server.observability import degradations, metrics
 from server.operations import read_projection
 from server.operations.base import Role
 from server.settings import settings
@@ -128,13 +128,17 @@ def audit_subject(input: Any, response: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
-def remove_audit_subject(input: LiveSourceRemoveInput, response: Any) -> dict[str, Any]:
+def remove_audit_subject(
+    input: LiveSourceRemoveInput, response: Mapping[str, Any]
+) -> dict[str, Any]:
     """What an audit row of a removal records: the source, whether it was there (`removed`),
-    whether the call only said what it would remove (`dry_run`) and how many approved
-    operations the source held. `response` is the answer as the transport dumped it."""
+    whether the call only said what it would remove (`dry_run`), how many approved
+    operations the source held, and how many schema cards under its name the call retired
+    from search and kept (`cards_retired`, `cards_kept`): an applied remove of a name no
+    source holds retires them too. `response` is the answer as the transport dumped it."""
     out: dict[str, Any] = {"org": input.org, "namespace": input.namespace, "name": input.name}
-    for f in ("removed", "dry_run", "operations"):
-        out[f] = audit.answered(response, f)
+    for f in ("removed", "dry_run", "operations", "cards_retired", "cards_kept"):
+        out[f] = response.get(f)
     return out
 
 
