@@ -1832,7 +1832,7 @@ receipt removed, altered or moved across windows after its window closed is a br
   large scope is bounded by its largest month; the predicates compare lower-cased columns
   with `IN`, so the marker's select uses the same `_lc` indexes as the delete. A failed
   insert, or a ledger that names no start for the receipt stream, fails the step before
-  the delete. Only receipts from the receipt stream's start (migration 335's apply time,
+  the delete. Only receipts from the receipt stream's start (migration 345's apply time,
   bound as a value) are marked. The verifier deletes a marker once the `expired` marker
   covers its window; its TTL, two days past the longest retention
   `retention_read_receipts_days` accepts, is the outer bound, so the `expired` marker

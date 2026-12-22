@@ -420,7 +420,7 @@ def test_the_journal_files() -> None:
         "342_ingestion_failure_class_route_format.sql",
         "343_upstream_disabled_gate.sql",
         "344_audit_keys.sql",
-        "335_audit_chain_receipts.sql",
+        "345_audit_chain_receipts.sql",
     ]
 
 
