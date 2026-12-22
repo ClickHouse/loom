@@ -560,24 +560,13 @@ def test_a_task_brief_is_served_as_its_poster_wrote_it(monkeypatch: pytest.Monke
     assert response_body(op, arguments, op.output_model(**pulled))["tasks"][0]["brief"] == brief
 
 
-# The keys whose MCP shape the full profile's `outputSchema` declares in place of the
-# model's (`mcp_schemas._leaf_served_shape`): a continuation and a hit's lifecycle.
-_SERVED_SHAPE_KEYS = frozenset({"next", "next_live", "lifecycle"})
-
-
-def _served_shape_errors(tool: str, reply: dict[str, Any]) -> list[str]:
+def _schema_errors(tool: str, reply: dict[str, Any]) -> list[str]:
     """Where `reply` breaks the `outputSchema` that `tool` declares on `?toolset=all` and
-    `?schema_profile=full`, at a continuation or a lifecycle. A required value the lean
-    pass drops elsewhere (`embedding_model`, an empty list) breaks it too, and is not
-    counted here."""
+    `?schema_profile=full`."""
     listing = asyncio.run(mcp_tools._tools_descriptor(schema_profile="full", toolset="all"))
     schema = next(d["outputSchema"] for d in listing if d["name"] == tool)
     errors = jsonschema.Draft202012Validator(schema).iter_errors(reply)
-    return [
-        f"{list(e.absolute_path)}: {e.message}"
-        for e in errors
-        if _SERVED_SHAPE_KEYS & {str(part) for part in e.absolute_path}
-    ]
+    return [f"{list(e.absolute_path)}: {e.message}" for e in errors]
 
 
 @pytest.mark.parametrize("tool", ["loom_knowledge_search", "loom_search"])
@@ -606,7 +595,7 @@ def test_the_full_profile_declares_the_continuations_and_lifecycle_it_serves(
     served = structured["knowledge" if tool == "loom_search" else "results"]
     served = served["results"] if tool == "loom_search" else served
     assert "tool" in served[1]["next"] and "status" not in served[0]["use_guidance"]["lifecycle"]
-    assert _served_shape_errors(tool, structured) == []
+    assert _schema_errors(tool, structured) == []
 
 
 def test_a_definition_never_carries_the_compiler_tiers_placeholder_signature() -> None:

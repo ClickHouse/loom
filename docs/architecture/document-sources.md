@@ -1701,16 +1701,48 @@ broker keys its breaker. Both apply the scope on every page, so a cursor carries
 and no grant.
 
 The cursor is the last row's `(namespace, name)` under the server's MAC, bound to the op,
-the org and `rows` (`encode_bound_key`): one minted for another org or the other table
-answers `VALIDATION_ERROR`. A synced page reads the sync states and the budgets of its own
-rows once each, with its admin checks, and judges each row's state and bound by the rule a
-read's coverage and the catalogue card use (`sync_health.health_rows`). A row of a
-namespace the caller administers also shows its budget, as `knowledge.source.list` shows
-it to that admin: its rate (`sync_health.rate_view`, so every surface names the same pause
-instant), and a `paused` state while that pause runs, which coverage and the card do not
-read. A failed budget read answers null rates, with a `degraded` note when a row of the
-page would have shown one; a failed read of the leg states or the registrations answers
-no live rows, with a note. A failed state read fails the call.
+the org, `rows` and, when the call filters, its sorted `states` and `kinds`
+(`encode_bound_key`): one minted for another org, the other table or other filters answers
+`VALIDATION_ERROR`. An unfiltered call keeps the binding without filters, so a cursor of a
+build that filters nothing reads back on one that does, and the reverse. A filtered cursor
+reads back only on a build that filters: during a rolling upgrade, the `next` of a
+filtered page answers `VALIDATION_ERROR` when it reaches a replica of the build before,
+which drops the filters into `ignored_args` and binds without them, until the rollout
+ends; a retry or a new first page reads on. A synced page reads the sync states and the
+budgets of its own rows once each, with its admin checks, decodes each stored state once,
+and judges each row's state and bound from it by the rule a read's coverage and the
+catalogue card use (`sync_health.health_of_details`); its sync block is
+`domain.sync_shown_state` of the same state. A row of a namespace the caller administers
+also shows its budget, as `knowledge.source.list` shows it to that admin: its rate
+(`sync_health.rate_view`, so every surface names the same pause instant), and a `paused`
+state while that pause runs, which coverage and the card do not read. Each row's
+`last_success_age_s` runs from `sync_health.last_success`, the earlier of its last sync
+and its last ok turn (a worker's source: its last verified turn), or from its
+registration, so a failing source keeps ageing against its bound; its `probe` is the
+stored record as `source_probe_state.record_of` reads it, shown only for a source shown to
+every reader of its namespace. A failed budget read answers null rates, with a `degraded`
+note when a row of the page would have shown one; a failed totals read answers null
+totals, with a note, since the rows need nothing from it; a failed read of the leg states
+or the registrations answers no live rows, with a note. A failed state read fails the
+call.
+
+`kinds` filters in the registry read, on the kind rows show (`mcp` for any worker marker).
+`states` filters after the judgement, since a state needs the row's sync state and budget:
+a filtered call reads registry pages of `page_size` rows, at most two
+(`source_health.SCAN_PAGES`, not a setting), keeps the rows in the states asked for, and
+stops when its page is full, cutting `next` after the last row it read. A rare state costs
+the caller more pages, never a longer call: a filtered first page makes at most six keyed
+reads and the totals' one, against three and one unfiltered. The totals
+(`store.org_sources_totals`) are one count over the registry under the same scope fragment
+as the rows: the active sources, and the served ones whose stored status is not a pass
+(`PASSED_STATUSES`), read from the sync state table, or from the cursor table under the
+Postgres authority. They ignore the filters and come only with the first synced page.
+
+`knowledge.source.list` judges each source shown to every reader of its namespace
+(`domain.served`: not a mirrored, connected, crawl or worker's source) by the same rule,
+from the states and pauses it already reads, and adds `health`, `last_success_age_s` and
+`lag_bound_s` to its sync block, so a namespace admin's tab shows what the org-wide list
+shows for it.
 
 ## Items and links
 

@@ -1342,6 +1342,13 @@ CUT_REASONS = (CUT_DOCUMENTS, CUT_TIME, CUT_RATE_LIMITED, CUT_READER_BOUND, CUT_
 # A turn's status when the upstream budget store did not answer: nothing more was sent,
 # no item is charged a pass for it, and the next pass tries again.
 BUDGET_UNAVAILABLE = "upstream_budget_unavailable"
+# A turn's status while the deployment's sealing root is not available (its key manager has
+# not answered): the stored credential may be under it, so nothing was read or sent, and the
+# next pass tries again.
+CREDENTIAL_UNAVAILABLE = "credential_unavailable"
+SEALING_UNAVAILABLE = (
+    "the sealing root is not available; the source resumes when the key manager answers"
+)
 # The statuses of a last turn that did not fail, in both modes: `provider_removed` ends
 # only a meet recording source's turn, which the sync does not count as failed, and
 # `upstream_budget_unavailable` a turn that sent nothing while the budget store did not
@@ -1484,10 +1491,12 @@ def sync_of(detail: str) -> dict[str, Any]:
     """The parts of a stored sync state a reader sees, each of its type; {} before
     any request or pass. The cut reason is the last turn's alone: a turn that stamps
     `last_synced_at` and leaves `cut_at` (a build without the field wrote it) shows none,
-    and neither does a stored word outside `CUT_REASONS`. The files a required
-    regression suite holds are listed by address, at most `CHECKS_HELD_SHOWN`, each
-    with the hash results are recorded under; `checks_held_total` counts every one, the
-    ones past the record's bound included."""
+    and neither does a stored word outside `CUT_REASONS`. The probe is shown as
+    `source_probe_state.record_of` reads it, its failures as they stand
+    (`source_probe_state.standing`): none for a record it cannot read, and an unknown
+    reason as ''. The files a required regression suite holds are listed by address, at
+    most `CHECKS_HELD_SHOWN`, each with the hash results are recorded under;
+    `checks_held_total` counts every one, the ones past the record's bound included."""
     return sync_of_state(json_object(detail))
 
 
@@ -1667,7 +1676,12 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
     """The sync state the namespace's readers are shown for `src` (`sync_of`), with when a
     revoked token's copies are deleted for good (`revoked_purge_at`), derived from the
     setting as it is now and never stored."""
-    shown = sync_of(detail)
+    return sync_shown_state(src, json_object(detail))
+
+
+def sync_shown_state(src: KnowledgeSource, state: dict[str, Any]) -> dict[str, Any]:
+    """`sync_shown` of a stored sync state already decoded."""
+    shown = sync_of_state(state)
     if not served(src):
         return {k: v for k, v in shown.items() if k in _MIRRORED_SYNC_SHOWN}
     days = settings.knowledge_source_revoked_purge_days
@@ -1814,6 +1828,7 @@ __all__ = [
     "sync_of",
     "sync_of_state",
     "sync_shown",
+    "sync_shown_state",
     "takes_later_matches",
     "turn_mapped",
     "unique_items",

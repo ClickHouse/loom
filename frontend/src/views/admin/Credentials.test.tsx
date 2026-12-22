@@ -89,14 +89,14 @@ describe("Users → Credentials", () => {
     expect(list.mock.calls[1][1]).toEqual({ scope: "org", kinds: ["repository"], overdue_only: false, limit: 100 });
   });
 
-  // Fails when a kind no row can be is offered.
-  it("offers no kind no stored entry holds", async () => {
+  // Fails when the audit key, a stored deployment credential, cannot be filtered on.
+  it("offers the audit key among the kinds", async () => {
     list.mockResolvedValue(answer([row("a")]));
     render(<Credentials org="acme" whoami={who(["org_admin"])} />);
     await screen.findByText(NOTE);
     await userEvent.click(screen.getByLabelText("Kind"));
     expect(await screen.findByText("Repository")).toBeInTheDocument();
-    expect(screen.queryByText("Audit key")).toBeNull();
+    expect(screen.getByText("Audit key")).toBeInTheDocument();
   });
 
   // Fails when Overdue only leaves the screen, and the focus, during its own read.

@@ -32,9 +32,9 @@ other settings also moves.
 
 A sealed value the reseal walks but that is no credential (a crawl's checked claim, an
 account's address, a rebuild's progress, a sign-in session's refresh token, a held span or
-its key) is never listed. Nor is a value kept for no use: a retired signing key, a model
-configuration a later save replaced, or a retired assistant's provisioning. The reseal
-still seals each of them again.
+its key) is never listed. Nor is a value kept for no use: a retired signing key, a retired
+audit key in the day it keeps its private half, a model configuration a later save
+replaced, or a retired assistant's provisioning. The reseal still seals each of them again.
 
 ## Who sees which credential
 

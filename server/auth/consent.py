@@ -100,7 +100,7 @@ from server.auth.jwt import (
     open_artifact,
     sign_artifact,
 )
-from server.core import ch, governance_journal
+from server.core import ch, ch_params, governance_journal
 from server.core.background import bounded_gather
 from server.core.datetimes import as_aware_utc, iso_utc_ms, naive_utc_now_ms, to_naive_utc
 from server.core.errors import BackendUnavailableError, LoomServerError
@@ -410,7 +410,7 @@ async def listing(
     nothing (auth off). ConsentUnavailable when they cannot be read."""
     hidden = sorted(view.hidden) if view else []
     readable = None if view is None else view.readable
-    params = {
+    params: dict[str, Any] = {
         "org": org,
         "by_person": int(persons is not None),
         "persons": list(persons or ()),
@@ -420,11 +420,10 @@ async def listing(
         "v_all_col": int(readable is None),
         "v_col_prefix": COLLECTION_PREFIX,
         "v_col_readable": sorted(readable or ()),
-        "c_bot": after[0],
-        "c_person": after[1],
-        "c_id": after[2],
         "limit": limit + 1,
     }
+    after_sql, after_params = ch_params.text_tuple(after, "c")
+    params |= after_params
     # FINAL moves no filter but the key's to PREWHERE: `revoked` and `expires_at` are read
     # off the merged version.
     with _unavailable("read the consents"), ch.query_tag("delegation.consent_listing"):
@@ -442,8 +441,7 @@ async def listing(
                                OR NOT startsWith(ns, {{v_col_prefix:String}})
                                OR has({{v_col_readable:Array(String)}}, ns)),
                         arrayMap(pair -> pair.1, ns_roles)))
-                  AND (bot_id, person_id, consent_id)
-                      > ({{c_bot:String}}, {{c_person:String}}, {{c_id:String}})
+                  AND (bot_id, person_id, consent_id) > {after_sql}
                 ORDER BY bot_id, person_id, consent_id
                 LIMIT {{limit:UInt32}}
                 """,

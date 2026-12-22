@@ -180,7 +180,7 @@ async def test_a_reseal_clears_a_removed_rows_password_and_seals_an_active_rows_
     monkeypatch.setattr(secrets, "STORED", [c for c in secrets.STORED if c.table == rs.TABLE])
     monkeypatch.setattr(secrets, "_check_previous", _nothing)
     monkeypatch.setattr(secrets, "_refuse_pending_model_change", _nothing)
-    counts, _, _ = await secrets.reseal_all(client, dry_run=False)
+    counts, *_ = await secrets.reseal_all(client, dry_run=False)
     assert counts == {"loom.qa_sources.password_enc": 2}
     live = await _head(rs.TABLE, org, "live")
     assert live["version"] == 11 and live["password_enc"] != stale

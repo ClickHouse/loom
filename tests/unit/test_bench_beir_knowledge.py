@@ -146,7 +146,7 @@ def test_the_search_scores_each_query_and_counts_what_ran() -> None:
     baseline = bk.search(
         lambda p, b: sent.append(b) or plain, "o", "beir-x", {"q1": "r"}, {"q1": {"d1": 1}}, {}
     )
-    # an arm that names no reranker pins none, whatever the deployment default, and
+    # an arm that leaves `rerank` out pins none, whatever the deployment default, and
     # its report says so
     assert sent[-1]["rerank"] == "none" and baseline["reranked"] == 0
     assert baseline["params"] == {"rerank": "none"}
@@ -254,10 +254,11 @@ def test_the_ingest_adds_only_what_the_namespace_lacks_in_tagged_batches(monkeyp
     assert sent[0][1]["entries"][0]["tags"] == [tag]
 
 
-def test_a_search_query_arm_scores_its_knowledge_section_without_knowledge_only_fields() -> None:
-    """Fails when an arm through `search.query` sends `collapse_sections` or a reranker,
-    which that op does not take, scores anything but its knowledge section, does not
-    count the queries whose literal passes ran, or scores one whose passes failed."""
+def test_a_search_query_arm_scores_its_knowledge_section_at_the_op_defaults() -> None:
+    """Fails when an arm through `search.query` that leaves `rerank` out sends one, or sends
+    `collapse_sections`, which the harness leaves at that op's default; scores anything
+    but its knowledge section; does not count the queries whose literal passes ran;
+    scores one whose passes failed; or may set `collapse_sections`."""
     sent: list[tuple[str, dict]] = []
     hits = [{"source_uri": "beir:d1", "lexical_score": 1.0}]
     literal = "first"
@@ -277,8 +278,34 @@ def test_a_search_query_arm_scores_its_knowledge_section_without_knowledge_only_
     literal = "dropped"
     with pytest.raises(SystemExit, match="literal passes failed"):
         bk.search(post, "o", "beir-x", {"q1": "x"}, {"q1": {"d1": 1}}, params, "search.query")
-    with pytest.raises(SystemExit, match="not a ranking knob"):
+    with pytest.raises(SystemExit, match="the harness holds it at search.query's default"):
         bk.arm_params(["collapse_sections=true"], "search.query")
+
+
+def test_a_search_query_arm_is_held_to_its_named_reranker() -> None:
+    """Fails when a `search.query` arm that names a reranker writes a report though no
+    answer's knowledge section names one: the treatment did not run. An answer whose
+    section names the reranker is counted in `reranked`, and a reranked answer fails an
+    arm that names `none`."""
+    hits = [{"source_uri": "beir:d1", "lexical_score": 1.0}]
+    leg = {"leg": "knowledge", "state": "searched", "literal": "none"}
+    answer = {"knowledge": {"results": hits}, "coverage": {"legs": [leg]}}
+    queries, qrels, params = {"q1": "x"}, {"q1": {"d1": 1}}, {"rerank": "builtin:openai"}
+    with pytest.raises(SystemExit, match="the rerank arm did not run"):
+        bk.search(lambda p, b: answer, "o", "beir-x", queries, qrels, params, "search.query")
+    answer["knowledge"]["reranked_by"] = "builtin:openai"
+    sent: list[dict] = []
+
+    def post(path: str, body: dict) -> dict:
+        sent.append(body)
+        return answer
+
+    report = bk.search(post, "o", "beir-x", queries, qrels, params, "search.query")
+    assert sent[0]["rerank"] == "builtin:openai" and report["reranked"] == 1
+    with pytest.raises(SystemExit, match="names none"):
+        bk.search(
+            lambda p, b: answer, "o", "beir-x", queries, qrels, {"rerank": "none"}, "search.query"
+        )
 
 
 def test_a_rerank_arm_is_a_search_field_the_harness_takes() -> None:
@@ -286,7 +313,7 @@ def test_a_rerank_arm_is_a_search_field_the_harness_takes() -> None:
 
 
 def test_a_collapse_arm_is_refused() -> None:
-    with pytest.raises(SystemExit, match="collapse_sections is refused"):
+    with pytest.raises(SystemExit, match="the harness holds it at false"):
         bk.arm_params(["collapse_sections=true"])
     assert bk.arm_params(["search_mode=semantic"]) == {"search_mode": "semantic"}
 

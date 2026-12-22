@@ -8435,6 +8435,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "reads_as": "reads_as",
         "audience": "audience",
     },
+    "knowledge.source.list_org": {"kinds": "", "states": ""},
     "knowledge.add": {
         "change_note": "",
         "decisions": "",
@@ -25386,6 +25387,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     disabled: NotRequired[Optional["KnowledgeSourceDisabled"]]
     probe: NotRequired[Optional["ProbeOut"]]
     failed_counts: NotRequired[Optional["FailedCountsOut"]]
+    health: NotRequired[Optional[Literal["current", "behind", "not_syncing", "paused", "unknown"]]]
+    last_success_age_s: NotRequired[Optional[int]]
+    lag_bound_s: NotRequired[Optional[int]]
     cut_reason: NotRequired[str]
     pending_extract: NotRequired[int]
     last_extracted_at: NotRequired[str]
@@ -25708,6 +25712,10 @@ class KnowledgeSourceListOrgInput(TypedDict, total=False):
     rows: NotRequired[Literal["synced", "live"]]
     page_size: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    states: NotRequired[
+        Optional[list[Literal["current", "behind", "not_syncing", "paused", "unknown"]]]
+    ]
+    kinds: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourceListOrgBody(TypedDict, total=False):
@@ -25717,6 +25725,10 @@ class KnowledgeSourceListOrgBody(TypedDict, total=False):
     rows: NotRequired[Literal["synced", "live"]]
     page_size: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    states: NotRequired[
+        Optional[list[Literal["current", "behind", "not_syncing", "paused", "unknown"]]]
+    ]
+    kinds: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourceListOrgOutput(TypedDict, total=False):
@@ -25730,6 +25742,7 @@ class KnowledgeSourceListOrgOutput(TypedDict, total=False):
     sources: NotRequired[list["OrgSourceRow"]]
     live: NotRequired[list["OrgLiveRow"]]
     next: NotRequired[Optional["NextCall"]]
+    totals: NotRequired[Optional["OrgSourceTotals"]]
     sync_concurrency: NotRequired[Optional[int]]
 
 
@@ -25747,6 +25760,8 @@ class OrgSourceRow(TypedDict, total=False):
     status: NotRequired[str]
     disabled: NotRequired[Optional["KnowledgeSourceDisabled"]]
     dependency_hold: NotRequired[Optional["DependencyHoldOut"]]
+    probe: NotRequired[Optional["ProbeOut"]]
+    last_success_age_s: NotRequired[Optional[int]]
 
 
 class OrgLiveRow(TypedDict, total=False):
@@ -25757,6 +25772,13 @@ class OrgLiveRow(TypedDict, total=False):
     opened_at: NotRequired[Optional[str]]
     outcomes_24h: NotRequired[dict[str, int]]
     org_cap: NotRequired[int]
+
+
+class OrgSourceTotals(TypedDict, total=False):
+    "The sources of every page of the caller's scope together, whatever the filters."
+
+    sources: NotRequired[int]
+    failing: NotRequired[int]
 
 
 class KnowledgeSourceLiveInput(TypedDict, total=False):
@@ -31305,6 +31327,7 @@ class MemoryForFileHit(TypedDict, total=False):
     supersedes_kind: NotRequired[Literal["rule", "decision", ""]]
     matched_files: NotRequired[list[str]]
     source_resource_id: NotRequired[str]
+    source_class: NotRequired[str]
     verification: NotRequired[Literal["human", "process", "stale", "none"]]
     code_state: NotRequired[
         Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
