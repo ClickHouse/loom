@@ -80,7 +80,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from server.auth.machines import fleet_at_cached
 from server.clients import slack
@@ -317,6 +317,12 @@ class _Window:
             self.some_below = ts
 
 
+class _Permissions(TypedDict, total=False):
+    """A copy's `permissions` keyword for its write, absent where the write's default holds."""
+
+    permissions: access_list.AccessList
+
+
 @dataclass(slots=True)
 class _Turn:
     src: KnowledgeSource
@@ -407,7 +413,7 @@ class _Turn:
         source's suffix."""
         return sync.bound_source_uri(self.src, address)
 
-    def lists(self, cid: str) -> dict[str, access_list.AccessList]:
+    def lists(self, cid: str) -> _Permissions:
         """The access list a mirrored copy of `cid` is written with, as a write's
         `permissions`: its members' this turn, unread when they were not read. A
         namespace-access source's copies take none."""

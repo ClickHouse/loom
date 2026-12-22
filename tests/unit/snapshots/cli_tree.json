@@ -49674,6 +49674,8 @@
                 "backfill_days",
                 "members_notified",
                 "participants_notified",
+                "private_channels",
+                "audience_attested",
                 "kind_option",
                 "declared_rps",
                 "burst",
@@ -50084,6 +50086,39 @@
                "type": null,
                "required": false,
                "help": "recording: say you told the people whose meetings the source reads that Loom copies them; without it a config that reads named people prints the notice and writes nothing, and a dry run prints it either way",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--private-channels"
+               ],
+               "dest": "private_channels",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "members",
+                "namespace"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "slack, on a restricted namespace when the deployment allows it: read the private channels the app is in; members: each copy is readable by the channel's current members only; namespace: by every reader of the namespace, which needs --audience-attested",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--audience-attested"
+               ],
+               "dest": "audience_attested",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "slack: state that the namespace's readers are the intended audience of the private channels the source reads; only a person gives it",
                "metavar": null
               },
               {

@@ -979,7 +979,7 @@ def test_n_writes_no_archive_import_job_until_every_process_runs_the_migration(
     assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
 
 
-_SCOPE_GATE = "324_recording_scope_gate.sql"
+_SCOPE_GATE = "334_recording_scope_gate.sql"
 _KEY_REFUSED = (422, {"code": "CREDENTIAL_REFUSED"})
 
 

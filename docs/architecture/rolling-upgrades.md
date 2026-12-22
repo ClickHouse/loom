@@ -13675,7 +13675,7 @@ in ClickHouse as before.
      duplicate check sees every completed registration.
      `tests/integration/test_code_repo_name_stem.py` covers the gate and the drain.
 
-596. **A recording source read by scope** (`324_recording_scope_gate.sql`, no
+618. **A recording source read by scope** (`334_recording_scope_gate.sql`, no
      statement). N's recording config takes `scope`, `users`, `exclude_users`,
      `backfill_days` and `participants_notified`. N writes a config with any of them on
      `knowledge.source.add` and `knowledge.source.update` only once `machines.fleet_at`
@@ -13809,7 +13809,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   answers a `knowledge.source.add` of a recording source that reads people with a 503
   `OVERLOADED` `rollout_incomplete` and a 30-second retry; once the base build has
   stopped, the add passes the gate and the probe refuses its placeholder credential with
-  a 422 `CREDENTIAL_REFUSED` (`recording_scope_waits_for_the_fleet`, rule 596; skipped
+  a 422 `CREDENTIAL_REFUSED` (`recording_scope_waits_for_the_fleet`, rule 618; skipped
   where the base build has the migration);
 - while a base build without the access lists gate serves, this build answers
   `ops.capabilities` with `access_lists: pending`, refuses

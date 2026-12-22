@@ -49,7 +49,7 @@ INCREMENTAL_BATCH = 50  # not a setting: sized to the store's listing pace, on e
 # The marker migration whose build first reads a recording source by scope: every key
 # below is accepted only once every live process runs it (`machines.fleet_at`), since an
 # older build would read such a source as an id list.
-RECORDING_SCOPE_MIGRATION = 324
+RECORDING_SCOPE_MIGRATION = 334
 # Each config key's marker migration, which an add or update that sends the key with a
 # value other than its default waits for.
 GATES: Mapping[str, int] = {

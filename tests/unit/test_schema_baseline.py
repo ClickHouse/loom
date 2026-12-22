@@ -405,7 +405,7 @@ def test_the_journal_files() -> None:
         "331_provenance_columns.sql",
         "332_code_repo_indexer.sql",
         "333_code_repo_name_stem.sql",
-        "324_recording_scope_gate.sql",
+        "334_recording_scope_gate.sql",
     ]
 
 
