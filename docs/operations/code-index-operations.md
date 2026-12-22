@@ -1095,7 +1095,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   counts for an alias, so the one package of a checkout counts for none. A package's own
   files import it by its name, by its `exports`, and a `#` import by the `imports` of the
   nearest `package.json`, named or not, read as the compiler reads one, past comments and
-  trailing commas, with no link and no alias, under `node16`, `nodenext` and `bundler`
+  trailing commas, one in a dot-directory a config's `include` or `files` names among
+  them (by its path, or by a component that begins with a dot, as `**/.storybook/**/*`
+  names `.storybook`, where `**/*` names no dot-directory), with no link and no alias,
+  under `node16`, `nodenext` and `bundler`
   resolution (which `moduleResolution` names or `module` implies; the config the harness
   generates for a member with none is `nodenext`; one whose `extends` chain cannot be
   read counts as any), or through a link back to it in a `node_modules` inside the
