@@ -12144,6 +12144,7 @@ type KnowledgeSourceInspectOutput struct {
 	URIPrefix               *string                              `json:"uri_prefix,omitempty"`
 	MineDecisions           *bool                                `json:"mine_decisions,omitempty"`
 	DiscoverOrgWide         *bool                                `json:"discover_org_wide,omitempty"`
+	ReadsAs                 Optional[map[string][]string]        `json:"reads_as,omitempty"`
 	Repo                    *string                              `json:"repo,omitempty"`
 	KindOptions             Optional[KnowledgeSourceKindOptions] `json:"kind_options,omitempty"`
 	AuthorTagTypes          Optional[[]string]                   `json:"author_tag_types,omitempty"`
@@ -12607,6 +12608,7 @@ type KnowledgeSourceUpdateInput struct {
 	SecretAllowPatterns  Optional[[]string]                    `json:"secret_allow_patterns,omitempty"`
 	ExcludeAuthors       Optional[[]string]                    `json:"exclude_authors,omitempty"`
 	DiscoverOrgWide      Optional[bool]                        `json:"discover_org_wide,omitempty"`
+	ReadsAs              Optional[map[string][]string]         `json:"reads_as,omitempty"`
 	IncludePerItem       json.RawMessage                       `json:"include_per_item,omitempty"`
 }
 
@@ -12639,6 +12641,8 @@ type KnowledgeSourceUpdateOutput struct {
 	RecordingLinks   *bool                                `json:"recording_links,omitempty"`
 	Card             Optional[SourceCardSummary]          `json:"card,omitempty"`
 	Contract         Optional[ContractView]               `json:"contract,omitempty"`
+	ReadsAs          Optional[map[string][]string]        `json:"reads_as,omitempty"`
+	LabelsWithoutBot Optional[[]string]                   `json:"labels_without_bot,omitempty"`
 }
 
 // KnowledgeSourceWorker is a model used by Loom operations.

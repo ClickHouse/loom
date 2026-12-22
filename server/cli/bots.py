@@ -17,6 +17,7 @@ from server.cli._ch import reads, revokes, run_connected
 
 def register_bot_cli(sub: Any) -> None:
     from server.auth import machines, oauth
+    from server.core.principals import READS_AS_MAX_LABELS
 
     p_bot = sub.add_parser(
         "bot", help="Bots and CI jobs that sign in with a key or their CI's identity."
@@ -139,6 +140,14 @@ def register_bot_cli(sub: Any) -> None:
         "exactly",
     )
     p_create.add_argument(
+        "--reads-as",
+        action="append",
+        default=[],
+        metavar="LABEL",
+        help="An identity label a namespace admin may map, on a mirrored source, to "
+        f"principals its lists name (repeatable, at most {READS_AS_MAX_LABELS})",
+    )
+    p_create.add_argument(
         "--replace",
         action="store_true",
         help="Replace a bot of the same name; its earlier tokens end",
@@ -198,6 +207,7 @@ def _cmd_create(args: argparse.Namespace) -> int:
             acting_for=args.acting_for,
             delegation=args.delegation,
             redirect_uris=args.redirect_uri,
+            reads_as=args.reads_as,
         )
     except (OSError, ValueError) as e:
         return _fail(str(e))
@@ -246,6 +256,8 @@ def _cmd_create(args: argparse.Namespace) -> int:
             print(f"  flags: {flags}")
         if bot["delegation"]:
             print(f"  delegation: {bot['delegation']}, back to {', '.join(bot['redirect_uris'])}")
+        if bot["reads_as"]:
+            print(f"  labels: {', '.join(bot['reads_as'])}")
         if replaced is not None:
             # A key rotation says what it cut; a delegating bot opens new tokens itself.
             again = (
@@ -280,8 +292,11 @@ def _cmd_list(args: argparse.Namespace) -> int:
             state = "active" if r["active"] else "disabled"
             roles = ", ".join(f"{ns}={role}" for ns, role in r["ns_roles"])
             roles = "platform_admin (every org)" if r.get("platform_admin") else roles
-            flags = bot_flags.label(bot_flags.from_row(r))
+            row_flags = bot_flags.from_row(r)
+            flags = bot_flags.label(row_flags)
+            labels = ", ".join(row_flags.reads_as)
             shown = " + ".join(proofs) + limit + (f"  {flags}" if flags else "")
+            shown += f"  labels: {labels}" if labels else ""
             print(f"  {r['name']:<24} {state:<8} {r['org']:<16} {roles:<40} {shown}")
         return 0
 

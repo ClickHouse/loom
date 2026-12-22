@@ -92,6 +92,27 @@ def test_it_is_renewed_before_its_end_and_the_old_one_serves_while_the_gateway_i
         asyncio.run(gateway.bearer("", _GW))
 
 
+def test_a_suppressed_exchange_warning_retries_once_on_the_next_public_read(
+    gw: _Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.diagnostics import private_work
+
+    now = [1000.0]
+    monkeypatch.setattr(gateway.time, "time", lambda: now[0])
+    assert asyncio.run(gateway.bearer("", _GW)) == "gw-1"
+    now[0] += 601
+    gw.down = True
+    with private_work():
+        assert asyncio.run(gateway.bearer("", _GW)) == "gw-1"
+    assert gateway._token_warn_hidden
+    assert len(gw.sent) == 2
+    assert asyncio.run(gateway.bearer("", _GW)) == "gw-1"
+    assert not gateway._token_warn_hidden
+    assert len(gw.sent) == 3
+    assert asyncio.run(gateway.bearer("", _GW)) == "gw-1"
+    assert len(gw.sent) == 3
+
+
 def test_an_unreadable_workload_token_is_an_outage_not_a_crash(
     gw: _Gateway, monkeypatch: pytest.MonkeyPatch
 ) -> None:

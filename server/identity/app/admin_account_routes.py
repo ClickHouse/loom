@@ -18,7 +18,11 @@ from server.core.ch import set_query_tag
 from server.core.input_bounds import ClosedModel
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
-from server.core.principals import org_of_end_user_revocation, revocation_refusal
+from server.core.principals import (
+    READS_AS_MAX_LABELS,
+    org_of_end_user_revocation,
+    revocation_refusal,
+)
 from server.identity.app import account_admin
 from server.insights.app.admin_routes import (
     admit_org,
@@ -267,6 +271,9 @@ class BotInput(_Input):
     delegation: bot_flags.Delegation = ""
     # Where a person who answers its consent link is sent back; https, matched exactly.
     redirect_uris: list[str] = Field([], max_length=oauth.MAX_REDIRECT_URIS)
+    # Identity labels a namespace admin may map, on a mirrored source, to principals its
+    # lists name; read from the bot's row, never its token.
+    reads_as: list[str] = Field([], max_length=READS_AS_MAX_LABELS)
     replace: bool = False
     # Over a saved bot (replace, or a disabled one of the name): drop the flags and
     # attributes it carries that this body leaves out, which a save over it otherwise
@@ -337,6 +344,7 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             acting_for=input.acting_for,
             delegation=input.delegation,
             redirect_uris=input.redirect_uris,
+            reads_as=input.reads_as,
         )
     except ValueError as e:
         raise _invalid(e) from None
@@ -384,8 +392,8 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
 @router.post("/v1/admin/bots.list")
 async def bots_list(info: Admin) -> dict[str, Any]:
     """The registered bots of the orgs the caller may read: each bot's namespaces and
-    roles, key or issuer, limits, flags (`flags`, worded once in `label`) and redirect
-    URIs.
+    roles, key or issuer, limits, flags (`flags`, worded once in `label`), redirect URIs
+    and identity labels (`reads_as`).
 
     An org in which the subject the token acts for is refused lists no bot, as if it
     held none; a decision that cannot be read in one org answers 503. A listed bot is
@@ -421,6 +429,7 @@ def _listed_bot(r: dict[str, Any]) -> dict[str, Any]:
         "flags": bot_flags.flags_out(flags, row=True),
         "label": bot_flags.label(flags),
         "redirect_uris": list(flags.redirect_uris),
+        "reads_as": list(flags.reads_as),
         "quota": _quota_out(r["org"], r["name"]),
         "updated_by": r["updated_by"],
     }

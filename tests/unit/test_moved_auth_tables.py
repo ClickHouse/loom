@@ -150,6 +150,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/machines.py:<module>": "ch_only",
         "server/auth/machines.py:_stored": "pg:server.auth.pg_machines.get",
         "server/auth/machines.py:listed": "pg:server.auth.pg_machines.listed",
+        "server/auth/machines.py:declared_labels": "pg:server.auth.pg_machines.declared_labels",
         "server/auth/machines.py:naming": "pg:server.auth.pg_machines.naming",
         "server/auth/machines.py:save": "pg:server.auth.pg_machines.save",
         "server/auth/machines.py:_save": "pg:server.auth.pg_machines.save",
