@@ -398,7 +398,7 @@ def test_the_journal_files() -> None:
         "327_person_erasure_sources_gate.sql",
         "328_gdrive_rolling_gate.sql",
         "329_knowledge_source_card_deletion_action.sql",
-        "328_ingestion_failure_class.sql",
+        "330_ingestion_failure_class.sql",
     ]
 
 
