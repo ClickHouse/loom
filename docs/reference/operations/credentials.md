@@ -21,7 +21,7 @@ List the credentials the caller answers for, cut to its view, with each one's ag
 | `kinds` | `list[Literal['source', 'push_source', 'repository', 'live_registration', 'query_history_registration', 'connected_account', 'read_service_connection', 'delegation', 'bot_key', 'tracker_source', 'sign_in_connection', 'signing_key', 'model_provider', 'service_secret', 'audit_key']]` | *(computed)* | Only these kinds; default every one. |
 | `holders` | `list[CredentialHolder]` | *(computed)* | Only the rows created with, or used by, one of these holders. |
 | `overdue_only` | `bool` | `False` | Only the credentials past their age. |
-| `limit` | `int` | `100` | At most this many rows; 1 to 500. |
+| `limit` | `int` | `100` | At most this many rows, 1 to 500; default 100. |
 | `cursor` | `str \| None` | `None` | The previous page's next_cursor. |
 
 | Output field | Type | Meaning |

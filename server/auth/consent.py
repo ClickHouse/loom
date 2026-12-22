@@ -457,9 +457,11 @@ async def live_orgs() -> list[str]:
     """Every org holding a live consent, in order: the orgs a deployment-wide reader pages
     through `listing`. ConsentUnavailable when they cannot be read."""
     with _unavailable("read the consents"), ch.query_tag("delegation.consent_orgs"):
-        rows = await ch.get_client().query_all(
-            f"SELECT DISTINCT org FROM {TABLE} FINAL WHERE {_LIVE} ORDER BY org"
-        )
+        with ch.sequential_reads():
+            rows = await ch.get_client().query_all(
+                f"SELECT DISTINCT org FROM {TABLE} FINAL WHERE {_LIVE} ORDER BY org",
+                settings=ch.decision_settings(),
+            )
     return [str(r["org"]) for r in rows]
 
 

@@ -34,14 +34,21 @@ def _fernet(purpose: str, secret: str) -> Any:
     return Fernet(base64.urlsafe_b64encode(hashlib.sha256(salt + secret.encode()).digest()))
 
 
+def root_keys(purpose: str) -> RootKeys:
+    """Each configured root with its key for `purpose`, in the order a stored value is
+    opened and its root told (`sealed_root`): the root secret, then the previous one during
+    a rotation."""
+    roots: list[tuple[Root, str]] = [("jwt", str(settings.jwt_secret))]
+    if settings.jwt_secret_previous:
+        roots.append(("jwt_previous", str(settings.jwt_secret_previous)))
+    return tuple((root, _fernet(purpose, secret)) for root, secret in roots if secret)
+
+
 def _openers(purpose: str) -> Any:
-    """The root secret's key, then LOOM_JWT_SECRET_PREVIOUS's during a rotation."""
+    """Each root's key, in `root_keys` order."""
     from cryptography.fernet import MultiFernet
 
-    keys = [_fernet(purpose, str(settings.jwt_secret))]
-    if settings.jwt_secret_previous:
-        keys.append(_fernet(purpose, str(settings.jwt_secret_previous)))
-    return MultiFernet(keys)
+    return MultiFernet([key for _, key in root_keys(purpose)])
 
 
 def seal(purpose: str, plain: str) -> str:
@@ -112,15 +119,6 @@ def sealed_at(enc: str) -> datetime | None:
         return datetime.fromtimestamp(int.from_bytes(head[1:9], "big"), tz=UTC)
     except (OverflowError, OSError, ValueError):
         return None  # a time no token holds: past what a datetime can carry
-
-
-def root_keys(purpose: str) -> RootKeys:
-    """Each configured root with its key for `purpose`, in the order `sealed_root` tries
-    them: the root secret, then the previous one during a rotation."""
-    roots: list[tuple[Root, str]] = [("jwt", str(settings.jwt_secret))]
-    if settings.jwt_secret_previous:
-        roots.append(("jwt_previous", str(settings.jwt_secret_previous)))
-    return tuple((root, _fernet(purpose, secret)) for root, secret in roots if secret)
 
 
 def sealed_root(purpose: str, enc: str, keys: RootKeys | None = None) -> Root:

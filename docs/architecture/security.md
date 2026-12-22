@@ -4253,20 +4253,21 @@ reseal reads every row.
 
 `credentials.list` ([Credential inventory](../features/credentials.md)) reads each entry
 keyset-paged by its key, beside the sources synced through a sync-worker profile, the
-read-service connections, the bot keys, the delegations (read through `server.auth.consent`
-with the caller's view, as `delegation.list` reads them) and the tracker sources. A row is
-listed to the admins of its owning scope and of each namespace one of its uses names, cut
-to the reader's view (`server/identity/domain/credentials.py`): the deployment's to
-platform admins, the org's to its admins and platform admins, a namespace's to the admins
-whose view holds it. A bot key never reaches a namespace admin, and its rows are not read
-for one; a delegation reaches only an admin whose view holds one of its namespaces. A call that names `holders` reads only those holders' rows, by each entry's
-namespace and name columns, and no row source whose rows name no holder. A row the view
-leaves out is not counted, does not shorten a page and never names a cursor, and a view
-that cannot be told lists no namespace-owned row or delegation and shows no use. The store
-selects a value's first 12 characters, whose creation time dates it, and the value itself
-only to tell which root verifies it (`sealed_root`, which decrypts nothing, once the row is
-shown); neither leaves the handler. Each kind's removal is in the feature page's table, and the line on uses is the
-same bytes in every view.
+read-service connections, the bot keys, the delegations (read through
+`server.auth.consent` with the caller's view, as `delegation.list` reads them) and the
+tracker sources. A row is listed to the admins of its owning scope and of each namespace
+one of its uses names, cut to the reader's view (`server/identity/domain/credentials.py`):
+the deployment's to platform admins, the org's to its admins and platform admins, a
+namespace's to the admins whose view holds it. A bot key never reaches a namespace admin,
+and its rows are not read for one; a delegation reaches only an admin whose view holds one
+of its namespaces. A call that names `holders` reads only those holders' rows, by each
+entry's namespace and name columns, and no row source whose rows name no holder. A row the
+view leaves out is not counted, does not shorten a page and never names a cursor, and a
+view that cannot be told lists no namespace-owned row or delegation and shows no use. The
+store selects a value's first 12 characters, whose creation time dates it, and the value
+itself only to tell which root verifies it (`sealed_root`, which decrypts nothing, once
+the row is shown); neither leaves the handler. Each kind's removal is in the feature
+page's table, and the line on uses is the same bytes in every view.
 
 ## Invariants
 

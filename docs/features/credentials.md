@@ -22,8 +22,8 @@ other settings also moves.
 - **References.** A source synced through a sync-worker profile names that profile on its
   own row, by worker subject and profile digest; a profile has no row of its own. Each
   read-service connection has a row naming its worker, connection and generation, with the
-  sources of its collection that read through it. The operator's secret store keeps both values, so a
-  reference row has no age.
+  sources of its collection that read through it. The operator's secret store keeps both
+  values, so a reference row has no age.
 - **Bot keys and delegations.** Each active bot's key, of which Loom keeps only the public
   half, and each live delegation a person gave a bot.
 - **Tracker sources.** Each tracker source, with its fed namespaces as its uses. A source
@@ -59,11 +59,11 @@ names a cursor.
 
 An org admin's view is the org less the restricted namespaces hidden from it, the
 collections it may not read and the repositories its reach does not cover; a namespace
-admin's is the namespaces it administers. Each row
-shows only the uses, the verified scope and the verifications inside the reader's view. A
-platform admin sees a bot key's roles as `/v1/admin/bots.list` lists them; an org admin
-sees the roles on namespaces in its view. When the view cannot be told, no namespace-owned
-row and no delegation is listed, and the other rows show no use and no scope.
+admin's is the namespaces it administers. Each row shows only the uses, the verified scope
+and the verifications inside the reader's view. A platform admin sees a bot key's roles as
+`/v1/admin/bots.list` lists them; an org admin sees the roles on namespaces in its view.
+When the view cannot be told, no namespace-owned row and no delegation is listed, and the
+other rows show no use and no scope.
 
 Every view prints the same line above its rows:
 

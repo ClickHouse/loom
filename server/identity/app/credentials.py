@@ -110,8 +110,8 @@ _NAMES_HOLDER: Final[dict[CredentialKind, HolderKind]] = {
     "connected_account": "source",
     "read_service_connection": "source",
 }
-# Rows of one registry entry, or consents, read a statement at a time when a page needs
-# every one.
+# Rows of one registry entry, or consents, one statement reads: at least this many for a
+# page, and this many at a time where a page needs every one.
 _REGISTRY_PAGE: Final = 500  # not a setting: a bound on one statement of a request
 _DEPLOYMENT_REFUSED: Final = "listing every org's credentials needs a platform admin"
 _OTHER_ORG: Final = "listing another org's credentials needs a platform admin"
@@ -642,15 +642,19 @@ async def handle_credentials_list(input: CredentialsListInput) -> CredentialsLis
         named = frozenset((ns, name) for kind, ns, name in holders if kind == "source")
     facts = _Facts(read_org, named)
     roots = _Roots()
-    kept: list[tuple[str, tuple[str, ...], CredentialEntry]] = []
+    # Each row kept as its reader sees it, with that view and its value: the look-ahead row
+    # past the page is never built, and its root never told.
+    kept: list[tuple[Row, View, _Sealed | None]] = []
     for source in read:
         if len(kept) > input.limit:
             break
         after = cursor.key if cursor is not None and source.name == cursor.source else None
+        # At least a registry page a statement, so a call that keeps few of the rows it
+        # reads issues few statements.
         async for chunk in _rows_from(
             source,
             after,
-            chunk=input.limit + 1,
+            chunk=max(input.limit + 1, _REGISTRY_PAGE),
             org=read_org,
             holders=holders,
             facts=facts,
@@ -671,8 +675,7 @@ async def handle_credentials_list(input: CredentialsListInput) -> CredentialsLis
                     rules.age_days(seen.age_start, now), max_age
                 ):
                     continue
-                entry = _entry(seen, view, max_age, now, roots.of(sealed))
-                kept.append((row.source, row.key, entry))
+                kept.append((seen, view, sealed))
                 if len(kept) > input.limit:
                     break
             if len(kept) > input.limit:
@@ -680,8 +683,8 @@ async def handle_credentials_list(input: CredentialsListInput) -> CredentialsLis
     page = kept[: input.limit]
     next_cursor = None
     if len(kept) > input.limit:
-        name, key, _ = page[-1]
-        next_cursor = rules.encode_cursor(rules.Cursor(name, key, input.scope, org))
+        last = page[-1][0]
+        next_cursor = rules.encode_cursor(rules.Cursor(last.source, last.key, input.scope, org))
     log.info(
         "credentials.list org=%s scope=%s rows=%d duration_ms=%d",
         org,
@@ -690,7 +693,9 @@ async def handle_credentials_list(input: CredentialsListInput) -> CredentialsLis
         int((time.monotonic() - started) * 1000),
     )
     return CredentialsListOutput(
-        credentials=[e for _, _, e in page],
+        credentials=[
+            _entry(row, view, max_age, now, roots.of(sealed)) for row, view, sealed in page
+        ],
         next_cursor=next_cursor,
         max_age_days=max_age,
         uses_note=USES_NOTE,

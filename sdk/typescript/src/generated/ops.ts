@@ -5409,7 +5409,7 @@ export interface CredentialsListInput {
   holders?: CredentialHolder[];
   /** Only the credentials past their age. */
   overdue_only?: boolean;
-  /** At most this many rows; 1 to 500. */
+  /** At most this many rows, 1 to 500; default 100. */
   limit?: number;
   /** The previous page's next_cursor. */
   cursor?: string | null;

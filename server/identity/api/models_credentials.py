@@ -133,7 +133,9 @@ class CredentialsListInput(BaseModel):
         description="Only the rows created with, or used by, one of these holders.",
     )
     overdue_only: bool = Field(False, description="Only the credentials past their age.")
-    limit: int = Field(100, ge=1, le=500, description="At most this many rows; 1 to 500.")
+    limit: int = Field(
+        100, ge=1, le=500, description="At most this many rows, 1 to 500; default 100."
+    )
     cursor: str | None = Field(
         None, max_length=_CURSOR_MAX, description="The previous page's next_cursor."
     )

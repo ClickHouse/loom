@@ -106,6 +106,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         source: store.Source, *, org: str | None, after: Any, limit: int, **kw: Any
     ) -> list[dict[str, Any]]:
         state["named"][source.entry] = list(kw.get("named", ()))
+        state["limits"].append(limit)
         rows = [dict(r) for r in ROWS.get(source.entry, []) if org is None or r["org"] in (org, "")]
         if source.entry.owner_scope != "deployment" and org is not None:
             rows = [r for r in rows if r["org"] == org]
@@ -195,6 +196,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         untold=False,
         asked=[],
         named={},
+        limits=[],
         refs_named=[],
         bots_read=False,
         consent_views=[],
@@ -349,6 +351,17 @@ async def test_overdue_only_keeps_the_rows_past_the_limit(world: dict[str, Any])
     assert out.credentials and all(c.overdue for c in out.credentials)
 
 
+async def test_a_registry_statement_reads_a_registry_page_however_small_the_page(
+    world: dict[str, Any],
+) -> None:
+    """Fails when an entry is read `limit + 1` rows a statement: a call that keeps few of the
+    rows it reads would issue a statement for each page's worth it passes over."""
+    _as(world, "org_admin")
+    out = await _list(limit=1, overdue_only=True)
+    assert out.next_cursor is not None
+    assert world["limits"] and set(world["limits"]) == {handler._REGISTRY_PAGE}
+
+
 SOURCE_NAME = "loom.knowledge_sources.credential_enc"
 
 
@@ -445,7 +458,8 @@ async def test_an_org_admins_consents_are_read_with_its_view(world: dict[str, An
 
 async def test_a_values_root_is_told_for_a_row_shown_alone(world: dict[str, Any]) -> None:
     """Fails when a root is told for a row the view, a holders filter or overdue_only leaves
-    out, or when a purpose's keys are derived more than once in a call."""
+    out, or for the row past a full page, or when a purpose's keys are derived more than
+    once in a call."""
     _as(world, "writer")
     world["admin_of"] = {"n"}
     out = await _list()
@@ -459,3 +473,8 @@ async def test_a_values_root_is_told_for_a_row_shown_alone(world: dict[str, Any]
     world["roots"].clear()
     overdue = await _list(overdue_only=True)
     assert len(world["roots"]) == sum(c.root is not None for c in overdue.credentials)
+    # A full page: the next sealed row decides the cursor alone.
+    world["roots"].clear()
+    full = await _list(limit=1)
+    assert full.next_cursor is not None and full.credentials[0].root is not None
+    assert len(world["roots"]) == 1
