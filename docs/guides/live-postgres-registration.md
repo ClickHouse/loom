@@ -37,8 +37,10 @@ GRANT SELECT ON public.orders, public.order_items TO loom_live_reader;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 ```
 
-- The connection limit must be 1 to 32. A limit of 0 refuses every login, the check's
-  too, so the check never reads it: an add, a rotate or a check answers 503
+- The connection limit must be 1 to 32. A limit of 0 refuses every new login, the
+  check's too, but leaves open the sessions that logged in before it. A check that finds
+  one of them idle in its process's pool runs on it and fails item 12 with its fix;
+  without one, an add, a rotate, an approval or a check answers 503
   `connections_in_use` until the limit is raised. Each Loom process keeps up to the
   source's `limits.max_in_flight` connections and closes one left unused for a minute,
   and the role's limit caps the connections of every process together. Set the limit, or the
@@ -197,11 +199,11 @@ refuses, as `pg_refused_name`, a statement that names `pg_stat_activity`,
 `pg_stat_get_activity`, a `pg_stat_get_backend_` function, `pg_cancel_backend` or
 `pg_terminate_backend`, or a function that runs a query written in a string or reads a
 table named in one (`query_to_xml`, `table_to_xml`, `cursor_to_xml`, `schema_to_xml` and
-`database_to_xml` with their variants, `ts_stat` and `ts_rewrite`). A `U&"…"` name is read
-with its Unicode escapes, and one whose `UESCAPE` is not a string of one plain character
-is refused as `syntax`. That list is a
-second line, not a boundary: turn ad hoc SQL on only for readers trusted with the other
-callers' statements and the source's availability.
+`database_to_xml` with their variants, `ts_stat` and `ts_rewrite`). That list is a second
+line, not a boundary: turn ad hoc SQL on only for readers trusted with the other callers'
+statements and the source's availability. The guard reads a `U&"…"` name with its Unicode
+escapes, and refuses as `syntax` one whose `UESCAPE` is not a string of one plain
+character.
 
 ## Each call
 
@@ -213,11 +215,15 @@ callers' statements and the source's availability.
 - At the call's deadline the driver asks the server to cancel the statement, and the call
   answers `cut_off: deadline` with `stats.cancel_confirmed` null. The role's
   `statement_timeout` bounds a statement whose cancel does not arrive.
-- An ad hoc statement's error that the server answered with a SQLSTATE, its end at the
-  role's `statement_timeout` included, leaves the source's breaker closed, so a reader's
-  statements never pause the source's operations. A cut at the call's deadline, which no
-  cancel confirms, a lost connection and one that did not open still count: they are how
-  a server that stopped answering reads.
+- A lost connection, and the server's own failure whatever the statement was, run the
+  call once more when time is left: a session that a shutdown, a crash or an operator
+  ended (SQLSTATE class 57 but the statement timeout), a system or I/O error (class 58)
+  and corrupted data or index (`XX001`, `XX002`).
+- An ad hoc statement's other error that the server answered with a SQLSTATE, its end at
+  the role's `statement_timeout` included, leaves the source's breaker closed, so a
+  reader's statements never pause the source's operations. A cut at the call's deadline,
+  which no cancel confirms, a lost connection, the server's own failure and a connection
+  that did not open still count: they are how a server that stopped answering reads.
 - A failure answers `upstream_error` with the class of its SQLSTATE: `access_denied` for
   a refused login, a missing privilege or a write in the read-only transaction,
   `unknown_identifier` for an unknown table, column or function, `timeout` for a cancelled

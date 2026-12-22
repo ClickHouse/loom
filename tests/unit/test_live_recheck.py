@@ -302,7 +302,7 @@ async def test_a_postgres_login_at_its_connection_limit_writes_nothing(
     assert e.value.message == (
         "The login's connection limit is in use, so the checklist did not run; the last "
         "passing check stands until 2026-01-02 05:04 UTC. A connection limit of 0 refuses "
-        "every login: set it to 1 to 32."
+        "every new login: set it to a value from 1 to 32."
     )
     assert store.rows == [before] and told == Told()
     assert failures == ["connections_in_use"]
@@ -367,6 +367,12 @@ async def test_a_pooled_connection_with_no_passing_login_stored_writes_nothing(
     with pytest.raises(checklist.ConnectionsInUse) as e:
         await handlers.recheck("acme", "team", "events", notify=True)
     assert e.value.extra["reason"] == "connections_in_use"
+    assert e.value.message == (
+        "The login's connection limit is in use, so the checklist ran on a pooled connection, "
+        "which proves no login, and no passing login result is stored; nothing was stored; "
+        "the last passing check stands until 2026-01-02 05:04 UTC. A connection limit of 0 "
+        "refuses every new login: set it to a value from 1 to 32."
+    )
     assert store.rows == before and told == Told()
     assert failures == ["connections_in_use"] and pool.lent == ["acquire", "release"]
 

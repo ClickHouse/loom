@@ -98,6 +98,12 @@ _ACCESS_DENIED: Final = frozenset({"28P01", "28000", "42501", "25006"})
 _UNKNOWN_IDENTIFIER: Final = frozenset({"42P01", "42703", "42883"})
 _QUERY_CANCELED: Final = "57014"
 _LIMIT_CLASSES: Final = frozenset({"53", "54"})
+# The server's own failure, whatever the statement was: a session a shutdown, a crash or
+# an operator ended (class 57 but the statement timeout), a system or I/O error (class 58)
+# and a corrupted page or index. XX000 is not one: the server raises it for any error
+# without a code of its own, which a statement's input can reach.
+_SERVER_CLASSES: Final = frozenset({"57", "58"})
+_CORRUPTED: Final = frozenset({"XX001", "XX002"})
 # A quoted name in a server message, matched against the source's declared names only.
 _QUOTED: Final = re.compile(r'"([^"\n]{1,256})"')
 # The parameters that bind as another Python type than `spec.bind` gives.
@@ -341,6 +347,12 @@ def _unsent(exc: BaseException) -> bool:
     return isinstance(exc, asyncpg.DataError) and getattr(exc, "severity", None) is None
 
 
+def _server_failed(state: str) -> bool:
+    """Whether SQLSTATE `state` is the server's own failure (`_SERVER_CLASSES`,
+    `_CORRUPTED`), as a dropped connection is, rather than the statement's."""
+    return (state[:2] in _SERVER_CLASSES and state != _QUERY_CANCELED) or state in _CORRUPTED
+
+
 def _identifier(exc: BaseException, row: SourceRow, op: Operation | None) -> str:
     """The first name the error reports that the source declares, else ""; the message is
     read for that match only."""
@@ -352,17 +364,17 @@ def _identifier(exc: BaseException, row: SourceRow, op: Operation | None) -> str
 
 def _failure(e: BaseException, row: SourceRow, op: Operation | None) -> LegFailure:
     """The leg's failure for what its call raised: the role's connection limit is a skip
-    on the budget, a dropped connection or a closing pool runs once more, a connection
-    that did not open in time is a `timeout`, and anything else is an `upstream_error` of
-    its class.
+    on the budget, a dropped connection, a closing pool or the server's own failure
+    (`_server_failed`) runs once more, a connection that did not open in time is a
+    `timeout`, and anything else is an `upstream_error` of its class.
 
-    An ad hoc statement's error that the server answered with a SQLSTATE, its end at the
-    role's statement timeout included, is the statement's own and frees the breaker's
+    Any other error the server answered with a SQLSTATE is the statement's own. An ad hoc
+    statement's, its end at the role's statement timeout included, frees the breaker's
     probe: a reader's statements never open the breaker that the source's named
-    operations share. A dropped connection, one that did not open, and the broker's cut
-    at the deadline, which no cancel confirms, still count. For any leg, an error with a
-    SQLSTATE other than the statement timeout's is `answered`: a search leg reads it as
-    the search's own (`search_ops`), as it reads a ClickHouse error with a code."""
+    operations share. Any leg's but the statement timeout's is `answered`: a search leg
+    reads it as the search's own (`search_ops`), as it reads a ClickHouse error with a
+    code. A dropped connection, the server's own failure, a connection that did not open,
+    and the broker's cut at the deadline, which no cancel confirms, still count."""
     if isinstance(e, LegFailure):
         return e
     if isinstance(e, asyncpg.TooManyConnectionsError):
@@ -375,16 +387,12 @@ def _failure(e: BaseException, row: SourceRow, op: Operation | None) -> LegFailu
         # A value the driver could not send: nothing ran, so the database is not judged.
         detail = {"class": "other", "identifier": ""}
         return LegFailure("unavailable", "upstream_error", detail=detail, breaker=False)
-    if isinstance(
-        e,
-        OSError
-        | asyncpg.PostgresConnectionError
-        | asyncpg.CannotConnectNowError
-        | asyncpg.InterfaceError,
+    state = getattr(e, "sqlstate", None) or ""
+    if _server_failed(state) or isinstance(
+        e, OSError | asyncpg.PostgresConnectionError | asyncpg.InterfaceError
     ):
         return LegFailure("unavailable", "upstream_error", transient=True)
-    state = getattr(e, "sqlstate", None)
-    log.debug("live postgres statement failed: sqlstate %s", state or "")
+    log.debug("live postgres statement failed: sqlstate %s", state)
     return LegFailure(
         "unavailable",
         "upstream_error",

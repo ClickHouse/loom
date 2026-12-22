@@ -1,9 +1,10 @@
 """The Postgres runner runs one statement per call in a read-only transaction it rolls
 back: one budget draw before the connection, nothing drawn or sent for an estimate alone,
 the role's connection limit read as a skip that leaves the breaker closed, as does an ad
-hoc statement's own failure and a search's error the server answered, a header that
-drifted from the spec refused, values written as a reply writes them, and a call cut at
-its deadline answered at once while the driver cancels the statement."""
+hoc statement's own failure and a search's error the server answered, the server's own
+failure run once more and counted, a header that drifted from the spec refused, values
+written as a reply writes them, and a call cut at its deadline answered at once while the
+driver cancels the statement."""
 
 from __future__ import annotations
 
@@ -297,7 +298,7 @@ async def test_an_ad_hoc_statements_own_failure_never_opens_the_breaker_operatio
     assert result.state == "searched"
 
 
-@pytest.mark.parametrize("sqlstate", ["42601", "2201B"])
+@pytest.mark.parametrize("sqlstate", ["42601", "2201B", "XX000"])
 async def test_a_search_legs_error_the_server_answered_never_opens_the_breaker(
     monkeypatch: pytest.MonkeyPatch, sqlstate: str
 ) -> None:
@@ -345,6 +346,23 @@ async def test_an_operations_failure_or_any_cut_counts_against_the_breaker(
     serve(monkeypatch, ROW, FakePool(script))
     [result] = await _run(_LEGS[kind](), wait_s=wait_s)
     assert (result.state, result.reason) == outcome
+    assert broker._breaker(REG).state == "OPEN"
+
+
+@pytest.mark.parametrize("sqlstate", ["57P01", "57P02", "58030", "XX001"])
+@pytest.mark.parametrize("kind", ["adhoc", "search"])
+async def test_the_servers_own_failure_runs_once_more_and_opens_the_breaker(
+    monkeypatch: pytest.MonkeyPatch, kind: str, sqlstate: str
+) -> None:
+    """A shutdown, a crash, a system error or corrupted data is the server's failure,
+    whatever the statement was, as a dropped connection is: an ad hoc or a search leg runs
+    once more, and its failure counts against the breaker the source's operations share."""
+    monkeypatch.setattr(settings, "live_breaker_failures", 1)
+    held = FakePool(Script(error=asyncpg.PostgresError.new({"C": sqlstate, "S": "FATAL"})))
+    serve(monkeypatch, ROW, held)
+    [result] = await _run(_LEGS[kind]())
+    assert (result.state, result.reason) == ("unavailable", "upstream_error")
+    assert held.acquired == 2
     assert broker._breaker(REG).state == "OPEN"
 
 

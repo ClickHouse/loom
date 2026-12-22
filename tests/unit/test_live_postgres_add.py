@@ -141,8 +141,8 @@ async def test_a_login_at_the_connection_limit_stores_nothing_and_says_so(
     assert (e.extra["reason"], e.extra["retry_after_s"]) == ("connections_in_use", 10)
     assert e.message == (
         "The login's connection limit is in use, so the check could not log in; nothing was "
-        "stored. Try again shortly. A connection limit of 0 refuses every login: set it to 1 "
-        "to 32."
+        "stored. Try again shortly. A connection limit of 0 refuses every new login: set it "
+        "to a value from 1 to 32."
     )
     assert store.rows == []
 

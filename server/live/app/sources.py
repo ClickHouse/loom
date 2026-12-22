@@ -613,9 +613,12 @@ async def _rechecked(a: EngineAdapter, head: SourceRow) -> tuple[list[CheckResul
         return _BUSY
 
 
-def _not_judged(why: str, row: SourceRow) -> ValidationError | checklist.ConnectionsInUse:
-    """The refusal of a re-check that judged nothing (`_rechecked`), saying until when the
-    last passing check stands."""
+def _not_judged(
+    why: str, row: SourceRow, *, pooled: bool = False
+) -> ValidationError | checklist.ConnectionsInUse:
+    """The refusal of a re-check that stored nothing, saying until when the last passing
+    check stands: one that judged nothing (`_rechecked`), or, `pooled`, one that ran on a
+    pooled connection with no passing login result stored to keep."""
     _, expires = registrations.serving_state(row, utc_now())
     stands = (
         f"the last passing check stands until {as_aware_utc(expires):%Y-%m-%d %H:%M} UTC."
@@ -623,9 +626,14 @@ def _not_judged(why: str, row: SourceRow) -> ValidationError | checklist.Connect
         else "this live source has no passing check."
     )
     if why == _BUSY:
+        ran = (
+            "the checklist ran on a pooled connection, which proves no login, and no passing "
+            "login result is stored; nothing was stored"
+            if pooled
+            else "the checklist did not run"
+        )
         return checklist.ConnectionsInUse(
-            "The login's connection limit is in use, so the checklist did not run; "
-            f"{stands} {checklist.ZERO_LIMIT}"
+            f"The login's connection limit is in use, so {ran}; {stands} {checklist.ZERO_LIMIT}"
         )
     return ValidationError(
         f"The checklist did not finish within {CHECKLIST_S:.0f} seconds; {stands}",
@@ -694,7 +702,7 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
         if unjudged and not any(r.code == "login" and r.ok for r in kept):
             # No passing login is stored: a run that judged none would read ready without one.
             metrics.record_live_check_failure(reason=_BUSY)
-            raise _not_judged(_BUSY, current)
+            raise _not_judged(_BUSY, current, pooled=True)
         results = checks.merge(kept, results)
         ok = all(r.ok for r in results)
         row = await registrations.write_next(

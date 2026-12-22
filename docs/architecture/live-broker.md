@@ -318,11 +318,13 @@ probe: an error with a code, an end at the target's own time limit, and a run st
 kill at the deadline that the target confirmed. What the target answered for a reader's
 statement thus never opens the breaker that the source's named operations share. A plan or
 estimate statement cut at the deadline, a kill the target did not confirm, a dropped
-connection and a client timeout still count: they are how a hung target answers. A
-`search.query` leg of a live source's search operation frees the probe on an error the
-target answered with a code, or on Postgres with a SQLSTATE, which the search's words can
-cause (a needle or a pattern the statement refuses); its end at the target's time limit
-and its cut at the deadline still count.
+connection and a client timeout still count: they are how a hung target answers. So does
+a Postgres server's own failure, whatever the statement was: a session that a shutdown, a
+crash or an operator ended, a system error and corrupted data. A `search.query` leg of a
+live source's search operation frees the probe on an error the target answered with a
+code, or on Postgres with another SQLSTATE, which the search's words can cause (a needle
+or a pattern the statement refuses); its end at the target's time limit and its cut at
+the deadline still count.
 
 Outside [private work](#private-work), each transition is written as a `live.breaker`
 audit row with its `from` and `to` states, under the registration's name and namespace as
@@ -750,9 +752,11 @@ parser and the ad hoc path lex with (`sqltext.lex(text, dialect)`).
   stored, and an add or a rotate it passes stores nothing and answers 503
   `connections_in_use`. With none idle, the check does not run: add, rotate, check and
   approve answer 503 `connections_in_use` and store nothing, and the worker tries again
-  on its next pass. A limit of 0 refuses every login, so no check reads it, and the 503's
-  message says to raise it. A re-add that changes `database` moves the source, as another host
-  does: the database decides which tables a connection sees.
+  on its next pass. A limit of 0 refuses every new login but leaves open the sessions
+  that logged in before it: a check that finds one of them idle fails item 12 on it, and
+  without one the 503's message says to raise the limit. A re-add that changes
+  `database` moves the source, as another host does: the database decides which tables a
+  connection sees.
 - **Calls.** A pool per (org, source id, generation, host) and process, at most 64, up
   to `limits.max_in_flight` connections each, opened as calls need them and closed after
   60 s idle. A pool connects to the address pinned when it was built, and is kept while
@@ -771,10 +775,15 @@ parser and the ad hoc path lex with (`sqltext.lex(text, dialect)`).
   deadline, and the leg answers at once while the driver cancels the statement behind it
   (`cancel_confirmed` null). The role's connection limit reads `skipped: budget` and
   counts no breaker failure; a failure is classed by its SQLSTATE alone, and no server
-  message is logged or answered. An ad hoc statement's error that carries a SQLSTATE,
-  its end at the role's statement timeout included, frees the breaker's probe, as an
-  error with a code does on ClickHouse; its cut at the deadline, which no cancel
-  confirms, counts, as a client timeout does. Every ad hoc reader shares the source's
+  message is logged or answered. The server's own failure, whatever the statement was,
+  runs once more and counts, as a dropped connection does: a session that a shutdown, a
+  crash or an operator ended (class 57 but the statement timeout), a system or I/O error
+  (class 58) and corrupted data or index (`XX001`, `XX002`). `XX000` is not one: the
+  server raises it for any error without a code of its own, which a statement's input
+  can reach. An ad hoc statement's other error that carries a SQLSTATE, its end at the
+  role's statement timeout included, frees the breaker's probe, as an error with a code
+  does on ClickHouse; its cut at the deadline, which no cancel confirms, counts, as a
+  client timeout does. Every ad hoc reader shares the source's
   role, which may read and end its own sessions without a grant, so the guard refuses a
   statement that names the session view or functions, or a function that runs a query
   written in a string (`pg_refused_name`).

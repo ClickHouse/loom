@@ -79,10 +79,12 @@ log = logging.getLogger(__name__)
 # not a setting: how long a check refused at the login's connection limit asks a client to
 # wait, as long as a few calls take
 CONNECTIONS_IN_USE_RETRY_S: Final = 10
-# A limit of 0 refuses every login, the check's too, so no check reads the limit it fails
-# on: each refusal at the limit says so.
+# A limit of 0 refuses every new login, the check's too, but leaves open the sessions that
+# logged in before it: a check that borrows one fails item 12 on it, and every refusal at
+# the limit, which reads no limit, says so.
 ZERO_LIMIT: Final = (
-    f"A connection limit of 0 refuses every login: set it to 1 to {checks.PG_CONNECTION_LIMIT_MAX}."
+    "A connection limit of 0 refuses every new login: set it to a value from 1 to "
+    f"{checks.PG_CONNECTION_LIMIT_MAX}."
 )
 
 
