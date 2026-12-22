@@ -3578,8 +3578,9 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   `spans_unnarrowed` in `degraded`, and a search's other optional legs are left out as
   for any failure of their call, named in `degraded` too: a profile section's vector, the
   vector leg of `tracker.similar` and `tracker.duplicate_check` and its catch-up, and the
-  report's vector rank in `code.bisect_candidates`; the rest of the answer is the one the
-  request gets with that leg off. A namespace's own classifier off the gateway sends no
+  report's vector rank in `code.bisect_candidates`. The other legs answer, and the held
+  leg is named unavailable: `tracker_unavailable` in a tracker answer's `legs`, which
+  makes a duplicate check `degraded`. A namespace's own classifier off the gateway sends no
   key, so a restricted namespace's text reaches it only at a loopback or allowed host. A
   hold is logged once a minute per host and scope, with the host, org and namespace, never
   the URL's path or the text, and not at all under [private

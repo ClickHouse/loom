@@ -222,6 +222,40 @@ async def test_a_window_read_that_raised_is_named_and_fuses_nothing(window: str)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("held", ["refused", "deferred", "endpoint"])
+async def test_only_an_embed_held_for_its_endpoint_drops_the_vector_rank(
+    monkeypatch, held: str
+) -> None:
+    """A report embedding the gateway refused (403) or deferred (503) for its identity is
+    the request's answer; one held for its endpoint sent nothing, and the other signals
+    rank without it."""
+    from server.core.errors import ModelCallDeferred, ModelCallRefused, ModelEndpointInsecure
+    from server.observability import degradations
+
+    error = {
+        "refused": ModelCallRefused("the agent is over its budget"),
+        "deferred": ModelCallDeferred("too many of the agent's requests in progress"),
+        "endpoint": ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0),
+    }[held]
+
+    class _Refusing:
+        async def embed(self, text: str) -> list[float]:
+            raise error
+
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: _Refusing())
+    with degradations.unit():
+        if held == "endpoint":
+            assert await cbf._embed("crash in the join") == []
+            assert [n.split(" (")[0] for n in degradations.current()] == [
+                "embedder: fusion_vector_leg_dropped"
+            ]
+        else:
+            with pytest.raises(type(error)):
+                await cbf._embed("crash in the join")
+            assert degradations.current() == []
+
+
+@pytest.mark.asyncio
 async def test_rerank_is_off_by_default_and_keeps_order_on_failure(monkeypatch) -> None:
     pool = [_cand(1), _cand(2)]
     got, info = await cbf.rerank_stage(pool, text="report", carried=())

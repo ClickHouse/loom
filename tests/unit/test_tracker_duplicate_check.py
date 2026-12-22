@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import logging
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -1556,11 +1557,12 @@ async def test_two_transient_failures_leave_the_leg_degraded_with_its_reason(mon
 
 @pytest.mark.asyncio
 async def test_a_vector_leg_held_for_its_endpoint_degrades_the_check_unretried(
-    monkeypatch,
+    monkeypatch, caplog
 ) -> None:
     """A vector leg whose embedding is held for its endpoint sent nothing: the check answers
     from its other legs, the leg degraded with the hold's own reason and not retried (a
-    second try is held again), and `epistemic` says `degraded`."""
+    second try is held again), and `epistemic` says `degraded`. The hold is logged where
+    it is held, once a minute, not as the leg's outage on every request."""
     from server.tracker.app.embed_index import CatchUp
 
     s = _Src()
@@ -1579,9 +1581,11 @@ async def test_a_vector_leg_held_for_its_endpoint_degrades_the_check_unretried(
     monkeypatch.setattr(tsim, "_vector_query", held)
     monkeypatch.setattr(tsim, "_vector_catch_up", no_catch_up)
     degradations.begin()
-    out = await hd.handle_tracker_duplicate_check(
-        TrackerDuplicateCheckInput(org=ORG, namespace=NS, **DRAFT)
-    )
+    with caplog.at_level(logging.INFO, logger="server.tracker.app.common"):
+        out = await hd.handle_tracker_duplicate_check(
+            TrackerDuplicateCheckInput(org=ORG, namespace=NS, **DRAFT)
+        )
+    assert not [r for r in caplog.records if "tracker.similar/vector" in r.getMessage()]
     vec = _leg(out, "vector")
     assert (vec.status, vec.reason, vec.cause, vec.retried) == (
         "degraded",
@@ -1849,15 +1853,19 @@ async def test_a_failed_hydrate_marks_the_legs_whose_rows_it_dropped() -> None:
     assert hd_answer._epistemic({"coef": {}}, status) == "degraded"
 
 
-def _refit_embedding_refused(monkeypatch, error: BaseException) -> _Src:
-    """One gold issue whose replay embeds its query, the embedder raising `error`."""
+def _refit_embedding_refused(monkeypatch, error: BaseException, *, gold: int = 1) -> _Src:
+    """`gold` gold issues whose replays embed their query, the embedder raising `error`."""
     monkeypatch.setattr(df, "PACE_S", 0.0)
     monkeypatch.setattr(df, "MIN_POSITIVES", 1)
     monkeypatch.setattr(settings, "tracker_similar_vector_leg", True, raising=False)
     s = _Src()
     monkeypatch.setattr(tsrc, "tracker_source", lambda org, ns: s)
-    s.gold = [{"number": 117352, "created_at": T0, "targets": [31768], "label": 1}]
-    s.items[117352] = _item(117352, "avgWeighted incorrect float", 0)
+    s.gold = [
+        {"number": 117352 - i, "created_at": T0 - timedelta(days=i), "targets": [31768], "label": 1}
+        for i in range(gold)
+    ]
+    for g in s.gold:
+        s.items[g["number"]] = _item(g["number"], f"avgWeighted incorrect float {g['number']}", 0)
 
     class _Repo:
         async def stored_vector(self, org, ns, kind, number):
@@ -1885,20 +1893,25 @@ def _refit_embedding_refused(monkeypatch, error: BaseException) -> _Src:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("held", ["switched_off", "unread"])
+@pytest.mark.parametrize("held", ["switched_off", "unread", "refused", "deferred"])
 async def test_a_refit_whose_vector_leg_is_held_raises_and_stores_nothing(
     monkeypatch, held
 ) -> None:
     """The replay's vector leg embeds each gold query: a call the model-call switch
-    holds is no outage of the leg, so the refit raises it (the links pass skips the
-    namespace) rather than fitting, or degrading, without vectors."""
+    holds, or the gateway refused or deferred for its identity, is no outage of the leg,
+    so the refit raises it (the links pass skips the namespace) rather than fitting, or
+    degrading, without vectors."""
+    from server.core.errors import ModelCallDeferred, ModelCallRefused
     from server.llm import customer
 
-    error = (
-        customer.ModelCallsDisabled("model calls are switched off for org 'clickhouse'")
-        if held == "switched_off"
-        else customer.SwitchUnread("the model-call switch could not be read")
-    )
+    error = {
+        "switched_off": customer.ModelCallsDisabled(
+            "model calls are switched off for org 'clickhouse'"
+        ),
+        "unread": customer.SwitchUnread("the model-call switch could not be read"),
+        "refused": ModelCallRefused("the agent is over its budget"),
+        "deferred": ModelCallDeferred("too many of the agent's requests in progress"),
+    }[held]
     s = _refit_embedding_refused(monkeypatch, error)
     state = _State()
     with pytest.raises(type(error)):
@@ -1907,15 +1920,40 @@ async def test_a_refit_whose_vector_leg_is_held_raises_and_stores_nothing(
 
 
 @pytest.mark.asyncio
-async def test_a_refit_whose_vector_leg_is_held_for_its_endpoint_stores_nothing(
+async def test_a_refit_whose_vector_leg_is_held_for_its_endpoint_stops_at_the_first_replay(
     monkeypatch,
 ) -> None:
-    """A replay whose embedding is held for its endpoint answers without the vector leg,
-    which counts as a leg unavailable: the refit is `degraded` and stores no fit trained
-    without vectors, and the stored one keeps serving."""
+    """Every replay's embedding is held for its endpoint: the refit stops at the first,
+    `held`, rather than replaying the whole gold set to end `degraded`, and stores
+    nothing, so the stored fit keeps serving."""
     held = ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0)
-    s = _refit_embedding_refused(monkeypatch, held)
+    s = _refit_embedding_refused(monkeypatch, held, gold=3)
     state = _State()
     out = await df.refit_namespace(s, state, ORG, NS, now=T0, negatives=0)
-    assert (out.status, out.replays) == ("degraded", 1)
+    assert (out.status, out.replays) == ("held", 1)
+    assert out.detail == "replay of 117352: the vector leg's model call was held for its endpoint"
+    assert not state.rows
+
+
+@pytest.mark.asyncio
+async def test_a_refit_with_one_replay_held_for_its_endpoint_stores_no_fit(monkeypatch) -> None:
+    """One held replay among others that embed nothing is within the share of unavailable
+    legs a refit tolerates, and would be fitted with its vector features at 0: the refit
+    stops at it, `held`, and stores nothing."""
+    held = ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0)
+    s = _refit_embedding_refused(monkeypatch, held, gold=3)
+    monkeypatch.setattr(df, "MAX_UNAVAILABLE_SHARE", 0.5)  # one replay in three tolerated
+    monkeypatch.setattr(df, "degenerate", lambda fit: "")  # three synthetic queries
+    queried: list[Any] = []
+
+    async def query(repo, input, q, item):
+        queried.append(q)
+        if len(queried) == 2:
+            raise held
+        return None, 0  # nothing to embed: the leg is skipped, not unavailable
+
+    monkeypatch.setattr(tsim, "_vector_query", query)
+    state = _State()
+    out = await df.refit_namespace(s, state, ORG, NS, now=T0, negatives=0)
+    assert (out.status, out.replays, out.n) == ("held", 2, 1)
     assert not state.rows

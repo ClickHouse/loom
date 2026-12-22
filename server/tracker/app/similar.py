@@ -297,12 +297,12 @@ async def _similar_legs(
             return await _similar_vector_leg(
                 src, input, q, item, kinds, before, status, meta if meta is not None else {}
             )
-        except (TrackerUnavailable, ModelEndpointInsecure):
-            # `_guarded` names the leg unavailable; a query held for its endpoint sent
-            # nothing, and the other legs send no text to a model
+        except TrackerUnavailable:
             raise
         except customer.HOLDS:
-            raise  # the org's model calls are held: the request answers that, not an outage
+            # the org's model calls are held: the request answers that, not an outage;
+            # `_guarded` answers a call held for its endpoint as the leg's own outage
+            raise
         except Exception as e:
             # The leg's own store or embedder failed: the leg is unavailable and the
             # answer degraded (`_guarded` records it), never a 500 that also leaves the
@@ -353,7 +353,8 @@ async def _guarded(
     try:
         return name, await coro
     except (TrackerUnavailable, ModelEndpointInsecure) as e:
-        common._unavailable(f"tracker.similar/{name}", ns, e)
+        if not isinstance(e, ModelEndpointInsecure):  # a hold is logged where it is held
+            common._unavailable(f"tracker.similar/{name}", ns, e)
         status[name] = "tracker_unavailable"
         if errors is not None:
             errors[name] = e

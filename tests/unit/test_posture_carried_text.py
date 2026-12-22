@@ -1507,7 +1507,7 @@ def test_a_linked_trackers_search_held_answers_without_its_vector_leg_over_http(
     """Over the HTTP transport, tracker.similar of a repository's linked trackers by issue
     number, the first tracker restricted: each tracker's vector leg is held with nothing
     sent, and the request answers 200 from the trackers' lexical legs, `degraded` naming
-    the vector leg left out."""
+    the vector leg left out and `legs` reading it `tracker_unavailable`."""
     linked = {"n": ["secret", "qa-open"]}
     _wire_trackers(monkeypatch, linked)
     post = _similar_over_http(monkeypatch)
@@ -1515,6 +1515,7 @@ def test_a_linked_trackers_search_held_answers_without_its_vector_leg_over_http(
     held = post(asked)
     assert held.status_code == 200, held.text
     assert sent == [] and _vector_dropped(held.json()["degraded"])
+    assert held.json()["legs"]["vector"] == "tracker_unavailable"
     titles = {it["title"] for it in held.json()["items"]}
     assert titles == {"a crash in secret", "a crash in qa-open"}
     linked["n"] = ["qa-first", "qa-open"]
