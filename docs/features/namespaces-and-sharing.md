@@ -2250,10 +2250,10 @@ only with `LOOM_CODE_SQL_STATEMENT_RECORDS` on ([code index](code-index/overview
 Each cause of drafting nothing, or less, is a `skipped` line starting `code:` and a
 `code_skipped` entry: `rollout_incomplete` (a replica cannot store code refs yet),
 `no_repository`, `repository_unknown` (a `code_repos` entry names no repository you can
-read; both quote the entry as read), `not_indexed`, `all_taken` (every name the code
-suggests is registered) and `none_qualify`. A repository whose read fails is named in
-`skipped` as `code.<repo>` and the others still draft. A server a release behind names
-`sources` in `ignored_args`.
+read; its `skipped` line and `code_skipped` entry quote it as read), `not_indexed`,
+`all_taken` (every name the code suggests is registered) and `none_qualify`. A repository
+whose read fails is named in `skipped` as `code.<repo>` and the others still draft. A
+server a release behind names `sources` in `ignored_args`.
 
 ### Document drafts
 
