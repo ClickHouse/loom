@@ -36,7 +36,7 @@ import hashlib
 import hmac
 import re
 import secrets
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
 from server.core.ifc import UNTRUSTED_CLASSES
@@ -126,6 +126,11 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "speaker",
     "speakers",
 )
+# The cells of a list of items written as a table (a search reply's hits under `format:
+# "table"`): one array per item under `rows`, in the order `columns` names the items'
+# fields, a field that holds an object of plain values split into one `<field>.<key>`
+# column per key, and the cells every item shares under `constants`.
+_TABLE_CELLS: Final = ("rows", "constants")
 # Each part stops at the next delimiter, so a scan of text with no closing one is linear.
 _MD_LINK = re.compile(r"\[([^\[\]\n]{0,500})\]\(([^\s()]{1,2048})\)")
 _CHAT_LINK = re.compile(r"<(https?://[^|<>\s]{1,2048})\|([^<>\n]{0,500})>")
@@ -150,14 +155,20 @@ def fence_untrusted(value: Any, nonce: str, *, untrusted: bool = False) -> tuple
     untrusted when its `source_class` is (`UNTRUSTED_CLASSES`): a document, a passage, a
     live result or a memory, a memory `memory.copy_to` copied included, since a read
     cannot tell it from an import; or when it names no class inside an untrusted one (a
-    chat document's `discussion`). Pure: a part that fences nothing is the same object,
-    and only the containers above a fenced field are copied."""
+    chat document's `discussion`). A table of items is fenced as the items its rows stand
+    for (`_fenced_table`). Pure: a part that fences nothing is the same object, and only
+    the containers above a fenced field are copied."""
     if isinstance(value, Mapping):
         if "source_class" in value:
             untrusted = value["source_class"] in UNTRUSTED_CLASSES
+        columns = _table_columns(value)
         changed: dict[Any, Any] = {}
         count = 0
+        if columns is not None:
+            changed, count = _fenced_table(value, columns, nonce, untrusted)
         for key, item in value.items():
+            if columns is not None and key in _TABLE_CELLS:
+                continue
             if untrusted and key in UNTRUSTED_TEXT_FIELDS:
                 new, n = _fenced_text(item, str(key), nonce)
             elif isinstance(item, Mapping | list | tuple):
@@ -179,6 +190,81 @@ def fence_untrusted(value: Any, nonce: str, *, untrusted: bool = False) -> tuple
                 count += n
         return (value if out is None else out), count
     return value, 0
+
+
+def _table_columns(value: Mapping[Any, Any]) -> list[str] | None:
+    """The `columns` of `value` when it is a table of items (`_TABLE_CELLS`): a list of
+    names beside `rows`, a list of arrays. None for any other mapping."""
+    columns, rows = value.get("columns"), value.get("rows")
+    if (
+        isinstance(columns, list)
+        and isinstance(rows, list)
+        and all(isinstance(name, str) for name in columns)
+        and all(isinstance(row, list | tuple) for row in rows)
+    ):
+        return columns
+    return None
+
+
+def _fenced_table(
+    table: Mapping[Any, Any], columns: list[str], nonce: str, untrusted: bool
+) -> tuple[dict[str, Any], int]:
+    """The `rows` and `constants` of `table` that change when each row is fenced as the
+    item it stands for (`_fenced_cells`), and how many strings were fenced. A row is
+    untrusted by its `source_class` cell, else by the one `constants` holds, else as the
+    table is; the constants, which every row shares, are untrusted when a row is."""
+    rows: list[Any] = table["rows"]
+    held = table.get("constants")
+    shared: Mapping[Any, Any] = held if isinstance(held, Mapping) else {}
+    at = columns.index("source_class") if "source_class" in columns else len(columns)
+    by_table = _untrusted_class(shared.get("source_class"), untrusted)
+    marks = [_untrusted_class(row[at] if at < len(row) else None, by_table) for row in rows]
+    fenced = [
+        _fenced_cells(columns, row, nonce, mark) for row, mark in zip(rows, marks, strict=True)
+    ]
+    count = sum(n for _, n in fenced)
+    changed: dict[str, Any] = {"rows": [row for row, _ in fenced]} if count else {}
+    if shared:
+        names = [str(name) for name in shared]
+        mark = any(marks) if rows else by_table
+        cells, n = _fenced_cells(names, list(shared.values()), nonce, mark)
+        if n:
+            changed["constants"] = dict(zip(shared, cells, strict=True))
+            count += n
+    return changed, count
+
+
+def _fenced_cells(
+    names: Sequence[str], cells: Sequence[Any], nonce: str, untrusted: bool
+) -> tuple[Sequence[Any], int]:
+    """`cells`, one item's values under the column `names`, fenced as the item's fields
+    are: the cell of a text column (`_text_column`) when the item is untrusted, a record
+    or a list in any other by `fence_untrusted`; and how many strings were fenced."""
+    out: list[Any] | None = None
+    count = 0
+    for i, (name, cell) in enumerate(zip(names, cells, strict=False)):
+        if untrusted and _text_column(name):
+            new, n = _fenced_text(cell, name, nonce)
+        elif isinstance(cell, Mapping | list | tuple):
+            new, n = fence_untrusted(cell, nonce, untrusted=untrusted)
+        else:
+            continue
+        if n:
+            out = out if out is not None else list(cells)
+            out[i] = new
+            count += n
+    return (cells if out is None else out), count
+
+
+def _text_column(name: str) -> bool:
+    """Whether a table's column holds an item's text: a field of `UNTRUSTED_TEXT_FIELDS`,
+    or a `<field>.<key>` column split from an object whose field or key is one."""
+    return any(part in UNTRUSTED_TEXT_FIELDS for part in name.split("."))
+
+
+def _untrusted_class(source_class: Any, default: bool) -> bool:
+    """Whether an item of `source_class` is untrusted; `default` when it names none."""
+    return default if source_class is None else source_class in UNTRUSTED_CLASSES
 
 
 def _fenced_text(value: Any, label: str, nonce: str) -> tuple[Any, int]:

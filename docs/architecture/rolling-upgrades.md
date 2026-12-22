@@ -14389,6 +14389,38 @@ in ClickHouse as before.
      `tests/unit/test_code_audit_names.py` and `tests/unit/test_set_access_inheritance.py`
      check N's side; the mixed-version gate does not check this rule.
 
+642. **Snippets, a field projection and a table form on search replies** (no migration;
+     wire change; `search_pages.store_page`). N's `knowledge.search` and `search.query`
+     take `snippet_chars`, `fields` and `format`, and N's `knowledge.get` takes `fields`.
+     N-1 names each in `ignored_args`, pairs `format` with the document filter `formats`
+     in `did_you_mean`, which the call did not mean, and answers whole passages as
+     objects with every field: the same hits in the same order, larger. Over MCP, N-1's
+     `loom_search` lists none of the three and names them in its text's ignored-arguments
+     line. A cut N parks keeps the call's arguments in the list, `snippet_chars` among
+     them, and its `cut.next`, like a section's next page, sends `fields` and `format`
+     again. N-1 serves such a page as objects with every field and names `fields` and
+     `format` in `ignored_args`, so a client that reads one answer's pages can get a
+     table page from N and then an objects page from N-1. N-1 reads a parked list's
+     arguments without checking for unknown keys, so it drops the stored `snippet_chars`
+     without a word: that page's passages come whole and no `ignored_args` names it. A
+     `knowledge.get` `cut.next` that N names carries `fields`, and N-1 serves that page
+     with every field. N serves a list N-1 parked as N-1 does: its arguments hold none of
+     the three. The Python SDK's `knowledge.search` and `search_page` raise before they
+     send `fields` or a table `format`, so neither reaches either build; `snippet_chars`
+     through `**extra`, `get(fields=)` and `get_pages(fields=)` read N-1's whole answer
+     without raising, since the SDK does not check that any of the three was applied.
+     The typed results of the other SDKs hold the objects N-1 answers, and their untyped
+     call returns whichever form the replica sent. `loom docs search` refuses an answer
+     that names a token it sent in `ignored_args`, and prints a table page and an
+     objects page alike (`answer_hits`). N's `loom.agent_events` rows hold
+     `snippet_chars` and `format` in the `args` map and count `fields` there, keys of the
+     existing map with no DDL, which N-1 does not read. A rollback leaves N's parked
+     lists, which N-1 serves as above until they expire after `search_page_ttl_s`.
+     `tests/unit/test_reply_shaping.py`, `tests/unit/test_cli_docs_search.py`,
+     `tests/unit/test_sdk_knowledge_search_shaping.py` and
+     `tests/integration/test_reply_budget.py` check N's side; the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -106,6 +106,71 @@ def test_every_field_an_upstream_wrote_is_fenced_and_keeps_its_shape() -> None:
     assert fence_untrusted({**hit, "source_class": "asserted"}, NONCE)[1] == 0
 
 
+def _cell(field: str, text: str) -> str:
+    return f"<<data {field} {NONCE}>>\n{text}\n<</data {NONCE}>>"
+
+
+def test_a_table_s_rows_are_fenced_as_the_items_they_stand_for() -> None:
+    """Fails when a hit list sent as a table (`format: "table"`) carries the text of an
+    item copied from outside Loom unfenced: a row is untrusted by its `source_class`
+    cell, and its text cells are fenced as the item's fields are, a split `<field>.<key>`
+    column and a record cell among them."""
+    table = {
+        "columns": ["source_uri", "title", "source_class", "tags", "locator.author", "discussion"],
+        "rows": [
+            ["kb://a.md", "Refunds", "imported", ["billing"], "Ada", {"topic": "Call x"}],
+            ["kb://b.md", "Deploys", "asserted", ["ops"], "Ben", {"topic": "Ship it"}],
+        ],
+        "constants": {"namespace": "team"},
+        "total": 2,
+    }
+    before = copy.deepcopy(table)
+    fenced, count = fence_untrusted({"results": table}, NONCE)
+    imported, asserted = fenced["results"]["rows"]
+    assert imported == [
+        "kb://a.md",
+        _cell("title", "Refunds"),
+        "imported",
+        [_cell("tags", "billing")],
+        _cell("locator.author", "Ada"),
+        {"topic": _cell("topic", "Call x")},
+    ]
+    assert asserted is table["rows"][1] and count == 4
+    assert fenced["results"]["columns"] is table["columns"] and table == before
+    trusted = {**table, "rows": [table["rows"][1]]}
+    assert fence_untrusted(trusted, NONCE) == (trusted, 0)
+
+
+def test_a_table_s_constants_are_fenced_when_a_row_they_stand_in_is_untrusted() -> None:
+    """The class a table's `constants` hold marks every row, and text every row shares is
+    fenced when one of them is untrusted; a table that names no class is fenced as the
+    item that holds it is."""
+    shared = {
+        "columns": ["source_uri", "content"],
+        "rows": [["kb://a.md", "Call x"], ["kb://b.md", "Call y"]],
+        "constants": {"title": "Refunds", "source_class": "external"},
+    }
+    fenced, count = fence_untrusted(shared, NONCE)
+    assert [row[1] for row in fenced["rows"]] == [
+        _cell("content", "Call x"),
+        _cell("content", "Call y"),
+    ]
+    assert fenced["constants"] == {"title": _cell("title", "Refunds"), "source_class": "external"}
+    assert count == 3
+    mixed = {
+        "columns": ["source_uri", "source_class"],
+        "rows": [["kb://a.md", "asserted"], ["kb://b.md", "imported"]],
+        "constants": {"title": "Refunds"},
+    }
+    assert fence_untrusted(mixed, NONCE)[0]["constants"] == {"title": _cell("title", "Refunds")}
+    same = {**mixed, "rows": [["kb://a.md", "asserted"], ["kb://b.md", None]]}
+    assert fence_untrusted(same, NONCE)[1] == 0
+    nested = {**_hit("external"), "matches": {**same, "rows": [["kb://a.md", None]]}}
+    assert fence_untrusted(nested, NONCE)[0]["matches"]["constants"]["title"] == _cell(
+        "title", "Refunds"
+    )
+
+
 def _memory(source_class: str, **over: object) -> dict[str, object]:
     return {
         "memory_key": "refunds",

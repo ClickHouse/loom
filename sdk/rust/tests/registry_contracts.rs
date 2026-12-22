@@ -4530,6 +4530,21 @@ fn knowledge_search() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.search:abstain_code"
     );
+    assert_eq!(
+        encoded["columns"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.search:columns"
+    );
+    assert_eq!(
+        encoded["rows"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.search:rows"
+    );
+    assert_eq!(
+        encoded["constants"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.search:constants"
+    );
 }
 #[test]
 fn knowledge_delete() {

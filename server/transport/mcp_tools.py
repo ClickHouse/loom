@@ -25,6 +25,7 @@ from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.read_envelope import SERVED_STATES, UNREAD_REASONS, CoverageView
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.api.models_discussion import DiscussionHit
+from server.knowledge.api.models_docset import ReplyFormat
 from server.knowledge.app.discussion_hits import evidence_labels, low_confidence_line, said_day
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.session_refs import (
@@ -33,6 +34,7 @@ from server.knowledge.domain.session_refs import (
     reach_note,
     turn_line_from_wire,
 )
+from server.knowledge.domain.snippet import SNIPPET_MAX, SNIPPET_MIN
 from server.knowledge.domain.synced_from import HITS_HEADER, document_part, imported_line
 from server.memory.api.models_loom_search import SearchInput, SearchOutput, SectionName
 from server.memory.api.models_search import MemorySearchInput
@@ -188,26 +190,6 @@ def _synthetic_tool_descriptors(
     return out
 
 
-# The loom_search fields a tier's listing leaves out, since the listing sits at its
-# ceiling; a call that sends one is still served. The coding and tasks tiers leave out
-# the section options, the live deadline and the every-tag and excluded-tag filters,
-# and the coding tier the date window too.
-_UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
-    "coding": frozenset(
-        {
-            "since",
-            "until",
-            "tags_every",
-            "exclude_tags",
-            "sections",
-            "coverage",
-            "live_deadline_ms",
-        }
-    ),
-    "tasks": frozenset({"tags_every", "exclude_tags", "sections", "coverage", "live_deadline_ms"}),
-}
-
-
 # loom_search's section options, with search.query's own values so listing and
 # validation agree.
 _SECTION_OPTIONS: dict[str, Any] = {
@@ -252,6 +234,48 @@ _LIVE_OPTIONS: dict[str, Any] = {
         "type": "integer",
         "description": "Milliseconds `live` may take; unset is the server default.",
     },
+}
+
+
+# loom_search's reply shaping. `snippet_chars` and `format` carry search.query's own
+# bounds and values so listing and validation agree; `fields` lists none of its bounds
+# (at most 64 names of 1 to 64 characters), which the server checks, to keep the listing
+# small.
+_SHAPING_OPTIONS: dict[str, Any] = {
+    "snippet_chars": {
+        "type": "integer",
+        "minimum": SNIPPET_MIN,
+        "maximum": SNIPPET_MAX,
+        "description": (
+            "Cut each document hit's text to at most this many characters around the match."
+        ),
+    },
+    "fields": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": (
+            "Only these hit fields; each hit keeps its address, namespace, ref, next and"
+            " source_class."
+        ),
+    },
+    "format": {
+        "type": "string",
+        "enum": list(get_args(ReplyFormat)),
+        "description": "table: each section's hits as columns, rows and constants.",
+    },
+}
+
+
+# The loom_search fields a tier's listing leaves out, since the listing sits at its
+# ceiling; a call that sends one is still served. The coding and tasks tiers both leave
+# out the tag, section and shaping options and the live deadline; the coding tier also
+# leaves out the date window.
+_UNLISTED_BY_BOTH_TIERS = frozenset(
+    {*_TAG_OPTIONS, *_SECTION_OPTIONS, *_SHAPING_OPTIONS, "live_deadline_ms"}
+)
+_UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
+    "coding": _UNLISTED_BY_BOTH_TIERS | {"since", "until"},
+    "tasks": _UNLISTED_BY_BOTH_TIERS,
 }
 
 
@@ -398,6 +422,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                             "or none (keys, scores). More via memory.get."
                         ),
                     },
+                    **_SHAPING_OPTIONS,
                 },
                 "required": ["query"],
             },

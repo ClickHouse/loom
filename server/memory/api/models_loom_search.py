@@ -41,28 +41,36 @@ from server.core.read_envelope import (
     SourceState,
 )
 from server.core.tag_sql import BlankFreeTags
+from server.knowledge.api.models_conversations import _ConversationHit
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.api.models_docset import (
     EXCLUDE_WIRE_MAX,
+    FIELDS_MAX,
     SOURCE_FILTER_WIRE_MAX,
+    TABLE_KEYS,
     URI_PREFIXES_MAX,
     DateBasis,
+    FieldName,
     LiteralPass,
     LiteralText,
     Preference,
+    ReplyFormat,
     Rewrite,
     SeenRef,
+    SnippetChars,
     SourceKind,
     SourceName,
     WholeIdentifier,
     clean_uri_prefixes,
     known_source_classes,
 )
-from server.knowledge.api.models_knowledge import NamedNamespaces
+from server.knowledge.api.models_knowledge import NamedNamespaces, _SearchHit
+from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.domain.catalog_card import IndexCardType
 from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
 from server.knowledge.domain.lifecycle import LifecycleOption
 from server.live.domain.model import LegResult, ProbeState
+from server.memory.api.models_search import _MemorySearchHit
 from server.memory.domain.quote_turns import LinkKind
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.search_types import RecentNote
@@ -233,6 +241,20 @@ class SearchInput(ReplyChars, PerItemInput):
     # How much the coverage block lists: `summary` keeps it within 1,000 characters,
     # `full` lists every leg, source and namespace; default `summary`.
     coverage: CoverageView = "summary"
+    # Cut each knowledge hit's text to at most this many characters (40 to 4,000) around
+    # the `contains` match, else the part holding the most query words, else its head; a
+    # cut hit carries `snippet_truncated` and a `next` that reads the whole passage. Other
+    # sections' hits are not cut. Unset = the whole passage.
+    snippet_chars: SnippetChars = None
+    # Only these hit fields, by name, in every section; each hit also keeps what
+    # addresses it (a document's `source_uri`, a memory's `memory_key`), its `namespace`,
+    # `ref`, `next` and `source_class`. An unknown name is refused (reason
+    # `unknown_field`). Unset = every field.
+    fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
+    # table: each section's `results` as `columns`, `rows` (one array per hit, null where
+    # a hit lacks the field) and `constants` (the columns equal on every hit). Default
+    # objects: one object per hit.
+    format: ReplyFormat = "objects"
     # How knowledge hits of archived sources and namespaces rank, as on knowledge.search:
     # `include` (the default) keeps their rank, `down_rank` multiplies their score by the
     # namespace's factor, `exclude_archived` leaves them out and counts them in coverage.
@@ -398,6 +420,16 @@ class LiveSearchResults(BaseModel):
 
     live: Literal[True] = True
     results: list[LiveSearchHit] = Field(default_factory=list)
+    # With `format: "table"`, in place of `results` when it holds a hit: the fields of
+    # each row of `rows`, `rows` (one array per hit) and `constants` (the columns equal
+    # on every hit). Absent otherwise.
+    columns: list[str] | None = None
+    rows: Annotated[list[list[Any]] | None, CONTENT] = None
+    constants: Annotated[dict[str, Any] | None, CONTENT] = None
+
+    @model_serializer(mode="wrap")
+    def _drop_table(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return omit_none(handler(self), TABLE_KEYS)  # set by the transport, for a table
 
 
 def _preserve_section_order(value: Any, handler: ValidatorFunctionWrapHandler) -> dict[str, Any]:
@@ -468,6 +500,12 @@ class SearchSection(  # type: ignore[call-arg]  # mypy does not read PEP 728 `ex
     # memory leg's next page, and under `order: "recent"` the knowledge section's reads
     # the next documents. Absent when the section holds every hit it found.
     cut: Cut
+    # With `format: "table"`, in place of `results` when it holds a hit: the fields of each
+    # row of `rows`, `rows` (one array per hit) and `constants` (the columns equal on
+    # every hit).
+    columns: list[str]
+    rows: Annotated[list[list[Any]], CONTENT]
+    constants: Annotated[dict[str, Any], CONTENT]
 
 
 class CatalogSearchHit(BaseModel):
@@ -516,6 +554,10 @@ class CatalogSearchSection(TypedDict, total=False):
     error: str
     skipped: str
     cut_off: str
+    # With `format: "table"`, in place of `results` when it holds a hit.
+    columns: list[str]
+    rows: Annotated[list[list[Any]], CONTENT]
+    constants: Annotated[dict[str, Any], CONTENT]
 
 
 class SearchOutput(BaseModel):
@@ -614,3 +656,33 @@ class SearchOutput(BaseModel):
     # later page it holds the card hits the first page's cut parked, each read again, and
     # is absent when the cut parked none.
     catalog: CatalogSearchSection | None = None
+
+
+# The fields a tracker record of the `tracker` section carries, each where it is set: those
+# of a duplicate-check item the reader acts on, the rest being the fit's bookkeeping.
+TRACKER_HIT_FIELDS: tuple[str, ...] = (
+    "namespace",
+    "kind",
+    "number",
+    "title",
+    "state",
+    "url",
+    "confidence",
+    "relation",
+    "why",
+    # The linked fix or in-progress pull request, and the release
+    "links",
+    "fixed_in",
+    "fixed_in_source",
+    "backported_to",
+)
+# The hit fields `fields` may name: those of a hit of any section but the profile's.
+SEARCH_HIT_FIELDS: frozenset[str] = frozenset().union(
+    _SearchHit.model_fields,
+    _MemorySearchHit.model_fields,
+    _ConversationHit.model_fields,
+    LiveSearchHit.model_fields,
+    CatalogSearchHit.model_fields,
+    SearchSectionHit.__annotations__,
+    TRACKER_HIT_FIELDS,
+)

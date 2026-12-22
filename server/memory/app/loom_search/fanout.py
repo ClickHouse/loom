@@ -47,7 +47,7 @@ from server.core.read_envelope import (
     fanout_leg,
 )
 from server.identity.app.request_scope import request_scope
-from server.knowledge.api.models_docset import LiteralOutcome, LiteralPass
+from server.knowledge.api.models_docset import LiteralOutcome, LiteralPass, shaping_arguments
 from server.knowledge.app import (
     catalog_section,
     coverage_sources,
@@ -1205,18 +1205,27 @@ def _served_memory(
         if (quote := decision_quote(m._quote)) is not None:
             d["quote"] = quote.model_dump()
     moved = frozenset(i for i, (_, m) in models.items() if code_change.moved_for_stale_code(m))
-    # The next page names the readable names alone: the answer names no other.
-    section = memory_section(dumped, plan.query, memory_home(plan), plan.named or ())
+    # The next page names the readable names alone: the answer names no other, and is
+    # shaped as this one is.
+    section = memory_section(
+        dumped, plan.query, memory_home(plan), plan.named or (), request=plan.input
+    )
     return drop_flagged_hits(section), models, found._settled_input, moved
 
 
 def memory_section(
-    dumped: dict[str, Any], query: str, namespace: str, namespaces: Sequence[str] = ()
+    dumped: dict[str, Any],
+    query: str,
+    namespace: str,
+    namespaces: Sequence[str] = (),
+    *,
+    request: SearchInput | None = None,
 ) -> dict[str, Any]:
     """A dumped `memory.search` answer as the memory section of a `search.query` answer
     to `query`, the memory search addressed to `namespace`: its `next_page` handle as the
     section's `cut`, whose `next` reads the memory leg's next page there, where it is
-    parked, over the same named `namespaces`; no `cut` when it has none."""
+    parked, over the same named `namespaces` and shaped as `request` asks
+    (`shaping_arguments`); no `cut` when it has none."""
     out = dict(dumped)
     if next_page := out.pop("next_page", ""):
         arguments: dict[str, Any] = {
@@ -1227,6 +1236,8 @@ def memory_section(
         }
         if namespaces:
             arguments["namespaces"] = list(namespaces)
+        if request is not None:
+            arguments.update(shaping_arguments(request))
         cut = Cut(reason="limit", next=NextCall(op="search.query", arguments=arguments))
         out["cut"] = cut.model_dump(exclude_none=True)
     return out
