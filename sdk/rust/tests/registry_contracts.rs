@@ -5172,6 +5172,11 @@ fn knowledge_outline() {
         "knowledge.outline:title"
     );
     assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.outline:source_class"
+    );
+    assert_eq!(
         encoded["structured"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.outline:structured"
@@ -6942,6 +6947,11 @@ fn knowledge_source_list_org() {
         encoded["next"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.list_org:next"
+    );
+    assert_eq!(
+        encoded["sync_concurrency"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.list_org:sync_concurrency"
     );
 }
 #[test]

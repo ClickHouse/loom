@@ -8634,6 +8634,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "cost.budget_status": {"reply_offset": ""},
     "decision.pr_block": {"reply_offset": ""},
     "decision.review_queue": {"reply_offset": ""},
+    "delegation.list": {"reply_offset": ""},
     "entity.history": {"reply_offset": ""},
     "erasure.status": {"reply_offset": ""},
     "extraction_policy.get": {"reply_offset": ""},
@@ -17383,6 +17384,10 @@ class DelegationGrantOutput(TypedDict, total=False):
 class DelegationListInput(TypedDict, total=False):
     "List the live consents that let bots read as people, each cut to the caller's view"
 
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     scope: NotRequired[Literal["own", "org"]]
     bot: NotRequired[str]
@@ -17394,6 +17399,10 @@ class DelegationListInput(TypedDict, total=False):
 class DelegationListBody(TypedDict, total=False):
     "List the live consents that let bots read as people, each cut to the caller's view"
 
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     scope: NotRequired[Literal["own", "org"]]
     bot: NotRequired[str]
@@ -20805,6 +20814,7 @@ class CoveringRow(TypedDict, total=False):
     source_uri: Required[str]
     title: Required[str]
     text_owner: Required["TextOwner"]
+    source_class: NotRequired[str]
     location: Required[str]
     section: Required[str]
     section_path: NotRequired[list[str]]
@@ -21265,6 +21275,7 @@ class DraftOut(TypedDict, total=False):
     namespace: Required[str]
     source_uri: Required[str]
     title: Required[str]
+    source_class: NotRequired[str]
     author: Required[str]
     author_kind: Required[Literal["person", "agent"]]
     session_id: Required[str]
@@ -21710,6 +21721,7 @@ class GrepLine(TypedDict, total=False):
     context_before: NotRequired[list[str]]
     context_after: NotRequired[list[str]]
     hidden: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class KnowledgeIngestInput(TypedDict, total=False):
@@ -22034,6 +22046,7 @@ class InspectDocument(TypedDict, total=False):
 
     source_uri: Required[str]
     title: Required[str]
+    source_class: NotRequired[str]
     format: Required[str]
     source_scheme: Required[str]
     version: Required[int]
@@ -22775,6 +22788,7 @@ class KnowledgeListEntry(TypedDict, total=False):
     namespace: Required[str]
     source_uri: Required[str]
     title: Required[str]
+    source_class: NotRequired[str]
     topic: NotRequired[str]
     description: NotRequired[str]
     tags: Required[list[str]]
@@ -22902,6 +22916,7 @@ class KnowledgeOutlineOutput(TypedDict, total=False):
     found: Required[bool]
     source_uri: Required[str]
     title: NotRequired[str]
+    source_class: NotRequired[str]
     structured: NotRequired[bool]
     chunk_count: NotRequired[int]
     sections: NotRequired[list["OutlineEntry"]]
@@ -24117,6 +24132,7 @@ class KnowledgeLiveHit(TypedDict, total=False):
     provider: Required[Literal["gdrive", "notion", "linear"]]
     content: NotRequired[str]
     source: Required["LiveSourceRef"]
+    source_class: NotRequired[Literal["external"]]
 
 
 class LiveSourceOutcome(TypedDict, total=False):
@@ -25061,6 +25077,7 @@ class KnowledgeSourceListOrgOutput(TypedDict, total=False):
     sources: NotRequired[list["OrgSourceRow"]]
     live: NotRequired[list["OrgLiveRow"]]
     next: NotRequired[Optional["NextCall"]]
+    sync_concurrency: NotRequired[Optional[int]]
 
 
 class OrgSourceRow(TypedDict, total=False):
@@ -30560,6 +30577,7 @@ class HookDocumentRow(TypedDict, total=False):
     source_uri: Required[str]
     title: Required[str]
     text_owner: Required["TextOwner"]
+    source_class: NotRequired[str]
     location: Required[str]
     section: Required[str]
     section_path: NotRequired[list[str]]
@@ -30576,7 +30594,6 @@ class HookDocumentRow(TypedDict, total=False):
     text: NotRequired[str]
     substituted: NotRequired[str]
     author_kind: NotRequired[Literal["person", "agent", "worker"]]
-    source_class: NotRequired[str]
     pointer: Required[str]
     note: NotRequired[str]
     checkout: NotRequired[Optional["CheckoutLinesOut"]]
@@ -30630,6 +30647,7 @@ class AnchoredSection(TypedDict, total=False):
     section_path: NotRequired[list[str]]
     ordinal: NotRequired[int]
     text_owner: Required["TextOwner"]
+    source_class: NotRequired[str]
     mark: NotRequired[Optional["MarkOut"]]
     write_mode: Required[
         Literal[

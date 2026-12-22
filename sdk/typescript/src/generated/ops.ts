@@ -2909,7 +2909,7 @@ export interface CodeRenamePlanOutput {
 
 export interface CodeRepoAddInput {
   org: string;
-  /** GitHub owner/name or an HTTPS/SSH Git URL. */
+  /** GitHub owner/name or an HTTPS/SSH Git URL; on a single-user server also an absolute path, or its file:// URL, under a directory LOOM_CODE_LOCAL_ROOTS lists. */
   repo: string;
   branch?: string;
   /** The stem of the index's namespace: `code-<name>` for a `main` or `master` branch, `code-<name>-<branch>` for any other, in place of the last segment of the repo */
@@ -2960,7 +2960,7 @@ export interface CodeRepoRemoteBranchesInput {
   reply_chars?: number | null;
   /** The org adding the repository. */
   org: string;
-  /** GitHub owner/name or an HTTPS/SSH Git URL. */
+  /** GitHub owner/name or an HTTPS/SSH Git URL; on a single-user server also an absolute path, or its file:// URL, under a directory LOOM_CODE_LOCAL_ROOTS lists. */
   repo: string;
   /** Token for a private HTTPS remote; used once. */
   access_token?: string;
@@ -6150,6 +6150,10 @@ export interface DelegationGrantOutput {
 }
 
 export interface DelegationListInput {
+  reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
   /** The org; the token's. */
   org: string;
   /** `own`: the consents you gave. `org`: every person's, for an org admin. Default `own`. */
@@ -8749,6 +8753,7 @@ export interface CoveringRow {
   source_uri: string;
   title: string;
   text_owner: TextOwner;
+  source_class?: string;
   location: string;
   section: string;
   section_path?: string[];
@@ -9065,6 +9070,7 @@ export interface DraftOut {
   namespace: string;
   source_uri: string;
   title: string;
+  source_class?: string;
   author: string;
   author_kind: "person" | "agent";
   session_id: string;
@@ -9411,6 +9417,7 @@ export interface GrepLine {
   context_before?: string[];
   context_after?: string[];
   hidden?: string;
+  source_class?: string;
 }
 
 export interface KnowledgeGrepOutput {
@@ -9623,6 +9630,7 @@ export interface DecisionStage {
 export interface InspectDocument {
   source_uri: string;
   title: string;
+  source_class?: string;
   format: string;
   source_scheme: string;
   version: number;
@@ -10199,6 +10207,7 @@ export interface KnowledgeListEntry {
   namespace: string;
   source_uri: string;
   title: string;
+  source_class?: string;
   topic?: string;
   description?: string;
   tags: string[];
@@ -10318,6 +10327,7 @@ export interface KnowledgeOutlineOutput {
   found: boolean;
   source_uri: string;
   title?: string;
+  source_class?: string;
   structured?: boolean;
   chunk_count?: number;
   sections?: OutlineEntry[];
@@ -11132,6 +11142,7 @@ export interface KnowledgeLiveHit {
   provider: "gdrive" | "notion" | "linear";
   content?: string;
   source: LiveSourceRef;
+  source_class?: "external";
 }
 
 export interface LiveSourceOutcome {
@@ -12221,6 +12232,7 @@ export interface KnowledgeSourceListOrgOutput {
   sources?: OrgSourceRow[];
   live?: OrgLiveRow[];
   next?: NextCall | null;
+  sync_concurrency?: number | null;
 }
 
 export interface KnowledgeSourceLiveInput {
@@ -16401,6 +16413,7 @@ export interface HookDocumentRow {
   source_uri: string;
   title: string;
   text_owner: TextOwner;
+  source_class?: string;
   location: string;
   section: string;
   section_path?: string[];
@@ -16417,7 +16430,6 @@ export interface HookDocumentRow {
   text?: string;
   substituted?: string;
   author_kind?: "person" | "agent" | "worker";
-  source_class?: string;
   pointer: string;
   note?: string;
   checkout?: CheckoutLinesOut | null;
@@ -16463,6 +16475,7 @@ export interface AnchoredSection {
   section_path?: string[];
   ordinal?: number;
   text_owner: TextOwner;
+  source_class?: string;
   mark?: MarkOut | null;
   write_mode: "publish" | "draft" | "protected" | "repository" | "source" | "source_draft" | "source_protected" | "file" | "file_protected" | "file_refused";
   edit_line: string;
@@ -26173,7 +26186,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.review_queue", group: "decision", method: "reviewQueue", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "delegation.consent_link", group: "delegation", method: "consentLink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
   { name: "delegation.grant", group: "delegation", method: "grant", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
-  { name: "delegation.list", group: "delegation", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "delegation.list", group: "delegation", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "delegation.revoke", group: "delegation", method: "revoke", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "entity.decide", group: "entity", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "entity.history", group: "entity", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },

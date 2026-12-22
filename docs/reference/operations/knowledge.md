@@ -1061,6 +1061,7 @@ A document's table of contents, as recorded on its chunks at ingest, and optiona
 | `found` | `bool` | False when no live document has this `source_uri`; the rest is then empty. |
 | `source_uri` | `str` | Echo of the input `source_uri`. |
 | `title` | `str` | Document title. |
+| `source_class` | `str` | The document's source class: `imported` or `external` for text copied from outside Loom or read live, whose title and section text an MCP reply fences (not the headings `sections` lists); '' when nothing was found. |
 | `structured` | `bool` | True when the chunks carry section headings; False means `sections` is empty. |
 | `chunk_count` | `int` | How many chunks the document has for the current embedding model. |
 | `sections` | `list[_OutlineEntry]` | The table of contents in document order: each heading's path, depth, chunks and size. |
@@ -1867,6 +1868,7 @@ Every source of the org, a page at a time, for an org admin.
 | `sources` | `list[OrgSourceRow]` | The document sources, by namespace and name (rows=synced). |
 | `live` | `list[OrgLiveRow]` | The live registrations, by namespace and name (rows=live). |
 | `next` | `NextCall \| None` | The call that reads the next page; null on the last. |
+| `sync_concurrency` | `int \| None` | Sync turns run at once on each pod that runs sync turns (knowledge_source_sync_concurrency); null when this server does not report it. |
 
 ## `knowledge.source.live`
 

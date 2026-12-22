@@ -1086,7 +1086,7 @@
    "pass_callable": {
     "id": "server.knowledge.workers.source_sync:run_pass"
    },
-   "sharded": false
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,
@@ -4192,7 +4192,7 @@
    "pass_callable": {
     "id": "server.knowledge.workers.source_sync:run_pass"
    },
-   "sharded": false
+   "sharded": true
   },
   {
    "behind_interval_seconds": null,

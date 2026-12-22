@@ -290,17 +290,17 @@ async def newest_documents(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The newest live documents, at most `limit`, ties broken by source_uri, with their
-    revision and the ingestion that published them ('' for a text write). `exclude` sets
-    its values in the statement's parameters and returns a term over `namespace` and
-    `source_uri` for the rows the listing leaves out, which take no place of the
-    `limit`; '' leaves out none."""
+    source class, revision and the ingestion that published them ('' for a text write).
+    `exclude` sets its values in the statement's parameters and returns a term over
+    `namespace` and `source_uri` for the rows the listing leaves out, which take no place
+    of the `limit`; '' leaves out none."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "lim": limit}
     left_out = exclude(params) if exclude is not None else ""
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT source_uri, title, version, revision, ingestion_id, ingested_at,
-               {FORMAT_SQL} AS doc_format, {SCHEME_SQL} AS source_scheme,
-               {_COVERAGE_COLUMNS}
+        SELECT source_uri, title, toString(source_class) AS source_class, version, revision,
+               ingestion_id, ingested_at, {FORMAT_SQL} AS doc_format,
+               {SCHEME_SQL} AS source_scheme, {_COVERAGE_COLUMNS}
         {_DOCS} AND superseded_at IS NULL{f" AND {left_out}" if left_out else ""}
         ORDER BY ingested_at DESC, source_uri DESC
         LIMIT {{lim:UInt32}}
@@ -316,9 +316,9 @@ async def one_document(
     with `superseded_at`; empty when the namespace has none there."""
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT source_uri, title, version, revision, ingestion_id, ingested_at,
-               superseded_at, {FORMAT_SQL} AS doc_format, {SCHEME_SQL} AS source_scheme,
-               {_COVERAGE_COLUMNS}
+        SELECT source_uri, title, toString(source_class) AS source_class, version, revision,
+               ingestion_id, ingested_at, superseded_at, {FORMAT_SQL} AS doc_format,
+               {SCHEME_SQL} AS source_scheme, {_COVERAGE_COLUMNS}
         {_DOCS} AND source_uri = {{uri:String}}
         LIMIT 1
         """,
