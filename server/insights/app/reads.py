@@ -40,7 +40,6 @@ from server.core.read_envelope import NextCall
 from server.identity.app.policy_gate import gate_row
 from server.insights.api.models_reads import AuditReadsInput, AuditReadsOutput, ReceiptRow
 from server.insights.store import receipts
-from server.insights.store.receipts import ReadsScope
 from server.memory.app.read_receipts import MIGRATION_V2
 from server.operations.base import Role
 from server.settings import settings
@@ -169,7 +168,7 @@ async def _administered_collections(auth: AuthInfo, org: str, readable: list[str
     return sorted(ns for ns, role in roles.items() if role is not None and role >= Role.ADMIN)
 
 
-async def reads_scope(org: str, namespace: str | None) -> ReadsScope | None:
+async def reads_scope(org: str, namespace: str | None) -> receipts.ReadsScope | None:
     """The receipts the request's caller reads in `org`. A named namespace the caller
     cannot read answers None (an empty page, which confirms nothing), one it reads without
     being its admin a 403. With none named: a platform admin's view of every namespace
@@ -187,12 +186,14 @@ async def reads_scope(org: str, namespace: str | None) -> ReadsScope | None:
         if not await _admin_on(org, namespace):
             raise AuthInsufficientError(_NOT_ADMIN)
         await gate_row("audit.reads")
-        return ReadsScope(" AND namespace = {ns:String}", {"ns": namespace})
+        return receipts.ReadsScope(" AND namespace = {ns:String}", {"ns": namespace})
     auth = context.current_auth()
     claim = None if auth is None else _write_claim(auth, org)
     if auth is None or (claim is None and auth.has_role(Role.PLATFORM_ADMIN)):
         view = await context.every_namespace_scope(org)
-        return ReadsScope(view.where, dict(view.params), private=True) if view.accessible else None
+        if not view.accessible:
+            return None
+        return receipts.ReadsScope(view.where, dict(view.params), private=True)
     gate = authz.CachedGate(auth, org)
     if claim is None and _admin_on_the_org(auth, org):
         # One registry read answers the view's repositories and the admin check of each.
@@ -215,7 +216,7 @@ async def reads_scope(org: str, namespace: str | None) -> ReadsScope | None:
             "col_prefix": COLLECTION_PREFIX,
             "col_admin": await _administered_collections(auth, org, view.collections()),
         }
-        return ReadsScope(where + _ADMIN_COLLECTIONS, params)
+        return receipts.ReadsScope(where + _ADMIN_COLLECTIONS, params)
     # Never `resolve_org_scope` alone: a member's list holds its viewer namespaces too.
     member = await context.rollup_member_namespaces(org)
     # The write claim admits its names at admin where the token reads them, as its `*`
@@ -227,7 +228,9 @@ async def reads_scope(org: str, namespace: str | None) -> ReadsScope | None:
     administered = [ns for ns in candidates if ns not in refused]
     if not administered:
         raise AuthInsufficientError(_NO_NAMESPACE)
-    return ReadsScope(" AND namespace IN {ns_list:Array(String)}", {"ns_list": administered})
+    return receipts.ReadsScope(
+        " AND namespace IN {ns_list:Array(String)}", {"ns_list": administered}
+    )
 
 
 async def receipt_filters(input: AuditReadsInput) -> tuple[str, dict[str, Any]]:

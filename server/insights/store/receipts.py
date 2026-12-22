@@ -222,13 +222,13 @@ def export_keyset(store: Store) -> str:
     return f" AND ({term})"
 
 
-def export_sql(store: Store, scope: ReadsScope, where: str, *, after: bool) -> str:
+def export_sql(store: Store, scope: ReadsScope, where: str, *, resume: bool) -> str:
     keys = ", ".join(column for column, _ in EXPORT_KEYS[store])
     return (
         f"SELECT '{store}' AS store, {PAGE_COLUMNS} FROM {TABLES[store]}"
         " PREWHERE org = {org:String} AND ts >= {lo:DateTime} AND ts < {hi:DateTime}"
         f"{_prewhere(store, scope)}"
-        f" WHERE 1 = 1{where}{export_keyset(store) if after else ''}"
+        f" WHERE 1 = 1{where}{export_keyset(store) if resume else ''}"
         f" ORDER BY {keys} LIMIT {{limit:UInt32}} WITH TIES"
     )
 
@@ -272,13 +272,13 @@ async def read_export_page(
     bound = {**scope.params, **params, "org": org, "lo": since, "hi": until}
     rows: list[dict[str, Any]] = []
     for store in stores:
-        resume = after is not None and after.store == store
-        keyset = (
-            {f"a{i}": v for i, v in enumerate(after.key)} if resume and after is not None else {}
-        )
+        # The walk resumes past `after` in its store; a later store starts at its first key.
+        keyset: dict[str, Any] = {}
+        if after is not None and after.store == store:
+            keyset = {f"a{i}": v for i, v in enumerate(after.key)}
         want = limit - len(rows)
         got = await ch.query_all(
-            export_sql(store, scope, where, after=resume),
+            export_sql(store, scope, where, resume=bool(keyset)),
             params={**bound, **keyset, "limit": want},
             settings={"max_block_size": GRANULE_ROWS, "read_in_order_use_buffering": 0},
         )

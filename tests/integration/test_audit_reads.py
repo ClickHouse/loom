@@ -171,13 +171,18 @@ def _keys(response: httpx.Response) -> list[str]:
 @pytest.fixture(scope="module")
 def shape(ch_client: Any) -> dict[str, str]:
     """Two namespaces of the org with three ordinary receipts each, and three private
-    receipts of a mirror leg."""
+    receipts of a mirror leg, all read by one reader no other case names."""
     n1, n2 = _ns("n1"), _ns("n2")
-    _insert(ch_client, "loom.read_receipts", [_receipt(ns, i) for ns in (n1, n2) for i in range(3)])
+    reader = f"shape-{uuid.uuid4().hex[:6]}@example.com"
+    ordinary = [_receipt(ns, i, actor=reader) for ns in (n1, n2) for i in range(3)]
+    _insert(ch_client, "loom.read_receipts", ordinary)
     mirror = f"acl-{uuid.uuid4().hex[:24]}"
-    private = [_receipt(mirror, 10 + i, operation="knowledge.get", leg="live") for i in range(3)]
+    private = [
+        _receipt(mirror, 10 + i, operation="knowledge.get", leg="live", actor=reader)
+        for i in range(3)
+    ]
     _insert(ch_client, "loom.read_receipts_private", private)
-    return {"n1": n1, "n2": n2}
+    return {"n1": n1, "n2": n2, "reader": reader}
 
 
 @pytest.fixture(scope="module")
@@ -230,20 +235,23 @@ def test_a_viewer_is_refused_and_the_namespaces_admin_served(
 def test_only_a_platform_admin_reads_the_private_receipts(
     control_plane_url: str, shape: dict[str, str], tokens: dict[str, str]
 ) -> None:
-    admin = _post(control_plane_url, tokens["n1_admin"], {"org": ORG}).json()
+    # The reader filter keeps each page to this case's receipts, whatever other cases
+    # write into the org and whenever they run.
+    body = {"org": ORG, "actor": [shape["reader"]]}
+    admin = _post(control_plane_url, tokens["n1_admin"], body).json()
     assert admin["private_read"] is False
-    assert not [row for row in admin["rows"] if row["store"] == "private"]
-    platform = _post(control_plane_url, tokens["platform"], {"org": ORG}).json()
+    assert {(row["store"], row["namespace"]) for row in admin["rows"]} == {
+        ("ordinary", shape["n1"])
+    }
+    platform = _post(control_plane_url, tokens["platform"], body).json()
     assert platform["private_read"] is True
     private = [row for row in platform["rows"] if row["store"] == "private"]
     assert len(private) == 3
     # A private receipt names no version and no hash, and its namespace as a code.
     assert {row["namespace"] for row in private} == {"mirror"}
     assert all(row["version"] is None and row["content_sha256"] is None for row in private)
-    assert {row["namespace"] for row in platform["rows"] if row["store"] == "ordinary"} >= {
-        shape["n1"],
-        shape["n2"],
-    }
+    ordinary = {row["namespace"] for row in platform["rows"] if row["store"] == "ordinary"}
+    assert ordinary == {shape["n1"], shape["n2"]}
 
 
 def test_each_filter_returns_exactly_the_rows_it_matches(

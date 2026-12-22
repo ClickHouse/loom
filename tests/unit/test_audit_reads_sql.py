@@ -186,14 +186,14 @@ def test_the_export_keyset_is_nested_ors_over_the_key_with_every_value_bound() -
         " AND (namespace > {a0:String} OR (namespace = {a0:String} AND (ts > {a1:DateTime}"
         " OR (ts = {a1:DateTime} AND (item_key > {a2:String})))))"
     )
-    ordinary = receipts.export_sql("ordinary", SCOPE, "", after=True)
+    ordinary = receipts.export_sql("ordinary", SCOPE, "", resume=True)
     # A page ends at a key, its ties included: an order past the sort key would read on
     # to the end of the window.
     assert ordinary.endswith(
         "ORDER BY namespace, kind, item_key, ts LIMIT {limit:UInt32} WITH TIES"
     )
     assert "{a3:DateTime}" in ordinary and "receipt_id) >" not in ordinary
-    assert "{a0" not in receipts.export_sql("ordinary", SCOPE, "", after=False)
+    assert "{a0" not in receipts.export_sql("ordinary", SCOPE, "", resume=False)
 
 
 async def test_the_export_reads_the_private_store_once_the_ordinary_one_runs_out() -> None:
