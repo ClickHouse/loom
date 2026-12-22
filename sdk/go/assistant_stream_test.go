@@ -246,8 +246,8 @@ func TestAssistantStreamSkipsUnknownLoomEvents(t *testing.T) {
 	}
 }
 
-// The server's last event before [DONE] carries the answer's completion and no choices, so
-// it is no text after the final citations.
+// The server's last event before [DONE] is loom.done, which this reader skips. It carries
+// no choices, so a reader that takes any event with choices for text reads past it too.
 func TestAssistantStreamReadsTheCompletionAfterTheCitations(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeAssistantEvent(w,
