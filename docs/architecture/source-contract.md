@@ -598,24 +598,35 @@ withhold card whose source is removed counts for no source added again under its
 ### Card examples
 
 A card's examples are the questions its admin says the source answers, each with the
-facet tags it filters by and the fields it relies on
-([card examples](../features/knowledge.md#card-examples-and-field-checks)).
-`catalog_probe.run` searches each example the card shows over the source's copies as a
-viewer of the namespace in no group, so it proves what any reader finds and nothing a
-mirror's access lists keep to their readers; its results index the shown list, so an
-example the lint now catches is neither run nor shown. It calls the search past the
-transport, so it passes the namespace's gate itself first: a collection admits only
-through grants and a restricted namespace only through a grant of the reader's own, and
-the probe holds none, so there every example is `unknown`. It takes no lease: it writes
-only its probe row in the source's namespace, and of two runs at once the newest row is
-read. The update that changes the examples starts a run without waiting for it; the
-catalogue leg's probe lane runs the examples again when the probe row was made for other
-examples (it names their digest) or is a day old, one card at a time beside the retags. A
-run that could not search an example, or whose search found nothing while it noted a part
-it could not read (a mirror's unread evidence), records it as `unknown`, which flags
-nothing, so an embedder or evidence outage raises no incident. A failed check of a
-mirror's candidates is noted for no reader, so that the answer says nothing of what
-matched, and the probe reads it as any reader does: `no_hit`.
+facet tags it filters by, the fields it relies on, and optionally the read that answers
+it and what the answer must show
+([card examples](../features/knowledge.md#card-examples-and-field-checks),
+[example questions](../features/knowledge.md#example-questions)). `catalog_probe.run`
+runs each example the card shows as a viewer of the namespace in no group, so it proves
+what any reader finds and nothing a mirror's access lists keep to their readers; its
+results index the shown list, so an example the lint now catches is neither run nor
+shown. For each it first searches the catalogue for the question and records where the
+card ranks, then makes the example's read: its expected call, kept to the namespace by
+`namespace_scope: "this"` and the reserved arguments, else a search of the source's
+copies. The row holds outcomes, reasons and ranks, never what a read answered. The probe
+calls each op's handler without the read receipts and served keys a request records,
+since its answers reach no one. It calls them past the transport, so it passes the
+namespace's gate itself first: a collection admits only through grants and a restricted
+namespace only through a grant of the reader's own, and the probe holds none, so there
+every example is `unknown`. It takes no lease: it writes only its probe row in the
+source's namespace, and of two runs at once the newest row is read. The update that
+changes the examples starts a run without waiting for it; the catalogue leg's probe lane
+runs the examples again when the probe row was made for other examples (it names their
+digest) or is a day old, one card at a time beside the retags. A run that could not make
+an example's read, or whose read missed while it noted a part it could not read (a
+mirror's unread evidence), records it as `unknown`, which flags nothing, so an embedder
+or evidence outage raises no incident; so does a read refused with a 429 or a 5xx, or
+failing any other way than a refusal, while any other 4xx, and arguments the op no
+longer takes, are the example's fault (`call_refused:<CODE>`). With the embedder down
+the catalogue search serves only the cards a question names, so the card's place is
+none rather than 0. A failed check of a mirror's candidates is noted for no reader, so
+that the answer says nothing of what matched, and the probe reads it as any reader does:
+`no_hit`.
 
 A source's fields come from the server, not from its worker. At the end of a full
 listing that completed (a worker's `done` commit of a whole listing, or a native turn

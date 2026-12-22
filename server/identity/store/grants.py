@@ -105,6 +105,7 @@ async def pending_to_decide(
     subjects: list[str],
     *,
     claim: list[str] | None,
+    within: list[str] | None = None,
     after: PendingCursor | None = None,
     limit: int = 500,
     ch: _CHClient | None = None,
@@ -114,8 +115,8 @@ async def pending_to_decide(
     their own: those in the namespaces where they hold an active admin grant
     (`has_admin`) and those in the namespaces where nobody does, on an active directory
     row the directory does not restrict, that `claim` reaches: every one for None, the
-    ones it names for a list, none for []. One pass over the org's grants serves the
-    approvals bell.
+    ones it names for a list, none for []. `within` names the only namespaces read (None:
+    every one). One pass over the org's grants serves the approvals bell.
 
     Returns the window and, when it is full, the cursor the next window starts `after`."""
     since_s, after_ns, after_subject = after or (0, "", "")
@@ -132,6 +133,8 @@ async def pending_to_decide(
             after_ns,
             after_subject,
             int(limit),
+            within is not None,
+            within or [],
         )
         return _pending_window(rows, limit)
     ch = ch or _default_client()
@@ -161,6 +164,7 @@ async def pending_to_decide(
                            ) AS requests
                     FROM loom.namespace_grants FINAL
                     WHERE org = {org:String}
+                      AND (NOT {bounded:Bool} OR namespace IN {within:Array(String)})
                     GROUP BY namespace
                     HAVING notEmpty(requests) AND (own > 0 OR (admins = 0 AND {without:Bool}))
                 )
@@ -191,6 +195,8 @@ async def pending_to_decide(
                 "after_ns": after_ns,
                 "after_subject": after_subject,
                 "lim": int(limit),
+                "bounded": within is not None,
+                "within": within or [],
             },
         )
     return _pending_window(rows, limit)
@@ -215,7 +221,7 @@ WITH admins AS (
            count(*) FILTER (WHERE role = 'admin' AND {LIVE_GRANT} AND subject = ANY($2::text[]))
                AS own
     FROM loom.namespace_grants
-    WHERE org = $1
+    WHERE org = $1 AND (NOT $11 OR namespace = ANY($12::text[]))
     GROUP BY namespace
 ), requests AS (
     SELECT g.namespace, g.subject, g.role, g.status, g.pending_role, g.pending_since,
@@ -346,24 +352,28 @@ _PEOPLE_PAGE = (
 
 
 async def active_on(
-    org: str, namespace: str, *, ch: _CHClient | None = None
+    org: str, namespace: str, *, limit: int | None = None, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """(subject, role) of every active grant on (org, namespace), with no limit."""
+    """(subject, role) of every active grant on (org, namespace), at most `limit` of
+    them (None: no limit)."""
     if pg.enabled():
         return await pg.fetch_rows(
             "SELECT subject, role FROM loom.namespace_grants"
-            f" WHERE org = $1 AND namespace = $2 AND {LIVE_GRANT}",
+            f" WHERE org = $1 AND namespace = $2 AND {LIVE_GRANT} LIMIT $3",
             org,
             namespace,
+            limit,
         )
     ch = ch or _default_client()
+    bound = "" if limit is None else "LIMIT {limit:UInt32}"
     return await ch.query_all(
-        """
+        f"""
         SELECT subject, role FROM loom.namespace_grants FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND {live}
-        """.replace("{live}", LIVE_GRANT),
-        params={"org": org, "ns": namespace},
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND {LIVE_GRANT}
+        {bound}
+        """,
+        params={"org": org, "ns": namespace, "limit": limit},
     )
 
 

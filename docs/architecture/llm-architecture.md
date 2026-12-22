@@ -158,17 +158,18 @@ which only a count reads.
   both kinds of length answer to a caller that sends many inputs. The Bedrock client
   keeps none of the provider's words, so for `bedrock` the check before the call is the
   only refusal. Each refusal counts `loom.embed.inputs_refused{model}`.
-- **Cut.** A query, a memory, a code chunk, a tracker item, a conversation excerpt and a
-  knowledge-gap head are cut to the limit before they are sent: the longest head that
-  holds the mark `…[truncated for embedding]` within the limit by the embedder's own
-  count (`server/core/token_counter.py`, `fit_text`). The sentence window a search
-  narrows a hit to, cut from a stored chunk that another embedder or window setting
-  sized, takes the same cut. A document window is sized in the embedder's tokens, its
-  context included, so it fits and is never cut ([chunking](chunking.md)). A cut counts
-  its text many times, so a batch is cut on a worker thread, off the event loop
-  (`documents.fit_inputs`). Only what is embedded is cut; the stored text keeps its whole
-  content. Each cut counts `loom.embed.inputs_cut{path}`, `path` naming who sent it
-  (`query`, `memory`, `code`, `tracker`, `conversation`, `span`).
+- **Cut.** A query, a memory, a code chunk, a tracker item, a conversation excerpt, a
+  catalogue index line and a knowledge-gap head are cut to the limit before they are
+  sent: the longest head that holds the mark `…[truncated for embedding]` within the
+  limit by the embedder's own count (`server/core/token_counter.py`, `fit_text`). The
+  sentence window a search narrows a hit to, cut from a stored chunk that another
+  embedder or window setting sized, takes the same cut. A document window is sized in
+  the embedder's tokens, its context included, so it fits and is never cut
+  ([chunking](chunking.md)). A cut counts its text many times, so a batch is cut on a
+  worker thread, off the event loop (`documents.fit_inputs`). Only what is embedded is
+  cut; the stored text keeps its whole content. Each cut counts
+  `loom.embed.inputs_cut{path}`, `path` naming who sent it (`query`, `memory`, `code`,
+  `tracker`, `conversation`, `span`, `catalog`).
 
 ### Provider calls
 

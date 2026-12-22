@@ -50,6 +50,7 @@ from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
 from server.settings import settings
+from tests.unit.fusion_fake import DEFAULT_FUSION
 
 ORG, NS, MODEL, WIDTH = "acme", "docs", "m", 3072
 GIB = 1 << 30
@@ -444,6 +445,8 @@ async def test_the_status_plans_for_the_rows_a_default_search_asks_its_vector_le
         [0.0] * WIDTH,
         pool,
         knowledge_search._Dropped(),
+        rewrite_vec=[],
+        fusion=DEFAULT_FUSION,
     )
 
     await run([NS])

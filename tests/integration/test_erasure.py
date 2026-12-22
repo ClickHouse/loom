@@ -16,6 +16,7 @@ Verifies:
   - a ledger row past 89 days is not served
   - an erasure drops the index table's partitions of the namespaces in scope and its
     census counts none left; another namespace's index stays
+  - a user or namespace erasure revokes the consents of its scope, then deletes them
 """
 
 from __future__ import annotations
@@ -577,6 +578,92 @@ async def test_memory_delete_still_tombstones_and_an_erasure_deletes_the_tombsto
     result = await admin_agent.erasure.request_user_id(user, requester="ops@example.com")
     assert result["status"] == "completed"
     assert "scratch" not in await keys()
+
+
+# ============================================================
+# a bot's consents to read as a person
+# ============================================================
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_an_erasure_revokes_then_deletes_the_consents_of_its_scope(
+    admin_agent, ch_client
+) -> None:
+    """The consent a user gave a bot, and another person's consent naming a namespace, are
+    revoked (their ids refused as the parent of a token) and then deleted, every version,
+    by a user and a namespace erasure; a consent outside both scopes stays. The consent
+    that names the namespace was renewed to add it, so its first version does not: that
+    version goes too, or it would be served as the consent again. A consent renewed to
+    drop the namespace stays live as its newest version, and only its first version,
+    which names the namespace, goes."""
+    from loom import Agent
+
+    from server.auth import consent, revocation
+    from tests.integration import _in_process
+
+    org, tag = "erasure-test-org", uuid.uuid4().hex[:6]
+    user, other, ns = f"ada-{tag}", f"bob-{tag}", f"erase-consent-{tag}"
+    bot = f"helper{tag}"
+
+    async def given(person: str, namespaces: list[str]) -> str:
+        async with _in_process.stores():
+            roles = [(n, "viewer") for n in namespaces]
+            seen = consent.Seen()
+            await consent.record(org, bot, person, roles=roles, days=30, seen=seen)
+        assert seen.consent is not None
+        return seen.consent.consent_id
+
+    def naming(cid: str) -> int:
+        return int(
+            ch_client.query(
+                "SELECT count() FROM loom.delegation_consents WHERE org = {org:String}"
+                " AND consent_id = {cid:String} AND arrayExists(p -> p.1 = {ns:String}, ns_roles)",
+                parameters={"org": org, "cid": cid, "ns": ns},
+            ).result_rows[0][0]
+        )
+
+    def stored(ids: list[str]) -> set[str]:
+        rows = ch_client.query(
+            "SELECT consent_id FROM loom.delegation_consents"
+            " WHERE org = {org:String} AND consent_id IN {ids:Array(String)}",
+            parameters={"org": org, "ids": ids},
+        ).result_rows
+        return {r[0] for r in rows}
+
+    async def revoked(cid: str) -> bool:
+        async with _in_process.stores():
+            return await revocation.revoked_outright(cid)
+
+    async with Agent(
+        org=org, namespace=ns, agent="seeder", base_url=admin_agent.transport._base_url
+    ) as a:  # the namespace exists: it holds a row
+        await a.memory.set("k1", "a row of the namespace", memory_type="semantic")
+    users = await given(user, [admin_agent.namespace])
+    named = await given(other, [admin_agent.namespace])
+    assert await given(other, [admin_agent.namespace, ns]) == named  # a renewal that widens
+    kept = await given(f"cy-{tag}", [admin_agent.namespace])
+    narrowed = await given(f"di-{tag}", [admin_agent.namespace, ns])
+    assert await given(f"di-{tag}", [admin_agent.namespace]) == narrowed  # one that narrows
+    assert stored([users, named, kept]) == {users, named, kept}
+
+    by_user = await admin_agent.erasure.request_user_id(user, requester="ops@example.com")
+    assert by_user["status"] == "completed"
+    steps = {s["step"]: s for s in by_user["steps"]}
+    assert steps["delegation_consents.delete"]["rows_affected"] >= 1
+    assert stored([users]) == set() and await revoked(users)
+
+    by_ns = await admin_agent.erasure.request_namespace(ns, requester="ops@example.com")
+    assert by_ns["status"] == "completed"
+    assert stored([named]) == set() and await revoked(named)
+    async with _in_process.stores():
+        assert await consent.live(org, bot, other) is None
+    assert stored([kept]) == {kept} and not await revoked(kept)
+    assert not await revoked(narrowed) and naming(narrowed) == 0
+    async with _in_process.stores():
+        still = await consent.live(org, bot, f"di-{tag}")
+    assert still is not None and still.consent_id == narrowed
+    assert still.namespaces == (admin_agent.namespace,)
 
 
 # ============================================================

@@ -1132,6 +1132,149 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it("lists the branches that take the trunk's readers apart from those that keep their own, and none for the trunk", async () => {
+    const user = userEvent.setup();
+    const a = actions();
+    a.code.onSetAccess = vi.fn();
+    const admin = { my_role: "admin", my_status: "member", trunk_namespace: "code-clickhouse" } as const;
+    const [card] = buildCards(
+      [
+        branch({ ...admin, inheritance: "" }),
+        branch({ ...admin, namespace: "code-clickhouse-26-8", branch: "26.8", inheritance: "inherits" }),
+        branch({
+          ...admin,
+          namespace: "code-clickhouse-26-7",
+          branch: "26.7",
+          inheritance: "off",
+          inheritance_blocked_by: "join_policy",
+        }),
+      ],
+      [],
+    );
+    render(<RepositoryCard card={card} busy={null} code={a.code} record={a.record} defaultOpen />);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const list = screen.getByRole("list", { name: "Trunk readers" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["26.8 · Takes the trunk's readers"]);
+    const own = screen.getByRole("list", { name: "Own readers" });
+    expect(within(own).getAllByRole("listitem")).toHaveLength(1);
+    expect(own).toHaveTextContent("26.7 · Keeps its own readers: stricter join rule");
+    // The branch apart has its own controls; the trunk's say what they reach.
+    expect(within(own).getByRole("group", { name: "Access to 26.7" })).toBeInTheDocument();
+    expect(screen.getByText("Applies to the trunk and every branch that takes its readers.")).toBeInTheDocument();
+  });
+
+  it("saves the trunk's access on the trunk and a branch's own on that branch", async () => {
+    const user = userEvent.setup();
+    const a = actions();
+    a.code.onSetAccess = vi.fn();
+    const admin = {
+      my_role: "admin",
+      my_status: "member",
+      repo: "acme/widgets",
+      trunk_namespace: "code-widgets",
+    } as const;
+    const trunk = branch({ ...admin, namespace: "code-widgets", branch: "main", inheritance: "" });
+    const apart = branch({
+      ...admin,
+      namespace: "code-widgets-1-0",
+      branch: "1.0",
+      join_policy: "approval",
+      inheritance: "off",
+      inheritance_blocked_by: "field",
+    });
+    const [card] = buildCards([trunk, apart], []);
+    render(<RepositoryCard card={card} busy={null} code={a.code} record={a.record} defaultOpen />);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const panel = screen.getByRole("region", { name: "Access to acme/widgets" });
+    await user.click(within(panel).getAllByRole("button", { name: "Join policy" })[0]);
+    await user.click(await screen.findByText("closed — invitation only"));
+    await user.click(within(panel).getAllByRole("button", { name: "Save access" })[0]);
+    const own = within(panel).getByRole("group", { name: "Access to 1.0" });
+    await user.click(within(own).getByRole("button", { name: "Join policy" }));
+    await user.click(await screen.findByText("open — joins at once, read-only"));
+    await user.click(within(own).getByRole("button", { name: "Save access" }));
+    expect(vi.mocked(a.code.onSetAccess).mock.calls.map(([, b, ...rest]) => [b.namespace, ...rest])).toEqual([
+      ["code-widgets", "standard", "closed", false],
+      ["code-widgets-1-0", "standard", "open", false],
+    ]);
+  });
+
+  it("the Inherit trunk access switch turns a branch's trunk readers off and on", async () => {
+    const user = userEvent.setup();
+    const a = actions();
+    a.code.onSetAccess = vi.fn();
+    a.code.onSetInheritance = vi.fn();
+    const admin = {
+      my_role: "admin",
+      my_status: "member",
+      repo: "acme/widgets",
+      trunk_namespace: "code-widgets",
+    } as const;
+    const [card] = buildCards(
+      [
+        branch({ ...admin, namespace: "code-widgets", branch: "main", inheritance: "" }),
+        branch({ ...admin, namespace: "code-widgets-1-1", branch: "1.1", inheritance: "inherits" }),
+        branch({
+          ...admin,
+          namespace: "code-widgets-1-0",
+          branch: "1.0",
+          inheritance: "off",
+          inheritance_blocked_by: "field",
+        }),
+      ],
+      [],
+    );
+    render(<RepositoryCard card={card} busy={null} code={a.code} record={a.record} defaultOpen />);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const on = screen.getByRole("switch", { name: "Inherit trunk access: 1.1" });
+    const off = screen.getByRole("switch", { name: "Inherit trunk access: 1.0" });
+    expect(on).toBeChecked();
+    expect(off).not.toBeChecked();
+    expect(screen.queryByRole("switch", { name: "Inherit trunk access: main" })).toBeNull();
+    await user.click(on);
+    await user.click(off);
+    expect(vi.mocked(a.code.onSetInheritance).mock.calls.map(([b, v]) => [b.branch, v])).toEqual([
+      ["1.1", false],
+      ["1.0", true],
+    ]);
+  });
+
+  it("gives every branch its own controls when no listed row is the trunk", async () => {
+    const user = userEvent.setup();
+    const a = actions();
+    a.code.onSetAccess = vi.fn();
+    a.code.onSetInheritance = vi.fn();
+    const admin = { my_role: "admin", my_status: "member", repo: "acme/widgets" } as const;
+    // The trunk is hidden from this caller: the branch that takes its readers is still
+    // changed alone, by a call on its own namespace.
+    const [card] = buildCards(
+      [
+        branch({
+          ...admin,
+          namespace: "code-widgets-1-1",
+          branch: "1.1",
+          inheritance: "inherits",
+          trunk_namespace: "code-widgets",
+        }),
+        branch({ ...admin, namespace: "code-widgets-dev", branch: "dev", inheritance: "", trunk_namespace: "" }),
+      ],
+      [],
+    );
+    render(<RepositoryCard card={card} busy={null} code={a.code} record={a.record} defaultOpen />);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.queryByText("Applies to the trunk and every branch that takes its readers.")).toBeNull();
+    expect(screen.queryByRole("list", { name: "Trunk readers" })).toBeNull();
+    const own = screen.getByRole("list", { name: "Own readers" });
+    for (const name of ["1.1", "dev"])
+      expect(within(own).getByRole("group", { name: `Access to ${name}` })).toBeVisible();
+    expect(screen.getByRole("switch", { name: "Inherit trunk access: 1.1" })).toBeChecked();
+    expect(screen.queryByRole("switch", { name: "Inherit trunk access: dev" })).toBeNull();
+  });
+
   it("a reader never sees Settings or the source's host", () => {
     mount([branch({ my_status: "member", my_role: "viewer" })], [source()]);
     expect(screen.queryByText("Settings")).toBeNull();

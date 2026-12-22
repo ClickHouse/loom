@@ -420,6 +420,11 @@ and a deployment has two stores to back up: Postgres and ClickHouse.
 | Postgres   | every memory head and revision, knowledge heads, ingestion jobs, the dataset catalog, idempotency answers                                                                                                     | 0 for acknowledged writes across a failover to the synchronous standby; a point-in-time restore loses what followed its point                                                                                                                                                                                                                                                                                                                                   | the HA manager's or the service's base backups and WAL archive |
 | ClickHouse | search documents and vectors, the chunks of knowledge documents and of long memory values, history past what Postgres keeps, analytics, traces, audit rows, the marks of document sections whose code changed | the time since its last backup, for what only it holds; memory revisions and knowledge documents Postgres holds are published again, but not their chunks nor their datasets' rows: `loom reconcile` names each knowledge source to re-chunk, or past 20 its namespace (`loom rechunk`), and each source to ingest again: a dataset's, and an uploaded file, which `loom rechunk` skips; a long memory value is searchable by its excerpt until it is set again | the methods above                                              |
 
+The legal holds are in both stores: ClickHouse `loom.legal_holds` serves every read, and
+each hold write also records its row in Postgres `loom.legal_holds`. After a restore of
+either store, `loom reconcile` writes into it the holds the other store holds at a newer
+version ([a restore](../architecture/legal-holds.md#a-restore)).
+
 The recovery time of a restore is the store's own restore time plus `loom reconcile`,
 which runs again what the restored store lost of the other's record. For Postgres, the
 store's restore time is what the chosen restore takes on the cell's size: the drill's
@@ -585,6 +590,9 @@ says; then:
    latch again while a mirror is live or ClickHouse holds a mirror's documents, since the
    restore may have taken back a latch set after its point
    ([the session rule](../architecture/document-sources.md#the-latch-under-the-postgres-authority)).
+   Before it runs any erasure again, `--apply` brings the restored store's legal holds up
+   to the other store's (the `legal_holds` step below); if that step fails it exits 1 with
+   no erasure run, and is run again.
    Over the typed records written since the point, it then sends again each Postgres head
    ClickHouse lacks and closes each active ClickHouse record no head holds, after running
    the first boot's record copies if the restore predates them ([storage
@@ -600,6 +608,14 @@ says; then:
    and a dataset's rows live in ClickHouse alone, and `loom rechunk` skips a file
    `knowledge.ingest` stored from an upload, which only a new ingest of its original
    (`knowledge.download` returns it) cuts again.
+
+Under the ClickHouse authority the legal holds live in ClickHouse alone, and a restore
+returns them to the backup's time: a hold placed since is absent, one released since is
+active, and a change of targets since is undone. After the restore, and before any worker
+or deleting request runs, start the server with its workers off
+(`LOOM_BACKGROUND_WORKERS=off`), on an address no client is configured for, list the holds
+(`loom holds list --all-namespaces --include-released`), place again each hold placed
+since the backup and release again each one released since.
 
 A [cell](../architecture/cells.md)'s Postgres carries org triggers that refuse a row for an
 org the cell holds no tenancy row for, and a `loom.tenancy` guard that refuses a tenancy
@@ -689,7 +705,56 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   every step to run) less those its census reopened, or the Postgres steps the ledger
   row records in the transaction each committed in (a step a process of the previous
   build ran is not recorded, and runs again), which run again would delete what the user
-  wrote after them. Its restored ledger row reads completed once every step ran; until
+  wrote after them. A replay after a ClickHouse restore runs a user erasure's rewrite of
+  the user's name on other writers' documents (`document_people.scrub`) whatever that
+  checkpoint lists, and rewrites only a name set up to the second the erasure completed
+  in, in Postgres's heads and owed rows and on ClickHouse's versions: a name set after
+  that second is a write the erasure did not cover. A replay keeps the documents a legal
+  hold covers, as every run of the erasure does: it reads the holds from ClickHouse
+  `loom.legal_holds`, which the legal holds step below has brought up to date,
+  and after a ClickHouse restore it writes the erasure's `waiting` rows of
+  `loom.erasure_hold_waits` again as its last step. Every head committed since the point is owed to ClickHouse
+  again by then, so of the held documents whose head a delivery still owes it records
+  those the erasure covered, read from the head's own times: a head last committed up to
+  the second the erasure completed in; for a user's erasure also a head the user wrote
+  whose text was written up to that second, and another writer's head that names the
+  user with a name set up to that second; for a namespace's also a head first committed
+  in the namespace up to that second whose text was written up to it. A commit that
+  stores no text (a metadata edit without `reindex`, a protection, a retag) moves the
+  head's last commit: the writer, the text's time, the first commit and the time of
+  every name it does not set stay, so
+  a kept document the user wrote, or any of a namespace's, is recorded however often such
+  a commit followed. A document whose text was written after that second gets no row,
+  at an address the erasure kept too: one first written after the erasure, a text the
+  user wrote after it over their own document or another writer's, whatever name of the
+  user it carries from before, and a text stored again unchanged after it (a metadata
+  edit with `reindex`, an unguarded write that sends the same text), which takes the
+  time of that write. A document that names the user only since after that second gets
+  none, nor does one moved into an erased namespace after its erasure. Such a document
+  stays once its hold is released, until an erasure requested after the release reaches
+  it. Another writer's document that names the user since before is recorded whenever
+  its text was written: the release leg replaces the name and leaves the text. The
+  cases with no row are for addresses the restored ClickHouse does not list. A document
+  it lists is recorded whatever its head's times, and the release then erases at that
+  address what the release of the scope erases there, a text written after the erasure
+  included. A head
+  stored before the migration that adds a head's first commit time reads the time that
+  migration ran, and a head `loom authority migrate` copied reads the time of its copy,
+  so for a namespace erasure completed before then the replay records the heads last
+  committed up to the erasure's second. With the holds brought up first, the replay
+  keeps the documents of a hold placed after the point and erases those of a hold
+  released after it.
+  After a Postgres restore the replay reads the holds
+  ClickHouse has, and its two Postgres document steps leave out, by address, the held
+  documents of the erasure's scope that the erasure waits on (a `waiting` row of the
+  erasure names their address), and no other. At a held address with no such row (one
+  the erasure erased with no hold on it, one whose row reads `done`, one no run of the
+  erasure recorded a row for) the restored head is deleted, and ClickHouse's rows at
+  that address stay as they are. Its rewrite of the user's name also leaves out a held
+  document that ClickHouse still names the user on with a name set up to the second the
+  erasure completed in, so a held head keeps the name its ClickHouse versions keep. The
+  deletion evidence names no version of a document
+  the replay keeps. Its restored ledger row reads completed once every step ran; until
   then, after a ClickHouse restore, it reads `failed` with "replay after a restore
   pending", a row neither the recovery worker nor `loom erasure-re-verify --resume`
   runs. One whose restored row read completed before the point, or that an earlier run
@@ -713,12 +778,31 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   ClickHouse holds at an older version; then runs the erasures, skipping their Postgres
   steps (they hold, and running them again would delete what the user wrote after the
   erasure); republishes the memory revisions ClickHouse may lack, in bulk
-  ([republication](#republication)), and publishes the held knowledge deliveries; then runs
-  again every redaction Postgres records after the point, which scrubs what ClickHouse
+  ([republication](#republication)), and publishes the held knowledge deliveries only
+  when every erasure it ran again completed and every open one was requeued (after any
+  other run they stay held, so the replay of the next run reads the addresses the
+  restored ClickHouse lists, and records no document published since); then runs again
+  every redaction Postgres records after the point, which scrubs what ClickHouse
   restored and the cached answers and precedents quoting it;
 - after a ClickHouse restore, in the cleanup step: removes again each source worker
   registration whose account Postgres does not hold
   ([above](#connected-account-authority-after-a-restore));
+- before any erasure runs again (step `legal_holds`): brings the legal holds of the
+  restored store up to the other store's. Every hold write records its row in Postgres
+  `loom.legal_holds` after its ClickHouse insert
+  ([a restore](../architecture/legal-holds.md#a-restore)). After a ClickHouse restore the
+  step inserts into ClickHouse each recorded row ClickHouse lacks or holds at an older
+  version, so a hold placed after the point is active with its targets, one released
+  after it is released and one changed after it has its newer targets. After a Postgres
+  restore it records each hold's newest ClickHouse row the record lacks or holds at an
+  older version, and neither counts nor lists as one to record a hold of an org whose
+  deletion has left its stop wait, for which the record takes no row. It writes the
+  restored store alone and moves no hold back to an older version. It prints the number
+  of holds it wrote, split after a ClickHouse restore into those ClickHouse lacked,
+  those released since and those changed since, and one line for each with its org,
+  namespace, hold id and state; the dry run prints the same for what it would write. If
+  it fails, the reconcile prints that the legal holds were not brought forward, runs no
+  erasure and exits 1: run it again;
 - after a Postgres restore with a document bucket, first, before the lease rows are
   emptied (step `originals`): relinks each catalog row that places its original's bytes in
   ClickHouse while ClickHouse holds none, the sweep having freed them after a move to the
@@ -777,10 +861,17 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   restored copy, and every redaction ClickHouse records after the point; a redacted
   version that is the copy's live head again (the write that replaced it was lost) is
   scrubbed in place, and so is the plan item of the correction that published it, which
-  the copy may still hold. What was written after the point is lost, as with any
-  point-in-time restore; ClickHouse still holds copies of it. Search serves none under a
-  key Postgres no longer holds; under a key it still holds, a hit and `memory.history`
-  can show the lost rewrite
+  the copy may still hold. A user erasure's replay ends with the Postgres side of the
+  rewrite of the user's name on other writers' documents (`document_people.scrub`),
+  whatever the restored ledger row records: `<erased>` stands in for a name set up to
+  the second the erasure completed in, in the restored heads and owed rows but those of a
+  held document the erasure waits on (one it skipped keeps the name until its release)
+  or that ClickHouse still names the user on. A name set after that second stays,
+  ClickHouse is sent no rewrite, and the erasure's restored ledger row reads completed,
+  and the reconcile reports the erasure completed, only once the rewrite ran. What was
+  written after the point is lost, as with any point-in-time restore; ClickHouse still
+  holds copies of it. Search serves none under a key Postgres no longer holds; under a
+  key it still holds, a hit and `memory.history` can show the lost rewrite
   ([storage authority](../architecture/storage-authority.md#erasure));
 - after a restore of either store, once the erasures ran: resets every document vector index
   with the reason `restore`, in one Postgres statement; the listing, in the dry run too,
@@ -1069,7 +1160,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   start the deployment until the recovery worker completes a queued or running one, run a
   failed one with `loom erasure-re-verify --resume` until it completes, then stop the
   deployment and export again. On a deployment that ever ran a build before migration
-  `334_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
+  `344_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
   the last `loom` command of such a build stopped, or its last server when no such
   command ran after it (the file's `receipts_from`, below), and refuses a time later than
   now. The file holds every refusal fingerprint, the tombstone of
@@ -1079,7 +1170,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   written again above its tombstone. It also names each erasure but a session's that the
   store completed and whose request is older than the ledger it reads, with its scope and
   its latest completion, by its `erasure.completed` receipt, which a saga writes before
-  its completed row (a build before migration 334 wrote it best effort after), or by its
+  its completed row (a build before migration 344 wrote it best effort after), or by its
   ledger row in the day before the ledger's TTL drops it. A delete is
   told by the hash of the value its refusal holds, and a refusal names no key: an expiry
   or a supersession of a key keeps a value its identity deleted under another key, and no
@@ -1192,13 +1283,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   `sessions_from` is at or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are left out: its deletion erased the
   sessions, and an org a restore brings back is deleted again (the table above). A build
-  from migration `205_session_erasure.sql` to 333 wrote both audit rows after the ledger's
+  from migration `205_session_erasure.sql` to 343 wrote both audit rows after the ledger's
   and passed a failed write, so a session it erased may have neither once the ledger drops
-  the saga, and every build to 333 wrote any other saga's receipt the same way, so an
+  the saga, and every build to 343 wrote any other saga's receipt the same way, so an
   erasure it completed whose request is older than the ledger the export reads may have
   no receipt once the ledger drops its row. The file holds erasures from the last beat of
-  a process of any build to 333 in `loom.instances`, which keeps it for good, plus the
-  time it may have run on after it, or from when migration `334_erasure_receipts.sql` was
+  a process of any build to 343 in `loom.instances`, which keeps it for good, plus the
+  time it may have run on after it, or from when migration `344_erasure_receipts.sql` was
   applied when that is later (`receipts_from`): this build's recovery worker writes the
   start row of a session saga it requested before running it again, and the receipt of
   each saga it completes before its completed row. A `loom` command of such a build beats

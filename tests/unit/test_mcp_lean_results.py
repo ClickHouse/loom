@@ -1144,3 +1144,96 @@ def test_an_expired_page_is_a_tool_error_that_names_the_search_again(
     assert answer["isError"] is True
     assert answer["content"] == [{"type": "text", "text": PAGE_EXPIRED_TEXT}]
     assert answer["structuredContent"]["abstain_code"] == "page_expired"
+
+
+def test_a_catalogue_hit_read_by_its_address_drops_the_default_read() -> None:
+    """Fails when a catalogue hit keeps `evidence`, or the `next` that reads the card at
+    its own address where the reader was told a hit without `next` is read by its
+    address; or drops that `next` elsewhere; or drops the home namespace with no `next`
+    to name it. The text line names the card's address."""
+    uri = "catalog://alice/chat"
+    read = {"op": "knowledge.get", "arguments": {"source_uri": uri, "namespace": "alice"}}
+    hit = {
+        "type": "source",
+        "name": "chat",
+        "namespace": "alice",
+        "kind": "slack",
+        "state": "current",
+        "source_uri": uri,
+        "ref": "card:" + "a" * 24,
+        "matched_by": ["meaning"],
+        "evidence": "discovery",
+        "next": read,
+    }
+    payload = {**copy.deepcopy(PAYLOAD), "catalog": {"results": [hit]}}
+    by_address = lean_search_result(copy.deepcopy(payload), {}, "alice")["catalog"]["results"]
+    assert by_address == [{k: v for k, v in hit.items() if k not in ("evidence", "next")}]
+    kept = lean_search_result(copy.deepcopy(payload), {}, "alice", reads_by_address=False)
+    [lean_hit] = kept["catalog"]["results"]
+    assert lean_hit["next"] == read and "namespace" not in lean_hit
+    assert mcp_tools._catalog_hit_line(hit).endswith(f"[source: alice/chat] (slack, current) {uri}")
+
+
+def test_an_operation_hits_text_line_names_its_address_once() -> None:
+    """Fails when an operation hit's text line repeats its namespace before its address,
+    which already holds it, prints the address again, or ends with its live source's card
+    address, which `live.query` does not run; or when the header leaves out how an
+    operation is run while one is printed. A lean answer keeps the hit's `next`."""
+    call = {
+        "op": "live.query",
+        "arguments": {"calls": [{"op": "alice/events/recent", "params": {"limit": 5}}]},
+    }
+    hit = {
+        "type": "operation",
+        "name": "alice/events/recent",
+        "namespace": "alice",
+        "kind": "query",
+        "description": "Recent events.",
+        "mode": "live",
+        "state": "current",
+        "source_uri": "catalog://alice/registration/events",
+        "ref": "card:" + "b" * 24,
+        "matched_by": ["meaning"],
+        "probe_state": "ok",
+        "evidence": "discovery",
+        "next": call,
+    }
+    payload = {**copy.deepcopy(PAYLOAD), "catalog": {"results": [hit]}}
+    [lean_hit] = lean_search_result(payload, {}, "alice")["catalog"]["results"]
+    assert lean_hit["next"] == call
+    assert mcp_tools._catalog_hit_line(lean_hit) == (
+        "  - [operation: alice/events/recent] (query, live, current) Recent events."
+    )
+    header, line = mcp_tools._catalog_lines({"catalog": {"results": [lean_hit]}}, 5)
+    assert mcp_tools.OPERATIONS_RUN in header and line.count("alice/events/recent") == 1
+
+
+def test_a_catalogue_answer_with_no_operation_hit_says_nothing_of_operations() -> None:
+    """Fails when the catalogue header says how an operation is run in an answer that
+    prints no operation hit, one held past `top_k` included."""
+    card = {
+        "type": "source",
+        "name": "chat",
+        "namespace": "alice",
+        "kind": "slack",
+        "state": "current",
+        "source_uri": "catalog://alice/chat",
+    }
+    operation = {**card, "type": "operation", "name": "alice/events/recent"}
+    header, line = mcp_tools._catalog_lines({"catalog": {"results": [card, operation]}}, 1)
+    assert header == "\n" + mcp_tools.CATALOG_HEADER.format(operations="")
+    assert "operation" not in header and line.endswith("catalog://alice/chat")
+
+
+def test_a_search_records_how_many_catalogue_hits_it_served() -> None:
+    """Fails when the op ledger's `out_catalog_hits` is not the number of catalogue hits
+    a `search.query` answer served, or is recorded for an answer with no catalogue
+    section or for another op."""
+    from server.observability.event_args import project_result
+
+    served = {"memory": {"results": []}, "catalog": {"results": [{}, {}]}}
+    assert project_result(served, op_name="search.query")["out_catalog_hits"] == "2"
+    empty = {"catalog": {"results": []}}
+    assert project_result(empty, op_name="search.query")["out_catalog_hits"] == "0"
+    assert "out_catalog_hits" not in project_result({"memory": {}}, op_name="search.query")
+    assert "out_catalog_hits" not in project_result(served, op_name="knowledge.search")

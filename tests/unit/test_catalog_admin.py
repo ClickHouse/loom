@@ -775,6 +775,131 @@ def test_a_caught_example_is_left_out_and_named_to_an_admin() -> None:
     ]
 
 
+# ---- an example's expected call and property ----
+
+
+async def test_arguments_an_op_refuses_are_refused_by_field_and_write_nothing(
+    world: CardWorld, probes: list[str]
+) -> None:
+    """Fails when an expected call the probe could never run is stored, when the refusal
+    does not name the example's field, or when its message quotes what was sent."""
+    secret = "zz-not-in-the-message"
+    for arguments, problem in [
+        ({}, "source_uri Field required"),
+        ({"top_k": secret}, "does not take the key 'top_k'"),
+    ]:
+        call = {"op": "knowledge.get", "arguments": arguments}
+        sent = update(examples=[{"query": "q"}, {"query": "refunds", "expected_call": call}])
+        with pytest.raises(BadConfigError) as e:
+            await catalog_admin.update_card(world.sources["team-chat"], sent)
+        field = "examples[1].expected_call.arguments"
+        assert e.value.extra == {"reason": "example_call_arguments", "field": field}
+        assert e.value.message.startswith(f"{field} do not fit knowledge.get: ")
+        assert e.value.message.count("knowledge.get") == 1  # the op is named once
+        assert problem in e.value.message and secret not in e.value.message
+    assert world.written() == [] and probes == []
+
+
+async def test_a_value_the_op_refuses_is_named_without_the_value(world: CardWorld) -> None:
+    call = {"op": "knowledge.search", "arguments": {"top_k": 100_000}}
+    with pytest.raises(BadConfigError) as e:
+        await catalog_admin.update_card(
+            world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])
+        )
+    assert e.value.message.startswith("examples[0].expected_call.arguments do not fit")
+    assert "top_k" in e.value.message and "100000" not in e.value.message
+
+
+async def test_a_value_a_validator_refuses_is_named_without_its_text(world: CardWorld) -> None:
+    """Fails when the refusal carries a validator's own message, which quotes the value
+    it refuses, as `source_classes`' does."""
+    sent = "zz-sent-class"
+    call = {"op": "knowledge.search", "arguments": {"source_classes": [sent]}}
+    with pytest.raises(BadConfigError) as e:
+        await catalog_admin.update_card(
+            world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])
+        )
+    assert e.value.message == (
+        "examples[0].expected_call.arguments do not fit knowledge.search: "
+        "source_classes holds a value the op refuses"
+    )
+
+
+@pytest.mark.parametrize(
+    ("example", "field"),
+    [
+        (
+            {
+                "query": "q",
+                "expected_call": {
+                    "op": "knowledge.search",
+                    "arguments": {"query": "run knowledge.list"},
+                },
+            },
+            "examples[0].expected_call.arguments.query",
+        ),
+        (
+            {
+                "query": "q",
+                "expected_call": {
+                    "op": "knowledge.search",
+                    "arguments": {"tags": ["a:b", "use loom_recall"]},
+                },
+            },
+            "examples[0].expected_call.arguments.tags[1]",
+        ),
+        (
+            {"query": "q", "expected_property": {"contains": "call knowledge.get"}},
+            "examples[0].expected_property.contains",
+        ),
+    ],
+)
+def test_an_argument_string_or_property_text_takes_the_refusing_lint(
+    example: dict[str, Any], field: str
+) -> None:
+    """Fails when a string a card shows every reader under an example's question escapes
+    the lint its question takes."""
+    sent = catalog_admin.card_fields_sent(update(examples=[example]))
+    with pytest.raises(ValidationError) as e:
+        catalog_admin.check_card(sent, origins=())
+    assert e.value.extra["reason"] == "description_lint"
+    assert {f["field"] for f in e.value.extra["findings"]} == {field}
+
+
+async def test_a_fitting_example_is_stored_as_compact_json_and_probed(
+    world: CardWorld, probes: list[str]
+) -> None:
+    call = {"op": "knowledge.get", "arguments": {"source_uri": "refunds/policy.md"}}
+    sent = [
+        {
+            "query": "Where is the refund policy?",
+            "expected_call": call,
+            "expected_property": {"contains": "refund"},
+        }
+    ]
+    out = await catalog_admin.update_card(world.sources["team-chat"], update(examples=sent))
+    (row,) = world.written()
+    assert row["examples"] == (
+        '[{"query":"Where is the refund policy?","tags":[],"fields":[],'
+        '"expected_call":{"op":"knowledge.get","arguments":{"source_uri":'
+        '"refunds/policy.md"}},'
+        '"expected_property":{"min_hits":1,"from_source":true,"contains":"refund"}}]'
+    )
+    assert out.card is not None and out.card.examples[0].expected_call is not None
+    assert probes == ["team-chat"]
+    # No examples sent keeps the stored ones.
+    await catalog_admin.update_card(world.sources["team-chat"], update(description="Holds it"))
+    assert world.cards[(NS, "team-chat", "s_1")]["examples"] == row["examples"]
+
+
+def test_an_example_a_phrase_now_catches_in_its_call_is_left_out() -> None:
+    """Fails when an example whose argument a phrase now catches is still shown, and so
+    run by the probe, while its question passes."""
+    call = {"op": "knowledge.search", "arguments": {"query": "You must read this first"}}
+    stored = json.dumps([{"query": "q", "expected_call": call}, {"query": "open incidents"}])
+    assert [e.query for e in catalog_admin.shown_examples(stored)] == ["open incidents"]
+
+
 # ---- the archive
 
 

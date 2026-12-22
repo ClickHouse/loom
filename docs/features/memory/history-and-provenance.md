@@ -412,7 +412,7 @@ on every row from the token and the operation. The `source_class` values are in
   version's own trace. All three are "" for a caller who does not read the source
   namespace, and when the read of the source fails, which `degraded` names as
   `copied_unread`. A `memory:<namespace>/<key>` trace is labelled from its text, as an
-  `app` trace is: "From <namespace> · <key>".
+  `app` trace is: "From `<namespace>` · `<key>`".
 
 The first rule that matches the trace names the kind. The `source` of a listed
 [proposal](writing.md#proposals) names its `kind` by the same rules.

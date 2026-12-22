@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import re
 import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
@@ -28,10 +29,19 @@ from server.memory.domain.ask_record_keys import record_kind
 from server.observability import cost_accumulator, genai, provider_budget
 from server.settings import settings
 
+# An answer id as `new_run_id` mints it.
+RUN_ID = re.compile(r"assistant-[0-9a-f]{32}")
+
+
+def new_run_id() -> str:
+    """A fresh answer id, `assistant-` and 32 hex digits (`RUN_ID`): its tool calls'
+    `run_id`."""
+    return "assistant-" + uuid.uuid4().hex
+
 
 @dataclass
 class State:
-    run_id: str = field(default_factory=lambda: "assistant-" + uuid.uuid4().hex)
+    run_id: str = field(default_factory=new_run_id)
     receipts: list[Receipt] = field(default_factory=list)
     # What the answer has done so far, as a person follows it: a step per tool call, and
     # the host's own (`runtime._stream`).
@@ -306,8 +316,7 @@ async def _call(
             receipt.op,
             receipt.arguments,
             receipt.result,
-            # A refusal the model acts on (`tools._answered_refusal`) read nothing.
-            ok="tool_error" not in receipt.result,
+            ok=not receipt.refused,
             origin=receipt.origin,
             duration_ms=receipt.duration_ms,
         )
@@ -347,10 +356,13 @@ _ADDRESS_ARGS: Final = frozenset({"operation", "spec", "endpoint", "url"})
 def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict[str, Any]:
     """The arguments of a model's tool call: refused for a tool outside the answer's
     offered set, fixed before any tool result existed, a reused call id, arguments that
-    are no object, and an address argument (`_ADDRESS_ARGS`)."""
+    are no object, and an address argument (`_ADDRESS_ARGS`). A call outside the plan, a
+    tool or an address, is what text a tool returned may have chosen: it ends the answer
+    with `tool_outside_plan`, and nothing is sent for it, as `Tools.call` ends one naming
+    an org or namespace other than the answer's own."""
     if call.name not in offered:
         raise AssistantUpstreamError(
-            "the model requested a tool outside its context", reason="model_failed"
+            "the model requested a tool outside its context", reason="tool_outside_plan"
         )
     if call.id in seen:
         raise AssistantUpstreamError("the model reused a tool call id", reason="model_failed")
@@ -364,7 +376,7 @@ def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict
         ) from e
     if _ADDRESS_ARGS.intersection(arguments):
         raise AssistantUpstreamError(
-            "the model sent an address argument no offered tool takes", reason="model_failed"
+            "the model sent an address argument no offered tool takes", reason="tool_outside_plan"
         )
     seen.add(call.id)
     return arguments

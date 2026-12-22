@@ -1456,12 +1456,14 @@ def _code_registry_read() -> Iterator[None]:
     """Every reader of the configured repositories refuses until the self-service
     registry has been read; unit tests fake that read. A test of an unread registry
     sets `repos._registry_loaded` itself. A gate's refusal of the default namespace
-    is one request's; no test inherits another's."""
+    is one request's, and an entry index the entries another test served; no test
+    inherits another's."""
     from server.code.app import common
     from server.code.domain.index import repos
 
     before = repos._registry_loaded
     repos._registry_loaded = True
+    repos._index = None
     token = common._GATE_DEFAULT_REFUSED.set(None)
     yield
     common._GATE_DEFAULT_REFUSED.reset(token)
@@ -1799,9 +1801,10 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     `anchoring.carry_code_state`, `anchoring.revive`), and `knowledge.outline` and
     `knowledge.list` read them back (`anchor_views.read`, the outline's marks,
     `document_parses.page_parses`), a list row or a get of a deleted address its
-    replacer (`links_read.replacers`), and a search folding copies the replacers among its
-    hits (`links_read.replaced_among`). Unit fakes of the document store hold none of them,
-    so writes record nothing and reads find none unless a test is marked `document_anchors`."""
+    replacer (`links_read.replacers`), and a search's head the replaces links naming
+    its documents (`links_read.replaces_naming`). Unit fakes of the document store hold
+    none of them, so writes record nothing and reads find none unless a test is marked
+    `document_anchors`."""
     if request.node.get_closest_marker("document_anchors"):
         yield
         return
@@ -1833,6 +1836,9 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _unreplaced(*_a: object, **_k: object) -> dict[tuple[str, str], object]:
         return {}
 
+    async def _unnamed(*_a: object, **_k: object) -> list[object]:
+        return []
+
     original = (
         document_effects.after_publish_many,
         anchor_views.read,
@@ -1841,7 +1847,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
         anchoring.carry_code_state,
         anchoring.revive,
         links_read.replacers,
-        links_read.replaced_among,
+        links_read.replaces_naming,
     )
     document_effects.after_publish_many = _recorded  # type: ignore[assignment]
     anchor_views.read = _none  # type: ignore[assignment]
@@ -1850,7 +1856,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     anchoring.carry_code_state = _carried  # type: ignore[assignment]
     anchoring.revive = _carried  # type: ignore[assignment]
     links_read.replacers = _unreplaced  # type: ignore[assignment]
-    links_read.replaced_among = _unreplaced  # type: ignore[assignment]
+    links_read.replaces_naming = _unnamed  # type: ignore[assignment]
     yield
     (
         document_effects.after_publish_many,
@@ -1860,7 +1866,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
         anchoring.carry_code_state,
         anchoring.revive,
         links_read.replacers,
-        links_read.replaced_among,
+        links_read.replaces_naming,
     ) = original  # type: ignore[assignment]
 
 
@@ -2405,6 +2411,56 @@ def _pass_context_left_as_found() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _budget_shape_left_as_found() -> Iterator[None]:
+    """Start every test with no budget shape noted, put back what was there, and fail a
+    test that leaves one noted.
+
+    A handler notes its request's shape in the context it runs in (`note_budget_shape`),
+    and `decision_trust.row_trust` notes it when called, not when awaited. A sync test
+    that calls such a function outside a coroutine notes the main thread's shape, which
+    every later test inherits: a later test that checks the shape its call noted reads
+    the leaked one. Async tests run in a copy of the context, so this sees only what
+    sync code left.
+    """
+    from server.observability.budget_shape import budget_shape_var
+
+    token = budget_shape_var.set("")
+    yield
+    left = budget_shape_var.get()
+    budget_shape_var.reset(token)
+    if left:
+        pytest.fail(
+            f"test left the budget shape {left!r} noted: make the call that notes it "
+            "inside a coroutine, as a handler does"
+        )
+
+
+@pytest.fixture(autouse=True)
+def _postgres_wiring_left_as_found() -> Iterator[None]:
+    """Put back the registered security mirrors and ClickHouse statement guards after
+    every test.
+
+    `server.wiring.wire` registers both in Postgres mode only, and every in-process CLI
+    command runs it (`server.cli.dispatch.run_parsed`), as does the first import of
+    `server.main`. A test that runs one under a patched `pg.enabled` would leave the
+    session's ClickHouse-mode wiring in Postgres mode: every later test's publication
+    lanes would start mirror senders that open a Postgres pool with no DSN, and the
+    mirrors' statement guard would make a read of `loom.namespaces` or `loom.code_repos`
+    wait on its barrier, which reads the owed deliveries from Postgres, and refuse a
+    write to either with `MirrorWriteRefused`. Wiring is product behaviour, not the
+    test's own change, so it is put back here rather than failing the test that ran it.
+    """
+    from server.core import ch, pg_mirrors
+
+    mirrors, guards = pg_mirrors._mirrors, ch._STATEMENT_GUARDS
+    mirrors_before, guards_before = dict(mirrors), list(guards)
+    yield
+    mirrors.clear()
+    mirrors.update(mirrors_before)
+    guards[:] = guards_before
+
+
+@pytest.fixture(autouse=True)
 def _trace_tasks_left_as_found() -> Iterator[None]:
     """Drain `code_common._TRACE_TASKS` after every test.
 
@@ -2450,13 +2506,16 @@ def _model_call_holds_left_empty() -> Iterator[None]:
     A job that met a held identity (`server.workers.holds`) leaves that work out of
     its next selections, and the gateway holds an identity's job calls
     (`server.llm.gateway`): either, kept, would make a later test's selection or call
-    depend on what an earlier test refused.
+    depend on what an earlier test refused. A dependency outage a pass confirmed
+    (`dependency_holds`) would hold a later test's pass, and its backoff would double.
     """
     yield
+    from server.knowledge.app import dependency_holds
     from server.llm import gateway
     from server.workers import holds
 
     holds._reset_for_tests()
+    dependency_holds._reset_for_tests()
     gateway._held.clear()
     from server.llm import customer
 

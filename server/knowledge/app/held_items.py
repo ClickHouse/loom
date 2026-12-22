@@ -396,15 +396,14 @@ def _stored(row: dict[str, Any]) -> dict[str, Any]:
 def _sealing_unavailable() -> BackendUnavailableError:
     """A configuration fault, not a busy store: resending cannot pass, so the refusal
     carries no retry hint."""
-    err = BackendUnavailableError(
+    return BackendUnavailableError(
         "Held values cannot be opened: the secret they were sealed under is not set on "
         "this server. An operator fixes this in the deployment's settings; nothing was "
         "written.",
         reason="sealing_unavailable",
         retryable=False,
+        retry_after_s=None,
     )
-    err.extra.pop("retry_after_s", None)
-    return err
 
 
 async def _head(org: str, ns: str, uri: str) -> DocumentRow | None:

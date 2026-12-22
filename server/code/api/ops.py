@@ -200,6 +200,7 @@ from server.code.app.repo_admin import (
     handle_code_repo_set_source,
     repo_add_audit_subject,
     repo_remove_all_audit_subject,
+    repo_set_access_audit_subject,
 )
 from server.code.app.repos import handle_code_repos
 from server.code.app.review_brief import handle_code_review_brief
@@ -233,6 +234,9 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_search, result_lessons.search_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        # Cut where the reply is largest, with no continuation: a call may expand its query
+        # and pick among its hits with a model, which a replay would pay for and rank again.
+        reply_shape=ReplyShape(kind="items", narrow=("top_k", "token_budget", "bodies")),
     ),
     Operation(
         name="code.ask",
@@ -241,6 +245,9 @@ OPERATIONS: list[Operation] = [
         handler=handle_code_ask,
         idempotent=True,
         required_role=Role.VIEWER,
+        # Cut where the reply is largest, with no continuation: each call may synthesize
+        # its answer with a model and writes a search trace, which a replay would repeat.
+        reply_shape=ReplyShape(kind="items", narrow=("token_budget",)),
     ),
     Operation(
         name="code.symbol",
@@ -314,6 +321,9 @@ OPERATIONS: list[Operation] = [
         handler=handle_code_bisect_candidates,
         idempotent=True,
         required_role=Role.VIEWER,
+        # Cut where the reply is largest, with no continuation: a call may rerank its
+        # candidates with a model, which a replay would pay for and rank again.
+        reply_shape=ReplyShape(kind="items", narrow=("limit",)),
     ),
     Operation(
         name="code.backport_gap",
@@ -530,6 +540,9 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_context_pack, result_lessons.pack_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        # Cut where the reply is largest, with no continuation: a task's pack is built
+        # around a `code.search`, which may ask a model, as a replay would again.
+        reply_shape=ReplyShape(kind="items", narrow=("token_budget", "sections")),
     ),
     Operation(
         name="code.examples",
@@ -637,6 +650,9 @@ OPERATIONS: list[Operation] = [
         idempotent=True,
         required_role=Role.VIEWER,
         skip_namespace_authz=True,
+        # Cut where the reply is largest, with no continuation: a `next` repeats the call's
+        # arguments, and this call's can carry the remote's access token.
+        reply_shape=ReplyShape(kind="items", narrow=("query", "limit")),
     ),
     Operation(
         name="code.repo.add_branch",
@@ -674,10 +690,16 @@ OPERATIONS: list[Operation] = [
         input_model=CodeRepoSetAccessInput,
         output_model=CodeRepoSetAccessOutput,
         handler=handle_code_repo_set_access,
-        # Two directory writes and two cache refreshes
+        # A forced registry refresh first. An access change, per namespace it changes (the
+        # trunk and each branch that takes its readers): a directory write and a registry
+        # write, each branch's after a read of the trunk's row under its claims, and a
+        # maintainer sync; a forced registry refresh after the writes, and on a trunk one
+        # listing read for the answer. An inheritance change: a registry write and a
+        # forced refresh, after two grant reads on a restricted repository
         idempotent=True,
         required_role=Role.ADMIN,
         audit=True,
+        audit_subject=repo_set_access_audit_subject,
         maturity="experimental",
     ),
     Operation(

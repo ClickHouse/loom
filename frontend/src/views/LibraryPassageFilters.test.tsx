@@ -43,7 +43,7 @@ describe("usePassageFilters", () => {
     const set: Partial<PassageFilterState> = {
       from: "2026-03-01",
       to: "2026-03-31",
-      created: true,
+      date: "created",
       allTags: true,
       words: true,
       recent: true,
@@ -92,7 +92,7 @@ describe("passageFiltersSent", () => {
   const row: PassageFilterState = {
     from: "",
     to: "",
-    created: false,
+    date: "",
     allTags: false,
     words: false,
     recent: false,
@@ -103,24 +103,26 @@ describe("passageFiltersSent", () => {
     sources: [],
   };
 
-  // Fails when Whole identifier or the creation date is sent where it narrows nothing, the
-  // order is dropped in a mode, or a search at a record time, which refuses them, is sent
-  // the order, a source or the creation date.
-  it("sends Whole with a text, Created with a day, and the order and sources but at a record time", () => {
+  // Fails when Whole identifier or a date basis is sent where it narrows nothing, Default
+  // sends a basis, the order is dropped in a mode, or a search at a record time, which
+  // refuses them, is sent the order, a source or a date basis.
+  it("sends Whole with a text, a date basis with a day, and the order and sources but at a record time", () => {
     expect(passageFiltersSent({ ...row, whole: true }, [], false).whole).toBe(false);
     expect(passageFiltersSent({ ...row, whole: true, exact: "x-ab-12" }, [], false).whole).toBe(true);
-    expect(passageFiltersSent({ ...row, created: true }, [], false).created).toBe(false);
-    expect(passageFiltersSent({ ...row, created: true, from: "2026-03-01" }, [], false)).toMatchObject({
-      created: true,
+    expect(passageFiltersSent({ ...row, date: "created" }, [], false).date).toBeUndefined();
+    expect(passageFiltersSent({ ...row, date: "created", from: "2026-03-01" }, [], false)).toMatchObject({
+      date: "created",
       since: dayBound("2026-03-01"),
     });
+    expect(passageFiltersSent({ ...row, date: "modified", to: "2026-03-31" }, [], false).date).toBe("modified");
+    expect(passageFiltersSent({ ...row, from: "2026-03-01" }, [], false).date).toBeUndefined();
     expect(passageFiltersSent({ ...row, recent: true }, [], false).recent).toBe(true);
     expect(passageFiltersSent({ ...row, recent: true, words: true }, [], false).recent).toBe(true);
     expect(passageFiltersSent({ ...row, recent: true }, [], true).recent).toBe(false);
     expect(passageFiltersSent({ ...row, sources: ["wiki"] }, [], false).sources).toEqual(["wiki"]);
     expect(passageFiltersSent({ ...row, sources: ["wiki"] }, [], true).sources).toEqual([]);
-    expect(passageFiltersSent({ ...row, created: true, from: "2026-03-01" }, [], true)).toMatchObject({
-      created: false,
+    expect(passageFiltersSent({ ...row, date: "created", from: "2026-03-01" }, [], true)).toMatchObject({
+      date: undefined,
       since: dayBound("2026-03-01"),
     });
   });

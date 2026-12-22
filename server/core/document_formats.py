@@ -12,6 +12,8 @@ Pure and I/O-free.
 
 from __future__ import annotations
 
+import string
+
 # The format of a source whose declared format, extension and media type name none.
 DEFAULT_FORMAT = "text"
 
@@ -126,6 +128,24 @@ def media_type_of(media_type: str) -> str:
     """`media_type` without its parameters, lowercased: `Text/HTML; charset=x`
     is `text/html`."""
     return media_type.split(";", 1)[0].strip().lower()
+
+
+# ASCII letters to lowercase, as ClickHouse's `lower` does and the Postgres queue reads
+# with `translate`: whatever their locale, the queue statements and routing agree.
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+# HTTP's whitespace around a media type: spaces and tabs.
+_MEDIA_TYPE_SPACE = " \t"
+
+
+def routing_media_type(media_type: str) -> str:
+    """A source's media type as routing matches it to a route's key
+    (`extractors.endpoint_for`): without its parameters, its spaces and tabs trimmed and
+    its ASCII letters lowercased, so `Text/CSV\t; charset=x` is `text/csv`. The queue
+    statements read a job's media type the same way (`ingestions.held_sql`,
+    `pg_jobs._up`), so they leave out the jobs routing sends to a held service. Narrower
+    than `media_type_of`, which reads a route's key and a source's format: a key is a
+    media type that names a format, which both read alike."""
+    return media_type.split(";", 1)[0].strip(_MEDIA_TYPE_SPACE).translate(_ASCII_LOWER)
 
 
 def route_key(key: str) -> str:

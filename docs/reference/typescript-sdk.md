@@ -282,20 +282,21 @@ const status = await loom.knowledge.ingestFile({
 
 ### The assistant
 
-`loom.assistant.stream({ namespace, question, history, answerChars, signal,
+`loom.assistant.stream({ namespace, question, history, answerChars, turnKey, signal,
 readTimeoutMs })` asks the Loom assistant through `POST /v1/assistant/chat/completions` as
 the client's token and yields `{ type: "text", text }` for each piece of the answer, then
 one `{ type: "answer", answer }` with its `runId`, usage and the citations the server
 checked (`{ kind, text, verified, reason, ref, anchor }`, and for a verified one the
 display fields of the item it matched: `title`, `link`, `date`, `dateKind`,
 `modifiedAt`, `createdAt`, `syncedAt`, `status`, `authority`, `complete`, `origin`,
-`namespace`, `source`, `sourceKind`, `tags`, `snippet` and `sqlDigest`
+`namespace`, `source`, `sourceKind`, `tags`, `snippet`, `sqlDigest` and `docSets`
 ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
 server)), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
 from an older server, reads as `"unchecked"`), and its `steps`: what it did, one
-`AssistantStep` (`op`, `ok`, `origin`, `durationMs`, `phase`, `label`) per tool call and
-per step the server took itself, such as starting the text
+`AssistantStep` (`op`, `ok`, `origin`, `durationMs`, `phase`, `label`, and for a SQL
+query the `statement` it ran) per tool call and per step the server took itself, such as
+starting the text
 ([steps](../architecture/assistant.md#steps); a step with no `label`, as an older server
 sends, is left out; keep those whose `origin` is not `"host"` for the calls alone), with
 `stepsCut` when `steps` lists only the run's first steps, and what its searches covered:
@@ -305,20 +306,24 @@ reported one
 ([what an answer searched](../architecture/assistant.md#what-an-answer-searched); `[]` and
 `null` from an older server), and `completion`, how it ran (`AssistantCompletion`:
 `costUsd`, null when unknown and never 0 for unknown, `costStatus`, `durationMs`,
-`queueMs`, `usage`, `steps`, `toolCalls`, `runId`, `model`, `requestId` and `outcome`;
-[how an answer ran](../architecture/assistant.md#how-an-answer-ran); `null` from an older
-server). `answerChars` asks for about that many characters, a hint the model is told, sent
-in the body's `loom` object; `ignoredArgs` names the options the server did not read. A
-server that predates options sends no completion, so with `completion` null they may not
-have been read. The live `loom.step` events, `loom.text_done` and any other `loom.*`
-event, such as one a newer server sends, are skipped, and `loom.done` is read into
-`completion`. A refusal throws its typed error before any text; an `error` event after
-the answer began throws the same way. An answer that began is never resent, nor one
-refused with a 429; a 401 with a token provider, which comes before the answer starts, is
-sent once more with a fresh token. `readTimeoutMs` (300,000) bounds the request and then
-each read, as an answer is silent while a tool call runs: past it the stream throws
-`TimeoutError`. An abort through `signal` closes the answer on the server too.
-`loom.assistant.ask` is the op: one whole answer.
+`queueMs`, `usage`, `steps`, `toolCalls`, `runId`, `model`, `requestId`, `outcome` and
+`turnKeyChecked`; [how an answer ran](../architecture/assistant.md#how-an-answer-ran);
+`null` from an older server). `answerChars` asks for about that many characters, a hint
+the model is told, sent in the body's `loom` object; `ignoredArgs` names the options the
+server did not read. `turnKey` names the question (1 to 128 letters, digits, `.`, `_`, `:`
+or `-`): a repeat with the same key while that answer runs, or after it completed, throws
+`AnswerAlreadyStarted` with `reason` (`running` or `completed`) and the first answer's
+`runId` ([turn keys](../architecture/assistant.md#turn-keys)). A server that predates
+options sends no completion, so with `completion` null they may not have been read. The
+live `loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a
+newer server sends, are skipped, and `loom.done` is read into `completion`. A refusal
+throws its typed error before any text; an `error` event after the answer began throws the
+same way. An answer that began is never resent, nor one refused with a 429; a 401 with a
+token provider, which comes before the answer starts, is sent once more with a fresh
+token. `readTimeoutMs` (300,000) bounds the request and then each read, as an answer is
+silent while a tool call runs: past it the stream throws `TimeoutError`. An abort through
+`signal` closes the answer on the server too. `loom.assistant.ask` is the op: one whole
+answer.
 
 ### Probe before you rely
 
@@ -380,6 +385,31 @@ const blob = await session.offload(buildLog, { summary: "pytest run 812" });
 await session.note(blob.pointer);
 await session.close();
 ```
+
+## Reading as a person
+
+A bot registered to read as people (`delegation` on, a key in `LOOM_CLIENT_KEY_*`, so its
+client sends a `MachineLogin`) gets a token that reads as one person from a `Delegation`:
+`agent.delegation`, or `new Delegation(agentOrClient, { store, returnUrl })`.
+
+- `tokenFor({ person, clientState, refused })` resolves a `DelegatedToken` (`accessToken`,
+  `expiresAt` in epoch milliseconds, `consentExpiresAt`, and `renewalLink` within the
+  renewal notice). It hands out the cached token while it has 30 s left, and exchanges the
+  person's refresh grant with a fresh proof of the bot's key (`MachineLogin.clientAssertion()`)
+  otherwise, or when `refused` is the token a call just answered 401 for. With no grant, or
+  one whose consent was revoked or ended, it rejects with `DelegationRequired` (an
+  `AuthError`) whose `consentLink` the bot shows that person alone. One call per person
+  runs at a time, so concurrent turns share one exchange.
+- `redeem({ code, person })` turns the `code` the approval sent the return URL into the
+  person's grant.
+
+`returnUrl` defaults to `LOOM_DELEGATION_RETURN_URL`, one of the bot's registered redirect
+URIs. Grants and PKCE verifiers live in a `GrantStore` (`get`, `put` and `drop` by key, each
+sync or async), by default a `MemoryGrantStore` in the process, which logs a warning on its
+first link: a bot on several replicas, or one that restarts, passes a shared one.
+`JSON.stringify` of a `DelegatedToken` shows neither the token nor the link. The
+[headless bots guide](../guides/headless-bots.md#reading-as-the-person-who-asks) shows the
+loop a bot runs each turn.
 
 ## Publications
 
@@ -610,6 +640,7 @@ The subclass follows the HTTP status (`errorFromResponse`):
 | `NotFound`             | 404                                                                                                                                                                                                                     |
 | `IdempotentConflict`   | 409 with code `IDEMPOTENT_CONFLICT`; a subclass of `PreconditionFailed`                                                                                                                                                 |
 | `WrongCell`            | 409 with code `WRONG_CELL`: the org lives in another cell and nothing was written; `org` and `cell` (or `""`) name them, and the router's `GET /cells/lookup` gives the cell's host; a subclass of `PreconditionFailed` |
+| `AnswerAlreadyStarted` | 409 with code `ANSWER_ALREADY_STARTED`: an answer with the request's turn key runs or completed; `reason` (`running` or `completed`) and `runId` name it; a subclass of `PreconditionFailed`                            |
 | `PreconditionFailed`   | any other 409 (including `PINNED_CONFLICT`: check `code`) but `OVERRIDE_NOT_STORED` (a `LoomError`), 412                                                                                                                |
 | `Locked`               | 423 (code `LOCKED`): nothing was stored; `reason`, `repo` and `repoPath` name a mirrored document's file to edit and commit, `refusedAction` a locked memory's act                                                      |
 | `RateLimited`          | 429 past the pacing budget; `retryAfterS` is the server's hint                                                                                                                                                          |

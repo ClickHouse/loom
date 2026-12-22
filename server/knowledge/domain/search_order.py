@@ -22,7 +22,7 @@ from server.core.errors import (
     GlossaryOrderRecentError,
     OrderRecentNeedsAWordError,
 )
-from server.core.read_envelope import Applied, RerankLeg
+from server.core.read_envelope import Applied, RerankLeg, rerank_leg
 
 # The `source` of a hit ordered by date. Its `distance` is no cosine, so it is not the
 # `knowledge` marker the retrieval-quality metrics read a similarity from.
@@ -141,7 +141,7 @@ def clamp_recent(
         applied.append(Applied(field="rerank", requested=rerank_sent, served="none", reason=reason))
     if narrow_spans:
         applied.append(Applied(field="narrow_spans", requested=True, served=False, reason=reason))
-    skipped = RerankLeg(endpoint=endpoint, state="skipped", reason=reason) if endpoint else None
+    skipped = rerank_leg(endpoint, "skipped", reason) if endpoint else None
     return RecentClamp(tuple(applied), skipped)
 
 
@@ -161,6 +161,23 @@ def check_glossary(*, search_mode: str, order: str) -> None:
             "passages after the ordinary hits, and a search ordered by date would no "
             "longer be in date order."
         )
+
+
+class Ranked(Protocol):
+    """The fields of a hit a search ranked by relevance orders by."""
+
+    @property
+    def matched_by(self) -> Sequence[str]: ...
+    @property
+    def score(self) -> float: ...
+    @property
+    def similarity(self) -> float: ...
+
+
+def relevance_key(hit: Ranked) -> tuple[bool, float, float]:
+    """The key a search ranked by relevance orders its hits by, largest first: the
+    literal matches first, then the score, then the similarity."""
+    return ("literal" in hit.matched_by, hit.score, hit.similarity)
 
 
 def newest_first(
@@ -191,6 +208,7 @@ __all__ = [
     "UNSCORED_SOURCE",
     "Listing",
     "Order",
+    "Ranked",
     "RecentClamp",
     "check_glossary",
     "check_recent",
@@ -201,4 +219,5 @@ __all__ = [
     "newest_first",
     "order_for",
     "recent_words",
+    "relevance_key",
 ]

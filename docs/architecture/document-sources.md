@@ -93,6 +93,37 @@ A sources lease busy past its wait ends the turn before it starts: nothing is wr
 the pass counts the source as failed, and the next pass tries again. A mirrored source's
 own state row is read where its turn reads it, under the mirror.
 
+**A pass a dependency outage holds.** While the process holds the embedder or a store
+([a dependency that is down](failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)),
+a sync pass starts no turn, mirrored or not, and one that the hold met midway starts no
+further turn and mines nothing; the request worker starts no prompt turn either. The
+pass marks itself behind, so the next one runs after
+`LOOM_KNOWLEDGE_SOURCE_SYNC_HELD_INTERVAL_SECONDS` (60 s; 10 to 300), not the sync
+interval or the idle interval: the first turn after the dependency recovers starts at
+most the hold's longest backoff (300 s) plus that wait after it. An extractor service
+the process holds stops no turn: a file whose format is routed to it waits with no
+fetch, its turn ends `dependency_hold` with every other file handled, and the pass keeps
+the sync interval: a hold lasts at most 300 s, under the interval's default of 900 s, so
+the next pass fetches the file. A source whose upstream did not answer holds itself
+(`sync.dependency_hold`) and is skipped until its hold ends or a sync request other than
+the one the held turn read is recorded, while the pass goes on with the other sources.
+The hold keeps that request (`request_read`, empty for none): a held turn keeps the
+request it read, so that request never ends the hold it led to, and one recorded during
+the turn, before the hold was set, does. A call that finds a full request waiting that
+already covers it records none (`sources.request_over`), so it does not end the hold;
+`sync_now` with `full`, and a configuration change that asks for a sync
+(`sources.request_for_change`), always record one. A mirrored source is skipped the same
+way: its turn writes the hold to its namespace row as well as under the mirror. A held
+turn ends `dependency_hold`, which reads as passed, not failing, and records no item's
+try.
+
+**A source whose upstream turned its API off.** A turn that meets the upstream's answer
+that its admin turned the API off ends at once `upstream_disabled`, a failing status, and
+charges no item. The pass skips the source until an admin updates it or asks for a sync
+after that answer, or a passing check of the API the turns call clears the status with a
+request recorded
+([an upstream that turned its API off](failure-and-recovery.md#source-freshness-and-an-upstream-that-turned-its-api-off)).
+
 A sync request's `requested_at` is stamped to the microsecond, with the fraction always
 written. A turn that completes clears the request it read at its start, compared by
 equality, so a request recorded during the turn has another stamp and waits for the
@@ -288,6 +319,7 @@ measures no store's latency.
 | `notion`, one page and one database of two pages               | 3                        | 74                     | covers the 8 shared and crawl sources a namespace may hold      |
 | `linear`, two projects with one document each                  | 2                        | 100                    | covers the 8 shared and crawl sources a namespace may hold      |
 | `recording`, one meeting with one recording                    | 2                        | 150                    | covers the 8 shared and crawl sources a namespace may hold      |
+| `recording_users`, a `recording` source reading three people   | 4                        | 75                     | covers the 8 shared and crawl sources a namespace may hold      |
 | `slack`, one channel the app is in                             | 3                        | 45                     | covers the 8 shared and crawl sources a namespace may hold      |
 | `crawl`, one person with one document                          | 15                       | 5                      | below the 8 shared and crawl sources a namespace may hold       |
 | `snapshot`, a registered worker source with two copies         | 2                        | 75                     | covers the 64 connected and worker sources a namespace may hold |
@@ -295,6 +327,10 @@ measures no store's latency.
 | `assigned`, one listed document its worker does not upload     | 3, and 5 Loom operations | 8 turns in one run     | covers the 8 sources one claim reads                            |
 
 A crawl source's count holds its directory and delegation calls as well as the store's.
+A `recording` source read by scope (`recording_users`) sends the token exchange and one
+listing of the days since its last listing for each person it reads, so its count is one
+more than its people: at three people a pass polls 75 such sources, and at 500 people one
+turn holds 501 requests.
 A `slack` source's count is its token check, one page of the app's channels and one page
 of the channel's last three UTC days (leg 1); the token check has no documented rate.
 A `selected_refresh` source's count holds the one call that asks its source worker which
@@ -1286,7 +1322,7 @@ replica. The list reads the states itself, and a served read compares the stamps
 process kept for up to 30 s: for that long after a worker verifies, the list can show a
 source as served while a search on another process still leaves its copies out.
 
-This is the one exception to the rule that Loom deletes only what its writer asked to
+This is an exception to the rule that Loom deletes only what its writer asked to
 delete ([invariants](memory-architecture.md#invariants)): nobody asked for this
 retirement. A copy is served to every reader of the namespace on the strength of the
 worker subject's last read, and `verified_at` is that subject's own statement, no
@@ -1599,10 +1635,12 @@ whatever their flat roles. The rows it may show are those of the caller's org-wi
 mirror. A synced page adds that scope's terms to the registry read, which keeps the org's
 active rows outside the reserved and inactive namespaces, after the last page's
 `(namespace, name)`, in that order. A live page keeps the org's leg states
-(`broker.leg_states`) whose namespace the scope admits and is active, one row per name: a
-registration removed and added again under its name has a leg state per source id, and its
-row sums their outcomes and shows the worse breaker. Both apply the scope on every page, so
-a cursor carries a position and no grant.
+(`broker.leg_states`) of the registrations that stand (`registrations.rows`), read beside
+the scope check, whose namespace the scope admits and is active. A source removed, or
+removed and added again under its name, keeps its old id's legs in the audit; its row shows
+only the standing registration's, as the namespace's `live.source.list` shows them and the
+broker keys its breaker. Both apply the scope on every page, so a cursor carries a position
+and no grant.
 
 The cursor is the last row's `(namespace, name)` under the server's MAC, bound to the op,
 the org and `rows` (`encode_bound_key`): one minted for another org or the other table
@@ -1613,8 +1651,8 @@ namespace the caller administers also shows its budget, as `knowledge.source.lis
 it to that admin: its rate (`sync_health.rate_view`, so every surface names the same pause
 instant), and a `paused` state while that pause runs, which coverage and the card do not
 read. A failed budget read answers null rates, with a `degraded` note when a row of the
-page would have shown one; a failed live read answers no live rows, with a note. A failed
-state read fails the call.
+page would have shown one; a failed read of the leg states or the registrations answers
+no live rows, with a note. A failed state read fails the call.
 
 ## Items and links
 
@@ -1879,7 +1917,8 @@ the redirect URI registered with the store is built from it, never from a reques
 - The flow is bound to the browser that starts it, as SSO account linking binds its
   ticket (`_link_cookie` in `server/auth/oauth.py`). The dashboard's page calls
   `POST /v1/connect/<kind>/start` with its bearer token, which must carry a sign-in
-  session (`sid`), which a service-account token lacks; the cookie below, not the token,
+  session (`sid`), which a password sign-in's or a service account's token lacks
+  (`reason: sign_in_session_required`); the cookie below, not the token,
   is what ties the connection to one browser. The server keeps a single-use `state` in
   Keeper for 10 minutes, bound to the subject and to a random binding it sets in that
   browser as an HttpOnly, `SameSite=Lax` cookie, and answers the store's consent URL,
@@ -2931,6 +2970,9 @@ A token reads as one person, for both the `owner` entry and the emails, or as no
   only the person's own primary first-party sign-in session can mint through
   `POST /v1/me/personal_tokens.create`, for the dashboard's own-agent connection flow;
   delegation never copies it) reads as its creator;
+- a delegation token, which a bot the person consented to exchanges every few minutes
+  (`sub` and `creator` the person, `act` the bot; [bots that read as a person](delegation.md)),
+  reads as the person;
 - the assistant's answer token, delegated from the caller's for that answer alone,
   carries a reads-as claim that the bridge sets at delegation to the person the caller's
   token reads as, or to nobody, and reads as that; the check never infers it from the

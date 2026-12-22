@@ -297,6 +297,9 @@ async def _publish(
                 read_access=read_access,
             ):
                 break
+    # A dependency failure is charged or held before the turn's completeness decides what
+    # it retires and whether its listing is recorded, as in a mirrored folder turn.
+    await sync.resolve_uncharged(source, result)
     if run.budget.exhausted():
         result.mark(sync.TurnMark.PASS_BOUND, bound=CUT_TIME)
         return

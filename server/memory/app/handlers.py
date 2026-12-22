@@ -1936,11 +1936,14 @@ async def _retire_derived(
     only_its_chunks: bool = False,
     strict: bool = False,
     carried: tuple[int, datetime] | None = None,
+    keep_runs: bool = False,
 ) -> tuple[int, int]:
     """Retire what was derived from the row a tombstone at `version` removed: its vectors,
-    its chunks, a procedure's run ledger, a decision's record, and the summaries built from
-    it. Returns how many consolidated summaries it tombstoned and downgraded. Each write is
-    best effort, logged and passed, unless `strict` (`loom restore-carry`, which fails the
+    its chunks, a procedure's run ledger at its key (unless `keep_runs`: a caller that may
+    keep another row at the key leaves the ledger to its purge, which takes the
+    procedure's own runs), a decision's record, and the summaries built from it. Returns
+    how many consolidated summaries it tombstoned and downgraded. Each write is best
+    effort, logged and passed, unless `strict` (`loom restore-carry`, which fails the
     entry and finishes the delete on its next run): the first failure raises. `carried`,
     the version and time (naive UTC, to the second) of the delete `loom restore-carry`
     carries, bound it as they bound that delete: vectors and records below the version,
@@ -1994,10 +1997,11 @@ async def _retire_derived(
                 existing, tombstone=version, op=op, scope=request_scope(), strict=strict
             )
 
-    # A procedure's run ledger must not outlive the procedure.
-    # Best-effort unless strict: the tombstone above is the erasure of record; a ledger
-    # failure is logged, not raised, and namespace erasure sweeps it anyway.
-    if existing.memory_type == "procedural":
+    # A procedure's run ledger goes with it, unless the caller leaves it to its purge of
+    # the key (`keep_runs`). Best-effort unless strict: the tombstone above is the erasure
+    # of record; a ledger failure is logged, not raised, and namespace erasure sweeps it
+    # anyway.
+    if existing.memory_type == "procedural" and not keep_runs:
         try:
             if before is None:
                 await memory_repo.delete_procedure_runs_by_key(

@@ -9,11 +9,13 @@ is cached and never produces inline (`_TTLCache`); the probes behind them are
 
 from __future__ import annotations
 
+import bisect
 import logging
 import os
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
@@ -100,12 +102,43 @@ _erasure_sagas_at = 0.0
 ERASURE_SCOPE_TYPES = ("user_id", "namespace", "namespace_list", "session", "speaker")
 ERASURE_SAGA_STATES = ("failed", "in_progress")
 
+# Per supervised worker: when its last pass that ended ok or idle finished (Unix
+# seconds) and its objective, the longest it may go without one (`status_store.
+# stall_bound_s`), set by the supervisor at start and after each clean pass and cleared
+# when it stops the worker. The age is computed at scrape, so a worker that stops passing
+# still crosses its objective.
+_worker_success: dict[str, tuple[float, float]] = {}
+
+
+@dataclass(frozen=True, slots=True)
+class SourceFreshness:
+    """The sources' freshness by kind, as the sync pass last published it."""
+
+    # The oldest last success among the counted sources of each kind (Unix seconds).
+    oldest_by_kind: Mapping[str, float]
+    # Each counted source's deadline, its last success plus its bound (Unix seconds),
+    # sorted: how many have passed is read at scrape.
+    deadlines_by_kind: Mapping[str, tuple[float, ...]]
+
+
+# Set by the sync pass (`source_freshness.publish`) and cleared when this process stops
+# running it; None exports no series. Replaced whole and never changed in place, so the
+# callbacks read it without a lock.
+_source_freshness: SourceFreshness | None = None
+
 # When the next compaction pass is due, an interval after the start of the last one with
 # no failed mask (Unix seconds), from the pass's last look
 # (`server/erasure/workers/reclaim.py`), and the monotonic time that reading stops being
 # reported.
 _compaction_due = 0.0
 _compaction_due_until = 0.0
+
+# The approved live operations of ready registrations whose last golden-parameter probe
+# failed, from the probe phase of the live_registration_check pass
+# (`server/live/workers/checks.py`), and the monotonic time that reading stops being
+# reported.
+_live_probe_failing = 0
+_live_probe_failing_until = 0.0
 
 # (table, rows queued, seconds the oldest queued row has waited or None) of each table a
 # process batches after a read's answer; `read_batch` registers its reader, which this
@@ -324,6 +357,22 @@ def _register_requalify_gauge(meter: Any, probe: Callable[[], CodeSeries] | None
         "run no longer proves a capability word an earlier run under the same spec proved, "
         "as their newest catalogue contract row says",
         unit="{source}",
+    )
+
+
+def _register_recording_stall_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """How long the recording sources that read by scope have advanced no window. No
+    probe, no gauge. Cached five minutes."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.knowledge.recording_window_stall_ratio",
+        callbacks=[_cached_series(_TTLCache(300.0, probe), "recording_window_stall")],
+        description="The longest time since an active recording source that reads by scope "
+        "listed a window to its end (window_advanced_at), in "
+        "knowledge_source_sync_full_interval_seconds; nothing while source sync is off, when "
+        "no such source holds a time, or under the Postgres authority",
+        unit="1",
     )
 
 
@@ -789,6 +838,24 @@ def _register_scan_pool_gauges(meter: Any) -> None:
     )
 
 
+def _register_rerank_gauges(meter: Any) -> None:
+    """The skip share of a rerank endpoint's calls above which the LoomRerankSkipping
+    alert fires: the setting in force, so the alert follows a live change."""
+
+    def _share_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        return [Observation(float(_settings.knowledge_search_rerank_skip_incident_share))]
+
+    meter.create_observable_gauge(
+        name="loom.rerank.skip_incident_share",
+        callbacks=[_share_cb],
+        description="Share of a rerank endpoint's calls over 15 minutes that may time out or "
+        "fail before LoomRerankSkipping fires (LOOM_KNOWLEDGE_SEARCH_RERANK_SKIP_INCIDENT_SHARE)",
+        unit="1",
+    )
+
+
 def _register_read_batch_gauges(meter: Any) -> None:
     """The rows waiting in the process's read batch and the wait of the oldest, by table:
     process memory only, read from each `add_queue_reader` reader."""
@@ -1230,8 +1297,8 @@ def _register_worker_gauges(meter: Any) -> None:
     meter.create_observable_gauge(
         name="loom.catalog.cards_probe_failing",
         callbacks=[_cards_probe_failing_sources],
-        description="Active sources whose card's examples last found nothing or rely on a "
-        "field their last complete listing lacked, as the knowledge_source_governance pass "
+        description="Active sources whose card's examples last failed or rely on a field "
+        "their last complete listing lacked, as the knowledge_source_governance pass "
         "last counted them. Reported for an hour after that pass, by its process.",
         unit="{source}",
     )
@@ -1315,6 +1382,17 @@ def _register_worker_gauges(meter: Any) -> None:
         unit="s",
     )
 
+    # Set by the live_registration_check pass in the lease holder; an annotation unit, so
+    # the series keeps its name.
+    meter.create_observable_gauge(
+        name="loom.live.probe_failing_operations",
+        callbacks=[_live_probe_failing_reading],
+        description="Approved live operations of ready live sources whose last "
+        "golden-parameter probe failed, as the live_registration_check pass last counted "
+        "them. Reported for ten minutes after that pass, by the workers-lease holder.",
+        unit="{operation}",
+    )
+
     # Breaker state needs no CH round-trip, so it gets its own callback.
     def _breaker(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
@@ -1334,6 +1412,58 @@ def _register_worker_gauges(meter: Any) -> None:
         callbacks=[_breaker],
         description="Langfuse score-POST breaker: 0=closed 1=half-open 2=open",
         unit="1",
+    )
+
+
+def _register_success_gauges(meter: Any) -> None:
+    """The age of each supervised worker's last clean pass beside its objective, and
+    the sources' freshness by kind, each computed at scrape."""
+
+    def _success_ages(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        now = time.time()
+        with _worker_failure_lock:
+            items = list(_worker_success.items())
+        return [Observation(max(now - at, 0.0), {"worker": w}) for w, (at, _) in items]
+
+    def _success_objectives(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        with _worker_failure_lock:
+            items = list(_worker_success.items())
+        return [Observation(objective, {"worker": w}) for w, (_, objective) in items]
+
+    meter.create_observable_gauge(
+        name="loom.worker.success_age_seconds",
+        callbacks=[_success_ages],
+        description="Seconds since the supervised worker's last pass that ended ok or "
+        "idle finished, in the process that runs it; the process start when none is "
+        "recorded.",
+        unit="s",
+    )
+    meter.create_observable_gauge(
+        name="loom.worker.success_objective_seconds",
+        callbacks=[_success_objectives],
+        description="The longest the supervised worker may go without a pass that ends ok "
+        "or idle: three waits, or one wait and one whole pass when that is longer.",
+        unit="s",
+    )
+    meter.create_observable_gauge(
+        name="loom.knowledge.source.success_age_seconds",
+        callbacks=[_source_success_age],
+        description="Seconds since the oldest last successful sync turn among the unpaused "
+        "sources of a kind, or since registration for one that never succeeded, as the "
+        "sync pass last published them, aged since.",
+        unit="s",
+    )
+    meter.create_observable_gauge(
+        name="loom.knowledge.source.behind",
+        callbacks=[_sources_behind],
+        description="Unpaused sources of a kind whose last successful sync turn is older "
+        "than their freshness bound, the sync interval times "
+        "knowledge_source_age_objective_factor.",
+        unit="{source}",
     )
 
 
@@ -1644,6 +1774,32 @@ def _register_health_gauges(meter: Any) -> None:
         unit="1",
     )
 
+    def _limiter_errors(outcome: str) -> Callable[[Any], Any]:
+        def observe(_options: Any) -> Any:
+            from opentelemetry.metrics import Observation
+
+            from server.core.limiter_errors import totals
+
+            return [
+                Observation(n, attributes={"op": op})
+                for (op, met), n in totals().items()
+                if met == outcome
+            ]
+
+        return observe
+
+    # Rate limiter errors by op (a closed set) and outcome under ratelimit_on_error, one at
+    # each gate a call meets one at: an admitted call ran unmetered there, a refused one
+    # answered 503.
+    for outcome in ("admitted", "refused"):
+        meter.create_observable_counter(
+            name=f"loom.ratelimit.{outcome}_on_error",
+            callbacks=[_limiter_errors(outcome)],
+            description=f"Rate limiter errors at which the call was {outcome}, one per gate "
+            "it met, since start, by op",
+            unit="1",
+        )
+
     def _retention(name: str) -> Callable[[Any], Any]:
         def observe(_options: Any) -> Any:
             from opentelemetry.metrics import Observation
@@ -1739,6 +1895,7 @@ def register_state_gauges(
     index_cache_probe: Callable[[], CodeSeries] | None = None,
     slack_follow_probe: Callable[[], CodeSeries] | None = None,
     requalify_probe: Callable[[], CodeSeries] | None = None,
+    recording_stall_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -1766,10 +1923,12 @@ def register_state_gauges(
         _register_agent_trust_gauges(meter, agent_trusts_probe)
         _register_slack_follow_gauge(meter, slack_follow_probe)
         _register_requalify_gauge(meter, requalify_probe)
+        _register_recording_stall_gauge(meter, recording_stall_probe)
         _register_index_cache_gauges(meter, index_cache_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
         _register_read_batch_gauges(meter)
+        _register_rerank_gauges(meter)
         _register_store_gauges(meter, reading)
         meter.create_observable_gauge(
             name="loom.audit.verify_lag_seconds",
@@ -1781,6 +1940,7 @@ def register_state_gauges(
         _register_integrity_gauges(meter, reading)
         _register_code_plane_gauges(meter, _series)
         _register_worker_gauges(meter)
+        _register_success_gauges(meter)
         _register_health_gauges(meter)
         _register_code_tier_gauges(meter)
         log.info("loom state gauges registered")
@@ -1834,6 +1994,63 @@ def set_worker_consecutive_failures(name: str, count: int) -> None:
             _worker_failure_streaks[_short_label(name)] = max(0, int(count))
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
+
+
+def set_worker_success(name: str, finished: float | None, objective_s: float) -> None:
+    """Publish when a worker's last pass that ended ok or idle finished (Unix seconds;
+    None: none is recorded, so the process start) and its objective. Never raises."""
+    at = _PROCESS_STARTED if finished is None else float(finished)
+    try:
+        with _worker_failure_lock:
+            _worker_success[_short_label(name)] = (at, float(objective_s))
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def clear_worker_success(name: str) -> None:
+    """Stop exporting a worker's success age: this process runs it no more."""
+    with _worker_failure_lock:
+        _worker_success.pop(_short_label(name), None)
+
+
+def set_source_freshness(
+    oldest_by_kind: Mapping[str, float], deadlines_by_kind: Mapping[str, tuple[float, ...]]
+) -> None:
+    """Publish the sources' freshness by kind: the oldest last success, and each counted
+    source's deadline, sorted (Unix seconds)."""
+    global _source_freshness
+    _source_freshness = SourceFreshness(dict(oldest_by_kind), dict(deadlines_by_kind))
+
+
+def clear_source_freshness() -> None:
+    """Stop exporting the sources' freshness: this process runs no more sync passes."""
+    global _source_freshness
+    _source_freshness = None
+
+
+def _source_success_age(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    snapshot, now = _source_freshness, time.time()
+    if snapshot is None:
+        return []
+    return [
+        Observation(max(now - at, 0.0), {"kind": kind})
+        for kind, at in snapshot.oldest_by_kind.items()
+    ]
+
+
+def _sources_behind(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    snapshot, now = _source_freshness, time.time()
+    if snapshot is None:
+        return []
+    # The deadlines are sorted: those before now have passed.
+    return [
+        Observation(bisect.bisect_left(deadlines, now), {"kind": kind})
+        for kind, deadlines in snapshot.deadlines_by_kind.items()
+    ]
 
 
 def worker_consecutive_failures() -> dict[str, int]:
@@ -1928,6 +2145,18 @@ def set_compaction_due(due: float, *, fresh_for: float) -> None:
         with _worker_failure_lock:
             _compaction_due = float(due)
             _compaction_due_until = time.monotonic() + float(fresh_for)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def set_live_probe_failing_operations(count: int, *, fresh_for: float) -> None:
+    """Record how many approved live operations failed their last probe, reported for
+    `fresh_for` seconds. Never raises."""
+    global _live_probe_failing, _live_probe_failing_until
+    try:
+        with _worker_failure_lock:
+            _live_probe_failing = int(count)
+            _live_probe_failing_until = time.monotonic() + float(fresh_for)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2107,6 +2336,22 @@ def _compaction_overdue(_options: Any) -> Any:
             return []
         due = _compaction_due
     return [Observation(max(0.0, time.time() - due))]
+
+
+def _live_probe_failing_reading(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    from server.workers import leader
+
+    # A process that lost the workers' lease no longer runs the pass.
+    lease = leader.current()
+    if lease is not None and not lease.held:
+        return []
+    with _worker_failure_lock:
+        if time.monotonic() >= _live_probe_failing_until:
+            return []
+        failing = _live_probe_failing
+    return [Observation(failing)]
 
 
 def _repair_walk_ages(_options: Any) -> Any:

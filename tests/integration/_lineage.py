@@ -123,6 +123,7 @@ async def add_meeting(
         "id": f"rec-{meeting}",
         "name": title,
         "modifiedTime": start.isoformat().replace("+00:00", "Z"),
+        "start": start.isoformat().replace("+00:00", "Z"),
         "uri": f"https://api.zoom.us/v2/meetings/{meeting}/recordings",
         "meeting_id": meeting,
     }
@@ -429,9 +430,11 @@ async def older_build_write(org: str, namespace: str, uri: str, *, deleted: bool
     await documents.insert_one(row, admission=admitting(row), over=doc.version)
 
 
-async def privacy_remove(org: str, namespace: str, uri: str, *, held: bool = False) -> None:
-    """A retention pass removes the document for privacy; `held`: a legal hold covers it,
-    so its record is `deferred` and the document stays."""
+async def privacy_remove(
+    org: str, namespace: str, uri: str, *, held: bool = False, cause: str = "retention"
+) -> None:
+    """A retention pass removes the document for privacy, for `cause`; `held`: a legal
+    hold covers it, so its record is `deferred` and the document stays."""
     from server.knowledge.app import document_removals
     from server.knowledge.domain.removals import Decided, NoHolds
 
@@ -443,7 +446,7 @@ async def privacy_remove(org: str, namespace: str, uri: str, *, held: bool = Fal
         org,
         namespace,
         [uri],
-        cause="retention",
+        cause=cause,
         source=None,
         pass_id=f"p_{uuid.uuid4().hex[:8]}",
         actor="worker:knowledge-retention",

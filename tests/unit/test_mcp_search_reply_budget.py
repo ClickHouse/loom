@@ -16,7 +16,7 @@ import pytest
 from server.code.domain.units import reply_chars
 from server.core import request_work
 from server.core.read_envelope import Coverage, LegCoverage
-from server.memory.app.ask.reader_render import render_reader_block
+from server.memory.app.ask.reader_render import reader_block
 from server.memory.app.loom_search import handler as handler_mod
 from server.transport import mcp_tools
 from server.transport.mcp_runs import caller_session
@@ -41,7 +41,7 @@ def _answer(n: int, size: int) -> dict[str, Any]:
         }
         for i in range(n)
     ]
-    block = render_reader_block(copy.deepcopy(hits), "q")
+    block = reader_block(copy.deepcopy(hits), "q")[0]
     return {
         "memory": {
             "results": hits,

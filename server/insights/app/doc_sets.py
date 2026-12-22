@@ -18,8 +18,8 @@ from typing import Any
 from clickhouse_connect.driver.external import ExternalData
 
 from server.core.errors import DocSetRefusedError, LimitExceededError
-from server.core.read_envelope import Coverage, Cut
-from server.insights.api.models_analysis import DocSetReport, InsightsQueryInput
+from server.core.read_envelope import Coverage
+from server.insights.api.models_analysis import DocSetCut, DocSetReport, InsightsQueryInput
 from server.insights.domain import doc_sets as domain
 from server.insights.domain.doc_sets import DocSetForm
 from server.knowledge.api.models_docset import DocSetSpec
@@ -128,7 +128,11 @@ async def resolve(
 
 
 def _report(name: str, out: doc_set_resolve.Collected, form: DocSetForm) -> DocSetReport:
-    cut = Cut(reason="deadline") if out.cut_off else Cut(reason="cap") if out.more else None
+    cut: DocSetCut | None = None
+    if out.cut_off:
+        cut = DocSetCut(reason="deadline")
+    elif out.more:
+        cut = DocSetCut(reason="cap")
     return DocSetReport(
         name=name,
         documents=len(out.rows),

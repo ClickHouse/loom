@@ -282,9 +282,10 @@ async def test_a_read_runs_only_the_reranker_its_request_names(
 async def test_a_code_search_named_llm_reranker_keeps_the_fused_order(
     llm_attempts, monkeypatch
 ) -> None:
-    # Memory search drops builtin:openai before reranking; code search reaches rerank()
-    # with a request-named one, so the gate there is what keeps it from the model.
-    from server.memory.app.rerank import RerankCandidate, rerank
+    # Memory search drops builtin:openai before reranking; code search reaches
+    # rerank_outcome() with a request-named one, so the gate there is what keeps it from
+    # the model.
+    from server.memory.app.rerank import RerankCandidate, rerank_outcome
 
     candidates = [
         RerankCandidate(
@@ -297,10 +298,11 @@ async def test_a_code_search_named_llm_reranker_keeps_the_fused_order(
         for i in range(2)
     ]
     with _serving(_op("code.search"), monkeypatch):
-        out = await rerank(
+        out = await rerank_outcome(
             endpoint="builtin:openai", prompt_template="", query="q", candidates=candidates, org="o"
         )
-    assert out is candidates and llm_attempts == []
+    assert (out.state, out.reason) == ("skipped", "not_configured")
+    assert out.ordered is candidates and llm_attempts == []
 
 
 def test_a_code_search_runs_no_default_reranker(monkeypatch) -> None:

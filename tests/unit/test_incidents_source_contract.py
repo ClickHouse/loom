@@ -85,7 +85,7 @@ async def test_a_failing_card_probe_is_one_incident_with_the_probes_line(
 
     assert [i.detail for i in out.incidents] == [
         "deletion_lag: no complete listing within twice its 259200 s deletion bound",
-        "card_probe_failing: 1 of 2 examples found nothing; fields missing: severity",
+        "card_probe_failing: 1 of 2 examples failed; fields missing: severity",
     ]
     [read] = ch.statements("loom.knowledge_source_stats")
     assert "'card_probe_failing'" in read.sql and "JSONExtractBool(body, 'failing')" in read.sql
