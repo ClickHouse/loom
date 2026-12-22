@@ -48537,7 +48537,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "repo-relative paths (one per line) to send besides the ones git names changed since the serving head; with the serving entry at this head, a delta of these paths alone",
+           "help": "repo-relative paths (one per line) to send besides the ones git names changed since the serving head; with the serving entry at this head, a delta of these paths and of those written since the last applied batch",
            "metavar": null
           },
           {

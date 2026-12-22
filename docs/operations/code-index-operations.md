@@ -379,7 +379,8 @@ part for an entry this deployment indexes answers 422 `INDEXED_HERE`.
   does not compare them: the apply holds a delta to the stamps and settings the entry
   records ([the apply](#the-apply-of-a-shipped-index)). `code.paths_status` without a
   `batch_id` shows the format version and the shape this deployment holds the entry to,
-  the stamps and settings recorded on it and its newest batch.
+  the stamps and settings recorded on it, the batch it applied last (`index_shipment`) and
+  its newest batch.
 - **A stored header or part never changes.** An upload of the same content again is taken
   and writes nothing; other content under the same batch id or part number answers 422
   `BATCH_CONFLICT`. A part before its batch's part 0 answers 422 `BATCH_NOT_STARTED`. A

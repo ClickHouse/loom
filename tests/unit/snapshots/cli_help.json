@@ -3517,7 +3517,7 @@
  ],
  "loom code ship": [
   "usage: loom code ship [-h] [--org ORG] [--namespace NAMESPACE] --to TO [--complete] [--paths-file PATHS_FILE] [--spool SPOOL]",
-  "options: -h, --help show this help message and exit --org ORG default: LOOM_CODE_ORG --namespace NAMESPACE default: LOOM_CODE_NAMESPACE --to TO the serving deployment's address; its entry of the same namespace name takes the index --complete send a complete snapshot even when a delta would do --paths-file PATHS_FILE repo-relative paths (one per line) to send besides the ones git names changed since the serving head; with the serving entry at this head, a delta of these paths alone --spool SPOOL where a batch's parts are kept until it is applied, and the record of the last applied batch that a delta follows on from (default: var/code_ship)"
+  "options: -h, --help show this help message and exit --org ORG default: LOOM_CODE_ORG --namespace NAMESPACE default: LOOM_CODE_NAMESPACE --to TO the serving deployment's address; its entry of the same namespace name takes the index --complete send a complete snapshot even when a delta would do --paths-file PATHS_FILE repo-relative paths (one per line) to send besides the ones git names changed since the serving head; with the serving entry at this head, a delta of these paths and of those written since the last applied batch --spool SPOOL where a batch's parts are kept until it is applied, and the record of the last applied batch that a delta follows on from (default: var/code_ship)"
  ],
  "loom decisions": [
   "usage: loom decisions [-h] {extract,extract-pr} ...",

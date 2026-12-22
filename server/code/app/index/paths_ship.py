@@ -145,9 +145,9 @@ async def plan(
     listed: Sequence[str] = (),
 ) -> Plan | None:
     """The shipment the serving entry needs to reach this instance's `head`; None when it is
-    there and nothing changed since. `since` is the row version that the rows of the last
-    batch the sender saw applied at the serving head were read after, so the serving entry
-    holds every row written before it; None when the sender records no such batch.
+    there and nothing changed since. `since` is the row version that the rows of the batch
+    the serving entry applied last were read after, so the serving entry holds every row
+    written before it; None when that batch is not one the sender records.
 
     A delta holds the paths `git diff` names between the serving head and `head` and the
     `listed` paths, each within the entry's scope, and every path with a row written after
@@ -157,7 +157,8 @@ async def plan(
     if why := complete_reason(serving, forced=forced):
         return Plan(complete=True, why=why)
     if since is None:
-        return Plan(complete=True, why="the spool records no batch applied at the serving head")
+        why = "the spool does not record the batch the serving entry applied last"
+        return Plan(complete=True, why=why)
     base = str(serving["git_head"])
     if not await gitrepo.first_parent_ancestor(git_dir, base, head):
         why = f"the serving head {base[:12]} is not on this instance's history of {head[:12]}"

@@ -24371,6 +24371,8 @@ pub struct CodePathsStatusOutput {
     pub applied_at: String,
     #[serde(default = "default_code_paths_status_output_git_head")]
     pub git_head: String,
+    #[serde(default = "default_code_paths_status_output_index_shipment")]
+    pub index_shipment: String,
     #[serde(default = "default_code_paths_status_output_format_version")]
     pub format_version: Integer,
     #[serde(default = "default_code_paths_status_output_shape")]
@@ -136059,6 +136061,9 @@ fn default_code_paths_status_output_applied_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_paths_status_output_git_head() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_paths_status_output_index_shipment() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_paths_status_output_format_version() -> Integer {

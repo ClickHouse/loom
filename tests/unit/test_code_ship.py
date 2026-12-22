@@ -5,7 +5,7 @@ when it refuses or waits, and how it finishes a batch from its spool.
 The indexer's rows are a store in memory, its mirror a real git repository of three
 commits, and the serving deployment a fake that keeps the uploaded parts and applies a
 batch once every part is stored, when the run waits between two status reads. The spool
-records the serving head as the last batch it applied, so a delta may follow it."""
+records the batch the serving entry applied last as its own, so a delta may follow it."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import time
+import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,9 +24,10 @@ from typing import Any
 
 import pytest
 
-from server.cli import code_ship
+from server.cli import _ch, code_ship
 from server.cli.code_ship import Answer, Run, Shipped, Spool, Stop
 from server.code.app.index import gitrepo
+from server.code.app.index.repo_registry import REGISTRY_UNREAD_MESSAGE
 from server.code.domain.extract.extractor_stamp import (
     extractor_stamp,
     language_stamps,
@@ -34,11 +36,13 @@ from server.code.domain.extract.extractor_stamp import (
 from server.code.domain.index import path_snapshot as fmt
 from server.code.domain.index.state import language_stamp_key, stage_stamp_key
 from server.core import leases
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendTimeoutError, BackendUnavailableError
 from tests.unit import code_paths_kit as kit
 
 INDEXER = "indexer-org"
 SERVING = "serving-org"
+# The batch the serving entry applied last, which the spool records as its own.
+APPLIED = str(uuid.UUID(int=1))
 STAMPS_REFUSAL = (
     "index shipment refused: the index's rows are at other extractor stamps; ship a "
     "complete snapshot"
@@ -210,7 +214,7 @@ class _Serving:
         return Answer(200, {"batch_id": body["batch_id"], "parts_received": len(batch["parts"])})
 
     async def apply(self, _seconds: float) -> None:
-        for batch in self.batches.values():
+        for batch_id, batch in self.batches.items():
             header = batch["header"]
             if batch["status"] != "pending" or len(batch["parts"]) < header["total_parts"]:
                 continue
@@ -218,7 +222,7 @@ class _Serving:
                 batch.update(status="failed", error=STAMPS_REFUSAL)
                 continue
             batch["status"] = "applied"
-            self.entry["git_head"] = header["commit_sha"]
+            self.entry.update(git_head=header["commit_sha"], index_shipment=batch_id)
 
     def body(self, batch_id: str) -> list[dict[str, Any]]:
         """The batch's records and live-path lines, decoded."""
@@ -231,7 +235,8 @@ class _Serving:
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     """A repository whose main line is `first`, `second`, the merge of a side branch's
     commit and `third`; this instance's entry of it at `third`, settled, with `src/a.py`,
-    `src/b.py` and `src/side.py` live, and a serving entry of the same shape at `second`."""
+    `src/b.py` and `src/side.py` live, and a serving entry of the same shape at `second`,
+    whose last applied batch the spool records."""
     work = tmp_path / "work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
@@ -252,6 +257,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
             "format_version": fmt.FORMAT_VERSION,
             "shape": fmt.shape_of(cfg),
             "git_head": second,
+            "index_shipment": APPLIED,
             "extractor_stamp": extractor_stamp(),
             "stage_stamps": stage_stamps(),
             "language_stamps": language_stamps(),
@@ -267,7 +273,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(leases, "cluster_lease", lease)
     spool = Spool.of(tmp_path / "spool", cfg, "https://serving.example", SERVING)
     spool.root.mkdir(parents=True)
-    spool.record(Shipped(second, 0))
+    spool.record(Shipped(APPLIED, 0))
     run = Run(
         cfg=cfg,
         git_dir=str(work / ".git"),
@@ -337,7 +343,7 @@ async def test_a_delta_ships_what_git_changed_in_the_entrys_scope(
         "other settings",
         "newest failed",
         "no batch recorded",
-        "another head recorded",
+        "another batch applied",
         "asked",
     ],
 )
@@ -347,8 +353,8 @@ async def test_each_reason_for_a_complete_snapshot_gives_one(
     entry = world.serving.entry
     if reason == "no batch recorded":
         world.run.spool = Spool(world.run.spool.root.parent / "new")
-    elif reason == "another head recorded":  # another sender's batch moved the serving head
-        world.run.spool.record(Shipped(world.commits.first, 0))
+    elif reason == "another batch applied":  # another sender's, at the same serving head
+        entry["index_shipment"] = str(uuid.UUID(int=2))
     elif reason == "no serving head":
         entry["git_head"] = ""
     elif reason == "off the first-parent line":
@@ -384,7 +390,6 @@ async def test_equal_heads_send_nothing_and_a_paths_file_sends_its_paths(
     world: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     world.serving.entry["git_head"] = world.commits.third
-    world.run.spool.record(Shipped(world.commits.third, 0))
     assert await code_ship.ship(world.run) == code_ship.SENT
     assert [e["event"] for e in _events(capsys.readouterr().out)] == ["current"]
     assert world.serving.batches == {}
@@ -534,8 +539,10 @@ async def test_a_batch_that_cannot_be_finished_is_dropped(
 @pytest.mark.parametrize(
     "busy",
     [
-        Answer(503, {"detail": {"code": "OVERLOADED", "retry_after_s": 60}}),
-        Answer(409, {"detail": {"code": "ERASURE_RUNNING", "retry_after_s": 60}}),
+        Answer(503, {"detail": {"code": "OVERLOADED", "retryable": True, "retry_after_s": 60}}),
+        Answer(
+            409, {"detail": {"code": "ERASURE_RUNNING", "retryable": True, "retry_after_s": 60}}
+        ),
     ],
 )
 async def test_a_busy_deployment_is_asked_again_after_the_wait_it_names(
@@ -563,7 +570,8 @@ async def test_a_busy_deployment_is_asked_again_after_the_wait_it_names(
 async def test_a_conflict_that_is_no_erasure_is_refused_at_once(
     world: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    world.serving.part0 = Answer(409, {"detail": {"code": "QUOTA_EXCEEDED", "message": "full"}})
+    quota = {"code": "QUOTA_EXCEEDED", "message": "full", "retryable": False}
+    world.serving.part0 = Answer(409, {"detail": quota})
     assert await code_ship.ship(world.run) == code_ship.REFUSED
     assert "HTTP 409 QUOTA_EXCEEDED: full" in capsys.readouterr().err
     assert world.serving.batches == {}
@@ -607,10 +615,10 @@ async def test_a_delta_sends_the_paths_rewritten_since_the_last_applied_batch(
 async def test_a_path_written_just_before_a_read_is_sent_again_by_the_next_delta(
     world: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A row's version is taken before its insert lands: what was written within the
-    slack before a read may not have been read, so the next delta sends it again."""
+    """A row's version is taken when the pass builds it, before its round's insert lands:
+    what was written within the slack before a read may not have been read, so the next
+    delta sends it again."""
     world.serving.entry["git_head"] = world.commits.third
-    world.run.spool.record(Shipped(world.commits.third, 0))
     world.indexer.written["src/a.py"] = time.time_ns() - 60 * 10**9
     world.run.read_slack_s = code_ship.READ_SLACK_S
     for _ in range(2):
@@ -632,11 +640,18 @@ async def test_a_failure_of_this_instances_store_git_or_spool_has_its_exit_code(
     async def git_fails(*_a: Any) -> Any:
         raise gitrepo.GitError("git rev-list failed")
 
+    async def past_deadline(*_a: Any) -> Any:
+        raise BackendTimeoutError("read past its deadline", statement_class="read", timeout_s=30)
+
     indexer = world.indexer
     with monkeypatch.context() as m:
         m.setattr(indexer, "all_state", unavailable)
         assert await code_ship.ship(world.run) == code_ship.RETRY
     assert "BackendUnavailableError: ClickHouse is unavailable" in capsys.readouterr().err
+    with monkeypatch.context() as m:
+        m.setattr(indexer, "paths_written_since", past_deadline)
+        assert await code_ship.ship(world.run) == code_ship.RETRY
+    assert "BackendTimeoutError: read past its deadline" in capsys.readouterr().err
     with monkeypatch.context() as m:
         m.setattr(gitrepo, "first_parent_ancestor", git_fails)
         assert await code_ship.ship(world.run) == code_ship.RETRY
@@ -648,6 +663,58 @@ async def test_a_failure_of_this_instances_store_git_or_spool_has_its_exit_code(
     assert await code_ship.ship(world.run) == code_ship.REFUSED
     err = capsys.readouterr().err
     assert "IsADirectoryError" in err and "another run" not in err
+
+
+def test_clickhouse_unreachable_at_the_connect_before_the_run_exits_75(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def unreachable(name: str, coro: Any) -> int:
+        coro.close()
+        raise _ch.ClickHouseUnreachable("  ✗ could not connect to ClickHouse at ch:1 (refused)")
+
+    monkeypatch.setattr(code_ship, "_run", unreachable)
+    assert code_ship._cmd_ship(SimpleNamespace()) == code_ship.RETRY
+    assert "loom code ship: ✗ could not connect to ClickHouse" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("why", "exit"),
+    [
+        (REGISTRY_UNREAD_MESSAGE, code_ship.RETRY),
+        ("no code namespace addressed", code_ship.REFUSED),
+    ],
+)
+async def test_an_unread_registry_exits_75_and_an_entry_not_shipped_from_here_2(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], why: str, exit: int
+) -> None:
+    async def connect(ch: Any, args: Any) -> None:
+        raise SystemExit(why)
+
+    monkeypatch.setenv(code_ship.SHIP_TOKEN_ENV, "token")
+    monkeypatch.setattr(_ch, "connect_code_plane", connect)
+    args = SimpleNamespace(to="https://serving.example", paths_file="")
+    assert await code_ship._ship_command(args) == exit
+    assert f"loom code ship: {why}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("answer", "retryable"),
+    [
+        # the deployment's own class wins over the status
+        (Answer(409, {"detail": {"code": "IDEMPOTENT_IN_PROGRESS", "retryable": True}}), True),
+        (Answer(503, {"detail": {"code": "TENANCY_REFUSED", "retryable": False}}), False),
+        # no Loom error: no answer, or a proxy's status
+        (Answer(0, {"detail": "ConnectionResetError"}), True),
+        (Answer(502, {"detail": "Bad Gateway"}), True),
+        (Answer(504, {"detail": "Gateway Timeout"}), True),
+        (Answer(500, {"detail": "Internal Server Error"}), False),
+        (Answer(429, {}), True),
+    ],
+)
+def test_an_answer_is_sent_again_as_the_error_catalogue_classes_it(
+    answer: Answer, retryable: bool
+) -> None:
+    assert answer.retryable is retryable
 
 
 async def test_a_spool_another_run_holds_waits(

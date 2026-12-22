@@ -15,10 +15,11 @@ org. One run:
    them part 0 first and follows the batch until it is applied or failed. A delta that
    fails is followed by one complete snapshot.
 
-The spool also records the last batch the serving deployment applied: its commit and the row
-version its rows were read after. A delta holds every path with a row written since, so a
-row the indexer rewrites without a commit naming its path (a dependent re-extracted, a path
-its rules now refuse retired, a heal) is sent too.
+The spool also records the last batch the serving deployment applied: its id and the row
+version its rows were read after. A delta follows it only while the serving entry names that
+batch as the one it applied last, and holds every path with a row written since, so a row
+the indexer rewrites without a commit naming its path (a dependent re-extracted, a path its
+rules now refuse retired, a heal) is sent too.
 
 Exit codes: 0 sent or nothing to send, 75 retry later (a batch left in the spool is
 finished by the next run), 2 refused. Each step and each change of a batch's state is a
@@ -42,6 +43,7 @@ from typing import Any, Protocol
 from urllib.parse import quote
 
 from server.cli import _client
+from server.cli._ch import ClickHouseUnreachable
 from server.cli.code_run import _local_entry, _repo_cfg, _run
 from server.code.app.index import gitrepo, paths_ship
 from server.code.app.index.repo_modes import lock_file_mode
@@ -50,7 +52,12 @@ from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.path_snapshot import PathsHeader
 from server.code.domain.index.repos import RepoConfig
 from server.core.ch import sequential_reads
-from server.core.errors import BackendUnavailableError, OverloadedError
+from server.core.errors import (
+    BackendTimeoutError,
+    BackendUnavailableError,
+    OverloadedError,
+    error_class,
+)
 from server.core.file_lock import lock_exclusive
 
 # The variable that holds the serving deployment's token; never an argument.
@@ -64,15 +71,14 @@ FOLLOW_S = 3600.0  # not a setting: a scheduler runs the command again
 SENDS = 5  # not a setting: a retry after the wait the deployment names
 # The longest wait taken before a call is sent again.
 _LONGEST_WAIT_S = 300.0  # not a setting: a bound on the wait the deployment names
-# How long before a shipment's read the row version it records sits: a row's version is
-# taken before its insert lands, so the next delta sends the paths written this long before
-# the read again.
-READ_SLACK_S = 300.0  # not a setting: longer than an insert, retried once, takes to land
+# How long before a shipment's read the row version it records sits, so the next delta
+# sends the paths written this long before the read again. A row's version is taken when
+# the ingest pass builds it, and a round of the pass keeps the rows it builds and inserts
+# them when it ends (`RoundReads`); under ClickHouse alone the pass takes no refresh lease,
+# so a read can fall between the two.
+READ_SLACK_S = 300.0  # not a setting: longer than a round, from its first row to its insert
 # The default spool, under the instance's var directory.
 DEFAULT_SPOOL = "var/code_ship"
-# The statuses after which a call may be sent again: no answer, a timeout, too many
-# requests. A 409 is sent again only for an erasure under way, and so is any 5xx.
-_RETRYABLE = frozenset({0, 408, 429})
 
 
 class Stop(Exception):
@@ -102,9 +108,13 @@ class Answer:
 
     @property
     def retryable(self) -> bool:
-        if self.status == 409:
-            return self.code == "ERASURE_RUNNING"
-        return self.status in _RETRYABLE or self.status >= 500
+        """Whether the same call may succeed later: as the deployment's error body says,
+        else as the error catalogue classes the status (a proxy's 502 or 504), and always
+        when no answer came."""
+        said = self._detail.get("retryable")
+        if isinstance(said, bool):
+            return said
+        return self.status == 0 or error_class(self.code, self.status)[1]
 
     @property
     def code(self) -> str:
@@ -168,10 +178,10 @@ class Pending:
 
 @dataclass(frozen=True)
 class Shipped:
-    """The newest batch of a spool that the serving deployment applied: its commit and the
-    row version its rows were read after."""
+    """The newest batch of a spool that the serving deployment applied: its id and the row
+    version its rows were read after."""
 
-    commit_sha: str
+    batch_id: str
     rows_after: int
 
 
@@ -224,7 +234,7 @@ class Spool:
     def shipped(self) -> Shipped | None:
         try:
             held = json.loads(self._shipped.read_text("utf-8"))
-            return Shipped(str(held["commit_sha"]), int(held["rows_after"]))
+            return Shipped(str(held["batch_id"]), int(held["rows_after"]))
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
@@ -242,9 +252,7 @@ class Spool:
     def record(self, shipped: Shipped) -> None:
         """Keep `shipped` as the newest batch of this spool the serving deployment
         applied."""
-        self._write(
-            self._shipped, {"commit_sha": shipped.commit_sha, "rows_after": shipped.rows_after}
-        )
+        self._write(self._shipped, {"batch_id": shipped.batch_id, "rows_after": shipped.rows_after})
 
     def cut(self, fields: dict[str, Any], paths: int, part_chars: int, rows_after: int) -> Pending:
         """Cut the body into parts and keep the batch: a new batch id, the header of
@@ -311,11 +319,14 @@ async def exit_code(steps: Awaitable[int]) -> int:
     try:
         return await steps
     except Stop as e:
-        code, why = e.code, e.message
-    except (BackendUnavailableError, OverloadedError, gitrepo.GitError) as e:
-        code, why = RETRY, f"{type(e).__name__}: {e}"
+        return _stopped(e.code, e.message)
+    except (BackendUnavailableError, OverloadedError, BackendTimeoutError, gitrepo.GitError) as e:
+        return _stopped(RETRY, f"{type(e).__name__}: {e}")
     except OSError as e:
-        code, why = REFUSED, f"{type(e).__name__}: {e}"
+        return _stopped(REFUSED, f"{type(e).__name__}: {e}")
+
+
+def _stopped(code: int, why: str) -> int:
     print(f"loom code ship: {why}", file=sys.stderr)
     return code
 
@@ -471,7 +482,7 @@ async def _follow(run: Run, pending: Pending) -> dict[str, Any]:
             seen = now
         if state in ("applied", "failed"):
             if state == "applied":
-                run.spool.record(Shipped(pending.header.commit_sha, pending.rows_after))
+                run.spool.record(Shipped(pending.batch_id, pending.rows_after))
             run.spool.clear()
             return status
         if time.monotonic() >= deadline:
@@ -553,8 +564,8 @@ async def _build(run: Run, serving: dict[str, Any], forced: bool) -> Pending | N
 
 async def _read(run: Run, serving: dict[str, Any], forced: bool) -> _Read | None:
     """The next shipment, its body written to the spool; None when there is nothing to send.
-    A delta follows the last batch the spool records as applied, while the serving entry is
-    at its commit (`paths_ship.plan`)."""
+    A delta follows the last batch the spool records as applied, while the serving entry
+    names it as the batch it applied last (`paths_ship.plan`)."""
     rows_after = time.time_ns() - int(run.read_slack_s * 1e9)
     org, ns = run.cfg.org, run.cfg.namespace
     with sequential_reads():
@@ -563,8 +574,8 @@ async def _read(run: Run, serving: dict[str, Any], forced: bool) -> _Read | None
         raise Stop(RETRY, why)
     head = state_value(state, "git_head")
     shipped = run.spool.shipped()
-    if shipped is not None and shipped.commit_sha != serving.get("git_head"):
-        shipped = None  # the serving entry took a batch this spool does not record
+    if shipped is not None and shipped.batch_id != serving.get("index_shipment"):
+        shipped = None  # the batch the serving entry applied last is not this spool's
     with sequential_reads():
         plan = await paths_ship.plan(
             run.repo,
@@ -650,7 +661,7 @@ def register_ship_cli(csub: argparse._SubParsersAction[argparse.ArgumentParser])
         default="",
         help="repo-relative paths (one per line) to send besides the ones git names "
         "changed since the serving head; with the serving entry at this head, a delta of "
-        "these paths alone",
+        "these paths and of those written since the last applied batch",
     )
     p.add_argument(
         "--spool",
@@ -663,7 +674,10 @@ def register_ship_cli(csub: argparse._SubParsersAction[argparse.ArgumentParser])
 
 @_client.run_notes()
 def _cmd_ship(args: argparse.Namespace) -> int:
-    return _run("ship", _ship_command(args))
+    try:
+        return _run("ship", _ship_command(args))
+    except ClickHouseUnreachable as e:  # raised by the connect `_run` makes before the run
+        return _stopped(RETRY, str(e.code).strip())
 
 
 def _listed(paths_file: str) -> tuple[str, ...]:
@@ -687,8 +701,9 @@ async def _ship_command(args: argparse.Namespace) -> int:
 
 
 async def _started(args: argparse.Namespace) -> int:
-    from server.cli._ch import ClickHouseUnreachable, connect_code_plane
+    from server.cli._ch import connect_code_plane
     from server.code.app.index import mirrors
+    from server.code.app.index.repo_registry import REGISTRY_UNREAD_MESSAGE
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
     from server.embedding.embedder import get_embedder
@@ -703,10 +718,8 @@ async def _started(args: argparse.Namespace) -> int:
     try:
         await connect_code_plane(get_client(), args)
         cfg = _local_entry(_repo_cfg(args))
-    except ClickHouseUnreachable as e:
-        raise Stop(RETRY, str(e.code)) from None
-    except SystemExit as e:  # an entry this command cannot ship from here
-        raise Stop(REFUSED, str(e.code)) from None
+    except SystemExit as e:  # an entry not shipped from here; an unread registry is retried
+        raise Stop(RETRY if e.code == REGISTRY_UNREAD_MESSAGE else REFUSED, str(e.code)) from None
     git_dir = await mirrors.dir_on_disk(cfg)
     if not git_dir:
         raise Stop(
