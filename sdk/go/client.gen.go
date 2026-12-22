@@ -14731,7 +14731,7 @@ var operationPolicies = map[string]operationPolicy{
 	"facts.path":                             {idempotent: true, readOnly: true, replays: true},
 	"facts.related":                          {idempotent: true, readOnly: true, replays: true},
 	"facts.traverse":                         {idempotent: true, readOnly: true, replays: true},
-	"grants.accept_invite":                   {idempotent: false, readOnly: false, replays: true},
+	"grants.accept_invite":                   {idempotent: false, readOnly: false, replays: false},
 	"grants.approve":                         {idempotent: true, readOnly: false, replays: true},
 	"grants.cancel_invite":                   {idempotent: true, readOnly: false, replays: true},
 	"grants.create":                          {idempotent: true, readOnly: false, replays: true},
