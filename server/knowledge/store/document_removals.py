@@ -2,12 +2,13 @@
 (docs/architecture/decision-lineage.md, "Purge").
 
 Each read is `FINAL` under the `(org, namespace)` prefix, except the purge worker's and
-the hold release's org-wide walks, carries a `LIMIT` and binds every value. A list of
-address hashes or of record keys is bound a slice at a time, each within one form field
-(`ch_params`): a hash renders 68 bytes, so a thousand of them never go whole. A record is
-rewritten by a new version of its key carrying every stored column; finished records go
-by key, every version, once 120 days old (no TTL: a TTL merge could leave an older
-version of a key the `FINAL` winner)."""
+the hold release's org-wide walks and the probe any version answers (`changed_since`),
+carries a `LIMIT` and binds every value. A list of address hashes or of record keys is
+bound a slice at a time, each within one form field (`ch_params`): a hash renders 68
+bytes, so a thousand of them never go whole. A record is rewritten by a new version of
+its key carrying every stored column; finished records go by key, every version, once
+120 days old (no TTL: a TTL merge could leave an older version of a key the `FINAL`
+winner)."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from datetime import datetime, timedelta
 from typing import Any, Final
 
 from server.core import ch_params
-from server.core.ch import own_write_reads
+from server.core.ch import decision_reads, own_write_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -278,8 +279,9 @@ async def state_counts(
     since: datetime,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
-    """How many of the source's records of `cause` changed since `since` are in each state."""
-    with own_write_reads():
+    """How many of the source's records of `cause` changed since `since` are in each state:
+    a decision statement, as a purge that counts none `removed` is done."""
+    with own_write_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT state, count() AS n FROM {TABLE} FINAL WHERE {_NS}"
             " AND cause = {cause:String} AND source_name = {name:String}"
@@ -288,6 +290,99 @@ async def state_counts(
             {"org": org, "ns": namespace, "cause": cause, "name": source_name, "since": since},
         )
     return {str(r["state"]): int(r["n"]) for r in rows}
+
+
+async def deferring_holds(
+    org: str,
+    namespace: str,
+    *,
+    cause: str,
+    source_name: str,
+    since: datetime,
+    ch: _CHClient | None = None,
+) -> tuple[int, ...]:
+    """The holds, lowest first, that keep the source's records of `cause` changed since
+    `since` deferred: the records `state_counts` counts `deferred`, in one row. A decision
+    statement, as `state_counts` is."""
+    with own_write_reads(), decision_reads():
+        row = await (ch or _default_client()).query_one(
+            "SELECT arraySort(groupUniqArrayArray(hold_ids)) AS holds"
+            f" FROM {TABLE} FINAL WHERE {_NS} AND state = 'deferred'"
+            " AND cause = {cause:String} AND source_name = {name:String}"
+            " AND changed_at >= {since:DateTime64(3, 'UTC')}",
+            {"org": org, "ns": namespace, "cause": cause, "name": source_name, "since": since},
+        )
+    return tuple(int(h) for h in (row or {}).get("holds") or ())
+
+
+async def changed_since(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    cause: str,
+    source_name: str,
+    since: datetime,
+    ch: _CHClient | None = None,
+) -> bool:
+    """Whether a record of the source's of `cause` at any of `namespaces` entered its
+    state at or after `since`: what tells a revocation entry that a hold's release moved
+    one of its deferred records. No FINAL: `changed_at` moves only with the state, so a
+    superseded version since `since` has a newer one since too. A decision statement: a
+    move it misses keeps a released copy's read receipts."""
+    with own_write_reads(), decision_reads():
+        row = await (ch or _default_client()).query_one(
+            f"SELECT 1 AS moved FROM {TABLE} WHERE org = {{org:String}}"
+            " AND namespace IN {homes:Array(String)} AND cause = {cause:String}"
+            " AND source_name = {name:String} AND changed_at >= {since:DateTime64(3, 'UTC')}"
+            " LIMIT 1",
+            {
+                "org": org,
+                "homes": list(namespaces),
+                "cause": cause,
+                "name": source_name,
+                "since": since,
+            },
+        )
+    return row is not None
+
+
+async def source_addresses(
+    org: str,
+    namespace: str,
+    *,
+    cause: str,
+    source_name: str,
+    since: datetime,
+    after: str,
+    limit: int,
+    states: Sequence[str] = (),
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str]]:
+    """One page of the addresses of the source's records of `cause` changed since `since`,
+    in `states` (any, when empty), as (address hash, address) after the hash `after`, in
+    hash order: the copies a revocation purge reached, or a hold's release removed since,
+    whose read receipts it deletes. A decision statement: an address it misses keeps its
+    receipts."""
+    in_states = " AND state IN {states:Array(String)}" if states else ""
+    with own_write_reads(), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT toString(address_sha256) AS hash, any(source_uri) AS uri"
+            f" FROM {TABLE} FINAL WHERE {_NS}"
+            " AND cause = {cause:String} AND source_name = {name:String}"
+            " AND changed_at >= {since:DateTime64(3, 'UTC')} AND address_sha256 > {after:String}"
+            f"{in_states} GROUP BY address_sha256 ORDER BY address_sha256 LIMIT {{lim:UInt32}}",
+            {
+                "org": org,
+                "ns": namespace,
+                "cause": cause,
+                "name": source_name,
+                "since": since,
+                "after": after,
+                "lim": limit,
+                **({"states": list(states)} if states else {}),
+            },
+        )
+    return [(str(r["hash"]), str(r["uri"])) for r in rows]
 
 
 RETIREMENT_ROWS: Final = 128  # not a setting: (mechanism, cause) pairs one summary answers

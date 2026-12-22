@@ -20,7 +20,7 @@ from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.principals import READS_AS_MAX_LABELS
-from server.core.read_envelope import SourceState
+from server.core.read_envelope import AudienceEcho, AudienceInput, SourceState
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import (
     ArchivedOnField,
@@ -553,7 +553,7 @@ class RuleOut(BaseModel):
     )
 
 
-class KnowledgeSourceSetRulesInput(PerItemInput):
+class KnowledgeSourceSetRulesInput(PerItemInput, AudienceInput):
     """Add, preview, remove or cancel one source's exclusion rules. A rule stops matching
     items before they are fetched, from the moment it is saved; it deletes the stored
     items it matches for good, an hour after the confirm (a `document` rule at once).
@@ -598,7 +598,7 @@ class KnowledgeSourceSetRulesInput(PerItemInput):
     )
 
 
-class KnowledgeSourceSetRulesOutput(BaseModel):
+class KnowledgeSourceSetRulesOutput(AudienceEcho):
     name: str = Field(..., description="The source name.")
     rules: list[RuleOut] = Field(
         default_factory=list, description="The source's active rules after the call."
@@ -940,6 +940,53 @@ class ProbeOut(BaseModel):
     )
 
 
+class KnowledgeSourceRevocation(BaseModel):
+    """The purge of a rolling source's copies after its credential was revoked
+    (docs/architecture/source-governance.md, Revocation of a rolling source)."""
+
+    state: Literal["pending", "done", "not_rolling", "cancelled"] = Field(
+        description="pending: the copies are being purged; done: every copy is purged or "
+        "deferred by a legal hold; not_rolling: the source was not rolling when the purge "
+        "ran, so its copies are retired as any revoked source's are; cancelled: the source "
+        "read its upstream again before the purge ran, so its copies are its own."
+    )
+    learned_at: str = Field(description="When Loom learned of the revocation, ISO UTC.")
+    due_by: str = Field(
+        description="When every copy is to be purged: `learned_at` plus "
+        "LOOM_ROLLING_REVOCATION_PURGE_S as it was then, ISO UTC."
+    )
+    done_at: str = Field(default="", description="When the purge finished, ISO UTC; '' before.")
+    removed: int = Field(
+        default=0,
+        description="Copies removed: purged and deferred, once the purge is done; 0 before, "
+        "and for a source whose copies are in a mirror to anyone but an admin of the namespace.",
+    )
+    purged: int = Field(
+        default=0,
+        description="Copies purged for good, once the purge is done; 0 before, and for a "
+        "source whose copies are in a mirror to anyone but an admin of the namespace.",
+    )
+    deferred: int = Field(
+        default=0,
+        description="Copies a legal hold keeps, each purged once its holds are released, "
+        "once the purge is done; 0 before, and for a source whose copies are in a mirror to "
+        "anyone but an admin of the namespace.",
+    )
+    hold_ids: list[str] | None = Field(
+        default=None,
+        description='The legal holds that defer copies ("H-7"), to an admin of the '
+        "namespace; null for anyone else.",
+    )
+
+
+class KnowledgeSourceRevoked(BaseModel):
+    """A source the list no longer shows whose copies are being purged after a revocation
+    of its credential."""
+
+    name: str = Field(description="The source's name.")
+    revocation: KnowledgeSourceRevocation
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -1181,6 +1228,11 @@ class KnowledgeSourceSync(BaseModel):
         description="Recording source read by scope: users the store answered not found for "
         "since the current full listing began; not asked again until the next one, and "
         "their copies stay. Null for every other source.",
+    )
+    revocation: KnowledgeSourceRevocation | None = Field(
+        default=None,
+        description="The purge that a revocation of the source's credential started "
+        "while the source was rolling; null when none was started.",
     )
     # Files the sync pass's listing returned (every file on a full listing, else those
     # changed since the last complete one).
@@ -1834,7 +1886,7 @@ class KnowledgeSourceEntry(BaseModel):
         return omit_none(handler(self), _ADMIN_FIELDS)
 
 
-class KnowledgeSourceListInput(ReplyResume, PerItemInput):
+class KnowledgeSourceListInput(ReplyResume, PerItemInput, AudienceInput):
     """A namespace's document sources, each with its sync state and who reads its copies.
     Any reader of the namespace may list them; the credential is never returned."""
 
@@ -1861,7 +1913,7 @@ class KnowledgeSourceCopyCounts(BaseModel):
     )
 
 
-class KnowledgeSourceListOutput(BaseModel):
+class KnowledgeSourceListOutput(AudienceEcho):
     # The namespace's active sources, by name.
     sources: list[KnowledgeSourceEntry] = Field(default_factory=list)
     copy_counts: KnowledgeSourceCopyCounts = Field(
@@ -1882,6 +1934,14 @@ class KnowledgeSourceListOutput(BaseModel):
     # (LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED) and the caller may add sources here;
     # False otherwise. Whether the namespace is restricted is namespace.get's classification.
     slack_private_channels: bool = False
+    revoked_sources: list[KnowledgeSourceRevoked] = Field(
+        default_factory=list,
+        description="The sources `sources` no longer lists whose copies are being purged "
+        "after a revocation of their credential, such as a connected source whose account "
+        "was disconnected, by name, 100 at most: an assigned source's to every reader of "
+        "the namespace, any other's to a namespace admin. A purge that finished leaves "
+        "the list; its receipt is in the namespace's audit log.",
+    )
 
 
 _ITEMS_DESCRIPTION = (
@@ -1965,7 +2025,7 @@ class KnowledgeSourceCrawlProof(BaseModel):
     members: int
 
 
-class KnowledgeSourceAddInput(PerItemInput):
+class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     """Register a document source on a namespace, read with a shared credential, the
     caller's connected account, or a delegated Workspace crawl. It names a kind and what
     it reads (items and links, or a config). A namespace admin may with a shared
@@ -2042,8 +2102,9 @@ class KnowledgeSourceAddInput(PerItemInput):
         description="The source's read-only credential (gdrive: a service account's JSON key, "
         "with the folders shared to the account read-only; github: a GitHub App's "
         "{app_id, installation_id, private_key}, its installation reading issues and "
-        "metadata and nothing more; linear: a read-only API key of an "
-        "account that sees the projects; notion: an integration token with read content "
+        "metadata and nothing more; linear: a read-only API key of an account that sees "
+        "the projects, or an app's {client_id, client_secret}, whose token Loom mints with "
+        "the read scope alone and never stores; notion: an integration token with read content "
         "access, the pages and databases shared to it; recording: a server-to-server app's "
         "{account_id, client_id, client_secret} with read-only "
         "scopes; slack: the bot token (xoxb-…) of an internal app with channels:history and "
@@ -2125,7 +2186,7 @@ class KnowledgeSourceAddInput(PerItemInput):
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
 
-class KnowledgeSourceAddOutput(BaseModel):
+class KnowledgeSourceAddOutput(AudienceEcho):
     # Crawl only: checked scope and keyed-subject proof; None for another credential mode.
     crawl_proof: KnowledgeSourceCrawlProof | None = None
     # The registered source's name, normalised.
@@ -2169,7 +2230,7 @@ class KnowledgeSourceAddOutput(BaseModel):
     card: SourceCardSummary | None = Field(default=None, description=_CARD_ADDED)
 
 
-class KnowledgeSourceUpdateInput(PerItemInput):
+class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     """Add items to a registered document source or remove them, change a gdrive
     source's file kinds, turn a shared source's decision mining on or off
     (`mine_decisions`), a recording source's recording links (`recording_links`, turned
@@ -2405,7 +2466,7 @@ class KnowledgeSourceUpdateInput(PerItemInput):
     )
 
 
-class KnowledgeSourceUpdateOutput(BaseModel):
+class KnowledgeSourceUpdateOutput(AudienceEcho):
     # Crawl only: checked scope and keyed-subject proof; None for another credential mode.
     crawl_proof: KnowledgeSourceCrawlProof | None = None
     # The source updated.
@@ -2514,7 +2575,7 @@ class KnowledgeSourceParseLinksOutput(BaseModel):
     links: list[KnowledgeSourceParsedLink] = Field(default_factory=list)
 
 
-class KnowledgeSourceInspectInput(ReplyResume, PerItemInput):
+class KnowledgeSourceInspectInput(ReplyResume, PerItemInput, AudienceInput):
     """One document source: its items, sync state, documents and who reads its copies.
     The documents are the 200 most recently ingested. Any reader of the namespace may;
     the credential is never returned."""
@@ -2615,7 +2676,7 @@ class SourceDecisions(BaseModel):
     frozen: int = 0
 
 
-class KnowledgeSourceInspectOutput(BaseModel):
+class KnowledgeSourceInspectOutput(AudienceEcho):
     # The source's name.
     name: str
     # The source's kind.
@@ -2842,7 +2903,7 @@ class KnowledgeSourceInspectOutput(BaseModel):
         return omit_none(handler(self), _ADMIN_FIELDS)
 
 
-class KnowledgeSourceCheckInput(PerItemInput):
+class KnowledgeSourceCheckInput(PerItemInput, AudienceInput):
     """Probe a registered document source with its stored credential or its owner's
     connection now (a check of every item, or of the 20 added last, and a listing). A
     namespace admin may; a connected owner may also check their own source. An
@@ -2858,7 +2919,7 @@ class KnowledgeSourceCheckInput(PerItemInput):
     name: str = Field(..., description="The source name.")
 
 
-class KnowledgeSourceCheckOutput(BaseModel):
+class KnowledgeSourceCheckOutput(AudienceEcho):
     # The source checked.
     name: str
     # False when the probe failed; `summary` says why.
@@ -2905,7 +2966,7 @@ class KnowledgeSourceCheckOutput(BaseModel):
     repositories: list[KnowledgeSourceRepository] = Field(default_factory=list)
 
 
-class KnowledgeSourceRotateInput(PerItemInput):
+class KnowledgeSourceRotateInput(PerItemInput, AudienceInput):
     """Replace a registered document source's credential. A namespace admin may;
     the new credential is probed first, and a probe that fails stores nothing. A
     crawl credential requires current org and namespace administration and a
@@ -2922,7 +2983,7 @@ class KnowledgeSourceRotateInput(PerItemInput):
     )
 
 
-class KnowledgeSourceRotateOutput(BaseModel):
+class KnowledgeSourceRotateOutput(AudienceEcho):
     # Crawl only: checked scope and keyed-subject proof; None for another credential mode.
     crawl_proof: KnowledgeSourceCrawlProof | None = None
     # The source whose credential was replaced.
@@ -3243,7 +3304,7 @@ class WorkerAssignFields(BaseModel):
 AccessSwitch = Literal["", "narrow", "widen"]
 
 
-class KnowledgeSourceWorkerAssignInput(PerItemInput, WorkerAssignFields):
+class KnowledgeSourceWorkerAssignInput(PerItemInput, WorkerAssignFields, AudienceInput):
     """Assign a document source to a worker subject, or change that assignment: the
     subject's own token then syncs the source into this namespace, where every reader of
     the namespace reads its copies, or with `access: mirrored` into the namespace's
@@ -3277,7 +3338,7 @@ class KnowledgeSourceWorkerAssignInput(PerItemInput, WorkerAssignFields):
     report yet, so any rung but `none` waits for one (BAD_CONFIG `rung_unproven`)."""
 
 
-class KnowledgeSourceWorkerAssignOutput(BaseModel):
+class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
     # The source assigned.
     name: str
     # The registration's id: the same across changes, new after a remove.

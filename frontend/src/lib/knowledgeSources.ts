@@ -31,6 +31,28 @@ export interface HeldDocument {
   content_sha256: string;
 }
 
+/** The purge of a rolling source's copies after its credential was revoked. The counts are
+ *  the server's once the purge is done (0 before, and for a mirrored source to anyone but a
+ *  namespace admin). */
+export interface KnowledgeSourceRevocation {
+  state: "pending" | "done" | "not_rolling" | "cancelled";
+  learned_at: string;
+  due_by: string;
+  done_at?: string;
+  removed?: number;
+  purged?: number;
+  deferred?: number;
+  /** The holds that defer copies ("H-7"), to a namespace admin; null for anyone else. */
+  hold_ids?: string[] | null;
+}
+
+/** A source the list no longer shows (a connected source whose account was disconnected)
+ *  whose copies are being purged after a revocation of its credential. */
+export interface KnowledgeSourceRevoked {
+  name: string;
+  revocation: KnowledgeSourceRevocation;
+}
+
 /** A source's sync state: a request waiting for the worker, and what its last turn did. */
 export interface KnowledgeSourceSync {
   /** When `sync_now` asked for a pass the worker has not run yet; "" = none waiting. */
@@ -124,6 +146,9 @@ export interface KnowledgeSourceSync {
    *  at their window's end, a day before it, with none derived again, since the source
    *  began rolling. Absent from an older server. */
   purged_unrederived?: number;
+  /** The purge a revocation of a rolling source's credential started; null or absent when
+   *  none was started, and from an older server. */
+  revocation?: KnowledgeSourceRevocation | null;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -977,6 +1002,9 @@ export interface KnowledgeSourceList {
    *  within seven days, how many are silent and how many have withheld copies; absent
    *  from an older server. */
   copy_counts?: CopyCounts;
+  /** The purges of sources `sources` no longer lists, while they run; absent from an
+   *  older server. */
+  revoked_sources?: KnowledgeSourceRevoked[];
 }
 
 export interface CopyCounts {
@@ -1025,6 +1053,33 @@ export function silentLine(sync: KnowledgeSourceSync, createdAt: string, now: Da
   const since = parseChTime(sync.verified_at) ?? parseChTime(createdAt);
   const days = since ? Math.max(Math.floor((now.getTime() - since.getTime()) / 86_400_000), 1) : 1;
   return `Not verified for ${days} ${days === 1 ? "day" : "days"}`;
+}
+
+/** What a source's row says of the purge a credential revocation started: when it is
+ *  due while it runs, when it ended, and the copies a legal hold defers with the holds an
+ *  admin is shown. "" when none was started, for a source that was not rolling, whose
+ *  copies are retired as any revoked source's are, and for a purge cancelled because the
+ *  source read its upstream again. */
+export function revocationLine(sync: Pick<KnowledgeSourceSync, "revocation">): string {
+  const r = sync.revocation;
+  if (!r) return "";
+  if (r.state === "pending") return `Purging after revocation, due ${listTimeTitle(r.due_by)}`;
+  if (r.state !== "done") return "";
+  const purged = `Purged ${listTimeTitle(r.done_at)}`;
+  const deferred = r.deferred ?? 0;
+  if (deferred <= 0) return purged;
+  const ids = r.hold_ids ?? [];
+  const holds = ids.length ? `${ids.length === 1 ? "hold" : "holds"} ${ids.join(", ")}` : "legal holds";
+  return `${purged}; ${deferred} ${deferred === 1 ? "copy" : "copies"} deferred by ${holds}`;
+}
+
+/** What the list says of each source it no longer shows whose copies a revocation purges:
+ *  "<name>: Purging after revocation, due <time>"; [] for none and from an older server. */
+export function revokedSourceLines(revoked: KnowledgeSourceRevoked[] | null | undefined): string[] {
+  return (revoked ?? []).flatMap((r) => {
+    const line = revocationLine(r);
+    return line ? [`${r.name}: ${line}`] : [];
+  });
 }
 
 /** What an assigned source's access counts say to a namespace admin, as `loom knowledge
@@ -1510,6 +1565,13 @@ const CREDENTIAL_LABEL: Record<string, string> = {
 
 export function credentialLabel(kind: string): string {
   return CREDENTIAL_LABEL[kind] ?? "Credential (stored encrypted, never shown again)";
+}
+
+/** The rotate form's credential label: its one field takes a tracker source's either form. */
+export function rotateCredentialLabel(kind: string): string {
+  return kind === "linear"
+    ? 'Read-only API key, or an app\'s {"client_id", "client_secret"} as JSON (stored encrypted, never shown again)'
+    : credentialLabel(kind);
 }
 
 export type SyncTone = "ok" | "warn" | "danger" | "muted";
@@ -2496,8 +2558,8 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
   },
   linear: {
     about:
-      "A project tracker's projects' documents, or its teams' issues with their comments, projects, project updates and project documents. Paste a read-only API key of an account that sees them; Loom checks the key, and the projects or teams, before anything is stored. A private team's issues are left out.",
-    reads: "The key reads the projects",
+      "A project tracker's projects' documents, or its teams' issues with their comments, projects, project updates and project documents. Paste a read-only API key of an account that sees them, or an app's client credentials; Loom checks the credential, and the projects or teams, before anything is stored. A private team's issues are left out.",
+    reads: "The credential reads the projects",
     noCredential: "Paste the read-only API key.",
   },
   notion: {
@@ -2666,6 +2728,14 @@ export const LINEAR_SCOPE_OPTIONS = [
 ] as const;
 export type LinearScope = (typeof LINEAR_SCOPE_OPTIONS)[number]["value"];
 
+/** How a shared tracker source signs in: an API key, or an app's client credentials, whose
+ *  read-only token the server mints and never stores. */
+export const LINEAR_CREDENTIAL_OPTIONS = [
+  { value: "key", label: "API key" },
+  { value: "app", label: "App client credentials" },
+] as const;
+export type LinearCredential = (typeof LINEAR_CREDENTIAL_OPTIONS)[number]["value"];
+
 /** The data sets a tracker team or workspace item takes (the server's LINEAR_DATA_SETS),
  *  with the words the form shows. Customer requests are offered on a restricted namespace
  *  alone. */
@@ -2730,6 +2800,11 @@ export interface SourceForm {
   followExclude: string;
   /** Held in the dialog only: sent with add, never shown back. */
   credential: string;
+  /** linear, shared credential: an API key in `credential`, or an app's client id and
+   *  secret, sent as one JSON credential and held as `credential` is. */
+  linearCredential: LinearCredential;
+  clientId: string;
+  clientSecret: string;
   /** Shared credential only: whether decisions are mined from the documents. */
   mineDecisions: boolean;
   /** Shared credential only: the repository its documents describe (`repoValue`); "" none. */
@@ -2754,6 +2829,23 @@ export interface SourceForm {
 export function linearTeams(f: SourceForm): boolean {
   return f.kind === "linear" && f.credentialMode === "shared" && f.linearScope !== "projects";
 }
+
+/** Whether the form sends an app's client credentials: a shared tracker source whose
+ *  credential is the app's. */
+export function linearApp(f: SourceForm): boolean {
+  return f.kind === "linear" && f.credentialMode === "shared" && f.linearCredential === "app";
+}
+
+/** The credential an add sends: the one typed, or an app's client id and secret as the JSON
+ *  object the server reads. */
+export function sourceCredential(f: SourceForm): string {
+  return linearApp(f)
+    ? JSON.stringify({ client_id: f.clientId.trim(), client_secret: f.clientSecret.trim() })
+    : f.credential.trim();
+}
+
+/** Every credential field of the form, empty: what a switch of kind or account clears. */
+export const CLEARED_CREDENTIAL = { credential: "", clientId: "", clientSecret: "" } as const;
 
 /** A tracker form's data sets with `set` ticked or unticked, in LINEAR_DATA_SETS order. */
 export function toggleLinearInclude(include: readonly string[], set: string): string[] {
@@ -2863,6 +2955,9 @@ export function emptySourceForm(): SourceForm {
     followInclude: "",
     followExclude: "",
     credential: "",
+    linearCredential: "key",
+    clientId: "",
+    clientSecret: "",
     mineDecisions: true,
     repo: "",
     authorTags: "default",
@@ -3224,7 +3319,9 @@ export function sourceFormProblems(f: SourceForm): string[] {
   if (name) problems.push(name);
   problems.push(...configProblems(f));
   const credential = f.credential.trim();
-  if (f.credentialMode === "shared" && !credential) problems.push(KIND_FORM[f.kind].noCredential);
+  if (linearApp(f)) {
+    if (!f.clientId.trim() || !f.clientSecret.trim()) problems.push("Paste the app's client ID and client secret.");
+  } else if (f.credentialMode === "shared" && !credential) problems.push(KIND_FORM[f.kind].noCredential);
   else if (f.kind === "slack" && !credential.startsWith("xoxb-"))
     problems.push("Paste a bot token: it starts with xoxb-.");
   if (formRetention(f)) {
@@ -3290,6 +3387,8 @@ export function sourceFormTouched(f: SourceForm): boolean {
     f.followInclude,
     f.followExclude,
     f.credential,
+    f.clientId,
+    f.clientSecret,
   ].some((v) => v !== "");
 }
 
@@ -3359,7 +3458,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       ? { credential_mode: "connected" as const }
       : // On is the server's default, so only off is sent; no repository is its default too.
         {
-          credential: f.credential.trim(),
+          credential: sourceCredential(f),
           ...(f.mineDecisions ? {} : { mine_decisions: false }),
           ...(f.repo ? { repo: f.repo } : {}),
           ...addKindOptions(f),

@@ -870,6 +870,39 @@ read. `loom workers status` shows the passes of `knowledge_source_sync` and
 `knowledge_source_governance`. Rotate a refused credential or wait out the rate limit;
 lower `rolling_days` only with the content owner's agreement.
 
+## LoomRevocationPurgeOverdue
+
+One or more rolling sources whose credential was revoked still hold copies past their
+purge bound, for 10 minutes (gauge `loom.knowledge.revocation_purge_overdue`, counted by
+each `knowledge_source_governance` pass). When a connected account stops or a worker
+reports its access withdrawn, Loom queues the source; the pass removes and purges every
+copy within `LOOM_ROLLING_REVOCATION_PURGE_S` of that moment
+([revocation of a rolling source](../architecture/source-governance.md#revocation-of-a-rolling-source)).
+
+First steps: the gauge names no source, so find the overdue entries, each with its org,
+namespace and source:
+
+```sql
+SELECT org, namespace, JSONExtractString(detail, 'name') AS source,
+       JSONExtractString(detail, 'due_by') AS due_by
+FROM loom.code_index_state FINAL
+WHERE startsWith(state_key, 'knowledge_source_revocation:') AND state_value = 'pending'
+ORDER BY due_by
+```
+
+`knowledge.source.list` of that namespace, read by one of its admins, answers each
+entry's state and due time: in the source's `sync.revocation` while it is listed, else in
+`revoked_sources` (a connected source whose account was disconnected). The worker's
+`last_outcome` in `loom workers status` counts `revocations_pending`, and of those
+`mode_unread`, `holds_unread` and `failed`.
+
+Causes:
+
+- **The legal holds or the source's settings cannot be read.** The entry stays pending
+  and nothing is purged. Look for `revocation purge` lines in the server log.
+- **A purged copy's residue never reads clean**, or an unfinished mutation of a purged
+  table stops the leg before its purge: the causes of LoomDocumentPurgeBehind.
+
 ## LoomErasureCompactionBehind
 
 No compaction pass without a failed mask has run for more than two hours past

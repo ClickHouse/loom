@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.app import catalog_leg, hold_release
+from server.knowledge.app import catalog_leg, hold_release, revocation_purge
 from server.knowledge.workers import source_governance as shim
 from server.workers import pass_context, supervisor
 from server.workers.registry import worker_spec
@@ -45,7 +45,16 @@ def w(monkeypatch: pytest.MonkeyPatch) -> GovWorld:
     def record_pass(_worker: str) -> Iterator[SimpleNamespace]:
         yield SimpleNamespace(outcome={})
 
-    # The release and catalogue legs find nothing to do: the passes measure retention.
+    async def no_revocation(*, stop_at: float) -> revocation_purge.Tally:
+        return revocation_purge.Tally()
+
+    async def none_overdue() -> int:
+        return 0
+
+    # The revocation, release and catalogue legs find nothing to do: the passes measure
+    # retention.
+    monkeypatch.setattr(shim.revocation_purge, "run_leg", no_revocation)
+    monkeypatch.setattr(shim.revocation_queue, "overdue", none_overdue)
     monkeypatch.setattr(shim.hold_release, "run_pass", no_release)
     monkeypatch.setattr(shim.catalog_leg, "run_once", no_catalog)
     monkeypatch.setattr(shim, "record_pass", record_pass)

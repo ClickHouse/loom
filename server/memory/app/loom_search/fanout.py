@@ -27,6 +27,7 @@ from contextlib import nullcontext
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
+from server.auth import reach
 from server.core import cut_deadline, request_tail, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.ch import set_query_tag
@@ -42,6 +43,7 @@ from server.core.read_envelope import (
     LegState,
     NextCall,
     RerankLeg,
+    audience_marked,
     coverage_add_leg,
     coverage_notes,
     coverage_trim,
@@ -974,9 +976,10 @@ class _LiveSection:
     with neither to search is skipped, for the connected sources' reason. The section's
     leg is searched when every source's leg was, partly searched when some were, and
     otherwise reads as its first source's leg; a source whose leg failed, missed its
-    deadline or lost its hits in the publication check cuts only its own hits. Each leg
-    carries its wait for a rate limit or a breaker, and the section's leg the longest of
-    them."""
+    deadline or lost its hits in the publication check cuts only its own hits. Under an
+    audience that narrows the request no connected source is searched, so a section leg
+    searched whole reads partly searched for the audience. Each leg carries its wait for
+    a rate limit or a breaker, and the section's leg the longest of them."""
 
     name = "live"
 
@@ -1006,8 +1009,14 @@ class _LiveSection:
         return SectionResult(
             self.name,
             value,
-            LegCoverage(
-                leg=self.name, state=state, reason=reason, retry_after_s=max(waits, default=None)
+            audience_marked(
+                LegCoverage(
+                    leg=self.name,
+                    state=state,
+                    reason=reason,
+                    retry_after_s=max(waits, default=None),
+                ),
+                skipped == "audience",
             ),
             withheld={"unplaceable": sum(r.withheld.get("unplaceable", 0) for r in legs)},
             legs=[
@@ -1027,10 +1036,12 @@ class _LiveSection:
     async def _connected(
         self, plan: SearchPlan, namespaces: Sequence[str], bodies: bool
     ) -> tuple[list[LiveSearchHit], tuple[LegResult, ...], str | None]:
-        """The hits and legs of the asker's connected sources, and the reason the section
-        is skipped for when it searched none and no search operation has a leg:
-        `not_permitted` when the request cannot carry the search, `not_configured` when the
-        caller has no connected source there; None when they were searched."""
+        """The hits and legs of the asker's connected sources, and the reason none was
+        searched, which the section is skipped for when no search operation has a leg:
+        `audience` under an audience that narrows the request, whether or not the caller
+        has a connected source there, `not_permitted` when the request cannot carry the
+        search otherwise, `not_configured` when the caller has no connected source there;
+        None when they were searched."""
         # Under a source filter only the selected sources are asked.
         found = await live_search.search(
             plan.org,
@@ -1047,7 +1058,7 @@ class _LiveSection:
         if found is None:
             return [], (), "not_configured"
         if found.reason:
-            return [], (), "not_permitted"
+            return [], (), "audience" if reach.narrowed() else "not_permitted"
         with private_work() if request_work.mirror_marked() else nullcontext():
             found = await live_search.publish(found)
             hits = [
@@ -1248,7 +1259,7 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
         payload[SERVED_PAST] = [
             r.past for r in results.values() if r.leg.state in SERVED_STATES and r.past
         ]
-        return payload, _coverage(results.values(), payload, held)
+        return payload, _coverage(results.values(), payload, held, cut=reach.audience_cut())
 
 
 # Each dumped memory row and its search model, by the row's id. Holding the row keeps its
@@ -1293,8 +1304,9 @@ def memory_section(
     """A dumped `memory.search` answer as the memory section of a `search.query` answer
     to `query`, the memory search addressed to `namespace`: its `next_page` handle as the
     section's `cut`, whose `next` reads the memory leg's next page there, where it is
-    parked, over the same named `namespaces` and shaped as `request` asks
-    (`shaping_arguments`); no `cut` when it has none."""
+    parked, over the same named `namespaces`, shaped as `request` asks
+    (`shaping_arguments`) and for the audience the search named (`reach.sent_argument`);
+    no `cut` when it has none."""
     out = dict(dumped)
     if next_page := out.pop("next_page", ""):
         arguments: dict[str, Any] = {
@@ -1302,6 +1314,7 @@ def memory_section(
             "query": query,
             "namespace": namespace,
             "sections": ["memory"],
+            **reach.sent_argument(),
         }
         if namespaces:
             arguments["namespaces"] = list(namespaces)
@@ -1314,9 +1327,10 @@ def memory_section(
 
 def decision_quote(t: TrustFields | None) -> DecisionQuoteHit | None:
     """Where a decision hit's outcome quote was said, from its trust fields read with the
-    quote, and the read of the quoted document; None for a hit with no quote or whose
-    document the caller cannot read (`TrustFields.quote_source`). The quoted words are
-    left out: memory.get of the decision serves them."""
+    quote, and the read of the quoted document, for the audience the search named
+    (`reach.sent_argument`); None for a hit with no quote or whose document the caller
+    cannot read (`TrustFields.quote_source`). The quoted words are left out: memory.get
+    of the decision serves them."""
     if t is None or t.quote is None or t.quote_source is None:
         return None
     q, (namespace, uri) = t.quote, t.quote_source
@@ -1329,7 +1343,10 @@ def decision_quote(t: TrustFields | None) -> DecisionQuoteHit | None:
         offset_text=q.offset_text,
         link=q.link,
         link_kind=q.link_kind,
-        next=NextCall(op="knowledge.get", arguments={"source_uri": uri, "namespace": namespace}),
+        next=NextCall(
+            op="knowledge.get",
+            arguments={"source_uri": uri, "namespace": namespace, **reach.sent_argument()},
+        ),
     )
 
 
@@ -1356,13 +1373,19 @@ def _serve_the_others(
 
 
 def _coverage(
-    results: Iterable[SectionResult], payload: dict[str, Any], held: dict[str, dict[str, int]]
+    results: Iterable[SectionResult],
+    payload: dict[str, Any],
+    held: dict[str, dict[str, int]],
+    *,
+    cut: bool = False,
 ) -> Coverage:
     """One leg per section result, in order, as its section set it: a served leg with the
     hits its section serves and what its literal passes did for the first of them
     (`literal_coverage`), and the hits the answer-first rules held back (`held`, per
     section and reason), which count as trims of the answer. Every section's coverage
-    notes join the block in the same order."""
+    notes join the block in the same order. `cut`: the request's audience cut a namespace
+    some section would have read, so every leg searched whole reads partly searched for
+    the audience (`audience_marked`), once every section finished."""
     cov = Coverage(complete=True, summary="")
     for result in results:
         leg = result.leg
@@ -1372,9 +1395,9 @@ def _coverage(
             if result.literal is not None:
                 leg.literal = literal_coverage(result.literal, _first_matched_by(served))
         leg.held_back = held_back_of(held.get(result.name, {}))
-        coverage_add_leg(cov, leg)
+        coverage_add_leg(cov, audience_marked(leg, cut))
         for extra in result.legs:
-            coverage_add_leg(cov, extra)
+            coverage_add_leg(cov, audience_marked(extra, cut))
         for withheld, n in result.withheld.items():
             coverage_withhold(cov, withheld, n)
         for trimmed, n in result.trimmed.items():

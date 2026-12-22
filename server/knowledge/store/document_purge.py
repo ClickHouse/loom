@@ -985,3 +985,12 @@ async def unfinished_mutations(*, postings: bool = True, ch: _CHClient | None = 
         {"tables": tables},
     )
     return int((row or {}).get("n") or 0)
+
+
+async def close_vector_window_by(org: str, namespace: str, due_by: datetime, *, actor: str) -> None:
+    """Pull the namespace's vector purge window in to close no later than `due_by`
+    (`index_state.request_purge_within`, which only ever pulls a window in): for a caller
+    whose records another purge took first, with a later window."""
+    await index_state.request_purge_within(
+        DOCUMENT_INDEX, org, namespace, actor=actor, due_by=due_by
+    )

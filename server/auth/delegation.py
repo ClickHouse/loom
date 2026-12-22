@@ -73,6 +73,8 @@ class Delegated:
     # the same bot under the same consent, and ends with it.
     act: str = ""
     delegation_id: str = ""
+    # The parent's bound audience (`aud_principal`): a child never reads for a wider one.
+    aud_principal: str = ""
 
     @property
     def ttl_days(self) -> int:
@@ -124,6 +126,7 @@ class Delegated:
             ceiling_bound=self.ceiling_bound,
             act=self.act or None,
             delegation_id=self.delegation_id or None,
+            aud_principal=self.aud_principal,
         )
 
     def as_auth(self, subject: str) -> AuthInfo:
@@ -148,6 +151,7 @@ class Delegated:
             ceiling_bound=self.ceiling_bound,
             act=self.act,
             delegation_id=self.delegation_id,
+            aud_principal=self.aud_principal,
         )
 
     def writes(self, namespace: str) -> bool:
@@ -281,6 +285,7 @@ async def delegate(
         ceiling_bound=parent.ceiling_bound,
         act=parent.act,
         delegation_id=parent.delegation_id,
+        aud_principal=parent.aud_principal,
     )
     # A `*` token records no target (`token_saves_to`); a child that keeps `*` (a parent
     # `_expand_wildcard` does not narrow) takes none from its parent either.

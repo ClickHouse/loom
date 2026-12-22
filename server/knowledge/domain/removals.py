@@ -44,6 +44,7 @@ RESTORABLE_CAUSES: Final = ("source_retired", "store_retired", "copy_expired")
 RETIREMENT_QUEUE: Final = "retirement_queue"
 OPEN_STATES: Final = ("candidate", "deferred")  # at most one per address and cause
 PURGE_ACTOR: Final = "worker:knowledge-document-purge"
+MAX_CANDIDATES: Final = 10_000  # not a setting: the addresses one candidate count takes
 # not a setting: the record's transitions; set_state refuses any other. A deferred record
 # is deferred again with new hold numbers.
 TRANSITIONS: Final[Mapping[str, frozenset[str]]] = {
