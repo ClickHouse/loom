@@ -18,7 +18,9 @@ from server.identity.api.models_grants import GrantsApproveInput, GrantsCreateIn
 from server.identity.app import grants as grants_app
 from server.identity.domain.grants import GrantState
 from server.identity.store import grants as grants_repo
+from tests.unit.ch_fake import UnansweredDriver
 from tests.unit.claims_fake import MemoryClaims
+from tests.unit.clock_fake import ManualClock
 from tests.unit.pg_pool_fake import SilentStandbys, pooled
 
 # A revoke reads no directory ties (`conftest.no_directory_ties`) nor the code
@@ -110,35 +112,30 @@ async def test_a_change_cut_off_from_its_commit_on_may_be_in_force(
     assert "may be in force" in cut.value.message
 
 
-class _UnansweredDriver:
-    """A ClickHouse driver whose statements reach the server and are never answered."""
-
-    async def command(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
-        await asyncio.Event().wait()
-
-    query = command
-
-
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
     ("statement", "may_land"),
     [("INSERT INTO loom.t (a) SELECT 1", True), ("SELECT 1", False)],
 )
 async def test_a_change_cut_off_at_a_clickhouse_write_may_be_in_force(
-    monkeypatch: pytest.MonkeyPatch, statement: str, may_land: bool
+    monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock, statement: str, may_land: bool
 ) -> None:
-    """The change's bound can cut a ClickHouse statement the server holds: a write may run
-    there all the same, and a read leaves nothing."""
+    """The change's bound can cut a ClickHouse statement whose attempt had started: a write
+    may run on the server all the same, for as long as its own bound, and a read leaves
+    nothing."""
     released = _held(monkeypatch)
-    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.05)
     client = ch.CHClient()
-    client._client = _UnansweredDriver()  # type: ignore[assignment]
+    client._client = UnansweredDriver()  # type: ignore[assignment]
     send = client.execute if may_land else client.query_all
     with pytest.raises(BackendUnavailableError) as cut:
         async with grant_claims.grant_change("acme", "team", "alice"):
+            # A second before the change's end, so its bound comes before the statement's.
+            await asyncio.sleep(grant_claims.CHANGE_S - 1)
             await send(statement)
     assert len(released) == 1
     assert cut.value.extra["outcome_unknown"] is may_land
     assert ("may be in force" in cut.value.message) is may_land
+    assert cut.value.extra["retry_after_s"] == (grant_claims._STATEMENT_S if may_land else 1)
 
 
 def test_changes_of_different_grants_do_not_wait_on_each_other() -> None:

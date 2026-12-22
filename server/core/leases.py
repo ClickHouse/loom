@@ -1579,7 +1579,9 @@ async def _claim_block(
     (`ch.timeout_cut_a_write`), or with `settle_writes` a send the server has not
     answered; LeaseUnavailable, `outcome_unknown` too, when a send is unanswered at the
     end. A claim with a send unanswered leaves its keys to expire, and its refusal's
-    retry hint is the TTL. Releases every lease, to its end even when cancelled."""
+    retry hint is the TTL; after a cut ClickHouse statement the hint is the statement's
+    bound, for as long as the server may still run it. Releases every lease, to its end
+    even when cancelled."""
     from server.core import rmt_carry
     from server.core.ch import statement_timeout, timeout_cut_a_write
 
@@ -1611,14 +1613,18 @@ async def _claim_block(
                 else:
                     yield
     except TimeoutError as e:
-        if pg.timeout_cut_a_commit(e) or timeout_cut_a_write(e) or pending:
+        cut_a_statement = timeout_cut_a_write(e)
+        if pg.timeout_cut_a_commit(e) or cut_a_statement or pending:
             raise ClaimExpired(
                 "the work under this claim was cut off at a write that may be in force; "
                 "read what it wrote before sending the call again",
                 operation=name,
                 outcome_unknown=True,
-                # An unanswered send keeps the claim's keys until they expire.
-                retry_after_s=math.ceil(ttl_s) if pending else 1,
+                # An unanswered send keeps the claim's keys until they expire; a cut
+                # statement can run for its bound; a commit that was sent is already there.
+                retry_after_s=math.ceil(
+                    ttl_s if pending else statement_bound(ttl_s) if cut_a_statement else 1
+                ),
             ) from e
         raise ClaimExpired(
             f"the work under claim {name} did not finish in time", operation=name

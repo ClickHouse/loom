@@ -1473,20 +1473,21 @@ async def _make_driver(
 
 
 def timeout_cut_a_write(e: TimeoutError) -> bool:
-    """Whether the bound that raised `e` cut a write or DDL statement that may run on the
-    server all the same: `asyncio.timeout` raises `e` from the cancel that cut its block,
-    which `_cut_may_leave_a_write` marked. A statement awaited behind a shield, in a task
-    group or in a `gather` whose sibling ended first is not seen: the cancel that reaches
-    the block is then another one."""
+    """Whether the bound that raised `e` cut a write or DDL statement whose attempt had
+    started, so the server may run it all the same: `asyncio.timeout` raises `e` from the
+    cancel that cut its block, which `_cut_may_leave_a_write` marked. A statement awaited
+    behind a shield, in a task group or in a `gather` whose sibling ended first is not
+    seen: the cancel that reaches the block is then another one."""
     return bool(getattr(e.__cause__, "write_in_flight", False))
 
 
 @contextmanager
 def _cut_may_leave_a_write(cls: str) -> Iterator[None]:
     """Mark a cancel that leaves the block for `timeout_cut_a_write`, unless the statement
-    is a read: the block is one attempt of the statement, or the reconnect after an
-    attempt the network cut, and the server may run what it was sent whoever stopped
-    waiting for its answer."""
+    is a read. The block is one attempt of the statement, or what follows an attempt that
+    failed (a reconnect, a retry's wait for its slot, a re-describe). The client cannot
+    tell whether an attempt reached the server, and the server runs what it was sent even
+    when nobody waits for the answer."""
     try:
         yield
     except asyncio.CancelledError as e:
@@ -1760,8 +1761,8 @@ class CHClient:
         gen = int(self._generation)
         self._inflight[gen] = self._inflight.get(gen, 0) + 1
         limit = class_timeout_s(cls)
-        try:
-            with _cut_may_leave_a_write(cls):
+        with _cut_may_leave_a_write(cls):  # the retirement below waits on the driver too
+            try:
                 if limit <= 0:
                     return await fn()
                 try:
@@ -1785,9 +1786,9 @@ class CHClient:
                         statement_class=cls,
                         timeout_s=limit,
                     ) from None
-        finally:
-            self._inflight[gen] = self._inflight.get(gen, 1) - 1
-            await self._retire_if_done(gen)
+            finally:
+                self._inflight[gen] = self._inflight.get(gen, 1) - 1
+                await self._retire_if_done(gen)
 
     async def _acquire_slot(self, op_name: str, key: str, *, retry: bool = False) -> bool:
         """Take one pool slot for `key` or raise 503 OVERLOADED after `ch_pool_wait_ms`; with
@@ -1971,45 +1972,53 @@ class CHClient:
         seen = int(self._generation)
         try:
             return await self._bounded(op_name, cls, fn)
-        except Exception as e:
-            if is_transient_network_error(e):
-                log.warning(
-                    "ch %s: transient %s, reconnecting and retrying",
-                    op_name,
-                    type(e).__name__,
-                )
-                try:
-                    with _cut_may_leave_a_write(cls):  # the cut attempt may have landed
-                        await self._reconnect(seen)
-                    return await self._bounded(op_name, cls, fn)
-                except Exception as retry_error:
-                    if not is_transient_network_error(retry_error):
-                        raise
-                    raise BackendUnavailableError(
-                        "ClickHouse is unavailable; check /v1/health and the server logs, "
-                        "then restart it with `loom up`.",
-                        operation=op_name,
-                    ) from retry_error
-            _raise_if_caller_cap(e)
-            if not is_replica_bound_error(e):
-                raise
-            last: BaseException = e
-            for attempt in range(1, settings.ch_replica_bound_retries + 1):
-                log.warning(
-                    "ch %s: replica-bound server error (%s), retry %d/%d on a new connection",
-                    op_name,
-                    str(last)[:80],
-                    attempt,
-                    settings.ch_replica_bound_retries,
-                )
-                await self._reconnect(int(self._generation))
-                try:
-                    return await self._bounded(op_name, cls, fn)
-                except Exception as e2:
-                    if not is_replica_bound_error(e2):
-                        raise
-                    last = e2
-            raise last from None
+        except Exception as e:  # noqa: BLE001 — `_retried` raises what it does not retry
+            with _cut_may_leave_a_write(cls):  # the attempt that failed may have landed
+                return await self._retried(op_name, cls, fn, e, seen)
+
+    async def _retried(
+        self, op_name: str, cls: str, fn: Callable[[], Awaitable[Any]], e: Exception, seen: int
+    ) -> Any:
+        """What follows an attempt that raised `e`: one retry on a new connection after a
+        transient network error, `ch_replica_bound_retries` after a replica-bound server
+        error, and `e` again for anything else."""
+        if is_transient_network_error(e):
+            log.warning(
+                "ch %s: transient %s, reconnecting and retrying",
+                op_name,
+                type(e).__name__,
+            )
+            try:
+                await self._reconnect(seen)
+                return await self._bounded(op_name, cls, fn)
+            except Exception as retry_error:
+                if not is_transient_network_error(retry_error):
+                    raise
+                raise BackendUnavailableError(
+                    "ClickHouse is unavailable; check /v1/health and the server logs, "
+                    "then restart it with `loom up`.",
+                    operation=op_name,
+                ) from retry_error
+        _raise_if_caller_cap(e)
+        if not is_replica_bound_error(e):
+            raise e
+        last: BaseException = e
+        for attempt in range(1, settings.ch_replica_bound_retries + 1):
+            log.warning(
+                "ch %s: replica-bound server error (%s), retry %d/%d on a new connection",
+                op_name,
+                str(last)[:80],
+                attempt,
+                settings.ch_replica_bound_retries,
+            )
+            await self._reconnect(int(self._generation))
+            try:
+                return await self._bounded(op_name, cls, fn)
+            except Exception as e2:
+                if not is_replica_bound_error(e2):
+                    raise
+                last = e2
+        raise last from None
 
     async def query_one(
         self,
@@ -2513,9 +2522,10 @@ class CHClient:
                     raise
                 # Once, with a quorum of the replicas active now: the same block and token,
                 # so a block that reached its quorum before the error lands once.
-                active = await self._active_replicas(table)
-                settings = {**(settings or {}), "insert_quorum": max(active, 1)}
-                await self._with_retry("insert", _q, cls="write")
+                with _cut_may_leave_a_write("write"):  # the first send may be in force
+                    active = await self._active_replicas(table)
+                    settings = {**(settings or {}), "insert_quorum": max(active, 1)}
+                    await self._with_retry("insert", _q, cls="write")
 
         try:
             await _run()
@@ -2532,27 +2542,28 @@ class CHClient:
                 or ((quorum or named_quorum) and error_code(e) in QUORUM_RETRY_CODES)
             ):
                 raise
-            _check_attempt()
-            _validate_required_insert_columns(table, rows, required_columns)
-            had_cache = type_names is not None or table in _COLUMN_TYPES
-            _COLUMN_TYPES.pop(table, None)
-            reprojected = columns
-            if project_onto_table:
-                # The cached column set may be stale (a migration ran, or the
-                # first describe failed): re-describe, re-project, and retry
-                # once with what the table has NOW.
-                reprojected = await self._project_columns(
-                    table, list(rows[0].keys()), required_columns
-                )
-            if reprojected != columns:
-                columns = reprojected
-                type_names = await self._column_type_names(table, columns)
-                data = _insert_data(rows, columns, type_names)
-            elif not had_cache:
-                raise
-            else:
-                type_names = None
-            await _run()
+            with _cut_may_leave_a_write("write"):  # the insert that failed may be in force
+                _check_attempt()
+                _validate_required_insert_columns(table, rows, required_columns)
+                had_cache = type_names is not None or table in _COLUMN_TYPES
+                _COLUMN_TYPES.pop(table, None)
+                reprojected = columns
+                if project_onto_table:
+                    # The cached column set may be stale (a migration ran, or the
+                    # first describe failed): re-describe, re-project, and retry
+                    # once with what the table has NOW.
+                    reprojected = await self._project_columns(
+                        table, list(rows[0].keys()), required_columns
+                    )
+                if reprojected != columns:
+                    columns = reprojected
+                    type_names = await self._column_type_names(table, columns)
+                    data = _insert_data(rows, columns, type_names)
+                elif not had_cache:
+                    raise
+                else:
+                    type_names = None
+                await _run()
         # The write marks of the plane tables are kept in-process and
         # flushed every few seconds; then the domains' observers.
         try:

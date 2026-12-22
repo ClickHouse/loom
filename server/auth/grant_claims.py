@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
 from collections.abc import AsyncIterator, Coroutine
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -270,8 +271,9 @@ async def _bounded(what: str, statement_s: float, change_s: float) -> AsyncItera
     server-side, so it ends well before its claim may be taken over. Its reads
     are sequentially consistent: the last holder may have written on another
     replica. A change cut off from a Postgres COMMIT on, or at a ClickHouse write
-    statement, answers `outcome_unknown`: the write stays with its store, and nobody heard
-    its answer."""
+    or DDL statement whose attempt had started, answers `outcome_unknown`: the write may
+    be with its store, and nobody heard its answer. After a cut statement the retry hint
+    is `statement_s`, for as long as the server may still run it."""
     try:
         if change_s <= 0:
             raise TimeoutError
@@ -279,12 +281,15 @@ async def _bounded(what: str, statement_s: float, change_s: float) -> AsyncItera
             with own_write_reads(), statement_timeout(statement_s):
                 yield
     except TimeoutError as e:
-        if pg.timeout_cut_a_commit(e) or timeout_cut_a_write(e):
+        cut_a_statement = timeout_cut_a_write(e)
+        if pg.timeout_cut_a_commit(e) or cut_a_statement:
             raise BackendUnavailableError(
                 f"the change to {what} was cut off at a write and may be in force; "
                 "read it before sending it again",
                 operation="grant_change",
                 outcome_unknown=True,
+                # A cut statement can run for its bound; a commit that was sent is there.
+                retry_after_s=math.ceil(statement_s) if cut_a_statement else 1,
             ) from e
         raise BackendUnavailableError(
             f"the change to {what} did not finish in time; retry shortly", operation="grant_change"

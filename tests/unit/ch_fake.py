@@ -13,6 +13,7 @@ rather than returning an empty result that a wrong query would also get:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
@@ -30,6 +31,15 @@ Answer = Rows | Callable[[str, dict[str, Any]], Rows]
 
 
 SERVER_URL = "http://db.invalid:8123"
+
+
+class UnansweredDriver:
+    """A driver client whose statements are sent and never answered."""
+
+    async def command(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
+        await asyncio.Event().wait()
+
+    query = command
 
 
 def server_error(

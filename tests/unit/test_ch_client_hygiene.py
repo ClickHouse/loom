@@ -428,17 +428,21 @@ async def test_a_hung_statement_is_cut_at_the_class_deadline_and_not_retried(
 
 
 async def _cut_once(sent: Any, run: Any) -> TimeoutError:
-    """`run()` under a bound that ends once `sent()` holds: the TimeoutError it raises."""
+    """`run()` under a bound that ends once `sent()` holds: the TimeoutError it raises.
+    When `sent()` never holds the bound ends all the same and the wait's failure is
+    raised."""
     with pytest.raises(TimeoutError) as cut:
         async with asyncio.timeout(None) as bound:
 
             async def _cut() -> None:
-                await _until(sent)
-                bound.reschedule(asyncio.get_running_loop().time())
+                try:
+                    await _until(sent)
+                finally:
+                    bound.reschedule(asyncio.get_running_loop().time())
 
             cutter = asyncio.create_task(_cut())
             await run()
-    assert cutter.done()
+    await cutter
     return cut.value
 
 
@@ -493,11 +497,20 @@ async def test_a_bound_that_cuts_a_write_still_waiting_for_a_slot_leaves_nothing
     await holder
 
 
-async def test_a_bound_that_cuts_the_reconnect_after_a_dropped_write_knows_it_may_run(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "failed",
+    [
+        OperationalError(_NET),
+        DatabaseError("Code: 242. DB::Exception: Table is in readonly mode. (TABLE_IS_READ_ONLY)"),
+    ],
+    ids=["dropped", "replica-bound"],
+)
+async def test_a_bound_that_cuts_the_reconnect_after_a_failed_write_knows_it_may_run(
+    monkeypatch: pytest.MonkeyPatch, failed: Exception
 ) -> None:
-    """A write whose socket dropped may have reached the server before the drop."""
-    fake = _FakeAsync(plan={"INSERT": [OperationalError(_NET)]})
+    """A write whose socket dropped may have reached the server before the drop, and the
+    cut cannot tell a replica's refusal from a write it ran."""
+    fake = _FakeAsync(plan={"INSERT": [failed]})
     c = _client(monkeypatch, fake)
     reconnecting = asyncio.Event()
 
@@ -508,6 +521,46 @@ async def test_a_bound_that_cuts_the_reconnect_after_a_dropped_write_knows_it_ma
     monkeypatch.setattr(c, "connect", _never_connects)
     cut = await _cut_once(reconnecting.is_set, lambda: c.execute("INSERT INTO loom.t (a) SELECT 1"))
     assert ch_mod.timeout_cut_a_write(cut) is True
+
+
+async def test_a_bound_that_cuts_a_quorum_insert_between_its_two_sends_knows_it_may_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A quorum insert whose status is unknown may be in force while the client reads the
+    active replicas for its second send."""
+    unknown = "Code: 319. DB::Exception: Unknown quorum status. (UNKNOWN_STATUS_OF_INSERT)"
+    fake = _FakeAsync(
+        plan={"loom.t": [DatabaseError(unknown)], ch_mod._ACTIVE_REPLICAS[:24]: [asyncio.Event()]}
+    )
+    c = _client(monkeypatch, fake)
+
+    async def _insert() -> None:
+        with ch_mod.quorum_writes():
+            await c.insert("loom.t", [{"a": 1}])
+
+    cut = await _cut_once(lambda: [k for _, k, _s in fake.calls if "system.replicas" in k], _insert)
+    assert ch_mod.timeout_cut_a_write(cut) is True
+    assert [k for k, _key, _s in fake.calls].count("insert") == 1
+
+
+async def test_a_bound_that_cuts_an_insert_at_its_re_describe_knows_it_may_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An insert into a table whose rows are projected onto its live columns is sent again
+    with the columns read anew: an insert whose status is unknown may be in force while
+    the client reads them."""
+    unknown = "Code: 319. DB::Exception: Unknown status of insert. (UNKNOWN_STATUS_OF_INSERT)"
+    fake = _FakeAsync(plan={"loom.t": [DatabaseError(unknown)], "DESCRIBE": [asyncio.Event()]})
+    c = _client(monkeypatch, fake)
+    monkeypatch.setattr(ch_mod, "PROJECTED_TABLES", frozenset({"loom.t"}))
+    # The columns are known, so the first send reads none.
+    monkeypatch.setitem(ch_mod._COLUMN_TYPES, "loom.t", {"a": "Int64"})
+    cut = await _cut_once(
+        lambda: [k for _, k, _s in fake.calls if k.startswith("DESCRIBE")],
+        lambda: c.insert("loom.t", [{"a": 1}]),
+    )
+    assert ch_mod.timeout_cut_a_write(cut) is True
+    assert [k for k, _key, _s in fake.calls].count("insert") == 1
 
 
 # ------------------------------------------------------------ slot gate

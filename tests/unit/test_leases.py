@@ -15,6 +15,7 @@ import pytest
 
 from server.core import ch, leases, pg, rmt_carry
 from server.core.errors import BackendUnavailableError
+from tests.unit.ch_fake import UnansweredDriver
 from tests.unit.claims_fake import FakeLockTable
 from tests.unit.clock_fake import ManualClock
 from tests.unit.pg_pool_fake import SilentStandbys, pooled
@@ -1074,15 +1075,6 @@ async def test_a_block_cut_off_with_a_send_unanswered_says_its_write_may_be_in_f
     assert answered.value.extra["outcome_unknown"] is False
 
 
-class _UnansweredDriver:
-    """A driver client whose statements reach the server and are never answered."""
-
-    async def command(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
-        await asyncio.Event().wait()
-
-    query = command
-
-
 @pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
     ("statement", "may_land"),
@@ -1098,13 +1090,17 @@ async def test_a_block_cut_off_at_a_clickhouse_write_says_it_may_be_in_force(
     """A claim that settles no write still knows what its bound cut: a write statement
     that was with the server may run there, and a read leaves nothing."""
     client = ch.CHClient()
-    client._client = _UnansweredDriver()  # type: ignore[assignment]
+    client._client = UnansweredDriver()  # type: ignore[assignment]
     send = client.execute if may_land else client.query_all
+    ttl_s = 60.0
     with pytest.raises(leases.ClaimExpired) as cut:
-        async with leases.holding("job:x", ttl_s=60, ch=lease_table) as held:
+        async with leases.holding("job:x", ttl_s=ttl_s, ch=lease_table) as held:
             assert held
-            # Late in the block, so the claim's bound comes before the statement's own.
-            await asyncio.sleep(20)
+            # A second before the block's end, so the claim's bound comes before the
+            # statement's own.
+            await asyncio.sleep(ttl_s * leases._WORK_SHARE - 1)
             await send(statement)
     assert cut.value.extra["outcome_unknown"] is may_land
     assert ("may be in force" in cut.value.message) is may_land
+    if may_land:  # for as long as the server may still run the statement
+        assert cut.value.extra["retry_after_s"] == leases.statement_bound(ttl_s) == 9
