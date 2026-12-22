@@ -153,6 +153,23 @@ async def test_a_pin_whose_branch_was_removed_before_it_published_writes_no_row(
     assert written == []
 
 
+async def test_the_registry_row_a_pin_writes_is_newer_than_the_row_it_replaces(
+    pin_env: Any,
+) -> None:
+    """A clock behind the stored version still gives a version the registry keeps."""
+    import time
+
+    repo, cfg, written, monkeypatch = pin_env
+    ns = cfg.namespace
+    ahead = time.time_ns() + 10**12
+    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value={**_live(ns), "version": ahead}))
+    await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 1, "zero")])
+
+    await store_pin.pin(cfg)
+
+    assert [r["version"] for r in written] == [ahead + 1]
+
+
 async def test_a_pinned_branch_keeps_the_versions_of_its_rows(pin_env: Any) -> None:
     """A head the branch finished stays finished: the copied rows carry the member versions,
     which are older than the head's, not a version made at the pin."""

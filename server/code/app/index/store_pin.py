@@ -89,7 +89,8 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
 
 async def _publish(cfg: Any, ch: Any, repo: Any, store: str) -> None:
     """Clear `content_store` and set `pinned`. The row is read again where it is written, under
-    the claim `code.repo.remove` holds: a removal since the first read is not written over."""
+    the claim `code.repo.remove` holds: a removal since the first read is not written over. The
+    version is above the row's, whatever the clock says, so the write is the one `FINAL` keeps."""
     ns = cfg.namespace
     async with account_change(cfg.org, ns):
         row = await _live_row(cfg, ch)
@@ -99,7 +100,13 @@ async def _publish(cfg: Any, ch: Any, repo: Any, store: str) -> None:
             )
         now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
         await repo.insert_code_repo_row(
-            {**row, "content_store": "", "pinned": 1, "updated_at": now, "version": time.time_ns()}
+            {
+                **row,
+                "content_store": "",
+                "pinned": 1,
+                "updated_at": now,
+                "version": max(time.time_ns(), int(row.get("version") or 0) + 1),
+            }
         )
     await reg.refresh_db_repos(force=True)
 
