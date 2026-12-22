@@ -5,6 +5,7 @@ and nothing about such an entry kept per process (server/code/app/shipments.py).
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -527,6 +528,61 @@ def test_shipped_stage_converged_needs_a_stamp_and_no_heal() -> None:
     healing = {**stamped, "extractor_stamp": {"value": "x", "detail": '{"target": "y"}'}}
     assert heal_recorded(healing) and not shipped_stage_converged(healing, "symbol")
     assert not heal_recorded({"extractor_stamp": {"value": "x", "detail": "not json"}})
+
+
+# The combined stamp as a complete snapshot's apply records it, after the maps
+SHIPPED_STAMP = {"value": "c", "detail": json.dumps({"at": 1, "shipment": True})}
+
+
+def test_shipped_stamps_are_the_recorded_maps_once_a_snapshot_recorded_them() -> None:
+    """A complete snapshot's recorded maps decide, over any stage row left beside them: a
+    stage the maps hold counts whatever this build runs, and one they lack does not."""
+    from server.code.domain.index.state import shipped_stage_converged, shipped_stamps
+
+    maps = json.dumps({"stages": {"symbol": "s", "later": "l"}, "languages": {"rust": "r"}})
+    state = {
+        "extractor_stamp": SHIPPED_STAMP,
+        "index_shipment_stamps": {"value": maps},
+        "extractor_stamp_guard": {"value": "left"},
+    }
+    assert shipped_stamps(state) == ({"symbol": "s", "later": "l"}, {"rust": "r"})
+    assert shipped_stage_converged(state, "later")
+    assert not shipped_stage_converged(state, "guard")
+
+
+@pytest.mark.asyncio
+async def test_stamps_a_local_pass_recorded_after_the_maps_decide() -> None:
+    """An entry whose snapshot recorded maps without the guard stage, at other stamps, turns
+    local, its pass heals onto this build's stamps, and it turns external again. Until a
+    complete snapshot records the maps again, the stamps are the rows that pass wrote: no
+    stage or family differs, and the guard stage counts as converged."""
+    from server.code.app import index_status
+    from server.code.app.index import ingest_pass
+    from server.code.domain.extract.extractor_stamp import (
+        extractor_stamp,
+        language_stamps,
+        stage_stamps,
+    )
+    from server.code.domain.index.state import shipped_stage_converged, shipped_stamps
+
+    maps = {"stages": {"symbol": "s"}, "languages": {"rust": "r"}}
+    state: dict[str, dict[str, Any]] = {
+        "extractor_stamp": SHIPPED_STAMP,
+        "index_shipment_stamps": {"value": json.dumps(maps)},
+    }
+    assert shipped_stamps(state) == ({"symbol": "s"}, {"rust": "r"})
+
+    class Repo:
+        async def set_state(self, org: str, ns: str, key: str, value: str, detail: str) -> None:
+            state[key] = {"value": value, "detail": detail}
+
+    cfg = SimpleNamespace(org=ORG, namespace=NS, label=NS)
+    walk = {"at": 1, "stages": ["chunk"], "languages": ["python"], "identical": 0}
+    current, stages, families = extractor_stamp(), stage_stamps(), language_stamps()
+    await ingest_pass._end_walk(Repo(), cfg, "c", current, stages, {}, families, {}, walk, 1)
+    assert shipped_stamps(state) == (stages, families)
+    assert index_status._moved_extractor(state) == []
+    assert shipped_stage_converged(state, "guard")
 
 
 @pytest.mark.asyncio

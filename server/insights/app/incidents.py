@@ -10,9 +10,9 @@ names the org's document sources whose last sync failed and its Slack sources wi
 followed channel that waits too long for its notice (their sync states), which are the
 org's to fix, and in the ClickHouse-only mode the org's request objectives from the
 same rollup read; neither makes the answer `degraded`. A source that breaks its contract
-(`source_contract`, from the catalogue's newest clocks rows) is an incident, read beside
-the failing sources. Nothing names another org: a
-provider or worker incident carries an error's kind, never its text, and the request
+(`source_contract`, from the catalogue's newest clocks, probe and contract rows) is an
+incident, read beside the failing sources. Nothing names another org: a provider or
+worker incident carries an error's kind, never its text, and the request
 counts and the sources are those of the org the call acts in, read only by a token over
 every namespace of it (the rollup keeps no namespace or user; a source names its
 namespace). In each process, each of its reads runs at most once per `_READ_TTL_S` (the
@@ -372,6 +372,7 @@ class _SourceReads(NamedTuple):
 _CONTRACT_DETAIL = {
     "deletion_lag": "no complete listing within twice its {} s deletion bound",
     "card_probe_failing": "{}",
+    "requalify_failed": "a qualification run no longer proves {}",
 }
 
 

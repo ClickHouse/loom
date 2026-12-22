@@ -8269,6 +8269,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "decision.record": {"depends_on": "", "supersedes": ""},
     "erasure.list": {"person_email": ""},
     "facts.traverse": {"closure": ""},
+    "insights.query": {"doc_sets": "doc_sets"},
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
@@ -8302,6 +8303,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "tags": "card",
         "discover_org_wide": "",
     },
+    "knowledge.source.sync_now": {"qualify": ""},
     "knowledge.source.update": {
         "repo": "",
         "members_notified": "",
@@ -8320,6 +8322,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "preferred_sources": "",
         "tags": "card",
         "discover_org_wide": "",
+        "modes": "contract",
+        "lag_bounds": "contract",
+        "terms": "contract",
+        "deletion_lag_action": "contract",
     },
     "knowledge.add": {
         "change_note": "",
@@ -8342,6 +8348,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_hidden": "",
         "include_turns": "",
         "lines": "",
+        "machine_authored": "",
         "reply_offset": "",
         "turns_cursor": "",
     },
@@ -8375,13 +8382,16 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.ingest": {"recheck_hidden": "", "transcription": ""},
     "knowledge.outline": {"include_hidden": ""},
     "knowledge.search": {
+        "collapse_documents": "",
         "contains_whole": "",
         "date": "",
+        "exclude": "",
         "exclude_tags": "",
         "include_hidden": "",
         "include_turns": "",
         "kinds": "",
         "lifecycle": "",
+        "machine_authored": "",
         "page": "",
         "reply_chars": "",
         "sources": "",
@@ -8390,11 +8400,19 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "access": "",
         "permission_lag_bound_s": "",
         "discover_org_wide": "",
+        "modes": "contract",
+        "lag_bounds": "contract",
+        "terms": "contract",
+        "deletion_lag_action": "contract",
     },
     "knowledge.source.worker_assign_preview": {
         "access": "",
         "permission_lag_bound_s": "",
         "discover_org_wide": "",
+        "modes": "",
+        "lag_bounds": "",
+        "terms": "",
+        "deletion_lag_action": "",
     },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     "knowledge.update_metadata": {
@@ -8424,9 +8442,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "ops.capabilities": {"cursor": ""},
     "run.active": {"my_repos": "", "pr_number": ""},
     "search.query": {
+        "collapse_documents": "",
         "contains": "",
         "contains_whole": "",
         "date": "",
+        "exclude": "",
         "exclude_tags": "",
         "include_turns": "",
         "kinds": "",
@@ -8554,6 +8574,7 @@ class AssistantAskInput(TypedDict, total=False):
     namespace: Required[str]
     question: Required[str]
     history: NotRequired[list["AssistantMessage"]]
+    answer_chars: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -8567,6 +8588,7 @@ class AssistantAskBody(TypedDict, total=False):
     namespace: NotRequired[str]
     question: Required[str]
     history: NotRequired[list["AssistantMessage"]]
+    answer_chars: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -8578,6 +8600,9 @@ class AssistantAskOutput(TypedDict, total=False):
     citations: NotRequired[list["AssistantCitation"]]
     support: NotRequired[str]
     unknown_names: NotRequired[list[str]]
+    searched: NotRequired[list[str]]
+    coverage: NotRequired[Optional["Coverage"]]
+    completion: NotRequired[Optional["AssistantCompletion"]]
 
 
 class AssistantCitation(TypedDict, total=False):
@@ -8606,6 +8631,209 @@ class AssistantCitation(TypedDict, total=False):
     tags: NotRequired[list[str]]
     snippet: NotRequired[str]
     sql_digest: NotRequired[str]
+
+
+class Coverage(TypedDict, total=False):
+    "What a read covered and what it may leave out."
+
+    complete: Required[bool]
+    legs: NotRequired[list["LegCoverage"]]
+    sources: NotRequired[list["SourceCoverage"]]
+    sources_current: NotRequired[Optional[int]]
+    sources_more: NotRequired[Optional[int]]
+    withheld: NotRequired[dict[str, int]]
+    trimmed: NotRequired[dict[str, int]]
+    gaps: NotRequired[list["Gap"]]
+    facet_counts_scope: NotRequired[Optional[str]]
+    delegation: NotRequired[Optional[str]]
+    connect_to_read: NotRequired[list["SourceNote"]]
+    source_withheld: NotRequired[list["SourceNote"]]
+    rechecked: NotRequired[Optional[int]]
+    recheck_unavailable: NotRequired[list[str]]
+    source_notes_more: NotRequired[Optional[int]]
+    summary: Required[str]
+    clock: NotRequired[Optional[Literal["record", "world", "both"]]]
+    known_as_of: NotRequired[Optional[str]]
+    record_defaulted: NotRequired[Optional[bool]]
+    as_of: NotRequired[Optional[str]]
+    namespace: NotRequired[Optional[str]]
+    kinds: NotRequired[Optional[list["KindCoverage"]]]
+    todays: NotRequired[Optional[list[str]]]
+    precision: NotRequired[Optional["Precision"]]
+    retention_days: NotRequired[Optional[int]]
+    valid_basis: NotRequired[Optional["ValidBasis"]]
+
+
+class LegCoverage(TypedDict, total=False):
+    "One corpus or source a read searched: its state and why."
+
+    leg: Required[str]
+    state: Required[
+        Literal[
+            "searched",
+            "partial",
+            "cut_off",
+            "rate_limited",
+            "unavailable",
+            "skipped",
+            "refused",
+            "not_found",
+        ]
+    ]
+    reason: NotRequired[Optional[str]]
+    hits: NotRequired[Optional[int]]
+    ms: NotRequired[Optional[int]]
+    retry_after_s: NotRequired[Optional[float]]
+    namespaces: NotRequired[Optional[list[str]]]
+    namespaces_more: NotRequired[Optional[int]]
+    held_back: NotRequired[Optional["HeldBack"]]
+    vector: NotRequired[Optional[list["VectorLeg"]]]
+    rerank: NotRequired[Optional["RerankLeg"]]
+    lexical: NotRequired[Optional[str]]
+    literal: NotRequired[Optional[str]]
+    tier: NotRequired[Optional[str]]
+
+
+class HeldBack(TypedDict, total=False):
+    "Hits a leg held back behind a leading answer, and why."
+
+    count: Required[int]
+    reason: Required[
+        Literal["home_fact_leads", "tracker_verdict_leads", "loom_output", "below_precision_floor"]
+    ]
+
+
+class VectorLeg(TypedDict, total=False):
+    "The vector index method one namespace's leg read with."
+
+    namespace: Required[str]
+    method: Required[str]
+    skipped: NotRequired[Optional[str]]
+
+
+class RerankLeg(TypedDict, total=False):
+    "The second-stage reranker a leg's head went through, or why it did not."
+
+    endpoint: Required[str]
+    state: Required[Literal["applied", "skipped"]]
+    reason: NotRequired[Optional[str]]
+
+
+class SourceCoverage(TypedDict, total=False):
+    "A source a read drew on, and how current its copy is."
+
+    name: Required[str]
+    kind: Required[str]
+    mode: NotRequired[Optional[str]]
+    state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown"]]
+    last_synced_at: NotRequired[Optional[str]]
+    lag_bound_s: NotRequired[Optional[int]]
+
+
+class Gap(TypedDict, total=False):
+    "One reason the answer may leave something out."
+
+    kind: Required[
+        Literal[
+            "memory",
+            "shared",
+            "documents",
+            "skills",
+            "guides",
+            "receipts",
+            "graph",
+            "conversations",
+            "code",
+            "tracker",
+        ]
+    ]
+    reason: Required[
+        Literal[
+            "before_retained_history",
+            "retention_window",
+            "not_recorded",
+            "pending",
+            "cut",
+            "date_not_stated",
+            "below_precision",
+            "todays",
+        ]
+    ]
+    count: NotRequired[Optional[int]]
+
+
+class SourceNote(TypedDict, total=False):
+    "A source in scope that served the caller nothing, by its name alone."
+
+    name: Required[str]
+    namespace: Required[str]
+    link: NotRequired[Optional[str]]
+
+
+class KindCoverage(TypedDict, total=False):
+    "How well one kind of content is answered for at the instants asked."
+
+    kind: Required[
+        Literal[
+            "memory",
+            "shared",
+            "documents",
+            "skills",
+            "guides",
+            "receipts",
+            "graph",
+            "conversations",
+            "code",
+            "tracker",
+        ]
+    ]
+    level: Required[Literal["exact", "identified", "today_only", "none"]]
+    retained_from: NotRequired[Optional[str]]
+    reason: NotRequired[Optional[str]]
+
+
+class Precision(TypedDict, total=False):
+    "The precision of the record clock the answer was read on."
+
+    record_clock: NotRequired[Literal["server_stamp_ns"]]
+    tolerance_s: NotRequired[int]
+    settle_s: Required[float]
+    documents_s: NotRequired[int]
+    settled: Required[bool]
+
+
+class ValidBasis(TypedDict, total=False):
+    "How many items took their world start from each source."
+
+    stated: NotRequired[int]
+    anchor: NotRequired[int]
+    first_write: NotRequired[int]
+
+
+class AssistantCompletion(TypedDict, total=False):
+    "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome."
+
+    cost_usd: Required[Optional[float]]
+    cost_status: Required[Literal["reported", "estimated", "unknown"]]
+    duration_ms: Required[int]
+    queue_ms: Required[int]
+    usage: Required["AssistantUsage"]
+    steps: Required[int]
+    tool_calls: Required[int]
+    run_id: Required[str]
+    model: Required[str]
+    request_id: Required[str]
+    outcome: Required[Literal["ok", "ok_partial", "ok_unsupported", "no_answer", "needs_choice"]]
+
+
+class AssistantUsage(TypedDict, total=False):
+    "The tokens of an answer's model turns, summed."
+
+    input: Required[int]
+    output: Required[int]
+    cache_read: Required[int]
+    cache_write: Required[int]
+    reasoning: NotRequired[Optional[int]]
 
 
 class AuditListInput(TypedDict, total=False):
@@ -9604,6 +9832,7 @@ class OtherClaim(TypedDict, total=False):
     term: Required[str]
     applies_to: Required[dict[str, str]]
     body: Required[Optional[str]]
+    source_class: NotRequired[str]
 
 
 class CodeEdgeWire(TypedDict, total=False):
@@ -11564,6 +11793,7 @@ class CodePathsStatusOutput(TypedDict, total=False):
     extractor_stamp: NotRequired[str]
     stage_stamps: NotRequired[dict[str, str]]
     language_stamps: NotRequired[dict[str, str]]
+    settings: NotRequired[dict[str, str]]
 
 
 class CodePrCheckInput(TypedDict, total=False):
@@ -11928,7 +12158,13 @@ class CodeRepoAddInput(TypedDict, total=False):
     exclude: NotRequired[list[str]]
     exclude_generated: NotRequired[bool]
     scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python", "jvm"]]
+    embed_exclude: NotRequired[list[str]]
+    include_contrib: NotRequired[bool]
+    include_contrib_paths: NotRequired[list[str]]
+    ignore_file: NotRequired[Optional[str]]
     branches: NotRequired[list[str]]
+    indexer: NotRequired[Literal["local", "external"]]
+    index_namespace: NotRequired[str]
 
 
 class CodeRepoAddBody(TypedDict, total=False):
@@ -11945,7 +12181,13 @@ class CodeRepoAddBody(TypedDict, total=False):
     exclude: NotRequired[list[str]]
     exclude_generated: NotRequired[bool]
     scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python", "jvm"]]
+    embed_exclude: NotRequired[list[str]]
+    include_contrib: NotRequired[bool]
+    include_contrib_paths: NotRequired[list[str]]
+    ignore_file: NotRequired[Optional[str]]
     branches: NotRequired[list[str]]
+    indexer: NotRequired[Literal["local", "external"]]
+    index_namespace: NotRequired[str]
 
 
 class CodeRepoAddOutput(TypedDict, total=False):
@@ -14361,183 +14603,6 @@ class OutOfDateGap(TypedDict, total=False):
     once: NotRequired[bool]
 
 
-class Coverage(TypedDict, total=False):
-    "What a read covered and what it may leave out."
-
-    complete: Required[bool]
-    legs: NotRequired[list["LegCoverage"]]
-    sources: NotRequired[list["SourceCoverage"]]
-    sources_current: NotRequired[Optional[int]]
-    sources_more: NotRequired[Optional[int]]
-    withheld: NotRequired[dict[str, int]]
-    trimmed: NotRequired[dict[str, int]]
-    gaps: NotRequired[list["Gap"]]
-    facet_counts_scope: NotRequired[Optional[str]]
-    delegation: NotRequired[Optional[str]]
-    connect_to_read: NotRequired[list["SourceNote"]]
-    source_withheld: NotRequired[list["SourceNote"]]
-    rechecked: NotRequired[Optional[int]]
-    recheck_unavailable: NotRequired[list[str]]
-    source_notes_more: NotRequired[Optional[int]]
-    summary: Required[str]
-    clock: NotRequired[Optional[Literal["record", "world", "both"]]]
-    known_as_of: NotRequired[Optional[str]]
-    record_defaulted: NotRequired[Optional[bool]]
-    as_of: NotRequired[Optional[str]]
-    namespace: NotRequired[Optional[str]]
-    kinds: NotRequired[Optional[list["KindCoverage"]]]
-    todays: NotRequired[Optional[list[str]]]
-    precision: NotRequired[Optional["Precision"]]
-    retention_days: NotRequired[Optional[int]]
-    valid_basis: NotRequired[Optional["ValidBasis"]]
-
-
-class LegCoverage(TypedDict, total=False):
-    "One corpus or source a read searched: its state and why."
-
-    leg: Required[str]
-    state: Required[
-        Literal[
-            "searched",
-            "partial",
-            "cut_off",
-            "rate_limited",
-            "unavailable",
-            "skipped",
-            "refused",
-            "not_found",
-        ]
-    ]
-    reason: NotRequired[Optional[str]]
-    hits: NotRequired[Optional[int]]
-    ms: NotRequired[Optional[int]]
-    retry_after_s: NotRequired[Optional[float]]
-    namespaces: NotRequired[Optional[list[str]]]
-    namespaces_more: NotRequired[Optional[int]]
-    held_back: NotRequired[Optional["HeldBack"]]
-    vector: NotRequired[Optional[list["VectorLeg"]]]
-    rerank: NotRequired[Optional["RerankLeg"]]
-    lexical: NotRequired[Optional[str]]
-    literal: NotRequired[Optional[str]]
-    tier: NotRequired[Optional[str]]
-
-
-class HeldBack(TypedDict, total=False):
-    "Hits a leg held back behind a leading answer, and why."
-
-    count: Required[int]
-    reason: Required[
-        Literal["home_fact_leads", "tracker_verdict_leads", "loom_output", "below_precision_floor"]
-    ]
-
-
-class VectorLeg(TypedDict, total=False):
-    "The vector index method one namespace's leg read with."
-
-    namespace: Required[str]
-    method: Required[str]
-    skipped: NotRequired[Optional[str]]
-
-
-class RerankLeg(TypedDict, total=False):
-    "The second-stage reranker a leg's head went through, or why it did not."
-
-    endpoint: Required[str]
-    state: Required[Literal["applied", "skipped"]]
-    reason: NotRequired[Optional[str]]
-
-
-class SourceCoverage(TypedDict, total=False):
-    "A source a read drew on, and how current its copy is."
-
-    name: Required[str]
-    kind: Required[str]
-    mode: NotRequired[Optional[str]]
-    state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown"]]
-    last_synced_at: NotRequired[Optional[str]]
-    lag_bound_s: NotRequired[Optional[int]]
-
-
-class Gap(TypedDict, total=False):
-    "One reason the answer may leave something out."
-
-    kind: Required[
-        Literal[
-            "memory",
-            "shared",
-            "documents",
-            "skills",
-            "guides",
-            "receipts",
-            "graph",
-            "conversations",
-            "code",
-            "tracker",
-        ]
-    ]
-    reason: Required[
-        Literal[
-            "before_retained_history",
-            "retention_window",
-            "not_recorded",
-            "pending",
-            "cut",
-            "date_not_stated",
-            "below_precision",
-            "todays",
-        ]
-    ]
-    count: NotRequired[Optional[int]]
-
-
-class SourceNote(TypedDict, total=False):
-    "A source in scope that served the caller nothing, by its name alone."
-
-    name: Required[str]
-    namespace: Required[str]
-    link: NotRequired[Optional[str]]
-
-
-class KindCoverage(TypedDict, total=False):
-    "How well one kind of content is answered for at the instants asked."
-
-    kind: Required[
-        Literal[
-            "memory",
-            "shared",
-            "documents",
-            "skills",
-            "guides",
-            "receipts",
-            "graph",
-            "conversations",
-            "code",
-            "tracker",
-        ]
-    ]
-    level: Required[Literal["exact", "identified", "today_only", "none"]]
-    retained_from: NotRequired[Optional[str]]
-    reason: NotRequired[Optional[str]]
-
-
-class Precision(TypedDict, total=False):
-    "The precision of the record clock the answer was read on."
-
-    record_clock: NotRequired[Literal["server_stamp_ns"]]
-    tolerance_s: NotRequired[int]
-    settle_s: Required[float]
-    documents_s: NotRequired[int]
-    settled: Required[bool]
-
-
-class ValidBasis(TypedDict, total=False):
-    "How many items took their world start from each source."
-
-    stated: NotRequired[int]
-    anchor: NotRequired[int]
-    first_write: NotRequired[int]
-
-
 class VocabularyManifest(TypedDict, total=False):
     version: NotRequired[Literal[1]]
     label: Required[str]
@@ -15483,6 +15548,8 @@ class CostSummaryRow(TypedDict, total=False):
     latency_p99_ms: Required[float]
     cache_hits: NotRequired[int]
     cache_saved_usd: NotRequired[float]
+    cache_read_tokens: NotRequired[int]
+    cache_write_tokens: NotRequired[int]
     response_tokens: NotRequired[Optional[int]]
     response_tokens_basis: NotRequired[Literal["estimated_bytes_by_class"]]
     unpriced_ops: NotRequired[int]
@@ -16879,7 +16946,7 @@ class SpeakerNamingDecision(TypedDict, total=False):
 
 
 class SpeakerMatchedId(TypedDict, total=False):
-    "One of the person's upstream ids, answered to the requester only and never stored."
+    "One of the person's upstream ids, answered to the requester only."
 
     kind: Required[str]
     id: Required[str]
@@ -16952,12 +17019,38 @@ class ErasureStatusOutput(TypedDict, total=False):
     found_after_preview: NotRequired[Optional[int]]
     name_only_not_erased: NotRequired[Optional[int]]
     deleted_documents_purged: NotRequired[Optional[int]]
+    copies_purged: NotRequired[Optional[int]]
+    already_removed: NotRequired[Optional[int]]
+    left_out: NotRequired[Optional[int]]
+    code_rows_stripped: NotRequired[Optional[int]]
+    matched_ids: NotRequired[Optional[list["SpeakerReceiptId"]]]
+    mirror_lines: NotRequired[Optional[list["SpeakerReceiptMirror"]]]
+    upstream_holders: NotRequired[Optional[list[str]]]
+    held_outside: NotRequired[Optional[list[str]]]
+    unattributed: NotRequired[Optional[str]]
+    scope_sentence: NotRequired[Optional[str]]
 
 
 class SourceWithoutReader(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     kind: Required[str]
+
+
+class SpeakerReceiptId(TypedDict, total=False):
+    "One upstream id a person erasure's preview matched."
+
+    kind: Required[str]
+    id_sha256: Required[str]
+    step: Required[str]
+
+
+class SpeakerReceiptMirror(TypedDict, total=False):
+    "A mirror line of a person erasure: the mirror's copies are erased when included."
+
+    code: Required[str]
+    choice: Required[Literal["include", "leave"]]
+    count: NotRequired[Optional[int]]
 
 
 class ErasureSuppressionsListInput(TypedDict, total=False):
@@ -18068,7 +18161,25 @@ class InsightsQueryInput(TypedDict, total=False):
     namespace: Required[str]
     sql: Required[str]
     limit: NotRequired[int]
+    doc_sets: NotRequired[Optional[dict[str, "DocSetSpec"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class DocSetSpec(TypedDict, total=False):
+    "The documents of one named set: those of the namespace, and the mirrored copies"
+
+    query: NotRequired[Optional[str]]
+    match: NotRequired[Literal["any", "all"]]
+    contains: NotRequired[Optional[str]]
+    contains_whole: NotRequired[bool]
+    tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
+    uri_prefix: NotRequired[list[str]]
+    sources: NotRequired[list[str]]
+    kinds: NotRequired[list[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    date: NotRequired[Literal["modified", "created"]]
 
 
 class InsightsQueryBody(TypedDict, total=False):
@@ -18077,6 +18188,7 @@ class InsightsQueryBody(TypedDict, total=False):
     namespace: NotRequired[str]
     sql: Required[str]
     limit: NotRequired[int]
+    doc_sets: NotRequired[Optional[dict[str, "DocSetSpec"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -18086,11 +18198,46 @@ class InsightsQueryOutput(TypedDict, total=False):
     row_count: NotRequired[int]
     truncated: NotRequired[bool]
     sql_digest: NotRequired[str]
+    doc_sets: NotRequired[list["DocSetReport"]]
+    statement: NotRequired[str]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class AnalysisColumn(TypedDict, total=False):
     name: Required[str]
     type: Required[str]
+
+
+class DocSetReport(TypedDict, total=False):
+    "What one named set held when the statement read it."
+
+    name: Required[str]
+    documents: NotRequired[int]
+    from_mirrors: NotRequired[int]
+    form: NotRequired[Literal["external", "parameter"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    resolve_ms: NotRequired[int]
+
+
+class Cut(TypedDict, total=False):
+    "Where a reply was cut, what it left out and the call that reads the rest."
+
+    reason: Required[
+        Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
+    ]
+    dropped: NotRequired[Optional[int]]
+    clipped: NotRequired[Optional[int]]
+    remaining: NotRequired[Optional[int]]
+    next: NotRequired[Optional["NextCall"]]
+    next_live: NotRequired[Optional["NextCall"]]
+
+
+class NextCall(TypedDict, total=False):
+    "The one call that continues or completes a read."
+
+    op: Required[str]
+    arguments: NotRequired[dict[str, Any]]
 
 
 class InsightsSqlAccessInput(TypedDict, total=False):
@@ -18325,6 +18472,8 @@ class KnowledgeAddInput(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    author_kind: NotRequired[Literal["", "bot", "agent"]]
+    evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
     expected_revision: NotRequired[Optional[int]]
     derived_from: NotRequired[Optional[list["DerivedFromIn"]]]
     replaces: NotRequired[Optional[list[str]]]
@@ -18359,6 +18508,8 @@ class KnowledgeAddBody(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    author_kind: NotRequired[Literal["", "bot", "agent"]]
+    evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
     expected_revision: NotRequired[Optional[int]]
     derived_from: NotRequired[Optional[list["DerivedFromIn"]]]
     replaces: NotRequired[Optional[list[str]]]
@@ -18498,6 +18649,8 @@ class KnowledgeBulkEntry(TypedDict, total=False):
     replaces: NotRequired[Optional[list[str]]]
     change_note: NotRequired[str]
     expected_draft_sha256: NotRequired[Optional[str]]
+    author_kind: NotRequired[Literal["", "bot", "agent"]]
+    evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
     access: NotRequired[Optional["AccessListIn"]]
 
 
@@ -18693,26 +18846,6 @@ class KnowledgeCatalogOutput(TypedDict, total=False):
     next: NotRequired[Optional["NextCall"]]
 
 
-class Cut(TypedDict, total=False):
-    "Where a reply was cut, what it left out and the call that reads the rest."
-
-    reason: Required[
-        Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
-    ]
-    dropped: NotRequired[Optional[int]]
-    clipped: NotRequired[Optional[int]]
-    remaining: NotRequired[Optional[int]]
-    next: NotRequired[Optional["NextCall"]]
-    next_live: NotRequired[Optional["NextCall"]]
-
-
-class NextCall(TypedDict, total=False):
-    "The one call that continues or completes a read."
-
-    op: Required[str]
-    arguments: NotRequired[dict[str, Any]]
-
-
 class CatalogCard(TypedDict, total=False):
     type: NotRequired[Literal["source", "repository_set", "registration"]]
     name: Required[str]
@@ -18738,6 +18871,7 @@ class CatalogCard(TypedDict, total=False):
     capabilities: NotRequired[dict[str, "WordView"]]
     clocks: NotRequired[Optional["ClocksView"]]
     data_sets: NotRequired[list["DataSetView"]]
+    contract: NotRequired[Optional["ContractView"]]
     items: NotRequired[list["CatalogItem"]]
     pending_notice: NotRequired[list["PendingItem"]]
     tags_pending: NotRequired[Optional[bool]]
@@ -18788,6 +18922,40 @@ class ClockView(TypedDict, total=False):
 class DataSetView(TypedDict, total=False):
     name: Required[str]
     mode: Required["ModeView"]
+
+
+class ContractView(TypedDict, total=False):
+    version: NotRequired[Literal[2]]
+    engine: Required[str]
+    spec_digest: NotRequired[str]
+    words: NotRequired[dict[str, "WordView"]]
+    lag_bounds: Required["LagBoundsView"]
+    terms: Required["TermsView"]
+    credential_mode: Required[str]
+    data_sets: NotRequired[list["DataSetView"]]
+    deletion_lag_action: NotRequired[Literal["flag", "withhold"]]
+    qualification: NotRequired[Optional["QualificationView"]]
+    qualify_requested_at: NotRequired[Optional[str]]
+
+
+class LagBoundsView(TypedDict, total=False):
+    content_s: Required[int]
+    permissions_s: Required[int]
+    discoverability_s: Required[int]
+    deletion_s: Required[int]
+
+
+class TermsView(TypedDict, total=False):
+    storage: Required[str]
+    bounded_days: NotRequired[Optional[int]]
+    note: NotRequired[str]
+
+
+class QualificationView(TypedDict, total=False):
+    stage: Required[str]
+    api_version: NotRequired[str]
+    ran_at: Required[str]  # date-time as ISO-8601 text
+    requalify: NotRequired[bool]
 
 
 class CatalogItem(TypedDict, total=False):
@@ -20025,7 +20193,7 @@ class KnowledgeGap(TypedDict, total=False):
 
 
 class KnowledgeGetInput(TypedDict, total=False):
-    "Fetch a single document by source_uri."
+    "Fetch a single document by source_uri, or a `catalog://` catalogue card."
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -20042,6 +20210,7 @@ class KnowledgeGetInput(TypedDict, total=False):
     include_hidden: NotRequired[bool]
     include_turns: NotRequired[bool]
     turns_cursor: NotRequired[Optional[str]]
+    machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     draft: NotRequired[Optional[Literal["mine"]]]
     draft_id: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -20062,7 +20231,7 @@ class CharRange(TypedDict, total=False):
 
 
 class KnowledgeGetBody(TypedDict, total=False):
-    "Fetch a single document by source_uri."
+    "Fetch a single document by source_uri, or a `catalog://` catalogue card."
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -20079,6 +20248,7 @@ class KnowledgeGetBody(TypedDict, total=False):
     include_hidden: NotRequired[bool]
     include_turns: NotRequired[bool]
     turns_cursor: NotRequired[Optional[str]]
+    machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     draft: NotRequired[Optional[Literal["mine"]]]
     draft_id: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -20102,6 +20272,9 @@ class KnowledgeGetOutput(TypedDict, total=False):
     superseded: NotRequired[Optional[bool]]
     doc_id: NotRequired[Optional[str]]
     revision: NotRequired[Optional[int]]
+    source_class: NotRequired[Optional[str]]
+    author_kind: NotRequired[Optional[str]]
+    evidence_class: NotRequired[Optional[str]]
     format: NotRequired[Optional[str]]
     parser: NotRequired[Optional[str]]
     coverage: NotRequired[Optional[dict[str, Any]]]
@@ -20138,6 +20311,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     hidden_note: NotRequired[str]
     hidden_passages: NotRequired[list["HiddenPassageOut"]]
     bidi_controls: NotRequired[int]
+    machine_omitted: NotRequired[int]
     discussion: NotRequired[Optional["DiscussionDocument"]]
     truncated: NotRequired[bool]
     cut: NotRequired[Optional["Cut"]]
@@ -22099,6 +22273,8 @@ class KnowledgeRestoreOutput(TypedDict, total=False):
             "erasure",
             "credential_revoked",
             "source_removed",
+            "rolling_expired",
+            "excluded_author",
         ]
     ]
     purged_at: NotRequired[Optional[str]]
@@ -22367,6 +22543,9 @@ class KnowledgeSearchInput(TypedDict, total=False):
     narrow_spans: NotRequired[bool]
     include_turns: NotRequired[bool]
     collapse_sections: NotRequired[bool]
+    collapse_documents: NotRequired[bool]
+    dedupe: NotRequired[bool]
+    exclude: NotRequired[list[str]]
     uri_prefix: NotRequired[list[str]]
     session_ids: NotRequired[list[str]]
     source_classes: NotRequired[list[str]]
@@ -22380,6 +22559,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     live_sources: NotRequired[list["LiveSourceRef"]]
     coverage: NotRequired[Literal["summary", "full"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
+    machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     include_hidden: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -22420,6 +22600,9 @@ class KnowledgeSearchBody(TypedDict, total=False):
     narrow_spans: NotRequired[bool]
     include_turns: NotRequired[bool]
     collapse_sections: NotRequired[bool]
+    collapse_documents: NotRequired[bool]
+    dedupe: NotRequired[bool]
+    exclude: NotRequired[list[str]]
     uri_prefix: NotRequired[list[str]]
     session_ids: NotRequired[list[str]]
     source_classes: NotRequired[list[str]]
@@ -22433,6 +22616,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     live_sources: NotRequired[list["LiveSourceRef"]]
     coverage: NotRequired[Literal["summary", "full"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
+    machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     include_hidden: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -22453,6 +22637,7 @@ class KnowledgeSearchOutput(TypedDict, total=False):
     code_note: NotRequired[str]
     glossary: NotRequired[Optional["GlossaryResult"]]
     applied: NotRequired[list["Applied"]]
+    dedupe_collapsed: NotRequired[dict[str, int]]
     abstain_code: NotRequired[Optional[str]]
 
 
@@ -22489,9 +22674,11 @@ class SearchHit(TypedDict, total=False):
     span_end: NotRequired[int]
     span_similarity: NotRequired[float]
     siblings_folded: NotRequired[int]
+    alternates: NotRequired[list["Alternate"]]
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[str]
+    author_kind: NotRequired[str]
     revision: NotRequired[int]
     format: NotRequired[str]
     block_type: NotRequired[str]
@@ -22519,6 +22706,19 @@ class SearchHit(TypedDict, total=False):
     superseded_at: NotRequired[Optional[str]]
     restored_since: NotRequired[Optional[bool]]
     hidden: NotRequired[str]
+
+
+class Alternate(TypedDict, total=False):
+    "A readable copy of a hit's passage at another address, folded into the hit."
+
+    ref: Required[str]
+    namespace: Required[str]
+    source_uri: Required[str]
+    chunk_idx: Required[int]
+    revision: NotRequired[int]
+    title: NotRequired[str]
+    synced_from: NotRequired[Optional["SyncedFrom"]]
+    why: Required[Literal["same_text", "same_link", "replaced"]]
 
 
 class SyncedFrom(TypedDict, total=False):
@@ -22664,6 +22864,8 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
 
     author_tags: NotRequired[Optional[bool]]
     include_comments: NotRequired[Optional[bool]]
+    rolling_days: NotRequired[Optional[int]]
+    rolling_rederive: NotRequired[Optional[bool]]
     private_channels: NotRequired[Optional["KnowledgeSourcePrivateAccess"]]
     audience_attested: NotRequired[Optional[bool]]
 
@@ -23088,6 +23290,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     optout_reaction: NotRequired[str]
     secret_policy: NotRequired[str]
     secret_allow_pattern_count: NotRequired[int]
+    exclude_authors: NotRequired[Optional[list[str]]]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     time_precision_counts: NotRequired[dict[str, int]]
@@ -23097,6 +23300,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     cascade: NotRequired["CascadeCounts"]
     decisions: NotRequired["SourceDecisions"]
     card: NotRequired[Optional["SourceCardSummary"]]
+    contract: NotRequired[Optional["ContractView"]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     archive_imports: NotRequired[list["KnowledgeSourceArchiveImport"]]
@@ -23133,6 +23337,8 @@ class KnowledgeSourceSync(TypedDict, total=False):
     slack_old_reply_edits_reflected_at: NotRequired[str]
     revoked_since: NotRequired[str]
     revoked_purge_at: NotRequired[str]
+    rolling_since: NotRequired[str]
+    rederived_total: NotRequired[int]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
     removed: NotRequired[int]
@@ -23403,6 +23609,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     optout_reaction: NotRequired[str]
     secret_policy: NotRequired[str]
     secret_allow_pattern_count: NotRequired[int]
+    exclude_authors: NotRequired[Optional[list[str]]]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     rule_counts: NotRequired[dict[str, int]]
@@ -23410,6 +23617,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     rules: NotRequired[Optional[list["RuleOut"]]]
     cascade: NotRequired[Optional["CascadeCounts"]]
     card: NotRequired[Optional["SourceCardSummary"]]
+    contract: NotRequired[Optional["ContractView"]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     access_missing: NotRequired[Optional[int]]
     access_stale: NotRequired[Optional[int]]
@@ -23837,6 +24045,7 @@ class KnowledgeSourceSyncNowInput(TypedDict, total=False):
     name: Required[str]
     full: NotRequired[bool]
     accept_absent: NotRequired[bool]
+    qualify: NotRequired[bool]
 
 
 class KnowledgeSourceSyncNowBody(TypedDict, total=False):
@@ -23847,6 +24056,7 @@ class KnowledgeSourceSyncNowBody(TypedDict, total=False):
     name: Required[str]
     full: NotRequired[bool]
     accept_absent: NotRequired[bool]
+    qualify: NotRequired[bool]
 
 
 class KnowledgeSourceSyncNowOutput(TypedDict, total=False):
@@ -23890,11 +24100,41 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     examples: NotRequired[Optional[list["CardExample"]]]
     archived_on: NotRequired[Union[str, Literal[""], None]]
     preferred_sources: NotRequired[Optional[list[str]]]
+    modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
+    lag_bounds: NotRequired[Optional["LagBoundsInput"]]
+    terms: NotRequired[Optional["TermsInput"]]
+    deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     secret_policy: NotRequired[Optional[Literal["", "redact", "hold", "refuse"]]]
     secret_allow_patterns: NotRequired[Optional[list[str]]]
+    exclude_authors: NotRequired[Optional[list[str]]]
     discover_org_wide: NotRequired[Optional[bool]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class RungChoice(TypedDict, total=False):
+    "A rung of the mode ladder, the shape of a card's `RungView`, so a rung read from a"
+
+    name: Required[Literal["none", "live", "cache", "rolling", "index", "delegated"]]
+    days: NotRequired[Optional[int]]
+    ttl_s: NotRequired[Optional[int]]
+
+
+class LagBoundsInput(TypedDict, total=False):
+    "How far, in seconds, each clock of a source may lag before its state changes; a"
+
+    content_s: NotRequired[Optional[int]]
+    permissions_s: NotRequired[Optional[int]]
+    discoverability_s: NotRequired[Optional[int]]
+    deletion_s: NotRequired[Optional[int]]
+
+
+class TermsInput(TypedDict, total=False):
+    "What the upstream's terms let Loom keep: copies with no bound, copies for"
+
+    storage: Required[Literal["allowed", "bounded", "forbidden"]]
+    bounded_days: NotRequired[Optional[int]]
+    note: NotRequired[str]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -23931,9 +24171,14 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     examples: NotRequired[Optional[list["CardExample"]]]
     archived_on: NotRequired[Union[str, Literal[""], None]]
     preferred_sources: NotRequired[Optional[list[str]]]
+    modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
+    lag_bounds: NotRequired[Optional["LagBoundsInput"]]
+    terms: NotRequired[Optional["TermsInput"]]
+    deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     secret_policy: NotRequired[Optional[Literal["", "redact", "hold", "refuse"]]]
     secret_allow_patterns: NotRequired[Optional[list[str]]]
+    exclude_authors: NotRequired[Optional[list[str]]]
     discover_org_wide: NotRequired[Optional[bool]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -23961,6 +24206,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[bool]
     card: NotRequired[Optional["SourceCardSummary"]]
+    contract: NotRequired[Optional["ContractView"]]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
@@ -23970,6 +24216,7 @@ class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
     readers: Required[list[str]]
     profile_digests: Required[list[str]]
     budget_want_rps: NotRequired[Optional[float]]
+    features: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerClaimBody(TypedDict, total=False):
@@ -23979,6 +24226,7 @@ class KnowledgeSourceWorkerClaimBody(TypedDict, total=False):
     readers: Required[list[str]]
     profile_digests: Required[list[str]]
     budget_want_rps: NotRequired[Optional[float]]
+    features: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerClaimOutput(TypedDict, total=False):
@@ -24022,7 +24270,16 @@ class KnowledgeSourceWorkerQualify(TypedDict, total=False):
     "The server asks the turn to qualify its source's spec: run the conformance harness"
 
     stage: NotRequired[Literal["live"]]
-    reason: Required[Literal["first", "retry"]]
+    reason: Required[Literal["first", "retry", "request", "nightly"]]
+    canary: NotRequired[Optional["KnowledgeSourceWorkerCanary"]]
+
+
+class KnowledgeSourceWorkerCanary(TypedDict, total=False):
+    "The access probe a qualification turn puts before its listing: one document whose"
+
+    document_id: Required[str]
+    member: Required[str]
+    group: Required[str]
 
 
 class KnowledgeSourceWorkerAttention(TypedDict, total=False):
@@ -24065,6 +24322,8 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     ]
     reader_stats: NotRequired[Optional[dict[str, int]]]
     qualification: NotRequired[Optional["KnowledgeSourceWorkerQualification"]]
+    contract: NotRequired[Optional["DeclaredContract"]]
+    canary_put: NotRequired[bool]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -24141,6 +24400,22 @@ class KnowledgeSourceWorkerCheck(TypedDict, total=False):
     reason: NotRequired[str]
 
 
+class DeclaredContract(TypedDict, total=False):
+    "The contract a worker's spec declares in its `conformance` block, which the spec's"
+
+    data_sets: NotRequired[list["DeclaredDataSet"]]
+    lag_bounds: NotRequired["LagBoundsInput"]
+    terms: NotRequired[Optional["TermsInput"]]
+    credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
+
+
+class DeclaredDataSet(TypedDict, total=False):
+    "One data set a worker's spec declares, and the capability words its reader claims"
+
+    name: Required[str]
+    words: NotRequired[list[str]]
+
+
 class KnowledgeSourceWorkerRateLimitAnswer(TypedDict, total=False):
     "One upstream answer that limited the turn's calls: its status and its rate-limit"
 
@@ -24170,6 +24445,8 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     ]
     reader_stats: NotRequired[Optional[dict[str, int]]]
     qualification: NotRequired[Optional["KnowledgeSourceWorkerQualification"]]
+    contract: NotRequired[Optional["DeclaredContract"]]
+    canary_put: NotRequired[bool]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -24401,6 +24678,11 @@ class KnowledgeSourceWorkerAssignInput(TypedDict, total=False):
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
+    modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
+    lag_bounds: NotRequired[Optional["LagBoundsInput"]]
+    terms: NotRequired[Optional["TermsInput"]]
+    deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceAssignedItem(TypedDict, total=False):
@@ -24427,6 +24709,11 @@ class KnowledgeSourceWorkerAssignBody(TypedDict, total=False):
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
+    modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
+    lag_bounds: NotRequired[Optional["LagBoundsInput"]]
+    terms: NotRequired[Optional["TermsInput"]]
+    deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
@@ -24435,6 +24722,7 @@ class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
     created: NotRequired[bool]
     changed: NotRequired[bool]
     switch: NotRequired[Literal["", "narrow", "widen"]]
+    contract: NotRequired[Optional["ContractView"]]
 
 
 class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
@@ -24457,6 +24745,10 @@ class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
+    modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
+    lag_bounds: NotRequired[Optional["LagBoundsInput"]]
+    terms: NotRequired[Optional["TermsInput"]]
+    deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
 
 
 class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
@@ -24479,6 +24771,10 @@ class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
+    modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
+    lag_bounds: NotRequired[Optional["LagBoundsInput"]]
+    terms: NotRequired[Optional["TermsInput"]]
+    deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
 
 
 class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
@@ -25290,6 +25586,8 @@ class KnowledgeUpsertInput(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    author_kind: NotRequired[Literal["", "bot", "agent"]]
+    evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
     expected_revision: NotRequired[Optional[int]]
     derived_from: NotRequired[Optional[list["DerivedFromIn"]]]
     replaces: NotRequired[Optional[list[str]]]
@@ -25318,6 +25616,8 @@ class KnowledgeUpsertBody(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    author_kind: NotRequired[Literal["", "bot", "agent"]]
+    evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
     expected_revision: NotRequired[Optional[int]]
     derived_from: NotRequired[Optional[list["DerivedFromIn"]]]
     replaces: NotRequired[Optional[list[str]]]
@@ -27093,6 +27393,7 @@ class MemoryGetOutput(TypedDict, total=False):
     pinned: NotRequired[bool]
     actor: NotRequired[str]
     source_class: NotRequired[str]
+    evidence_class: NotRequired[str]
     source_trace: NotRequired[str]
     source_resource_id: NotRequired[str]
     agent: NotRequired[str]
@@ -27274,6 +27575,7 @@ class BulkSetEntry(TypedDict, total=False):
     confidence: NotRequired[float]
     source_trace: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    evidence_class: NotRequired[Literal["", "firsthand", "reported", "inferred"]]
     ttl_seconds: NotRequired[Optional[int]]
     tags: NotRequired[list[str]]
     entities: NotRequired[list[str]]
@@ -30266,6 +30568,7 @@ class MemorySetInput(TypedDict, total=False):
     confidence: NotRequired[float]
     source_trace: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    evidence_class: NotRequired[Literal["", "firsthand", "reported", "inferred"]]
     source_resource_id: NotRequired[str]
     ttl_seconds: NotRequired[Optional[int]]
     clear_expiry: NotRequired[bool]
@@ -30301,6 +30604,7 @@ class MemorySetBody(TypedDict, total=False):
     confidence: NotRequired[float]
     source_trace: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    evidence_class: NotRequired[Literal["", "firsthand", "reported", "inferred"]]
     source_resource_id: NotRequired[str]
     ttl_seconds: NotRequired[Optional[int]]
     clear_expiry: NotRequired[bool]
@@ -32297,6 +32601,7 @@ class MemoryUpdateByIdInput(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
 
 
 class MemoryUpdateByIdBody(TypedDict, total=False):
@@ -32312,6 +32617,7 @@ class MemoryUpdateByIdBody(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
 
 
 class MemoryUpdateByIdOutput(TypedDict, total=False):
@@ -33864,6 +34170,7 @@ class SnapshotMemoryRow(TypedDict, total=False):
     content_sha256: NotRequired[str]
     actor: NotRequired[str]
     source_class: NotRequired[str]
+    evidence_class: NotRequired[str]
     source_resource_id: NotRequired[str]
     verified_by: NotRequired[str]
     verified_at: NotRequired[Optional[str]]
@@ -37560,10 +37867,15 @@ class SearchQueryInput(TypedDict, total=False):
     page: NotRequired[str]
     include_turns: NotRequired[bool]
     sections: NotRequired[
-        Optional[list[Literal["memory", "knowledge", "profile", "conversations", "tracker"]]]
+        Optional[
+            list[Literal["memory", "knowledge", "profile", "conversations", "tracker", "catalog"]]
+        ]
     ]
     coverage: NotRequired[Literal["summary", "full"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
+    exclude: NotRequired[list[str]]
+    dedupe: NotRequired[bool]
+    collapse_documents: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37607,10 +37919,15 @@ class SearchQueryBody(TypedDict, total=False):
     page: NotRequired[str]
     include_turns: NotRequired[bool]
     sections: NotRequired[
-        Optional[list[Literal["memory", "knowledge", "profile", "conversations", "tracker"]]]
+        Optional[
+            list[Literal["memory", "knowledge", "profile", "conversations", "tracker", "catalog"]]
+        ]
     ]
     coverage: NotRequired[Literal["summary", "full"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
+    exclude: NotRequired[list[str]]
+    dedupe: NotRequired[bool]
+    collapse_documents: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37627,6 +37944,7 @@ class SearchQueryOutput(TypedDict, total=False):
     knowledge: NotRequired["SearchSection"]
     profile: NotRequired[dict[str, Any]]
     conversations: NotRequired[dict[str, Any]]
+    catalog: NotRequired[Optional["CatalogSearchSection"]]
 
 
 class LiveSearchResults(TypedDict, total=False):
@@ -37645,9 +37963,33 @@ class LiveSearchHit(TypedDict, total=False):
     provider: Required[Literal["gdrive", "notion", "linear"]]
     content: NotRequired[str]
     live: NotRequired[Literal[True]]
+    source_class: NotRequired[Literal["external"]]
 
 
 SearchSection = dict[str, Any]
+
+
+class CatalogSearchSection(TypedDict, total=False):
+    "The catalogue cards the query named exactly, then those it means, best first."
+
+    results: NotRequired[list["CatalogSearchHit"]]
+    error: NotRequired[str]
+    skipped: NotRequired[str]
+    cut_off: NotRequired[str]
+
+
+class CatalogSearchHit(TypedDict, total=False):
+    "A catalogue card the query names or means: where to read, never an answer."
+
+    type: Required[Literal["source", "item"]]
+    name: Required[str]
+    namespace: Required[str]
+    kind: Required[str]
+    description: NotRequired[Optional[str]]
+    mode: NotRequired[Optional[str]]
+    state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown"]]
+    evidence: NotRequired[Literal["discovery"]]
+    next: NotRequired[Optional["NextCall"]]
 
 
 class SessionBriefCloseInput(TypedDict, total=False):

@@ -797,7 +797,8 @@ function DraftFromCode() {
  * at once, a retire or a reject with an Undo. A possibly stale row shows what changed behind
  * a disclosure, open under its filter, where Still accurate confirms it; the confirmation is
  * said in the list's status line and in the row, and the list is read again only at the
- * person's next action. A worklist link (`?term=<kind>/<name>`) opens at its row in a list
+ * person's next action, or at once, said in the status line alone, when the answer comes
+ * after its panel closed. A worklist link (`?term=<kind>/<name>`) opens at its row in a list
  * read after the link, with the focus on it, and the address then drops the term
  * (`useTermLink`). When a row leaves the list under the focus, the focus goes to the row
  * after it, else the one before, else the heading (the filter, under Possibly stale). The
@@ -915,15 +916,17 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   useLayoutEffect(() => {
     if (settled) list.current?.querySelector<HTMLElement>("[data-settled]")?.focus();
   }, [settled]);
-  // A confirmation, or an answer that nothing was flagged any more, settles the row.
-  const confirmed = (e: OntologyEntry, answer: ConfirmAnswer) => {
+  // A confirmation, or an answer that nothing was flagged any more: the count and the row's
+  // badge follow the answer at once, and the status line says it. While the panel is drawn,
+  // the row settles until the person's next action reads the list again. An answer that
+  // comes after the panel closed (What changed, a filter, Find) comes after that action, so
+  // the list is read again now and the focus stays where the person put it.
+  const confirmed = (e: OntologyEntry, answer: ConfirmAnswer, drawn: boolean) => {
     const key = termKey(e);
     const words = { name: e.name, n: fmtInt(answer.cleared) };
     const sentence = answer.confirmed
       ? docsText(answer.cleared === 1 ? "ui.structure.confirmed_one" : "ui.structure.confirmed", words)
       : docsText("ui.structure.nothing_to_confirm", words);
-    // The count and the row's badge follow the answer's refs at once; the row stays until the
-    // re-read.
     setData(
       (all) =>
         all && {
@@ -936,7 +939,8 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
         },
     );
     setNotice(sentence);
-    setSettled({ key, sentence, commits: answer.commits.map(shortCommit) });
+    if (drawn) setSettled({ key, sentence, commits: answer.commits.map(shortCommit) });
+    else refresh();
   };
   const toggle = (key: string) => {
     settle();
@@ -1199,7 +1203,7 @@ const TermRow = memo(function TermRow({
   onEditKind: (e: OntologyEntry) => void;
   onAct: (e: OntologyEntry, action: RowAction) => void;
   onToggle: (key: string) => void;
-  onConfirmed: (e: OntologyEntry, answer: ConfirmAnswer) => void;
+  onConfirmed: (e: OntologyEntry, answer: ConfirmAnswer, drawn: boolean) => void;
   onChanged: () => void;
 }) {
   const name = e.name;

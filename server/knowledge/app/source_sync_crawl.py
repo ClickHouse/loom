@@ -135,7 +135,10 @@ async def turn(
     state: dict[str, str],
     run: sync.Pass,
 ) -> sync.TurnResult:
-    """Publish only a complete observation under the exact retained registration."""
+    """Publish only a complete observation under the exact retained registration. A
+    rolling source's due copies are derived again as the listing reaches them
+    (`sync.rolling_turn`), and the versions below each address the turn wrote are purged
+    (`sync.purging`)."""
     set_query_tag("knowledge.crawl.sync")
     # The pass stops new work at its budget; the authority lasts a little longer, so the
     # checks that close a cut turn and its listing guard still run.
@@ -187,19 +190,21 @@ async def turn(
             sync.start_waits(result, detail)
         source = dataclasses.replace(source, mirror=mirror)
         result.mirror = mirror
+        await sync.rolling_turn(source, detail, run, result)
         async with private_sync.mirror_costs(
             source.org, mirror, sync.WORKER, source_id=source.source_id
         ):
-            await _publish(
-                source,
-                authority,
-                expansion,
-                files,
-                observations,
-                started,
-                run,
-                result,
-            )
+            async with sync.purging(source, result):
+                await _publish(
+                    source,
+                    authority,
+                    expansion,
+                    files,
+                    observations,
+                    started,
+                    run,
+                    result,
+                )
     return result
 
 
@@ -261,12 +266,15 @@ async def _publish(
         return
     for uri, file in listed.items():
         prior = stored.get(file.id)
+        revision = str(file.metadata.get("modifiedTime") or "")
         if (
             prior is not None
-            and prior["source_revision"] == str(file.metadata.get("modifiedTime") or "")
+            and prior["source_revision"] == revision
             and prior["source_uri"] == uri
+            and not sync.rederive_due(result, prior, uri, revision)
         ):
-            # Unchanged: `sync_item` would skip it, so it needs no checkout or Drive grant.
+            # Unchanged, and not due to be derived again: `sync_item` would skip it, so it
+            # needs no checkout or Drive grant.
             result.waits.pop(file.id, None)
             continue
         selected = tuple(people[person_id] for person_id in file.presenters)

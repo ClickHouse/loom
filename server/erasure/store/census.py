@@ -255,9 +255,10 @@ CODE_INDEX_TABLES: tuple[str, ...] = (
 )
 
 # The code tables whose rows a change's author wrote, or that read a change by its author
-# (`code_pr_decision_reads`, by the change's number). A person's census counts their rows
-# by the code-host logins matched to the person (`speaker_code_rows`), so a person erasure
-# with such a row left fails; no step of it erases them.
+# (`code_pr_decision_reads`, by the change's number): a person erasure's step for them
+# strips the text of the rows of the code-host logins matched to the person, and its
+# census (`speaker_saga.speaker_residue`) counts those that still hold text.
+CODE_ROWS_STEP = "speaker.code_rows"
 CODE_AUTHOR_TABLES: tuple[str, ...] = tuple(CODE_ROWS)
 
 _CENSUS: tuple[Substrate, ...] = (
@@ -643,6 +644,11 @@ _CENSUS: tuple[Substrate, ...] = (
     # under its mirror's name with the access lists its copies carry: derived, rebuilt by
     # the next refresh from the copies a person erasure rewrote, and gone after 7 days.
     Substrate("loom.knowledge_source_stats", None, "knowledge_source_stats.delete", None),
+    # The catalogue index: each card's line (its configured name and admin text, an item's
+    # name of a source shown to the whole namespace) and its vector, tombstones, and each
+    # namespace's refresh marker, which holds a time alone.
+    # Derived and rebuilt by the next refresh; no user's content, so no user step.
+    Substrate("loom.knowledge_catalog_index", None, "knowledge_catalog_index.delete", None),
     # Source-scoped ACL evidence, under the mirror: retain none after its erasure.
     Substrate("loom.knowledge_group_members", None, "knowledge_group_members.delete", None),
     # A replayed response body quotes whatever the op returned. The rows name the
@@ -847,8 +853,18 @@ _CENSUS: tuple[Substrate, ...] = (
         "projection_failures.delete",
     ),
     # The repository index, counted for a namespace scope and owned by `code_index.purge`; no
-    # user axis (the rows are the repository's, not a subject's).
-    *(Substrate(table, None, "code_index.purge", None) for table in CODE_INDEX_TABLES),
+    # user axis (the rows are the repository's, not a subject's). The change history names
+    # its authors by their code-host logins, so a person erasure counts those tables too.
+    *(
+        Substrate(
+            table,
+            None,
+            "code_index.purge",
+            None,
+            speaker_step=CODE_ROWS_STEP if table in CODE_AUTHOR_TABLES else "",
+        )
+        for table in CODE_INDEX_TABLES
+    ),
     # The vocabulary refs anchored in a code namespace hold copies of its declaration heads
     # and member lines, no memory content: they leave with the code namespace, as its
     # index does. Its `namespace` column is the vocabulary's namespace, whose erasure
@@ -1134,16 +1150,19 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "personal.retire": ("loom.namespaces",),
     # Deactivates the namespace's sources and clears their credentials, and a crawl's
     # selected addresses, approval and registrant: configuration an admin wrote (ids,
-    # names, a filter's name fragment), and each source's retention controls, pending
-    # changes (values, change ids, counts and admin subjects) and kept items (item ids,
-    # item times, reasons), deleted by the step; no memory or document content. And the
-    # exclusion rules (typed values, which may name a participant, and notes; a document
-    # rule's note is the excluded document's title): deleted with the namespace; not by a
-    # user erasure, since a rule naming a person keeps that person's meetings out; a
-    # speaker erasure rewrites a document rule's note that names the person
-    # (source_rules.retitle_document_notes), so no title naming an erased speaker stays.
+    # names, a filter's name fragment), and each source's controls, pending changes
+    # (values, change ids, counts and admin subjects) and kept items (item ids, item times,
+    # reasons), deleted by the step; no memory or document content. And the exclusion
+    # rules (typed values, which may name a participant, and notes; a document rule's note
+    # is the excluded document's title) and the controls' `exclude_authors` (upstream
+    # member or bot ids, which may name a person): deleted with the namespace; not by a
+    # user erasure, since a rule naming a person keeps that person's meetings out and a
+    # list naming a person keeps that person's posts out; a speaker erasure rewrites a
+    # document rule's note that names the person (source_rules.retitle_document_notes),
+    # so no title naming an erased speaker stays.
     # And the source cards: an admin's description and tags of a source and its items,
-    # and who wrote them; no memory content.
+    # the contract choices and note on the terms an admin set, and who wrote them; no
+    # memory content.
     "knowledge_sources.retire": (
         "loom.knowledge_sources",
         "loom.knowledge_source_controls",
@@ -1263,8 +1282,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.document_removals": (
         "Addresses, address hashes, causes, item times and hold numbers of removed "
         "documents, with how each removal was decided: mechanisms, listing sizes and "
-        "digests, profile digests; no title or text. The record a removal or retirement "
-        "leaves so the purge and knowledge.restore know why the document went."
+        "digests, profile digests, and the author entries that emptied a chat copy, each "
+        "member or bot id as its digest; no title or text. The record a removal or "
+        "retirement leaves so the purge and knowledge.restore know why the document went."
     ),
     # -- telemetry derived from the ledger -----------------------------------
     "loom_telemetry.sli_minute": (
@@ -1546,12 +1566,7 @@ _REQUESTER = (
 # tests/unit/test_every_table_is_classified.py finds each such table by its columns.
 PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.assistant_service": "none: the assistant's own service account address",
-    **dict.fromkeys(
-        CODE_AUTHOR_TABLES,
-        "none: no person erasure step erases the code plane's rows; the person's census "
-        "counts those of the code-host logins matched to the person, and fails while one "
-        "is left",
-    ),
+    **dict.fromkeys(CODE_AUTHOR_TABLES, CODE_ROWS_STEP),
     "loom.code_repo_groups": "none: its members are repository namespaces, not people",
     # A Loom user's connected upstream account: its id and sealed address.
     "loom.connected_accounts": _PRINCIPALS,

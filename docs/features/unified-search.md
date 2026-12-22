@@ -220,8 +220,8 @@ An issue can be a tracker record and a document at once: the document's `source_
 general tracker match (`mode="search"`) has the `url` of a knowledge hit the answer serves, the tracker row is left out
 and the knowledge hit stays. The hit carries the passage that matched, the link and the source date; the tracker row
 carries the kind, number, title, state and link, so the issue's open or closed state is not in the answer unless the
-passage says it. The two links are compared without a fragment and without a trailing slash, so a link to one comment
-of an issue names the issue.
+passage says it. The two links are compared with the host in lower case, without a fragment and without a trailing
+slash, so a link to one comment of an issue names the issue.
 
 - `tracker.duplicate_dropped` counts the rows left out and is absent when there are none. The section is not refilled:
   it can hold fewer than `top_k` rows, or none, and the text summary lists the rows that remain.
@@ -230,6 +230,35 @@ of an issue names the issue.
 - `explain=true` does not bring a left-out row back. Because it serves the knowledge hits the rules above withhold,
   it can leave out a row the plain answer serves; the count says how many.
 - The knowledge section is never changed, and a tracker leg that failed or timed out drops nothing.
+
+### One passage, one hit
+
+The knowledge section serves each passage once (`dedupe`, on by default here and off on `knowledge.search`): copies of
+one text, of one link at the same chunk, or of a document another hit's document replaces fold into one hit that lists
+the others in `alternates`, and `knowledge.dedupe_collapsed` counts the alternates of the hits the section serves, by
+`why`; a reply a reply budget cuts in the section leaves the count out. `collapse_documents: true` keeps one hit per
+document. A replaced document whose replacement is among the hits folds into it instead of ranking below it. The hit
+kept takes the place of the best-ranked copy, and its ranking when the two hold the same text, and the similarity floor
+keeps a hit when one of its copies clears it
+([copies, seen hits and one hit per document](./knowledge.md#copies-seen-hits-and-one-hit-per-document)). Under a code
+scope the repository's documents fold with the section's other hits: a hit of one search that holds the text or the link
+of the other's folds into it, and a document both find is served once.
+
+`exclude` names refs the caller has already seen, at most `search_exclude_max` (200 by default), and each goes to the
+section that serves it:
+
+- a document hit's `ref` (`doc:` and 24 hex digits) to the knowledge section, the scoped repository's documents
+  included, which also leaves out a hit one of whose `alternates` is excluded, and with `dedupe` a hit that holds the
+  text or the link of an excluded hit either search found (the two searches each cut their page before they merge, so
+  a hit left out as a copy of an excluded hit only the other found is not replaced, and the section can hold fewer than
+  `top_k` hits);
+- a conversation turn's `ref` (`session:<id>#<n>`) to the conversation section, which asks for one more turn per
+  excluded one, up to its bound of 200, and serves at most `top_k`; when every turn it finds is excluded, its
+  `empty_note` says so;
+- any other string to the memory section, the scoped repository's decisions included, as a key `memory.search` leaves
+  out (`exclude_keys`), also at [another time](#at-another-time), where the memory section alone answers.
+
+A server a release behind names `exclude` and `collapse_documents` in `ignored_args` and serves copies unfolded.
 
 ### Reading the memory section
 
@@ -911,6 +940,7 @@ The SDK's `Session.offload` / `Session.fetch` wrap the pair for one session.
 | `LOOM_CONTEXT_OFFLOAD_MAX_BYTES`                                             | The largest body `context.offload` stores ([Context](../reference/configuration.md#context)).                                                     |
 | `LOOM_SEARCH_PAGE_TTL_S`                                                     | Seconds a page stays readable ([MemorySearch](../reference/configuration.md#memorysearch)).                                                       |
 | `LOOM_SEARCH_TOP_K_MAX`, `LOOM_SEARCH_SOURCES_MAX`                           | The most hits a section returns, and the most `sources` or `kinds` one search names ([MemorySearch](../reference/configuration.md#memorysearch)). |
+| `LOOM_SEARCH_EXCLUDE_MAX`                                                    | The most refs one search names in `exclude` ([MemorySearch](../reference/configuration.md#memorysearch)).                                         |
 
 ## Limits
 

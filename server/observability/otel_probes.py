@@ -680,6 +680,51 @@ def _probe_agent_trusts() -> dict[str, list[tuple[float, dict[str, str]]]]:
     }
 
 
+# The sources whose newest catalogue contract row says a qualification run lost a word.
+# A contract row is written on a change, and rewritten daily while it is set, so a row
+# older than REQUALIFY_FRESH_S is a source the catalogue no longer refreshes: removed, or
+# no longer assigned. ClickHouse-only also keeps to the active registry rows, so a removed
+# source stops counting at once; under the Postgres authority that table's rows are the
+# first boot's frozen copy, and the age alone decides.
+# not a setting: twice the daily rewrite of a set contract row.
+REQUALIFY_FRESH_S = 2 * 86_400
+
+
+def _requalify_sql(active: str) -> str:
+    """The count, of the newest contract rows that `active`, a further filter, keeps."""
+    return f"""
+        SELECT countIf(JSONExtractRaw(body, 'requalify') NOT IN ('', 'null')) AS sources
+        FROM (
+            SELECT argMax(body, computed_at) AS body
+            FROM loom.knowledge_source_stats
+            WHERE kind = 'contract'{active}
+            GROUP BY org, namespace, source_id
+            HAVING max(computed_at) >= now64(3) - toIntervalSecond({REQUALIFY_FRESH_S})
+        )
+"""
+
+
+_REQUALIFY_PG_SQL = _requalify_sql("")
+_REQUALIFY_SQL = (
+    _requalify_sql(
+        """
+              AND (org, namespace, source_id) IN (
+                  SELECT org, namespace, toString(source_id)
+                  FROM loom.knowledge_sources FINAL
+                  WHERE active)"""
+    )
+    + f"        SETTINGS {integrity_census.FINAL_SINGLE_PASS}\n"
+)
+
+
+def _probe_requalify() -> _Series:
+    """The sources whose qualification lost a word, deployment-wide; cached five
+    minutes."""
+    sql = _REQUALIFY_PG_SQL if pg.enabled() else _REQUALIFY_SQL
+    rows = _probe_client().query(sql).result_rows
+    return {"requalify_sources": [(float(rows[0][0] if rows else 0), {})]}
+
+
 # Ops' reads of the document vector index in the last ten minutes, and their vector index
 # cache misses, per replica. A worker's statements carry `worker.<name>` and stay out: the
 # build's reads load graphs on purpose. `system.query_log` is per server, so the read goes
@@ -737,6 +782,8 @@ def _state_gauge_probes() -> dict[str, Any]:
         "slack_follow_probe": (
             _slack_follow_reading if pg.enabled() else _census_only(_probe_slack_follow)
         ),
+        # Both tables stay in ClickHouse under either authority.
+        "requalify_probe": _census_only(_probe_requalify),
     }
 
 

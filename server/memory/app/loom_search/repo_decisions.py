@@ -54,11 +54,12 @@ async def search_repo_decisions(
         tags=mem_input.tags,
         tags_every=mem_input.tags_every,
         exclude_tags=mem_input.exclude_tags,
-        # The scoped repository's decisions pass the same tag filter, review check and
-        # date window as the home rows.
+        # The scoped repository's decisions pass the same tag filter, review check, date
+        # window and excluded keys as the home rows.
         reviewed_only=mem_input.reviewed_only,
         since=mem_input.since,
         until=mem_input.until,
+        exclude_keys=list(mem_input.exclude_keys),
         # Pinned to the stored clip, so a `unit` request spends no body budget on this
         # leg; an excerpt would serve a decision as stored too. bodies="none" still serves
         # keys only.

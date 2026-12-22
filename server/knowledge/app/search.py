@@ -146,10 +146,12 @@ class ChunkHit:
     score: float = 0.0
     # When the chunk's document was written; None from a source without it.
     ingested_at: datetime | None = None
-    # The document's provenance: the agent and session that wrote it, its class.
+    # The document's provenance: the agent and session that wrote it, its class, and
+    # who wrote the chunk's text ('' unknown, person, bot or agent).
     agent: str = "-"
     session_id: str = "-"
     source_class: str = ""
+    author_kind: str = ""
     # The chunk's stored context (title, description, breadcrumb), for a reranker.
     context: str = ""
     # The document revision and format the chunk was written as; for an extracted
@@ -431,6 +433,7 @@ class _Provenance(TypedDict):
     agent: str
     session_id: str
     source_class: str
+    author_kind: str
 
 
 def _provenance(row: dict[str, Any]) -> _Provenance:
@@ -438,6 +441,7 @@ def _provenance(row: dict[str, Any]) -> _Provenance:
         "agent": str(row.get("agent") or "-"),
         "session_id": str(row.get("session_id") or "-"),
         "source_class": str(row.get("source_class") or ""),
+        "author_kind": str(row.get("author_kind") or ""),
     }
 
 
@@ -445,7 +449,8 @@ async def _where(
     q: HybridSearchQuery, ch: _CHClient, *, other_models: bool = False
 ) -> tuple[list[str], dict[str, Any]]:
     """The scope and filters of a statement that reads the request's namespaces'
-    chunks, without the copies of an assigned source nobody verified within the bound
+    chunks, without the copies of an assigned source nobody verified within the bound or
+    the documents of a native source withheld past its deletion bound
     (`copy_freshness`). Every such statement takes its WHERE from here or from
     `_held_where` and `_leaving_out`, so none can read without the check. `other_models`
     turns the scope to the chunks no leg reads: those stored under any embedding model
@@ -457,9 +462,9 @@ async def _where(
 async def _held_where(
     q: HybridSearchQuery, ch: _CHClient, *, other_models: bool = False
 ) -> tuple[list[str], dict[str, Any], copy_freshness.Withheld]:
-    """`_where` before the term that leaves the withheld copies out, and what that term
-    leaves out: a ranked statement that counts them (`copy_freshness.counted_rows`)
-    selects the term's positive form instead."""
+    """`_where` before the term that leaves the withheld documents out, and what that
+    term leaves out: a ranked statement that counts the withheld copies
+    (`copy_freshness.counted_rows`) selects the term's positive form instead."""
     where, params = _common_where(q, other_models=other_models)
     return where, params, await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
 
@@ -467,7 +472,8 @@ async def _held_where(
 def _leaving_out(
     where: list[str], params: dict[str, Any], held: copy_freshness.Withheld
 ) -> list[str]:
-    """`where` with the term that leaves out the copies `held` names, bound in `params`."""
+    """`where` with the term that leaves out the documents `held` withholds, bound in
+    `params`."""
     term = held.sql(params)
     return [*where, term] if term else where
 
@@ -636,6 +642,55 @@ async def lexical_search(
 
 
 @dataclass(frozen=True)
+class RecentOrder:
+    """One read of the order statement of a search by date: a row per document version
+    with its key, `revision` and `dated_at` and no text, newest first, and the position
+    of the last row when the statement returned as many as it was asked for, so rows may
+    follow it; None when it reached the end."""
+
+    rows: list[dict[str, Any]]
+    cut_at: Position | None = None
+
+
+async def recent_order(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> RecentOrder:
+    """The order rows of `recent_page`: `q.top_k` document versions after `q.after`
+    that hold a query word, the request's literal, or under `q.list_all` any chunk its
+    filters keep (`source_candidates.recent_statement`). The copies it leaves out for
+    their state are counted into an open coverage tally. No rows without one of the
+    three."""
+    if not q.tokens and q.docset.contains is None and not q.list_all:
+        return RecentOrder([])
+    ch = ch or _default_client()
+    scope, params, held = await _held_where(q, ch)
+    params["toks"] = q.tokens
+    where = _leaving_out(scope, params, held)
+
+    async def read_order(counted: tuple[str, str] | None) -> list[dict[str, Any]]:
+        sql, bound = source_candidates.recent_statement(
+            where if counted is None else scope,
+            params,
+            page_k=q.top_k,
+            after=q.after,
+            held=counted,
+            list_all=q.list_all,
+        )
+        return await ch.query_all(sql, params=bound)
+
+    # An answer that reports coverage counts the copies the order withheld.
+    page = await copy_freshness.counted_rows(held, params, int(q.top_k), read_order)
+    if not page or len(page) < q.top_k:
+        return RecentOrder(page)
+    last = page[-1]
+    cut_at = newest_first(
+        parse_iso_dt(last["dated_at"]),
+        last["namespace"],
+        last["source_uri"],
+        int(last["doc_version"]),
+    )
+    return RecentOrder(page, cut_at)
+
+
+@dataclass(frozen=True)
 class RecentPage:
     """One read of the lexical leg ordered by date: its hits, and the position of the
     last row the order statement returned, its document version included, when it
@@ -657,35 +712,9 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
     is scored: its distance is 1 and its score 0. A query with no word reads the chunks
     that hold the request's literal (`contains`), and a listing (`q.list_all`) every chunk
     its filters keep; no hit without one of them."""
-    if not q.tokens and q.docset.contains is None and not q.list_all:
-        return RecentPage([])
     ch = ch or _default_client()
-    scope, params, held = await _held_where(q, ch)
-    params["toks"] = q.tokens
-    where = _leaving_out(scope, params, held)
-
-    async def read_order(counted: tuple[str, str] | None) -> list[dict[str, Any]]:
-        sql, bound = source_candidates.recent_statement(
-            where if counted is None else scope,
-            params,
-            page_k=q.top_k,
-            after=q.after,
-            held=counted,
-            list_all=q.list_all,
-        )
-        return await ch.query_all(sql, params=bound)
-
-    # An answer that reports coverage counts the copies the order withheld.
-    page = await copy_freshness.counted_rows(held, params, int(q.top_k), read_order)
-    cut_at = None
-    if page and len(page) >= q.top_k:
-        last = page[-1]
-        cut_at = newest_first(
-            parse_iso_dt(last["dated_at"]),
-            last["namespace"],
-            last["source_uri"],
-            int(last["doc_version"]),
-        )
+    order = await recent_order(q, ch=ch)
+    page, cut_at = order.rows, order.cut_at
     keys = [source_candidates.chunk_key(r) for r in page]
     matched = recent_match(q)
     columns: dict[source_candidates.ChunkKey, dict[str, Any]] = {}

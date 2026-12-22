@@ -2588,12 +2588,15 @@ invitation, an agent share), the target of `memory.copy_to` and `memory.cross_pr
 a saved default (`/v1/me/set-default-namespace`) refuse a name of another alphabet with 422
 `VALIDATION_FAILED` when no registry row holds it and no rows are stored under it: the
 in-use read above, less the rows a read or a run leaves and open erasures, which name a
-namespace and store nothing in it (`namespace_autoregister.refuse_new_name`). A name in use,
-by rows or by a live grant, stays readable, writable and erasable, and a saved default that
-names it stays the default. A name that fits reads nothing more; a registered one is read
-once per process, and a refusal is kept for 30 seconds. A write without a token on a
-single-user server is registered and judged as a signed-in first write is, with the single
-user (`single_user.single_user_subject`, `you`) as owner, or nobody where others reach the
+namespace and store nothing in it (`namespace_autoregister.refuse_new_name`).
+`code.repo.add` with `indexer: external` refuses an `index_namespace` of another alphabet,
+or a collection name, with 422 `BAD_NAMESPACE`. It refuses a name in use too, with
+`REPO_EXISTS`, so the in-use exception above does not apply to it. A name in use, by rows or
+by a live grant, stays readable, writable and erasable, and a saved default that names it
+stays the default. A name that fits reads nothing more; a registered one is read once per
+process, and a refusal is kept for 30 seconds. A write without a token on a single-user
+server is registered and judged as a signed-in first write is, with the single user
+(`single_user.single_user_subject`, `you`) as owner, or nobody where others reach the
 server, and the single user is granted admin, as `namespace.register` grants it for a name
 it creates (the gate already admits every call without a token there); its namespace is
 never `bench`, whatever its prefix, so the namespace gc never erases it. A write without a
@@ -3814,7 +3817,9 @@ while it starts: a send made before that, such as the fetch of a missing local m
 file, goes by the process's startup settings. A run that must send nothing sets both
 `LOOM_OUTBOUND_HOSTS_MODE=enforce` and `LOOM_OUTBOUND_HOSTS_IMPLICIT=false` in its
 environment, or `outbound_hosts_mode` and `outbound_hosts_implicit` in its settings
-file.
+file. A start whose model file is missing, and whose fetch is refused or fails, logs one
+line that names the directory to copy in and
+[run with no network](../operations/run-with-no-network.md), which gives that setup.
 
 Saving false is refused (409 `PRECONDITION_FAILED`, reason `fleet_not_ready`) while a
 live process runs a release that does not read the setting, which would keep listing the

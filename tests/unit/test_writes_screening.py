@@ -22,6 +22,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from server.core import ifc
 from server.core.errors import LoomServerError, OverloadedError, SecretRefusedError
 from server.core.pg_lease import PublicationPending
 from server.insights.app import provider_rebuild_batch
@@ -327,6 +328,79 @@ def test_a_worker_and_a_crawl_source_take_a_policy_and_patterns(
         "refuse",
         ("acme-\\d+",),
     )
+
+
+def _chat_source(fake: _Store) -> Any:
+    """The added source, held as a chat source."""
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(fake.rows[key], kind="slack")
+    return fake.rows[key]
+
+
+@pytest.fixture
+def provenance_fleet(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Whether every live replica runs the provenance migration, and the gates asked."""
+    from server.auth import machines
+
+    fleet: dict[str, Any] = {"ready": True, "asked": []}
+
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        fleet["asked"].append(migration)
+        return bool(fleet["ready"])
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    return fleet
+
+
+def test_a_chat_source_s_excluded_authors_are_written(
+    fake: _Store, controls: list[Controls], provenance_fleet: dict[str, Any]
+) -> None:
+    src = _chat_source(fake)
+    asyncio.run(app.handle_knowledge_source_update(_update(exclude_authors=["U0123ABCD"])))
+    assert (controls[-1].source_id, controls[-1].exclude_authors) == (src.source_id, ("U0123ABCD",))
+    asyncio.run(app.handle_knowledge_source_update(_update(exclude_authors=[])))
+    assert controls[-1].exclude_authors == ()
+    assert provenance_fleet["asked"][-1] == ifc.PROVENANCE_MIGRATION
+
+
+def test_excluded_authors_wait_for_every_replica_to_store_author_kinds(
+    fake: _Store, controls: list[Controls], provenance_fleet: dict[str, Any]
+) -> None:
+    _chat_source(fake)
+    provenance_fleet["ready"] = False
+    with pytest.raises(OverloadedError) as e:
+        asyncio.run(app.handle_knowledge_source_update(_update(exclude_authors=["U0123ABCD"])))
+    assert e.value.extra["reason"] == "rollout_incomplete" and controls == []
+    # A secret policy alone is not held to that gate.
+    asyncio.run(app.handle_knowledge_source_update(_update(secret_policy="hold")))
+    assert controls[-1].secret_policy == "hold"
+
+
+def test_another_kind_refuses_excluded_authors(
+    controls: list[Controls], provenance_fleet: dict[str, Any]
+) -> None:
+    with pytest.raises(LoomServerError) as e:
+        asyncio.run(app.handle_knowledge_source_update(_update(exclude_authors=["U0123ABCD"])))
+    assert (e.value.status_code, e.value.extra["reason"]) == (422, "exclude_authors")
+    assert controls == [] and provenance_fleet["asked"] == []
+
+
+def test_a_caller_who_is_no_admin_is_refused_before_the_kind_is_named(
+    controls: list[Controls], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def not_admin(*_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(app.authz, "row_in_scope", not_admin)
+    with pytest.raises(LoomServerError) as e:
+        asyncio.run(app.handle_knowledge_source_update(_update(exclude_authors=["U0123ABCD"])))
+    assert e.value.status_code == 403 and "chat" not in str(e.value)
+    assert controls == []
+
+
+def test_the_audit_counts_excluded_authors_and_names_none() -> None:
+    body = _update(exclude_authors=["answer_app", "U0123ABCD"], secret_policy="hold")
+    assert app._screening_audit(body) == {"secret_policy": "hold", "exclude_author_count": 2}
 
 
 @pytest.fixture

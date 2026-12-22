@@ -238,7 +238,8 @@ async def test_a_cursor_without_recent_is_refused(monkeypatch: pytest.MonkeyPatc
         assert refused.value.status_code == 422
         assert refused.value.message.startswith('Set order to "recent" to page a search.')
     assert ch.calls == []
-    assert ks._page(_input(order="relevance", top_k=1), [object(), object()], PageEdge())[1] is None  # type: ignore[list-item]
+    hits = [SimpleNamespace(author_kind=""), SimpleNamespace(author_kind="")]
+    assert ks._page(_input(order="relevance", top_k=1), hits, PageEdge())[1] is None  # type: ignore[arg-type]
 
 
 async def test_an_undecodable_cursor_is_refused_not_served_as_a_first_page(

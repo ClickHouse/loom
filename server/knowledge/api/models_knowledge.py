@@ -26,7 +26,8 @@ from pydantic import (
 
 from server.code.domain.index.remote import RepoReference
 from server.core.content_tag import CONTENT
-from server.core.evidence import Evidence, FetchEvidence, SyncedFrom
+from server.core.evidence import Alternate, Evidence, FetchEvidence, FoldReason, SyncedFrom
+from server.core.ifc import EvidenceClass
 from server.core.input_bounds import ClosedModel
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import (
@@ -68,12 +69,14 @@ from server.knowledge.api.models_discussion import (
     TranscribedByOut,
 )
 from server.knowledge.api.models_docset import (
+    EXCLUDE_WIRE_MAX,
     SOURCE_FILTER_WIRE_MAX,
     URI_PREFIXES_MAX,
     DateBasis,
     LiteralOutcome,
     LiteralPass,
     LiteralText,
+    SeenRef,
     SourceKind,
     SourceName,
     WholeIdentifier,
@@ -100,8 +103,10 @@ from server.knowledge.domain.frontmatter import (
     PROPERTY_VALUE_CHARS_MAX,
 )
 from server.knowledge.domain.hidden_text import Served
+from server.knowledge.domain.hit_folding import CopyKey, CopyRank
 from server.knowledge.domain.lifecycle import LifecycleOption
 from server.knowledge.domain.media import MAX_TERM_CHARS, MAX_VOCABULARY, TranscribedBy
+from server.knowledge.domain.provenance import DeclaredAuthorKind, MachineAuthored
 from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
 from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.domain.transcript_upload import (
@@ -152,7 +157,8 @@ DecisionEntry = Annotated[str, Field(min_length=1, max_length=300)]
 class KnowledgeAddInput(PerItemInput):
     org: str
     namespace: str
-    # The document's stable identifier in the namespace; `get`, `upsert` and `delete` name it.
+    # The document's stable identifier in the namespace; `get`, `upsert` and `delete` name
+    # it. A new document is not stored at a `catalog://` address, a catalogue card's.
     source_uri: str
     # The document's extracted text; it is split into chunks, and each chunk is embedded.
     content: str
@@ -191,6 +197,13 @@ class KnowledgeAddInput(PerItemInput):
     # wrote it from other content), `external` (fetched: a page, a tool's
     # result) or `imported`. The server decides every other class.
     source_class: str | None = None
+    # Declare the text machine-written, `bot` or `agent`; '' lets Loom decide from the
+    # writer.
+    author_kind: DeclaredAuthorKind = ""
+    # How the writer knows the text: `firsthand`, `reported` by someone else, or
+    # `inferred`; '' is unknown. Unset (null), a write that keeps the document's text
+    # keeps its class, and new text stores ''.
+    evidence_class: EvidenceClass | None = None
     # Store only over this live revision, the `revision` knowledge.get answered: 0 stores
     # only when no document is live at `source_uri`, another number only when the live
     # revision is that number. A mismatch stores nothing and answers `outcome: conflict`
@@ -400,6 +413,10 @@ class _SearchHit(Evidence):
             data.pop("glossary_name", None)  # only a hit the glossary added carries it
         if not self.hidden_spans:
             data.pop("hidden_spans", None)
+        if not self.author_kind:
+            data.pop("author_kind", None)
+        if not self.alternates:
+            data.pop("alternates", None)  # only a hit copies folded into carries it
         return data
 
     use_guidance: UseGuidance | None = None
@@ -443,16 +460,27 @@ class _SearchHit(Evidence):
     span_start: int = 0
     span_end: int = 0
     span_similarity: float = 0.0
-    # Other chunks of the same section that ranked in the candidate set and
-    # were folded into this one (the section is the unit; one hit per section leaves
-    # room for a second section).
+    # Other chunks that ranked in the candidate set and were folded into this one: of its
+    # section (`collapse_sections`; the section is the unit, so one hit per section
+    # leaves room for a second section), and under `collapse_documents` the document's
+    # other passages with the chunks each of those stood for.
     siblings_folded: int = 0
+    # The copies of this passage the search folded into the hit (`dedupe`), in rank
+    # order, each one you read: the same text, the same link at its source at the same
+    # chunk, or a document this one replaces and its copies; under `collapse_documents`
+    # also those of the document's other passages it folded. The hit is served in the
+    # best-ranked copy's place, with that copy's ranking (`similarity`, `distance`,
+    # `score`, `lexical_score`, `matched_by`, `rerank_score`, `ranked_by`) when its text
+    # is the hit's, else with its own. Absent when none was.
+    alternates: list[Alternate] = Field(default_factory=list)
     # The document's provenance: the agent and session that wrote it ('-' for
     # none) and its class (`asserted` for a writer's own content; `derived`,
     # `external` or `imported` as the writer declared; '' before it was kept).
     agent: str = "-"
     session_id: str = "-"
     source_class: str = ""
+    # Who wrote the passage: `person`, `bot` or `agent`; left out when unknown.
+    author_kind: str = ""
     # The document revision this chunk was written as and the document's format (`sql`,
     # `markdown`, ...; '' for text a caller extracted), as the chunk records them: a
     # citation names the revision it read. 0 and '' for a chunk written before they were
@@ -543,6 +571,10 @@ class _SearchHit(Evidence):
     _char_start: int = PrivateAttr(default=-1)
     _line_start: int | None = PrivateAttr(default=None)
     _discussion_kind: Kind | Literal[""] | None = PrivateAttr(default=None)
+    # Whether the document may be a copy of a rolling source (`rolling.may_be_rolling`);
+    # None before its row is read, which counts as rolling. Not served: a reader that
+    # keeps text derived from the hit past its request reads it.
+    _rolling: bool | None = PrivateAttr(default=None)
     # The transcriber that wrote a machine transcript (`media.transcribed_by_of`); None for
     # any other document. Not served: the discussion block carries it.
     _transcribed_by: TranscribedBy | None = PrivateAttr(default=None)
@@ -561,6 +593,13 @@ class _SearchHit(Evidence):
     # (`hit_marks.apply`); None when none does. Not served: a surface that serves the hit
     # as text leads it with `stale_note`, and the ledger names the section.
     _lowered_by: str | None = PrivateAttr(default=None)
+    # The other hits of its document `collapse_documents` folded into the hit, which
+    # `siblings_folded` counts too. Not served: the answer's fold count reads it.
+    _documents_folded: int = PrivateAttr(default=0)
+    # The similarity and match kinds of each copy folded into the hit (`dedupe`), the
+    # hit's own included, as the search ranked them. Not served: `search.query`'s
+    # similarity floor keeps the hit when one of them clears it.
+    _copy_ranks: tuple[CopyRank, ...] = PrivateAttr(default=())
 
 
 class KnowledgeSearchInput(ReplyChars, PerItemInput):
@@ -665,6 +704,22 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput):
     # its section and reports how many siblings it folded. Chunks without a
     # section (headless documents) are never folded. False returns raw chunks.
     collapse_sections: bool = True
+    # Keep at most one hit per document, its best-ranked passage, whose `siblings_folded`
+    # counts the chunks of the others too; default false.
+    collapse_documents: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Fold copies of one passage (the same text, the same link at its source at the same
+    # chunk, or a document another hit's document replaces) into one hit that lists the
+    # others in `alternates`; default false.
+    dedupe: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Refs not to serve again, such as the hits' `ref` of an earlier answer; a hit one of
+    # whose `alternates` is excluded is left out too. At most `search_exclude_max`.
+    # Empty = none.
+    exclude: list[SeenRef] = Field(
+        default_factory=list,
+        max_length=EXCLUDE_WIRE_MAX,
+        fail_fast=True,
+        json_schema_extra=MCP_HIDDEN,
+    )
     # Directory scope: only chunks whose source_uri starts
     # with one of these prefixes. A subtree of a hierarchical corpus
     # (`docs/guides/`, `repo://x/src/`) becomes a primary-key range on
@@ -730,6 +785,9 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput):
     # their rank, `down_rank` multiplies their score by the namespace's factor,
     # `exclude_archived` leaves them out and counts them in coverage.
     lifecycle: LifecycleOption = "include"
+    # Passages bots or agents wrote: `demote` (the default) ranks them after the rest,
+    # `include` ranks them as any other, `exclude` leaves them out.
+    machine_authored: MachineAuthored = "demote"
     # Hidden text
     # Also return text the original file hid (white text, hidden runs, invisible PDF
     # text), each hit saying why. A person's token over HTTP only; refused to agents and
@@ -868,6 +926,9 @@ class KnowledgeSearchOutput(BaseModel):
     # Each request option served otherwise than sent, such as the factor a `lifecycle:
     # down_rank` used; absent when there is none.
     applied: list[Applied] = Field(default_factory=list)
+    # With `dedupe`: how many hits folded into another hit's `alternates`, by why; absent
+    # when none did.
+    dedupe_collapsed: dict[FoldReason, int] = Field(default_factory=dict)
     # `page_expired` when the request's `page` is unknown or expired, with no hits;
     # absent otherwise.
     abstain_code: str | None = None
@@ -906,6 +967,10 @@ class KnowledgeSearchOutput(BaseModel):
     # served hit's ref and of the first ref the page did not read (None at the list's
     # end): where a further cut continues (`parked.park`).
     _parked_page: tuple[str, list[int], int | None] | None = PrivateAttr(default=None)
+    # Not on the wire: with `dedupe` and `exclude`, what the excluded hits the search found
+    # share with their copies (`hit_copies.seen_copies`): a search whose hits join these
+    # leaves out the copies among its own.
+    _seen_copies: frozenset[CopyKey] = PrivateAttr(default=frozenset())
 
     @property
     def query_vec(self) -> list[float]:
@@ -931,6 +996,8 @@ class KnowledgeSearchOutput(BaseModel):
             data.pop("glossary", None)
         if not self.applied:
             data.pop("applied", None)
+        if not self.dedupe_collapsed:
+            data.pop("dedupe_collapsed", None)
         if self.abstain_code is None:
             data.pop("abstain_code", None)
         return data
@@ -958,6 +1025,11 @@ class _KnowledgeBulkEntry(BaseModel):
     change_note: str = Field(default="", max_length=NOTE_CHARS_MAX)
     # As `knowledge.add`'s: the content_sha256 of your open draft of this document.
     expected_draft_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    # As `knowledge.add`'s: `bot` or `agent` declares this entry's text machine-written.
+    author_kind: DeclaredAuthorKind = ""
+    # As `knowledge.add`'s: how the writer knows this entry's text; unset keeps the
+    # document's class over the same text.
+    evidence_class: EvidenceClass | None = None
     access: AccessListIn | None = Field(
         None,
         description="An access list, refused with the whole call (422 VALIDATION_FAILED, "
@@ -1127,7 +1199,7 @@ class CharRange(ClosedModel):
 
 
 class KnowledgeGetInput(ReplyResume, PerItemInput):
-    """Fetch a single document by source_uri.
+    """Fetch a single document by source_uri, or a `catalog://` catalogue card.
 
     Returns the latest non-superseded version by default; set
     `include_superseded=True` to read an old (soft-deleted) row.
@@ -1135,7 +1207,8 @@ class KnowledgeGetInput(ReplyResume, PerItemInput):
 
     org: str
     namespace: str
-    # The document to fetch.
+    # The document to fetch; `catalog://<namespace>/<card>` reads that catalogue card
+    # as Markdown.
     source_uri: str
     # Also return a soft-deleted or superseded version; False returns only the live one.
     include_superseded: bool = False
@@ -1171,6 +1244,10 @@ class KnowledgeGetInput(ReplyResume, PerItemInput):
     # The `discussion.next_turns_cursor` of the page before, to read the next 200 turns;
     # needs include_turns. Unset reads the first page.
     turns_cursor: str | None = Field(default=None, max_length=TURNS_CURSOR_CHARS)
+    # Text bots or agents wrote: `exclude` leaves out a meeting or chat document's turns
+    # they wrote, and the text of a document one of them wrote, at the current revision
+    # only; `demote` (the default) and `include` serve the whole document.
+    machine_authored: MachineAuthored = "demote"
 
     # Agent drafts
 
@@ -1438,6 +1515,8 @@ class KnowledgeGetOutput(FetchEvidence):
                 data.pop(name, None)
         if not self.bidi_controls:
             data.pop("bidi_controls", None)
+        if not self.machine_omitted:
+            data.pop("machine_omitted", None)
         # The hold fields ride only on an answer to a namespace admin.
         return omit_none(data, ("on_hold", "hold_ids"))
 
@@ -1469,6 +1548,14 @@ class KnowledgeGetOutput(FetchEvidence):
     doc_id: str | None = None
     # The source's revision (1, 2, ... per source_uri); 0 for a document no write numbered.
     revision: int | None = None
+    # Where the text came from: `asserted` (a writer's own), `derived`, `external` (read
+    # from an upstream) or `imported` (copied from a source); '' before it was kept.
+    source_class: str | None = None
+    # Who wrote the text: `person`, `bot` or `agent`; '' when unknown.
+    author_kind: str | None = None
+    # How its writer knows the text: `firsthand`, `reported` or `inferred`; '' when
+    # unknown.
+    evidence_class: str | None = None
     # For a file Loom extracted (knowledge.ingest): the format it was extracted as.
     format: str | None = None
     # For an extracted file: the extractor's parser and version that read it.
@@ -1581,6 +1668,9 @@ class KnowledgeGetOutput(FetchEvidence):
     # The bidirectional control characters `content` holds, kept as written: they can
     # make text read in another order than it is stored. Absent at 0.
     bidi_controls: int = 0
+    # With machine_authored `exclude`: the turns bots or agents wrote left out of
+    # `content`, or 1 when one of them wrote the whole document. Absent at 0.
+    machine_omitted: int = 0
     # The document's meeting or chat fields: kind, topic, participants, links, time
     # precision and, with include_turns, a page of turns; null for any other document, on
     # a read at a past time, and when its turn map could not be read on a read without
@@ -2017,7 +2107,9 @@ class KnowledgeRestoreOutput(BaseModel):
     # the caller may read it; "" otherwise.
     moved_to: str = ""
     # With reason `purged`: what removed it: retention, store_deleted, rule,
-    # channel_change, optout, erasure, credential_revoked or source_removed; "" otherwise.
+    # channel_change, optout, erasure, credential_revoked, source_removed, rolling_expired
+    # (the copy reached the end of its source's rolling window) or excluded_author; ""
+    # otherwise.
     purge_cause: Literal[
         "",
         "retention",
@@ -2028,6 +2120,8 @@ class KnowledgeRestoreOutput(BaseModel):
         "erasure",
         "credential_revoked",
         "source_removed",
+        "rolling_expired",
+        "excluded_author",
     ] = ""
     # With reason `purged`: when it was purged, or when it was removed while its purge is
     # still to run (UTC); null otherwise.
@@ -2332,7 +2426,8 @@ class KnowledgeIngestInput(BaseModel):
     # `recheck_hidden`.
     upload_id: str = ""
     # The document's stable identifier in the namespace; a later ingest of the same
-    # source_uri publishes its next revision.
+    # source_uri publishes its next revision. A new document is not stored at a
+    # `catalog://` address, a catalogue card's.
     source_uri: str
     # Document title; empty takes the upload's file name, or for a `.transcript.json`
     # upload the file's own `title` when it has one.

@@ -1497,6 +1497,43 @@ describe("StructureTab team vocabulary", () => {
       await waitFor(() => expect(says("Confirmed Customer (1 ref).")).toBe(true));
     });
 
+    // Fails if an answer that comes after its panel closed is dropped: the server may have
+    // confirmed the term, and the badge, the count and the status line would not say so. The
+    // person has moved on, so the row takes no sentence and the focus no new place.
+    it.each([
+      [
+        "What changed",
+        () => userEvent.click(whatChanged("Customer")),
+        () => screen.getByRole("button", { name: "Edit Customer" }),
+      ],
+      [
+        "Find",
+        () => userEvent.type(screen.getByLabelText("Find a term"), "Order"),
+        () => screen.getByLabelText("Find a term"),
+      ],
+    ])("follows a confirmation answered after %s closed its panel", async (_, close, focused) => {
+      listed(stale("Customer"), stale("Order"));
+      let land: (a: ReturnType<typeof answer>) => void = () => {};
+      vi.mocked(api.confirmOntology).mockImplementationOnce(() => new Promise((done) => (land = done)));
+      signIn("admin");
+      render(<StructureTab />);
+      await rowOf("Customer");
+      await userEvent.click(whatChanged("Customer"));
+      await userEvent.click(screen.getByRole("button", { name: "Still accurate: Customer" }));
+      await userEvent.click(screen.getByRole("button", { name: "Confirm Customer" }));
+      await close();
+      expect(screen.queryByRole("button", { name: "Confirm Customer" })).toBeNull();
+      const reads = vi.mocked(api.listOntology).mock.calls.length;
+      listed(term("entity_type", "Customer"), stale("Order"));
+      await act(async () => land(answer(2)));
+      await waitFor(() => expect(says("Confirmed Customer (2 refs).")).toBe(true));
+      expect(screen.getByRole("radio", { name: "Possibly stale (1)" })).toBeInTheDocument();
+      // Read again now: the action that would read it came before the answer.
+      await waitFor(() => expect(api.listOntology).toHaveBeenCalledTimes(reads + 1));
+      expect(document.querySelector("[data-settled]")).toBeNull();
+      expect(focused()).toHaveFocus();
+    });
+
     it("under Possibly stale, moves the focus to the next row as rows leave, then to the filter", async () => {
       window.history.replaceState(null, "", "/?filter=stale");
       const [a, b] = [stale("Alpha"), stale("Beta")];

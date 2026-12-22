@@ -601,11 +601,11 @@ class CuratorQuestionCount(BaseModel):
     # the pass took up to draft an
     # answer to: `drafted`; `unchanged`, `answer_none`, `invalid_output`,
     # `sensitive_value`, `unquoted_link`, `quote_not_found`, `duplicate_of_fact`,
-    # `blacklisted`, `key_holds_fact`, `pinned_conflict` or `write_refused`, which hold
-    # until the passages change; `model_error`, `timeout`, `over_cap`, `time_bound`,
-    # `store_busy` or `draft_cap`, after which the next pass takes it up again;
-    # `report_closed` for a report that was no longer open when its draft was to be
-    # stored.
+    # `blacklisted`, `key_holds_fact`, `pinned_conflict`, `write_refused` or
+    # `rolling_source`, which hold until the passages change; `model_error`, `timeout`,
+    # `over_cap`, `time_bound`, `store_busy` or `draft_cap`, after which the next pass
+    # takes it up again; `report_closed` for a report that was no longer open when its
+    # draft was to be stored.
     code: str
     # The code in words, the same on every surface.
     title: str

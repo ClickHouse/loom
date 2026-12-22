@@ -27,3 +27,8 @@ type Wishlist {
   id: ID!
   items: [String!]!
 }
+
+type GiftNote {
+  id: ID!
+  message: String!
+}

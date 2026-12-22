@@ -9,6 +9,7 @@ export default {
     "conversations-and-sessions",
     "entity-graph",
     "team-vocabulary",
+    "provenance",
     "runs",
     "tasks-and-decisions",
     "plans-and-handoffs",

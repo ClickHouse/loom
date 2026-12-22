@@ -397,14 +397,15 @@ queues no removal entry, so the switch's entry is what finishes its namespace co
 
 ## A person's erasure
 
-A speaker erasure neither searches nor changes a mirrored assignment's copies: they are
-kept apart for the readers each copy's list admits, as a mirrored Drive source's files
-are. The preview names such a source among what it could not check, with no count, and
-says so. A worker's upload carries no turns, so its later uploads are stored as sent: an
-upload is kept out only where an erasure removed the same document of the namespace
-whole, read from the namespace's entries under the document's namespace address, as the
-exclusion list names it. Removing the source, or erasing the namespace, removes its
-copies.
+A worker's upload carries no turns, so a speaker erasure that includes the namespace's
+mirror line changes none of a mirrored assignment's copies: it rewrites the person's
+turns in the mirror's other copies. The copies are kept apart for the readers each copy's
+list admits, as a mirrored Drive source's files are. The preview names such a source
+among what it could not check, with no count, and says so. A worker's later uploads are
+stored as sent: an upload is kept out only where an erasure removed the same document of
+the namespace whole, read from the namespace's entries under the document's namespace
+address, as the exclusion list names it. Removing the source, or erasing the namespace,
+removes its copies.
 
 ## What a namespace admin is shown
 
@@ -475,12 +476,16 @@ deployment opens to the whole org, which needs no grant. A copy a worker keeps f
 owner admits its owner alone, as a read admits it. A source's own authority, such as a
 crawl's delegation or a connection, is not checked again.
 
-A copy that every read leaves out is `copy_withheld` and admits nobody: the copy of a
-source assigned to a worker whose connection nobody verified within the bound, or one a
+An item that every read leaves out is `copy_withheld` and admits nobody: the copy of a
+source assigned to a worker whose connection nobody verified within the bound, one a
 switch to `access: mirrored` left in the namespace while its retirement waits
-([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)).
-Each copy is judged at the namespace and address that store it, against the stamps a read
-compares; a mirror holds no stamp, so a mirrored copy is judged by its own list alone.
+([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)),
+or a document of a source set to withhold whose deletion clock is past its bound
+([a source past its deletion bound](document-sources.md#a-source-past-its-deletion-bound)).
+Each is judged at the namespace and address that store it, as a read judges it: a copy
+against the stamps a read compares, a source's document by the tags its stored rows carry.
+A mirror holds no stamp and no such withhold, so a mirrored copy is judged by its own list
+alone.
 
 A namespace admin explains the items of the namespace's shared sources, the ones no person
 owns; a platform admin explains any item, a person's connected source included. Which
@@ -499,30 +504,31 @@ access decision:
   org unless the caller is a platform admin;
 - whether a group a copy's list names holds the person (`listed_group`,
   `membership_stale`), never which group;
-- whether reads withhold a copy of the item (`copy_withheld`), whoever the person is: its
-  source's state, which `knowledge.source.list` shows a viewer of an assigned source.
+- whether reads withhold the item (`copy_withheld`), whoever the person is: its source's
+  state, which `knowledge.source.list` shows a viewer of an assigned source, and the
+  catalogue a reader of a source set to withhold, as its deletion clock.
 
-| Code                 | Meaning                                                                              |
-| -------------------- | ------------------------------------------------------------------------------------ |
-| `item_not_found`     | No such item in the namespace, or one the caller may not explain                     |
-| `namespace_grant`    | A grant gives the person viewer on the namespace, or it is their own                 |
-| `org_admin`          | No grant, but the person is an org admin, who reads this namespace                   |
-| `platform_admin`     | No grant, but the deployment names the person a platform admin, who reads it         |
-| `no_namespace_grant` | Neither a grant nor an admin role gives the person viewer on the namespace           |
-| `not_a_person`       | A bot, an agent or a group: only a list open to anyone admits it                     |
-| `identity_ambiguous` | The address ties to more than one account, so nothing is judged for it               |
-| `no_verified_email`  | The person has no verified email, so no email, domain or group entry matches         |
-| `copy_withheld`      | Reads leave the copy out: its source went unverified, or switched to mirrored access |
-| `list_unread`        | The copy has no current access list: nobody reads it                                 |
-| `list_stale`         | The copy's list, or its source's listing, is older than the source's bound           |
-| `anyone`             | The list admits anyone                                                               |
-| `listed_owner`       | The person owns the copy                                                             |
-| `listed_email`       | A verified email of the person is on the list                                        |
-| `listed_domain`      | The person's verified domain is on the list                                          |
-| `listed_group`       | The person is in a listed group whose membership was read within the bound           |
-| `membership_stale`   | A listed group holds the person, but its membership was read past the bound          |
-| `not_listed`         | No entry of the list names the person, or the copy is a worker's for its owner alone |
-| `not_discoverable`   | The list admits the person, but search and listing leave the copy out for them       |
+| Code                 | Meaning                                                                                                                          |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `item_not_found`     | No such item in the namespace, or one the caller may not explain                                                                 |
+| `namespace_grant`    | A grant gives the person viewer on the namespace, or it is their own                                                             |
+| `org_admin`          | No grant, but the person is an org admin, who reads this namespace                                                               |
+| `platform_admin`     | No grant, but the deployment names the person a platform admin, who reads it                                                     |
+| `no_namespace_grant` | Neither a grant nor an admin role gives the person viewer on the namespace                                                       |
+| `not_a_person`       | A bot, an agent or a group: only a list open to anyone admits it                                                                 |
+| `identity_ambiguous` | The address ties to more than one account, so nothing is judged for it                                                           |
+| `no_verified_email`  | The person has no verified email, so no email, domain or group entry matches                                                     |
+| `copy_withheld`      | Reads leave the item out: its source went unverified, switched to mirrored access, or is set to withhold past its deletion bound |
+| `list_unread`        | The copy has no current access list: nobody reads it                                                                             |
+| `list_stale`         | The copy's list, or its source's listing, is older than the source's bound                                                       |
+| `anyone`             | The list admits anyone                                                                                                           |
+| `listed_owner`       | The person owns the copy                                                                                                         |
+| `listed_email`       | A verified email of the person is on the list                                                                                    |
+| `listed_domain`      | The person's verified domain is on the list                                                                                      |
+| `listed_group`       | The person is in a listed group whose membership was read within the bound                                                       |
+| `membership_stale`   | A listed group holds the person, but its membership was read past the bound                                                      |
+| `not_listed`         | No entry of the list names the person, or the copy is a worker's for its owner alone                                             |
+| `not_discoverable`   | The list admits the person, but search and listing leave the copy out for them                                                   |
 
 `not_discoverable` follows the rule of [who discovers a copy](#who-discovers-a-copy): the
 copy is org-wide or link-shared, its source does not set `discover_org_wide`, and the
@@ -530,10 +536,14 @@ list's owner, email and group entries do not name the person. `reads` is unchang
 since a fetch by the copy's address serves it.
 
 Each code appears once, in the table's order. A grant, admin role, list, membership,
-directory row or copy stamp that cannot be read answers 503 `BACKEND_UNAVAILABLE` and no
-code: a failed grant read is never `no_namespace_grant`, and an unread stamp is never
-`copy_withheld`, though a read leaves the copy out while its stamps are unread. A namespace
-that holds more assigned sources or switches than one stamp read returns
+directory row, copy stamp, registration or clocks row of a source a card withholds, or a
+document's tags that cannot be read answers 503 `BACKEND_UNAVAILABLE` and no code. So
+does a withhold card read that fails while the process holds no last good answer for the
+namespace, which it keeps for up to 600 s; with one, explain answers from it, as a read
+does. A failed grant read is never `no_namespace_grant`, and an unread stamp, card,
+registration, clock or tags read is never `copy_withheld`, though a read leaves the item
+out while they are unread. A namespace that holds more assigned sources or switches than
+one stamp read returns
 ([unverified copies](document-sources.md#copies-of-a-connection-nobody-verified)) has its
 stamps unread on every request, so an explain of a copy address there refuses until it
 holds fewer.

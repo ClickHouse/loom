@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal, get_args
@@ -34,6 +35,10 @@ MATCH_ORDER: tuple[MatchedBy, ...] = get_args(MatchedBy)
 EPOCH_FLOOR = datetime(1971, 1, 1, tzinfo=UTC)
 REF_PREFIX = "doc:"
 _REF_HEX = 24  # not a setting: 96 bits of a hit ref's digest
+_HIT_REF = re.compile(rf"{REF_PREFIX}[0-9a-f]{{{_REF_HEX}}}")
+# Why a copy folded into a hit: the same chunk text, the same link at its source at the
+# same chunk, or a document the hit's document replaces.
+FoldReason = Literal["same_text", "same_link", "replaced"]
 
 
 class SyncedFrom(BaseModel):
@@ -57,6 +62,24 @@ class SyncedFrom(BaseModel):
     synced_at: str = ""
     # The worker subject that uploaded the copy; '' for any other copy.
     uploaded_by: str = ""
+
+
+class Alternate(BaseModel):
+    """A readable copy of a hit's passage at another address, folded into the hit."""
+
+    # The copy's own hit ref, which `exclude` takes.
+    ref: str
+    namespace: str
+    source_uri: str
+    # The copy's chunk and the document revision the chunk was written as, as its hit
+    # would name them: the passage a read receipt of the answer names.
+    chunk_idx: int
+    revision: int = 0
+    # The copy's document title; '' when it has none or its row was not read.
+    title: str = ""
+    # Where the copy came from, for a copy a source wrote; null for any other.
+    synced_from: SyncedFrom | None = None
+    why: FoldReason
 
 
 class TextRange(BaseModel):
@@ -153,17 +176,20 @@ def clean_time(value: datetime | None) -> datetime | None:
     return at if at >= EPOCH_FLOOR else None
 
 
-def clean_iso(value: object) -> str | None:
-    """`value`, a time or its ISO 8601 text, as ISO 8601 in UTC (`clean_time`); None for
-    anything that is no time."""
+def clean_datetime(value: object) -> datetime | None:
+    """`value`, a time or its ISO 8601 text, in UTC (`clean_time`); None for anything that
+    is no time."""
     if isinstance(value, str) and value:
         try:
             value = datetime.fromisoformat(value)
         except ValueError:
             return None
-    if not isinstance(value, datetime):
-        return None
-    at = clean_time(value)
+    return clean_time(value) if isinstance(value, datetime) else None
+
+
+def clean_iso(value: object) -> str | None:
+    """`clean_datetime(value)` as ISO 8601 text."""
+    at = clean_datetime(value)
     return at.isoformat() if at is not None else None
 
 
@@ -172,6 +198,12 @@ def hit_ref(namespace: str, source_uri: str, chunk: int, doc_version: int) -> st
     `doc:` and 24 hex characters of a digest over the four."""
     key = json.dumps([namespace, source_uri, chunk, doc_version], separators=(",", ":"))
     return REF_PREFIX + hashlib.sha256(key.encode()).hexdigest()[:_REF_HEX]
+
+
+def is_hit_ref(text: str) -> bool:
+    """Whether `text` has the form of a `hit_ref`. A ref is a digest: it names its hit
+    only to a search that serves the hit again."""
+    return _HIT_REF.fullmatch(text) is not None
 
 
 def ordered_matches(found: Iterable[str]) -> list[MatchedBy]:
@@ -185,17 +217,21 @@ __all__ = [
     "EPOCH_FLOOR",
     "MATCH_ORDER",
     "REF_PREFIX",
+    "Alternate",
     "AuthorRef",
     "Authority",
     "Evidence",
     "EvidenceLevel",
     "FetchEvidence",
+    "FoldReason",
     "MatchedBy",
     "SyncedFrom",
     "TextRange",
     "as_partial",
+    "clean_datetime",
     "clean_iso",
     "clean_time",
     "hit_ref",
+    "is_hit_ref",
     "ordered_matches",
 ]
