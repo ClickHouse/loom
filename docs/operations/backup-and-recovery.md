@@ -737,6 +737,12 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   committed up to the erasure's second. With the holds brought up first, the replay
   keeps the documents of a hold placed after the point and erases those of a hold
   released after it.
+  After a ClickHouse restore an erasure's document step (`documents.tombstone`) runs on
+  the restored ClickHouse rows alone: it deletes the restored rows of the scope's
+  originals and upload records and stamps the restored documents, and it deletes no
+  object of the bucket and no Postgres catalog row or upload record, since neither store
+  was restored. An original uploaded after the erasure completed keeps its object, its
+  catalog row and its upload record.
   After a Postgres restore the replay reads the holds
   ClickHouse has, and its two Postgres document steps leave out, by address, the held
   documents of the erasure's scope that the erasure waits on (a `waiting` row of the

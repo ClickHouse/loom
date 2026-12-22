@@ -96,7 +96,7 @@ class _Stores:
         async def poll_sleep(seconds: float) -> None:  # a poll of a command waits no time
             self.clock.advance(seconds)
 
-        async def nothing(org: str, user_id: str) -> int:
+        async def nothing(org: str, user_id: str, *, rows_only: bool = False) -> int:
             return 0
 
         async def spellings(org: str, user_id: str) -> list[str]:

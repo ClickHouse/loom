@@ -432,12 +432,14 @@ async def _step_delete_archive_imports_by_ns(org: str, namespace: _NS) -> int:
     return await archive_steps.delete_by_namespace(org, namespace)
 
 
-async def _step_delete_documents_by_ns(org: str, namespace: _NS) -> int:
+async def _step_delete_documents_by_ns(org: str, namespace: _NS, *, rows_only: bool = False) -> int:
     """Erase the namespace's uploaded originals, then delete its
     whole-document rows. The originals go first, while
     the rows their erasure is stamped on still exist. One step owns both, so
-    the census rows for loom.documents and loom.document_blobs re-open it."""
-    await _step_erase_blobs_by_ns(org, namespace)
+    the census rows for loom.documents and loom.document_blobs re-open it.
+    `rows_only`, which a replay after a ClickHouse restore sets (`replay.replay`): the
+    originals step deletes no object of the bucket (`_step_erase_blobs_by_ns`)."""
+    await _step_erase_blobs_by_ns(org, namespace, rows_only=rows_only)
     await memory_steps.delete_ingestions_by_namespace(org, namespace)
     return await memory_steps.delete_documents_by_namespace(org, namespace)
 
@@ -905,6 +907,9 @@ _Sleep = Callable[[float], Awaitable[None]]
 # ledger's `steps_completed` stores the name: renaming it makes a resumed saga's
 # checkpoint name a step no build runs.
 DOCUMENT_PEOPLE_STEP = "document_people.scrub"
+# The user and namespace sagas' step that erases the scope's originals and deletes its
+# documents: the one a replay after a ClickHouse restore keeps to the restored rows.
+DOCUMENTS_STEP = "documents.tombstone"
 # The most rewrites of the names on other writers' documents one run of that step makes:
 # each one after the first answers a write that stored a name back.
 _PEOPLE_PASSES = 3  # not a setting: a run that still finds a name fails, and the saga retries
@@ -991,11 +996,13 @@ async def _scrub_document_people(org: str, spellings: Sequence[str], sleep: _Sle
     )
 
 
-async def _step_delete_documents_by_user(org: str, user_id: str) -> int:
+async def _step_delete_documents_by_user(org: str, user_id: str, *, rows_only: bool = False) -> int:
     """The user's originals first, as `_step_delete_documents_by_ns`, then the documents
     they wrote. Their name on the documents of other writers is
-    `_step_scrub_document_people_by_user`'s."""
-    await memory_steps.erase_blobs_by_user(org, user_id)
+    `_step_scrub_document_people_by_user`'s. `rows_only`, which a replay after a
+    ClickHouse restore sets (`replay.replay`): the originals step runs on the restored
+    ClickHouse rows alone (`steps_memory.erase_blobs_by_user`)."""
+    await memory_steps.erase_blobs_by_user(org, user_id, rows_only=rows_only)
     await memory_steps.delete_ingestions_by_user(org, user_id)
     return await memory_steps.delete_documents_by_user(org, user_id)
 
@@ -1149,11 +1156,13 @@ async def _step_delete_decision_sources_by_ns(org: str, namespace: _NS) -> int:
     return deleted + await lineage_steps.scrub_cross_edges(org, namespace)
 
 
-async def _step_erase_blobs_by_ns(org: str, namespace: _NS) -> int:
+async def _step_erase_blobs_by_ns(org: str, namespace: _NS, *, rows_only: bool = False) -> int:
     """Delete the uploaded originals of the namespace(s), stamp
     `blob_erased_at` on their documents, then delete the record of who
-    uploaded them. Returns the originals deleted."""
-    n = await memory_steps.delete_document_blobs_by_namespace(org, namespace)
+    uploaded them. Returns the originals deleted. With `rows_only` the originals'
+    ClickHouse rows go and no object of the bucket
+    (`steps_memory.delete_document_blobs_by_namespace`)."""
+    n = await memory_steps.delete_document_blobs_by_namespace(org, namespace, rows_only=rows_only)
     await memory_steps.stamp_blobs_erased(org, namespace)
     await memory_steps.delete_blob_uploads_by_namespace(org, namespace)
     return n
