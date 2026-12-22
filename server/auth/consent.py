@@ -100,7 +100,7 @@ from server.auth.jwt import (
     open_artifact,
     sign_artifact,
 )
-from server.core import ch, governance_journal
+from server.core import ch, ch_params, governance_journal
 from server.core.background import bounded_gather
 from server.core.datetimes import as_aware_utc, iso_utc_ms, naive_utc_now_ms, to_naive_utc
 from server.core.errors import BackendUnavailableError, LoomServerError
@@ -410,7 +410,7 @@ async def listing(
     nothing (auth off). ConsentUnavailable when they cannot be read."""
     hidden = sorted(view.hidden) if view else []
     readable = None if view is None else view.readable
-    params = {
+    params: dict[str, Any] = {
         "org": org,
         "by_person": int(persons is not None),
         "persons": list(persons or ()),
@@ -420,11 +420,16 @@ async def listing(
         "v_all_col": int(readable is None),
         "v_col_prefix": COLLECTION_PREFIX,
         "v_col_readable": sorted(readable or ()),
-        "c_bot": after[0],
-        "c_person": after[1],
-        "c_id": after[2],
         "limit": limit + 1,
     }
+    # Each element of the key the page starts past is bound by `ch_params.text`, which
+    # splits one longer than a form field over several parameters, so a key of any length,
+    # a cursor's or a stored subject's, bounds the page instead of failing the statement.
+    past: list[str] = []
+    for name, value in zip(("c_bot", "c_person", "c_id"), after, strict=True):
+        term, bound = ch_params.text(value, name)
+        past.append(term)
+        params |= bound
     # FINAL moves no filter but the key's to PREWHERE: `revoked` and `expires_at` are read
     # off the merged version.
     with _unavailable("read the consents"), ch.query_tag("delegation.consent_listing"):
@@ -442,8 +447,7 @@ async def listing(
                                OR NOT startsWith(ns, {{v_col_prefix:String}})
                                OR has({{v_col_readable:Array(String)}}, ns)),
                         arrayMap(pair -> pair.1, ns_roles)))
-                  AND (bot_id, person_id, consent_id)
-                      > ({{c_bot:String}}, {{c_person:String}}, {{c_id:String}})
+                  AND (bot_id, person_id, consent_id) > ({", ".join(past)})
                 ORDER BY bot_id, person_id, consent_id
                 LIMIT {{limit:UInt32}}
                 """,

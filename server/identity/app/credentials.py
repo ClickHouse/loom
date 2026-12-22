@@ -604,6 +604,23 @@ def _cursor(
     return at, cursor
 
 
+def _refuse_unstorable_holders(holders: Sequence[CredentialHolder]) -> None:
+    """422 naming the first `holders` field that holds text Postgres cannot store (a NUL
+    or a lone surrogate), of a holder of a kind whose rows a registry entry read on Postgres
+    holds: the holder's names reach a Postgres statement, which refuses them with a 500,
+    and no row there holds them. Leaving such a name out of the statement instead could
+    leave it no name to read by, and a statement with none reads every row of its entry."""
+    on_pg = {_HOLDER_OF_KIND.get(s.entry.kind) for s in store.sources() if s.on_pg and s.entry.kind}
+    pg.refuse_unstorable(
+        {
+            f"holders[{i}].{field}": getattr(holder, field)
+            for i, holder in enumerate(holders)
+            if holder.kind in on_pg
+            for field in ("namespace", "name")
+        }
+    )
+
+
 def _wanted(
     source: _RowSource,
     input: CredentialsListInput,
@@ -635,6 +652,7 @@ async def handle_credentials_list(input: CredentialsListInput) -> CredentialsLis
         raise AuthInsufficientError(_DEPLOYMENT_REFUSED)
     if auth is not None and not platform and org != auth.org:
         raise AuthInsufficientError(_OTHER_ORG)
+    _refuse_unstorable_holders(input.holders)
     sources = _row_sources()
     first, cursor = _cursor(input, org, sources) or (0, None)
     max_age = int(settings.credential_max_age_days)

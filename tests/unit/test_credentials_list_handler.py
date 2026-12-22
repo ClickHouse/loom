@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import ValidationError as PydanticValidationError
 
 from server.auth.consent import Consent
 from server.core import admission, ch_params, pg
@@ -43,6 +44,10 @@ SOURCE = _entry("loom.knowledge_sources", "credential_enc")
 ACCOUNT = _entry("loom.connected_accounts", "credential_enc")
 TRACKER = _entry("loom.qa_sources", "password_enc")
 SIGNING = _entry("loom.signing_keys", "sealed_key")
+REPOSITORY = _entry("loom.code_repos", "github_token_enc")
+LIVE = _entry("loom.live_sources", "credential_enc")
+# The entries of the store authority in force, which the `world` fixture replaces.
+SOURCES = store.sources
 
 
 def _raw(key: tuple[str, ...], **over: Any) -> dict[str, Any]:
@@ -544,6 +549,57 @@ async def test_a_holders_call_reads_the_named_holders_rows_alone(world: dict[str
     world["named"] = {}
     await _list(holders=[{"kind": "tracker_source", "name": "issues"}])
     assert world["named"] == {TRACKER: [("", "issues")]}
+
+
+async def test_a_holder_postgres_cannot_hold_is_refused_by_its_field(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a holder's name holding a NUL reaches a Postgres statement, which refuses
+    it with a 500, or is left out of its names, which then reads every row: under the
+    Postgres authority a holder whose rows Postgres holds is refused with 422 by its field,
+    before any statement."""
+    _as(world, "org_admin")
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(handler.store, "sources", SOURCES)
+    with pytest.raises(ValidationError) as bad:
+        await _list(holders=[{"kind": "repository", "name": "a\x00b"}])
+    assert bad.value.extra["field"] == "holders[0].name" and world["named"] == {}
+    with pytest.raises(ValidationError) as bad:
+        await _list(
+            holders=[
+                {"kind": "repository", "name": "loom"},
+                {"kind": "source", "namespace": "a\x00b", "name": "drive"},
+            ]
+        )
+    assert bad.value.extra["field"] == "holders[1].namespace" and world["named"] == {}
+
+
+@pytest.mark.parametrize("field", ["namespace", "name"])
+def test_a_holder_utf8_cannot_encode_is_refused_by_the_model(field: str) -> None:
+    """A lone surrogate never reaches a statement: the holder's bounded fields refuse it."""
+    holder = {"kind": "source", "namespace": "n", "name": "drive", field: "a\ud800b"}
+    with pytest.raises(PydanticValidationError) as bad:
+        CredentialsListInput.model_validate({"holders": [holder]})
+    [error] = bad.value.errors()
+    assert error["loc"] == ("holders", 0, field) and error["type"] == "string_unicode"
+
+
+async def test_a_holder_read_on_clickhouse_reaches_its_statement(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A NUL is a string ClickHouse compares, and its statement refuses a lone surrogate
+    with 422 itself (`ch.driver_params`): a holder read there is not refused, under either
+    store authority."""
+    _as(world, "org_admin")
+    monkeypatch.setattr(handler.store, "sources", SOURCES)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    await _list(holders=[{"kind": "repository", "name": "a\x00b"}])
+    assert world["named"] == {REPOSITORY: [("", "a\x00b")]}
+    # Under the Postgres authority, a live registration is still read on ClickHouse.
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    world["named"] = {}
+    await _list(holders=[{"kind": "registration", "namespace": "n", "name": "a\x00b"}])
+    assert world["named"] == {LIVE: [("n", "a\x00b")]}
 
 
 async def test_an_org_admins_consents_are_read_with_its_view(world: dict[str, Any]) -> None:

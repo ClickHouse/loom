@@ -9,6 +9,7 @@ import json
 import math
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,6 +17,9 @@ import pytest
 from server.auth import aliases, authz, consent, fail_closed, org_view
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView
+from server.core import admission, ch
+from server.core.admission import PayloadTooLargeError
+from server.core.ch_params import FIELD_BYTES
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -28,6 +32,11 @@ from server.settings import settings
 from tests.unit.principals import acting_as
 
 CID = "a" * 32
+# The consent store's read, which the `world` fixture replaces.
+LISTING = consent.listing
+# A subject, which no rule bounds, four ClickHouse form fields long in characters past the
+# BMP (four UTF-8 bytes each).
+LONG_SUBJECT = "\U0001f5dd" * FIELD_BYTES
 
 
 def _person(subject: str = "ada@example.com", **over: Any) -> AuthInfo:
@@ -305,10 +314,76 @@ def test_a_cursor_is_the_rows_key_and_nothing_else() -> None:
     assert json.loads(base64.urlsafe_b64decode(h._cursor(c))) == ["b", "p", CID]
 
 
-def test_the_cursor_of_the_longest_bot_and_person_is_taken_back() -> None:
-    """Fails when a `next_cursor` the op answers is longer than its own input admits: a
-    bot name of 63 characters and a subject of 320 characters out of ASCII."""
-    c = replace(_consent(), bot="b" * 63, person="\U0001f600" * 320)
+def test_the_cursor_of_a_subject_of_any_length_is_taken_back() -> None:
+    """Fails when a `next_cursor` the op answers is longer than its own input admits: no
+    rule bounds a subject, so the cursor of a consent holds one of any length."""
+    c = replace(_consent(), bot="b" * 63, person=LONG_SUBJECT)
     cursor = h._cursor(c)
+    assert len(cursor) > 4096
     assert DelegationListInput(org="acme", cursor=cursor).cursor == cursor
     assert h._after(cursor) == (c.bot, c.person, CID)
+
+
+@pytest.mark.parametrize(
+    "cursor",
+    [base64.urlsafe_b64encode(b"[" * 100_000).decode(), "W10\ud800"],
+    ids=["nested-past-the-parsers-limit", "lone-surrogate"],
+)
+async def test_text_that_is_no_cursor_is_refused_by_its_field(world: World, cursor: str) -> None:
+    """Fails when JSON nested past the recursion limit raises RecursionError, a 500, or
+    when text UTF-8 cannot encode, which a field with no length bound takes, raises past the
+    cursor's decoding: either is refused as no cursor, and nothing is read."""
+    with pytest.raises(ValidationError) as bad:
+        await _list(_person(), cursor=cursor)
+    assert bad.value.extra["field"] == "cursor" and world.listed == []
+
+
+async def test_a_cursors_json_is_reserved_beside_the_body_before_it_is_parsed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The body's reservation counts no value inside the cursor's base64, so the cursor's
+    JSON is reserved on top of it first: a pool that cannot hold both refuses with 413, and
+    nothing parses the cursor."""
+    body = b"[" + b"[]," * 10_000 + b"[]]"
+    held = SimpleNamespace(reserved=1_000, asked=[])
+
+    def reserve(total: int) -> None:
+        held.asked.append(total)
+        raise PayloadTooLargeError(total, 0)
+
+    held.reserve = reserve
+    parsed: list[bytes] = []
+    monkeypatch.setattr(admission, "current", lambda: held)
+    monkeypatch.setattr(admission, "parse_json", parsed.append)
+    with pytest.raises(PayloadTooLargeError):
+        await _list(_person(), cursor=base64.urlsafe_b64encode(body).decode())
+    assert held.asked == [1_000 + admission.json_reservation(body)]
+    assert parsed == [] and world.listed == []
+
+
+async def test_a_key_longer_than_a_form_field_bounds_the_next_page_in_parts(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the consent read binds a key element past one ClickHouse form field
+    whole, which ClickHouse refuses: each element is bound by `ch_params.text`, a short one
+    as before and a longer one in parts that concat joins back."""
+    seen: dict[str, Any] = {}
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            seen.update(sql=sql, params=params)
+            return []
+
+    monkeypatch.setattr(consent, "listing", LISTING)
+    monkeypatch.setattr(ch, "get_client", lambda: _CH())
+    world.org_admin = True
+    c = replace(_consent(), person=LONG_SUBJECT)
+    out = await _list(_person(), scope="org", cursor=h._cursor(c))
+    assert out.delegations == []
+    params = seen["params"]
+    parts = [name for name in params if name.startswith("c_person_")]
+    assert len(parts) >= 4 and "".join(params[name] for name in parts) == c.person
+    assert all(len(params[name].encode()) <= FIELD_BYTES for name in parts)
+    assert (params["c_bot"], params["c_id"]) == (c.bot, CID) and "c_person" not in params
+    terms = ", ".join(f"{{{name}:String}}" for name in parts)
+    assert f"> ({{c_bot:String}}, concat({terms}), {{c_id:String}})" in seen["sql"]
