@@ -3068,6 +3068,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("include_turns", ""),
             ("lines", ""),
             ("machine_authored", ""),
+            ("reply_participant_offset", ""),
             ("reply_unit", ""),
             ("turns_cursor", ""),
             ("reply_offset", ""),
@@ -6918,6 +6919,8 @@ pub struct DiscussionDocument {
     pub transcribed_by: Option<TranscribedByOut>,
     #[serde(default = "default_discussion_document_participants")]
     pub participants: Vec<DiscussionParticipant>,
+    #[serde(default = "default_discussion_document_participant_count")]
+    pub participant_count: Integer,
     #[serde(default = "default_discussion_document_turns")]
     pub turns: Vec<Turn>,
     #[serde(default = "default_discussion_document_next_turns_cursor")]
@@ -7251,6 +7254,12 @@ pub struct KnowledgeGetInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_participant_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub include_hidden: Option<bool>,
@@ -7307,6 +7316,7 @@ impl KnowledgeGetInput {
             lines: None,
             chars: None,
             reply_unit: None,
+            reply_participant_offset: None,
             include_hidden: None,
             include_turns: None,
             turns_cursor: None,
@@ -7398,6 +7408,17 @@ impl KnowledgeGetInput {
     }
     pub fn reply_unit_null(mut self) -> Self {
         self.reply_unit = Some(None);
+        self
+    }
+    pub fn reply_participant_offset(
+        mut self,
+        reply_participant_offset: impl Into<Integer>,
+    ) -> Self {
+        self.reply_participant_offset = Some(Some(reply_participant_offset.into()));
+        self
+    }
+    pub fn reply_participant_offset_null(mut self) -> Self {
+        self.reply_participant_offset = Some(None);
         self
     }
     pub fn include_hidden(mut self, include_hidden: bool) -> Self {
@@ -133289,6 +133310,9 @@ fn default_discussion_participant_email() -> Option<String> {
 }
 fn default_discussion_document_participants() -> Vec<DiscussionParticipant> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_discussion_document_participant_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_discussion_document_turns() -> Vec<Turn> {
     serde_json::from_str("[]").expect("schema default")

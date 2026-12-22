@@ -352,6 +352,7 @@
   "knowledge.get::include_per_item": 1,
   "knowledge.get::reply_item_offset": 1,
   "knowledge.get::reply_offset": 1,
+  "knowledge.get::reply_participant_offset": 1,
   "knowledge.get::reply_set": 1,
   "knowledge.get::reply_unit": 1,
   "knowledge.grep::include_per_item": 1,

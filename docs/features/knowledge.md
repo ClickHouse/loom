@@ -4001,7 +4001,8 @@ give and the command that adds the source with the flag, and writes nothing.
 
 `knowledge.get` answers a transcript's `discussion`: its precision, participants and
 recording files, and with `include_turns: true` a page of 200 turns and a
-`next_turns_cursor` to read the next. In the Python SDK it is
+`next_turns_cursor` to read the next. A paged read serves the participants once, on its
+first pages, and every page counts them in `participant_count`. In the Python SDK it is
 `agent.knowledge.get(uri, include_turns=True)`; `loom docs cat --turns <address>`
 prints each turn's speaker, offset, UTC time and text; the Documents page's preview lists the
 turns above the extracted text.

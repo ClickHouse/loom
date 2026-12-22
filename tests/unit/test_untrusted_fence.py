@@ -929,12 +929,14 @@ def _copied_document(
     text: str,
     *,
     people: int | None = None,
+    emails: bool = False,
     source_uri: str = _MEETING,
     tags: tuple[str, ...] = (),
 ) -> None:
     """`knowledge.get` of `source_uri` reads a document copied from outside Loom that holds
-    `text` and `tags`, a meeting with `people` participants unless None, its marks,
-    drafts and rules read as none."""
+    `text` and `tags`, a meeting with `people` participants unless None, each with an
+    email as a namespace admin is served it when `emails`, its marks, drafts and rules
+    read as none."""
     from datetime import UTC, datetime
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -962,12 +964,20 @@ def _copied_document(
         else DiscussionDocument(
             kind="meeting",
             time_precision="turn",
-            participants=[DiscussionParticipant(name=f"Participant {n}") for n in range(people)],
+            participants=[
+                DiscussionParticipant(
+                    name=f"Participant {n}",
+                    email=f"participant.{n}@north-gate.example.com" if emails else None,
+                )
+                for n in range(people)
+            ],
+            participant_count=people,
         )
     )
 
     async def discussion(*_args: object) -> tuple[DiscussionDocument | None, None]:
-        return meeting, None
+        # Each read builds its own: the page it serves holds its share of the participants.
+        return (meeting.model_copy(deep=True) if meeting is not None else None), None
 
     monkeypatch.setattr(document_reads, "_discussion", discussion)
     monkeypatch.setattr(
@@ -1020,13 +1030,14 @@ def test_a_copied_meeting_s_page_counts_its_fences_and_names_the_next_page(
 def test_a_copied_meeting_with_many_participants_is_served_in_pages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With 450 participants the fenced names take most of the transport ceiling
-    (`mcp_reply_max_chars`). Each page left for the text still fits it and names the next,
-    and the pages join to the text."""
+    """With 450 participants the fenced names take most of the first page under the
+    transport ceiling (`mcp_reply_max_chars`). The text left for that page still fits it
+    and names the next; the pages after it serve no participant, and the pages join to
+    the text."""
     from server.settings import settings
     from server.transport import mcp_tools
 
-    text = _meeting_text(500)
+    text = _meeting_text(2_000)
     _copied_document(monkeypatch, text, people=450)
     call = _claude_code(monkeypatch)
     arguments: dict[str, Any] = {"source_uri": _MEETING, "namespace": "team"}
@@ -1046,6 +1057,8 @@ def test_a_copied_meeting_with_many_participants_is_served_in_pages(
     assert "".join(served) == text
     assert all(_sent_size(p) <= settings.mcp_reply_max_chars for p in pages)
     assert pages[-1]["structuredContent"]["complete"] is True
+    people = [len(p["structuredContent"]["discussion"].get("participants", [])) for p in pages]
+    assert people == [450] + [0] * (len(pages) - 1)
 
 
 def test_a_copied_document_s_frontmatter_keys_reach_claude_code_fenced(
@@ -1181,49 +1194,14 @@ def test_a_mirrored_repository_document_s_notes_name_its_path_over_http(
     assert got.text_owner is not None and got.text_owner.repo_path == path
 
 
-def test_a_copied_meeting_past_the_transport_ceiling_names_the_budget_that_serves_it(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """With 600 participants the fenced fields of a copied meeting are past the transport
-    ceiling (`mcp_reply_max_chars`) before any text: the read is refused as the ceiling's,
-    naming the least budget a page needs. Once an operator raises the ceiling, a read at
-    that budget is served within it and names the next page."""
-    from server.settings import settings
-    from server.transport import mcp_tools
-
-    text = _meeting_text(200)
-    _copied_document(monkeypatch, text, people=600)
-    call = _claude_code(monkeypatch)
-    arguments: dict[str, Any] = {"source_uri": _MEETING, "namespace": "team"}
-    ceiling = settings.mcp_reply_max_chars
-    try:
-        refused = call("loom_fetch", arguments)
-        least = refused["structuredContent"]["min_reply_chars"]
-        monkeypatch.setattr(settings, "mcp_reply_max_chars", 2 * least)
-        page = call("loom_fetch", {**arguments, "reply_chars": least})
-    finally:
-        mcp_tools._INSTRUCTED.clear()
-    assert refused["isError"] is True
-    error = refused["structuredContent"]
-    assert error["reason"] == "reply_budget_too_small"
-    assert error["bound_by"] == "transport_ceiling"
-    assert least > ceiling
-    assert not page.get("isError")
-    sent = page["structuredContent"]
-    assert len(sent["discussion"]["participants"]) == 600
-    served = prompt_fence.fence_parts(sent["content"])[1]
-    assert served and text.startswith(served)
-    assert sent["cut"]["next"]["arguments"]["arguments"]["reply_offset"] == len(served)
-    assert _sent_size(page) <= least
-
-
 def test_a_copied_meeting_over_http_is_planned_as_http_sends_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """HTTP sends a copied document as it is, with no fence and no note, so `knowledge.get`
-    plans its page unfenced there (`ReplyBudget.fences_copied_text`): a meeting of 600 participants
-    that MCP refuses at a `reply_chars` its fenced fields are past is served over HTTP at
-    the same `reply_chars`, in a page within the unfenced measure that names the next."""
+    plans its page unfenced there (`ReplyBudget.fences_copied_text`): at a `reply_chars`
+    where MCP's first page of a meeting of 600 participants holds only some of them beside
+    its text, their fenced names past the budget, HTTP's holds all 600 and text, in a page
+    within the unfenced measure that names the next."""
     import asyncio
 
     from server.code.domain.units import reply_chars
@@ -1238,7 +1216,7 @@ def test_a_copied_meeting_over_http_is_planned_as_http_sends_it(
     arguments = {"source_uri": _MEETING, "namespace": "team", "reply_chars": budget}
     call = _claude_code(monkeypatch)
     try:
-        refused = call("loom_fetch", arguments)
+        fenced = call("loom_fetch", arguments)
     finally:
         mcp_tools._INSTRUCTED.clear()
     asked = KnowledgeGetInput.model_validate({"org": "acme", **arguments})
@@ -1248,12 +1226,15 @@ def test_a_copied_meeting_over_http_is_planned_as_http_sends_it(
             return await document_reads.handle_knowledge_get(asked)
 
     page = asyncio.run(over_http())
-    assert refused["isError"] is True
-    assert refused["structuredContent"]["reason"] == "reply_budget_too_small"
+    sent = fenced["structuredContent"]
+    assert 0 < len(sent["discussion"]["participants"]) < 600
+    assert text.startswith(prompt_fence.fence_parts(sent["content"])[1])
+    assert _sent_size(fenced) <= budget
     assert page.discussion is not None and len(page.discussion.participants) == 600
     assert page.content and text.startswith(page.content)
     assert page.cut is not None and page.cut.next is not None
     assert page.cut.next.arguments["reply_offset"] == len(page.content)
+    assert "reply_participant_offset" not in page.cut.next.arguments
     assert reply_chars(page.model_dump(mode="json")) <= budget
 
 

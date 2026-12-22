@@ -47,7 +47,7 @@ from server.core.read_envelope import (
 from server.core.tag_sql import list_tag_filter
 from server.embedding import get_embedder
 from server.knowledge.api.models_anchors import DraftOut, MarkOut
-from server.knowledge.api.models_discussion import DiscussionDocument
+from server.knowledge.api.models_discussion import DiscussionDocument, DiscussionParticipant
 from server.knowledge.api.models_knowledge import (
     GET_NARROW,
     DocumentPassage,
@@ -1624,9 +1624,12 @@ def _fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     """Serve in `output` the page of the span the read asks for (`chars`, `lines`, else
     the whole text) from `reply_offset`, cut to what the reply budget leaves once every
     other field is filled: its text, its passages, the `range` it covers, whether the
-    pages read cover the whole text and, for a cut, the `cut.next` that reads on. With no
-    budget the page is the rest of the span. An answer with no text is left as it is.
-    Raises `ReplyBudgetTooSmallError` when the budget leaves no room for the text."""
+    pages read cover the whole text and, for a cut, the `cut.next` that reads on. A
+    meeting's or chat's participants are served on the read's first pages alone
+    (`_page_participants`), as many as fit beside a page of text. With no budget the page
+    is the rest of the span. An answer with no text is left as it is. Raises
+    `ReplyBudgetTooSmallError` when the budget leaves no room for the text, or for the
+    longest participant left beside it."""
     served = output._served
     if served is None:
         return
@@ -1637,14 +1640,18 @@ def _fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     ):
         output.set_changed = True
     budget = current_budget()
-    page = _planned(text, req, budget, output, input)
+    people, served_before = _page_participants(output, input)
+    page, kept = _planned(text, req, budget, output, input, people)
+    left = len(people) - kept
+    if output.discussion is not None:
+        output.discussion.participants = people[:kept]
     output.content = page.content
     output.hidden_passages = _passages_out(_in_span(served.passages, page))
     output.bidi_controls = len(invisible_chars.BIDI.findall(page.content))
     output.range = _served_range(text, page)
-    output.complete = req.start == 0 and page.end == total and not output.set_changed
+    output.complete = req.start == 0 and page.end == total and not left and not output.set_changed
     output.evidence = "complete" if output.complete else "partial"
-    if page.end < req.end:
+    if page.end < req.end or left:
         # A chain keeps naming the text its first page read, so every later page of a
         # changed document says so.
         first = input.reply_set or fetch_page.version_digest(output.doc_id or "", text)
@@ -1652,8 +1659,36 @@ def _fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
         output.cut = Cut(
             reason=budget.cut_reason,
             remaining=req.end - page.end,
-            next=_next_call(input, page.end - req.start, first, "chars"),
+            next=_next_call(
+                input,
+                page.end - req.start,
+                first,
+                "chars",
+                participants=served_before + kept if left else None,
+            ),
         )
+
+
+def _page_participants(
+    output: KnowledgeGetOutput, input: KnowledgeGetInput
+) -> tuple[list[DiscussionParticipant], int]:
+    """The participants of the meeting or chat `output` answers that this page may serve,
+    and how many earlier pages of the read served. A read serves each once: its first page
+    (no `reply_offset` or `turns_cursor`) from the first, a page `cut.next` names while some
+    are left from its `reply_participant_offset`, and any other page none, the first
+    pages having served them (a `cut.next` of a build that served every participant on
+    each page names no offset, and its first page served them all)."""
+    found = output.discussion
+    if found is None:
+        return [], 0
+    held = found.participants
+    if input.reply_participant_offset is not None:
+        start = min(input.reply_participant_offset, len(held))
+    elif input.reply_offset is None and input.turns_cursor is None:
+        start = 0
+    else:
+        start = len(held)
+    return held[start:], start
 
 
 def _planned(
@@ -1662,23 +1697,64 @@ def _planned(
     budget: ReplyBudget,
     output: KnowledgeGetOutput,
     input: KnowledgeGetInput,
-) -> fetch_page.Page:
+    people: Sequence[DiscussionParticipant],
+) -> tuple[fetch_page.Page, int]:
     """The page of `req` in `text` that `budget` leaves room for once every other field of
-    `output` is measured; with no budget, the rest of the span."""
+    `output` is measured, and how many of `people`, the participants the page may serve,
+    it holds: as many as fit beside a page of text (`fetch_page.PAGE_MIN_CHARS`), so a page
+    that reads on starts past the first page's text, as every continuation does
+    (`read_envelope.continues`). With no budget, the rest of the span and every one of
+    them. A budget with no room for the longest participant left beside that text is
+    refused, so a walk at a budget that served a page is not refused for a participant
+    later. The refusal names the least budget with room for both and, as a refusal of a
+    page of text alone does, a page of text more (`_page_refused`), which covers the
+    call's own `reply_chars` a retry adds to the page's `cut.next`."""
     if budget.chars is None:
-        return fetch_page.plan_page(text, req, None)
+        return fetch_page.plan_page(text, req, None), len(people)
     assert budget.bound_by is not None  # a budget that holds chars names what set it
-    without = _without_text(output, input, req, fenced=budget.fences_copied_text)
+    fenced = budget.fences_copied_text
+    without = _without_text(output, input, req, fenced=fenced)
     room = budget.chars - without - fetch_page.PAGE_MARGIN_CHARS
+    kept = 0
+    if people:
+        costs = _participant_chars(output, people, fenced=fenced)
+        spare = room - fetch_page.PAGE_MIN_CHARS  # what the page's text leaves them
+        if max(costs) > spare:
+            raise _page_refused(budget, budget.chars - spare + max(costs))
+        for cost in costs:
+            if cost > spare:
+                break
+            kept, spare = kept + 1, spare - cost
+        room = spare + fetch_page.PAGE_MIN_CHARS
     try:
-        return fetch_page.plan_page(text, req, room)
+        return fetch_page.plan_page(text, req, room), kept
     except fetch_page.PageTooSmall:
-        raise ReplyBudgetTooSmallError(
-            min_reply_chars=budget.chars - room + fetch_page.PAGE_MIN_CHARS,
-            bound_by=budget.bound_by,
-            chars=budget.chars,
-            narrow=GET_NARROW,
-        ) from None
+        raise _page_refused(budget, budget.chars - room) from None
+
+
+def _page_refused(budget: ReplyBudget, least: int) -> ReplyBudgetTooSmallError:
+    """The refusal of a page whose text has no room below `least` characters: it names the
+    budget that holds a page of text past them (`fetch_page.PAGE_MIN_CHARS`)."""
+    assert budget.chars is not None and budget.bound_by is not None  # a page planned to it
+    return ReplyBudgetTooSmallError(
+        min_reply_chars=least + fetch_page.PAGE_MIN_CHARS,
+        bound_by=budget.bound_by,
+        chars=budget.chars,
+        narrow=GET_NARROW,
+    )
+
+
+def _participant_chars(
+    output: KnowledgeGetOutput, people: Sequence[DiscussionParticipant], *, fenced: bool
+) -> list[int]:
+    """What each of `people` adds to `output`'s measure (`units.reply_chars`), with the
+    separator before it: fenced as `_without_text` measures the rest of a copied document
+    when the transport sends it `fenced`."""
+    sent: list[Any] = [p.model_dump(mode="json") for p in people]
+    if fenced and sent:
+        held = {"source_class": output.source_class, "participants": sent}
+        sent = prompt_fence.fence_untrusted(held, prompt_fence.new_nonce())[0]["participants"]
+    return [units.reply_chars(p) + len(", ") for p in sent]
 
 
 def _page_request(input: KnowledgeGetInput, text: str) -> fetch_page.PageRequest:
@@ -1721,19 +1797,22 @@ def _without_text(
     *,
     fenced: bool,
 ) -> int:
-    """What the answer takes without its text, as `units.reply_chars` measures a reply:
-    with every passage of the span at its offset in the text, and the longest `range`,
-    count of controls and `cut` the read can name. When the transport sends it `fenced`
-    (`ReplyBudget.fences_copied_text`, MCP), a document copied from outside Loom is
-    measured as the reply fences it (`prompt_fence.fence_untrusted`): its fields fenced,
-    the fence its text sits in, and the line before the text block that says what the
-    markers mean."""
+    """What the answer takes without its text and its participants, as
+    `units.reply_chars` measures a reply: with every passage of the span at its offset in
+    the text, and the longest `range`, count of controls and `cut` the read can name. When
+    the transport sends it `fenced` (`ReplyBudget.fences_copied_text`, MCP), a document
+    copied from outside Loom is measured as the reply fences it
+    (`prompt_fence.fence_untrusted`): its fields fenced, the fence its text sits in, and
+    the line before the text block that says what the markers mean."""
     total = output.body_total or 0
     lines = max(output.line_count or 0, 1)
     served = output._served
     passages = served.passages if served is not None else ()
+    found = output.discussion
+    count = len(found.participants) if found is not None else 0  # every one, before the page
     skeleton = output.model_copy(
         update={
+            "discussion": found.model_copy(update={"participants": []}) if found else None,
             "content": _TEXT_STAND_IN,
             "hidden_passages": _passages_out(
                 [p for p in passages if p.end > req.start and p.start < req.end]
@@ -1747,7 +1826,13 @@ def _without_text(
             "cut": Cut(
                 reason="transport_ceiling",
                 remaining=total,
-                next=_next_call(input, total, "0" * fetch_page.DIGEST_CHARS, "chars"),
+                next=_next_call(
+                    input,
+                    total,
+                    "0" * fetch_page.DIGEST_CHARS,
+                    "chars",
+                    participants=count or None,
+                ),
             ),
         }
     )
@@ -1760,13 +1845,19 @@ def _without_text(
 
 
 def _next_call(
-    input: KnowledgeGetInput, offset: int, digest: str, unit: Literal["chars", "passages"]
+    input: KnowledgeGetInput,
+    offset: int,
+    digest: str,
+    unit: Literal["chars", "passages"],
+    *,
+    participants: int | None = None,
 ) -> NextCall:
     """The call that reads on from `offset` `unit`s into the span (characters) or the
     passages: the same address, the fields that select the same text and span, the call's
-    own `reply_chars`, and the digest of what this page read. A read at a past time also
-    names the instant and the unit, since the answer there can change form between pages
-    (`KnowledgeGetInput.reply_unit`)."""
+    own `reply_chars`, the digest of what this page read and, while some of a meeting's
+    participants are left, how many the pages so far served (`participants`). A read at a
+    past time also names the instant and the unit, since the answer there can change form
+    between pages (`KnowledgeGetInput.reply_unit`)."""
     arguments: dict[str, Any] = {"source_uri": input.source_uri, "namespace": input.namespace}
     if input.include_superseded:
         arguments["include_superseded"] = True
@@ -1788,6 +1879,8 @@ def _next_call(
     if input.known_as_of is not None or input.revision is not None:
         arguments["reply_unit"] = unit
     arguments.update(reply_offset=offset, reply_set=digest)
+    if participants is not None:
+        arguments["reply_participant_offset"] = participants
     return NextCall(op="knowledge.get", arguments=arguments)
 
 

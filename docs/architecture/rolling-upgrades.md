@@ -14464,6 +14464,26 @@ in ClickHouse as before.
      `tests/unit/test_source_freshness.py` the dating of a state N-1 wrote; the
      mixed-version gate does not check this rule.
 
+644. **A meeting's participants once a read** (no migration; wire change:
+     `reply_participant_offset` on `knowledge.get`, `participant_count` on its
+     `discussion`): N serves a meeting's or chat's participants once a read. Its first
+     page serves as many as fit beside a page of text, and while some are left its
+     `cut.next` names how many were served in `reply_participant_offset` beside the
+     `reply_offset` its text reads on from. Every later page, and a page of turns read by
+     `turns_cursor`, serves none, and each page counts them in `participant_count`. N-1
+     serves every participant on each page and names no `reply_participant_offset`. A
+     `cut.next` or `next_turns_cursor` N-1 wrote that lands on N is served with no
+     participant, which N-1's first page served whole. A `cut.next` N wrote while
+     participants are left that lands on N-1 is answered as N-1 answers a page at that
+     `reply_offset`, every participant again, with `reply_participant_offset` named in
+     `ignored_args`: the SDKs raise `NotAppliedError` (`APPLIED_FIELDS`), and an MCP
+     agent reads `ignored_args`; there a meeting whose participants pass the transport
+     ceiling is refused as N-1 refuses it. Any other page N names, N-1 serves with every
+     participant, as it serves its own pages. An N-1 answer carries no
+     `participant_count`. Nothing is stored, so a rollback leaves nothing behind.
+     `tests/unit/test_meeting_participants_paging.py` checks N's side, a continuation
+     without the offset included; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

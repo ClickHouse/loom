@@ -8424,6 +8424,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_turns": "",
         "lines": "",
         "machine_authored": "",
+        "reply_participant_offset": "",
         "reply_unit": "",
         "turns_cursor": "",
         "reply_offset": "",
@@ -21254,6 +21255,7 @@ class KnowledgeGetInput(TypedDict, total=False):
     lines: NotRequired[Optional["LineRange"]]
     chars: NotRequired[Optional["CharRange"]]
     reply_unit: NotRequired[Optional[Literal["chars", "passages"]]]
+    reply_participant_offset: NotRequired[Optional[int]]
     include_hidden: NotRequired[bool]
     include_turns: NotRequired[bool]
     turns_cursor: NotRequired[Optional[str]]
@@ -21293,6 +21295,7 @@ class KnowledgeGetBody(TypedDict, total=False):
     lines: NotRequired[Optional["LineRange"]]
     chars: NotRequired[Optional["CharRange"]]
     reply_unit: NotRequired[Optional[Literal["chars", "passages"]]]
+    reply_participant_offset: NotRequired[Optional[int]]
     include_hidden: NotRequired[bool]
     include_turns: NotRequired[bool]
     turns_cursor: NotRequired[Optional[str]]
@@ -21457,6 +21460,7 @@ class DiscussionDocument(TypedDict, total=False):
     low_confidence_spans: NotRequired[list["LowConfidenceSpan"]]
     transcribed_by: NotRequired[Optional["TranscribedByOut"]]
     participants: NotRequired[list["DiscussionParticipant"]]
+    participant_count: NotRequired[int]
     turns: NotRequired[list["Turn"]]
     next_turns_cursor: NotRequired[Optional[str]]
 

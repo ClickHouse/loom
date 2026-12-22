@@ -373,6 +373,16 @@ Participant emails go to the namespace's admins only (`authz.row_reach` with the
 role); anyone else reads `null`. The Python SDK's `knowledge.get(include_turns=True)`,
 `loom docs cat --turns` and the Documents page's turn list read the same op.
 
+A read serves each participant once (`document_reads._fit_page`). Its first page, a call
+with no `reply_offset` or `turns_cursor`, serves them from the first. Past the reply budget
+a page holds as many as fit beside a page of text (`fetch_page.PAGE_MIN_CHARS`), and its
+`cut.next` names how many the pages so far served in `reply_participant_offset` beside the
+`reply_offset` its text reads on from, which is past 0 as on every continuation. Every
+later page, and every page of turns read by `turns_cursor`, serves none, and each page
+counts them in `participant_count`. A budget with no room for the longest participant left
+beside a page of text is refused with the least budget that has room for both, so a walk
+at a budget that served a page is not refused for a participant later.
+
 ## Hits
 
 Every read that serves a chunk, a passage or a quote's place answers `discussion` on it

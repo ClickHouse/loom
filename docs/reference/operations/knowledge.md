@@ -583,6 +583,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card.
 | `lines` | `LineRange \| None` | `None` | Only these lines of the text (from 1), split at each line feed. |
 | `chars` | `CharRange \| None` | `None` | Only these characters of the text (from 0, `end` exclusive), as `body_total` counts them. |
 | `reply_unit` | `Literal['chars', 'passages'] \| None` | `None` | Sent by the `cut.next` of a read at a past time, never set by a caller: what its `reply_offset` counts, characters of the span the read asks for (`chars`) or passages of an earlier ingestion (`passages`); a read of now counts characters. |
+| `reply_participant_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: how many of a meeting's or chat's participants earlier pages served, while some are left. |
 | `include_hidden` | `bool` | `False` | Hidden text Also return the passages the original hid, each listed in hidden_passages. |
 | `include_turns` | `bool` | `False` | Also return every turn of a meeting or chat document, 200 a page, in `discussion.turns`, each with its char range in the whole document's text; false returns the discussion fields without turns. |
 | `turns_cursor` | `str \| None` | `None` | The `discussion.next_turns_cursor` of the page before, to read the next 200 turns; needs include_turns. |
@@ -653,7 +654,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card.
 | `hidden_passages` | `list[HiddenPassageOut]` | The passages present in `content` that the original hid (hidden slides and sheets, and every one with include_hidden), offsets into `content`. |
 | `bidi_controls` | `int` | The bidirectional control characters `content` holds, kept as written: they can make text read in another order than it is stored. |
 | `machine_omitted` | `int` | With machine_authored `exclude`: the turns bots or agents wrote left out of `content`, or 1 when one of them wrote the whole document. |
-| `discussion` | `DiscussionDocument \| None` | The document's meeting or chat fields: kind, topic, participants, links, time precision and, with include_turns, a page of turns; null for any other document, on a read at a past time, and when its turn map could not be read on a read… |
+| `discussion` | `DiscussionDocument \| None` | The document's meeting or chat fields: kind, topic, participants (on the read's first pages), links, time precision and, with include_turns, a page of turns; null for any other document, on a read at a past time, and when its turn map… |
 | `truncated` | `bool` | True when the reply holds part of the span asked for: `cut` says where it stopped. |
 | `cut` | `Cut \| None` | Where the reply stopped, with `cut.next`, the call that reads on. |
 | `set_changed` | `bool \| None` | True when the text a continuation read is not the text its first page read (the document changed): the pages do not join, and `complete` is false. |
