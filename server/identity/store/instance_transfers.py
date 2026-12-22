@@ -174,7 +174,8 @@ async def open_transfers(
     ones whose run may have stopped (its lease tells), and uploads that took no part since
     `idle_before`. The worker reads each again by id once it holds its lease. An export or
     import the org index names a `refused` org for (`org_registry.work_refused`) waits
-    and takes no slot; an upload writes no org's rows and never waits."""
+    and takes no slot; an upload writes no org's rows and never waits, nor does an absorb,
+    whose own check refuses an org held here in any state (`instance_jobs._checked_orgs`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"limit": limit, "idle": idle_before}
     waiting = ""
@@ -182,7 +183,7 @@ async def open_transfers(
         name = f"refused{n or ''}"
         params[name] = some
         waiting += (
-            f" AND (kind = 'upload' OR id NOT IN (SELECT transfer_id FROM {ORGS} "
+            f" AND (kind IN ('upload', 'absorb') OR id NOT IN (SELECT transfer_id FROM {ORGS} "
             f"WHERE org IN {{{name}:Array(String)}}))"
         )
     rows: list[dict[str, Any]] = await ch.query_all(

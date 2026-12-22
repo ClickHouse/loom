@@ -780,8 +780,12 @@ class _Unit:
         ]
         if self.relocated:
             assert self.a.relocation is not None
+            # Each key's latest version's object: a re-upload names a new one, and the sweep
+            # deletes a replaced row's. A replaced row copied with its part names a place
+            # here that no read serves (blobs reads a key's newest row) until a merge.
+            final = " FINAL" if self.table.collapsing else ""
             for (uri,) in self.src.query(
-                f"SELECT DISTINCT location FROM {source} WHERE {where} AND location != ''",
+                f"SELECT DISTINCT location FROM {source}{final} WHERE {where} AND location != ''",
                 parameters=params,
             ).result_rows:
                 self.a.relocation.copy(str(uri))

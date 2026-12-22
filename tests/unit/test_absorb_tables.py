@@ -1112,6 +1112,26 @@ def _found(src: _Located) -> dict[str, tuple[int, dict[str, str]]]:
     return {"ClickHouse": instance_absorb._bucket_objects(src, "loom", ["globex"])}
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_object_probe_counts_and_reads_each_original_s_latest_version() -> None:
+    """A re-upload names a new object, and the sweep deletes the one the replaced row
+    named, which an unmerged part still holds: the probe counts the original once and
+    reads the latest version's object, which the copy takes."""
+    root, sha = "s3://team/loom/originals", "a" * 64
+    replaced, latest = (f"{root}/globex/team/{sha}/{w}" for w in ("w1", "w2"))
+    inserts = (
+        "INSERT INTO loom.document_blobs (org, namespace, sha256, created_at, location) "
+        f"VALUES ('globex', 'team', '{sha}', '2030-01-0{day} 00:00:00', '{location}')"
+        for day, location in ((1, replaced), (2, latest))
+    )
+    stopped = "SYSTEM STOP MERGES loom.document_blobs"
+    local = LocalCH(ddl("document_blobs"), ddl("blob_uploads"), stopped, *inserts)
+    assert instance_absorb._bucket_objects(migration_client(local), "loom", ["globex"]) == (
+        1,
+        {root: latest},
+    )
+
+
 def test_originals_in_the_source_s_bucket_refuse_a_deployment_with_none_to_copy_them_into(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

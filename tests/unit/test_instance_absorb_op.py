@@ -11,6 +11,7 @@ import re
 import threading
 import time
 import uuid
+from datetime import datetime
 from typing import Any, get_args
 
 import pytest
@@ -33,6 +34,7 @@ from server.identity.domain import absorb_source, transfer_jobs
 from server.identity.store import pg_transfers
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.principals import acting_as, principal
 from tests.unit.test_instance_transfers import _pass, _Store, ledger  # noqa: F401 — the fixture
 
@@ -738,6 +740,35 @@ async def test_a_pass_that_only_deletes_copies_saves_and_indexes_the_orgs_it_del
     assert fleet.rows[t.id]["status"] == "done"
     assert fleet.rows[t.id]["orgs"] == ["acme"]
     assert ("acme", t.id) in fleet.orgs
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_the_scan_takes_an_absorb_of_an_org_held_back_here_for_its_check() -> None:
+    """An org held back here (suspended) holds back an export of it, never an absorb:
+    the absorb's own check refuses an org held here in any state
+    (`instance_jobs._checked_orgs`), which an absorb the scan never took would not reach,
+    queued for ever."""
+    from server.identity.store import instance_transfers as transfers
+
+    queued = (
+        "INSERT INTO loom.instance_transfers (id, kind, status, created_at, expires_at) "
+        "VALUES ('e', 'export', 'queued', '2030-01-01 00:00:00', '2100-01-01 00:00:00'), "
+        "('a', 'absorb', 'queued', '2030-01-01 00:00:01', '2100-01-01 00:00:00')"
+    )
+    indexed = (
+        "INSERT INTO loom.instance_transfer_orgs (transfer_id, org, expires_at) "
+        "VALUES ('e', 'acme', '2100-01-01 00:00:00'), ('a', 'acme', '2100-01-01 00:00:00')"
+    )
+    local = LocalCH(ddl("instance_transfers"), ddl("instance_transfer_orgs"), queued, indexed)
+    idle = datetime(2030, 1, 1)
+    for refused, ids in ((["acme"], ["a"]), ([], ["e", "a"])):
+        rows = await transfers.open_transfers(
+            10,
+            idle,
+            refused=refused,
+            ch=local,  # type: ignore[arg-type]
+        )
+        assert [r["id"] for r in rows] == ids, refused
 
 
 async def test_a_refused_absorb_fails_with_its_report_and_keeps_no_credentials(

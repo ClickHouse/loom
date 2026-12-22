@@ -467,7 +467,13 @@ class Table:
 
     @property
     def collapsing(self) -> bool:
-        return bool(_COLLAPSING.search(self.engine))
+        return collapses(self.engine)
+
+
+def collapses(engine: str) -> bool:
+    """Whether `engine` collapses a key's rows at a merge, which a read with FINAL does
+    at once."""
+    return bool(_COLLAPSING.search(engine))
 
 
 def _listed(client: Any, database: str) -> dict[str, tuple[str, str, str]]:

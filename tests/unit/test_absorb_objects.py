@@ -14,7 +14,7 @@ from server.cli import consolidate_ch as cc
 from server.cli import move_ch
 from server.core import object_store
 from server.settings import settings
-from tests.unit.clickhouse_local import CLICKHOUSE, run
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 SHA = "a" * 64
 SOURCES = [
@@ -178,6 +178,53 @@ def test_a_partition_s_originals_are_copied_before_its_rows_and_its_rows_name_th
         None,
     )
     assert bare.relocated == set()
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize(
+    ("name", "engine"),
+    [("document_blobs", "ReplacingMergeTree(created_at)"), ("blob_uploads", "MergeTree")],
+)
+def test_a_partition_s_copy_takes_the_object_of_each_original_s_latest_version(
+    monkeypatch: pytest.MonkeyPatch, name: str, engine: str
+) -> None:
+    """A re-upload names a new object, and the sweep deletes the one the replaced row
+    named, which an unmerged part still holds: the copy takes the latest version's object,
+    where a copy of the deleted one would fail the pass. Each upload record is a row of
+    its own, and the copy takes the object of each."""
+    replaced, latest = (f"s3://team/loom/originals/acme/docs/{SHA}/{w}" for w in ("w1", "w2"))
+    setup = [
+        ddl(name),
+        f"SYSTEM STOP MERGES loom.{name}",
+        *(
+            f"INSERT INTO loom.{name} (org, namespace, sha256, created_at, location) "
+            f"VALUES ('acme', 'docs', '{SHA}', '2030-01-0{day} 00:00:00', '{location}')"
+            for day, location in ((1, replaced), (2, latest))
+        ),
+    ]
+    columns = (move_ch.Column("org", "String", ""), move_ch.Column("location", "String", ""))
+    table = move_ch.Table(name, engine, columns)
+
+    class Src:
+        def query(self, sql: str, parameters: Any = None) -> Any:
+            if "FROM system.parts" in sql:
+                return argparse.Namespace(result_rows=[("all_1_1_0",)])
+            rows = [tuple(r.values()) for r in run(setup, sql, parameters)]
+            return argparse.Namespace(result_rows=rows)
+
+    class Dst:
+        def raw_insert(self, **_: Any) -> Any:
+            return argparse.Namespace(written_rows=2)
+
+    monkeypatch.setattr(move_ch, "stream", lambda *args, **kwargs: iter(()))
+    monkeypatch.setattr(cc, "org_tally", lambda *a, **k: (2, 0))
+    reloc = ao.Relocation("s3://central/loom")
+    copied: list[str] = []
+    monkeypatch.setattr(reloc, "copy", copied.append)
+    endpoint = move_ch.Endpoint("x", "loom", lambda: None, "server")
+    a = cc.Absorb(endpoint, endpoint, ["acme"], "r", "absorb:d:acme", None, relocation=reloc)
+    cc._Unit(a, Src(), Dst(), table, table, None)._stage("all", "staging")
+    assert sorted(copied) == ([latest] if table.collapsing else [replaced, latest])
 
 
 def test_the_postgres_copy_names_each_copy_in_place_of_the_source_s_object() -> None:

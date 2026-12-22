@@ -503,7 +503,10 @@ instead of replacing:
   while a copy runs, and the next run resumes from the record. The source's orgs are named
   in the transfer's org index before a row of them lands, so an erasure of one finds the
   absorb; they are read once the source passed the checks a pass runs first, so a source
-  of another version is refused for it before a table it may lack is read. No replica
+  of another version is refused for it before a table it may lack is read. An org held
+  back here (suspended) holds back no absorb, as it holds an export of it: the worker's
+  scan takes the absorb (`instance_transfers.open_transfers`), and its own check refuses
+  an org held here in any state. No replica
   serves or runs an absorb until every replica runs the migration that adds the two
   columns (`ABSORB_MIGRATION`): an older worker would read one as an upload. The CLI's
   last pass refuses while a live replica runs below that migration or no heartbeat is
@@ -522,7 +525,11 @@ instead of replacing:
   then reads and erases its own objects, and the source deleting its copy of an org
   deletes none of them. A copy whose rows took longer than half of
   `document_blob_min_age_seconds` to land is copied again, since the blob GC deletes an
-  original no row names once it is that old.
+  original no row names once it is that old. The copy, and the check that this
+  deployment's credentials read the source's objects, take each original's latest version
+  (`FINAL` on `document_blobs`): a re-upload names a new object, and the source's sweep
+  deletes the one a replaced row named, which an unmerged part may still hold. That row
+  lands naming a place here that no read serves, as a read takes a key's newest row.
 - **What it refuses.** Two deployments of different types or versions, a source whose
   switch to Postgres has begun and not finished (`migrating`), an org name that names no
   tenant, or one the source holds no namespace of and no earlier pass of the absorb copied

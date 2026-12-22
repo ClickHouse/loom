@@ -1260,12 +1260,24 @@ def _refuse_custom_retention(
 
 def _bucket_objects(src: Any, database: str, orgs: list[str]) -> tuple[int, dict[str, str]]:
     """How many rows of the source's ClickHouse name originals it keeps as objects in its
-    bucket (document_object_store=s3), and one object under each root."""
+    bucket (document_object_store=s3), and one object under each root. A table whose
+    merges collapse a key's rows is read with FINAL, as the copy reads its objects: a
+    re-upload names a new object, and the sweep deletes the one a replaced row named."""
+    from server.cli import move_ch
+
+    engines = dict(
+        src.query(
+            "SELECT name, engine FROM system.tables WHERE database = {db:String} "
+            "AND name IN {tables:Array(String)}",
+            parameters={"db": database, "tables": list(absorb_objects.CH_TABLES)},
+        ).result_rows
+    )
     count, roots = 0, dict[str, str]()
     for table in absorb_objects.CH_TABLES:
+        final = " FINAL" if move_ch.collapses(str(engines.get(table, ""))) else ""
         for root, n, sample in src.query(
             f"SELECT {absorb_objects.CH_ROOT} AS root, count(), any(location) "
-            f"FROM `{database}`.`{table}` WHERE org IN {{orgs:Array(String)}} "
+            f"FROM `{database}`.`{table}`{final} WHERE org IN {{orgs:Array(String)}} "
             "AND location != '' GROUP BY root",
             parameters={"orgs": orgs},
         ).result_rows:

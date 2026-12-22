@@ -116,7 +116,7 @@ class _Store:
                 r["status"] in ("queued", "running")
                 or (r["status"] == "receiving" and r["updated_at"] < idle_before)
             )
-            and (r["kind"] == "upload" or r["id"] not in waiting)
+            and (r["kind"] in ("upload", "absorb") or r["id"] not in waiting)
         ]
         return sorted(rows, key=lambda r: r["created_at"])[:limit]
 
