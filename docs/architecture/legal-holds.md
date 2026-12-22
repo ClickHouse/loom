@@ -506,7 +506,12 @@ committed in Postgres and not yet published holds it (`held_documents_naming_bef
 the predicate of the count of named versions over the held addresses of the scope,
 bound, one statement per 64 KiB of addresses). ClickHouse's side of the rewrite leaves
 out every held document of the scope, so a held document both stores name the user on
-keeps the name in both. At every other held address the statement takes the head
+keeps the name in both.
+In `loom erasure-re-verify --completed-since` with `--resume` the two sides run beside
+one read of the held scope, made before the first of them, which `held_by_address` and
+`beside_holds` take from their caller, and the count of what is left runs under that
+read's filter by address.
+At every other held address the statement takes the head
 as it takes a document outside the holds: an address the erasure erased with no hold on
 it, one whose row reads `done`, and one no run of the erasure recorded a row for, a held
 head the record after a ClickHouse restore left out among them. The two document steps

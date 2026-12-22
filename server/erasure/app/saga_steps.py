@@ -38,7 +38,7 @@ from server.core.vectors.index.domain import (
     IndexSpec,
 )
 from server.erasure.domain.failure_reason import NONCURRENT_UNEXPIRED_REASON
-from server.erasure.domain.held_scope import DocFilter
+from server.erasure.domain.held_scope import DocFilter, HeldScope
 from server.erasure.domain.receipts import NONCURRENT_RESIDUE
 from server.erasure.domain.step_claims import StepClaimBusy
 from server.erasure.store import census as erasure_census
@@ -1026,6 +1026,7 @@ async def held_by_address(
     erasure_id: str,
     spellings: Sequence[str] | None = None,
     names_before: datetime | None = None,
+    held: HeldScope | None = None,
     ch: _CHClient | None = None,
 ) -> DocFilter | None:
     """The filter that leaves a scope's held documents out of a Postgres statement, by
@@ -1047,26 +1048,34 @@ async def held_by_address(
     carries, of the originals the held documents of the scope's held namespaces name,
     those the user's own upload records name, read with the held scope, whose upload
     records a user's catalog step keeps.
+    A caller whose step also runs a ClickHouse statement through `beside_holds` reads
+    the held scope once (`held_steps.held_scope`) and hands it to both as `held`, so
+    both stores run beside one read of the holds: the filter is built from that scope,
+    and no held namespace and no scope is read here.
     HoldsUnreadable when the holds, the wait rows or the named versions cannot be read.
     `spellings`: the user's, when the caller read them. `ch`: the client the reads go
     through."""
     if not pg.enabled():
         return None
-    holders = await held_steps.scope_holders(org, scope_type, scope, ch=ch)
-    if not holders[0]:
+    if held is None:
+        holders = await held_steps.scope_holders(org, scope_type, scope, ch=ch)
+        if not holders[0]:
+            return None
+    elif held.empty():
         return None
     user_id = str(scope) if scope_type == "user_id" else ""
     if user_id and spellings is None:
         spellings = await folded_spellings(org, user_id)
-    held = await held_steps.held_scope(
-        org,
-        scope_type,
-        scope,
-        user_id=user_id,
-        spellings=spellings or (),
-        holders=holders,
-        ch=ch,
-    )
+    if held is None:
+        held = await held_steps.held_scope(
+            org,
+            scope_type,
+            scope,
+            user_id=user_id,
+            spellings=spellings or (),
+            holders=holders,
+            ch=ch,
+        )
     addresses = [(ns, uri) for ns, uri, _ in held.docs]
     try:
         kept = await wait_store.waiting_addresses(org, erasure_id, addresses, ch=ch)
@@ -1367,20 +1376,33 @@ async def beside_holds(
     run: Callable[[], Awaitable[int]],
     *,
     user_id: str = "",
+    held: HeldScope | None = None,
+    spellings: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> int:
     """Run a document step so that it skips the documents a legal hold covers: with no
     held document as it always ran; with the held ones' keys fitting one filter, once
     under it; else once outside the held namespaces and once per page of their erasable
     documents. HoldsUnreadable when the holds cannot be read: the step fails, and the
-    saga runs it again. `ch`: the client the step itself writes through."""
-    holders = await held_steps.scope_holders(org, scope_type, scope, ch=ch)
-    if not holders[0]:
-        return await run()
-    spellings = await folded_spellings(org, user_id) if scope_type == "user_id" else []
-    held = await held_steps.held_scope(
-        org, scope_type, scope, user_id=user_id, spellings=spellings, holders=holders, ch=ch
-    )
+    saga runs it again. `held` and `spellings`: the held scope and the spellings it was
+    read under, when the caller already read them (`held_by_address` takes the same
+    scope): no held namespace, scope or directory is read then, and the pages take
+    those spellings. A user's scope comes with its spellings: TypeError with none.
+    `ch`: the client the step itself writes through."""
+    if held is None:
+        holders = await held_steps.scope_holders(org, scope_type, scope, ch=ch)
+        if not holders[0]:
+            return await run()
+        spellings = await folded_spellings(org, user_id) if scope_type == "user_id" else []
+        held = await held_steps.held_scope(
+            org, scope_type, scope, user_id=user_id, spellings=spellings, holders=holders, ch=ch
+        )
+    elif spellings is None:
+        if scope_type == "user_id":
+            # Read lazily, the pages of a large held set would run under other spellings
+            # than the scope they are cut from.
+            raise TypeError("a user's held scope comes with the spellings it was read under")
+        spellings = []
     if held.empty():
         return await run()
     if (f := held_steps.exclusion(held)) is not None:
