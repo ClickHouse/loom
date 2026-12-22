@@ -1,10 +1,11 @@
-# ruff: noqa: F811 — the `written` fixture is imported from test_read_receipts and named in signatures
+# ruff: noqa: F811 — the `written` and `private_written` fixtures are imported from
+# test_read_receipts and named in signatures
 """Who read and for whom, on every receipted op: each receipt of an answer names the bot
 behind the call, the person it read for and the audience its answer was served for, with
 the source, leg and credential mode of its item. Through each registered op's own
 handler, its read stood in, for a person's own read, a bot's own read, a bot reading under
-a person's delegation and a bot a trusted caller acts for a person as. The op's ledger row
-names the same bot and audience."""
+a person's delegation and a trusted caller acting for a person on a bot's behalf. The op's
+ledger row names the same bot and audience."""
 
 from __future__ import annotations
 

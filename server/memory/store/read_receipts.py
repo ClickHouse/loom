@@ -49,12 +49,13 @@ class Reader:
     # The record time of a read that carried a time field, in epoch nanoseconds; 0 for
     # a read of today's state.
     as_of_ns: int = 0
-    # The bot principal behind the read, '' for none.
+    # The bot behind the read, by its bare name (`server.auth.agents.bot_of`); '' for none.
     bot: str = ""
-    # The person the read was made for: `unmapped:<id>` for an upstream user a trusted
-    # caller named (`server.auth.unmapped_person`), '' for none.
+    # The person the read was made for: the unmapped person a trusted caller named
+    # (`unmapped:<id>`), else the person the request's reach reads as or for; '' for none.
     person: str = ""
-    # The principals the answer reached (`user:<p>`, `group:<g>`, ...).
+    # The one principal the answer was addressed to (`Audience.wire`: `user:<handle>`,
+    # `group:<id>`, `everyone` or `public`); () when the caller read for itself.
     audience: tuple[str, ...] = ()
 
 

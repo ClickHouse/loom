@@ -21,8 +21,8 @@ from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import CODE_CATCH_UP, MEMORY
 from server.memory.store import read_receipts as store
 from server.settings import settings
+from tests.unit.bot_auth_shapes import service_token
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
-from tests.unit.test_read_receipts import service_token
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -154,7 +154,7 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]
     monkeypatch.setattr(store, "insert_cursor", insert_cursor)
     monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2}])
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
-    token = service_token("Alice@Example.com", "tok-1")
+    token = service_token("Alice@Example.com", token_id="tok-1")
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     monkeypatch.setattr(genai, "current_operation", lambda: "code.catch_up")
     yield batches

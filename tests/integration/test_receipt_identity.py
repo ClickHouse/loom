@@ -1,10 +1,13 @@
 """Who read and for whom, on the stores a server uses, through the real routes in this
 process: ada reads a memory with her own session, a bot with its own token, the bot with
-ada's delegation for the audience `user:<ada>`, and a trusted caller acting for ada. Each
-read's receipt names the bot behind it, the person it was made for and the audience its
-answer was addressed to, and the request's ledger row names the same bot and audience.
-Ada's user erasure then takes every receipt that names her, the delegated read's
-included, and keeps the bot's own."""
+ada's delegation for the audience `user:<her address>`, and a trusted caller acting for
+ada; ada and the delegated bot also read a source's mirrored copy. Each read's receipt
+names the bot behind it, the person it was made for and the audience its answer was
+addressed to, a mirrored copy's in the private store, and the request's ledger row names
+the same bot and audience. Ada's login handle is not her address: the delegated reads name
+her by the handle in `person` and the audience, and by the address in `actor`. Her user
+erasure by the handle then takes every receipt that names her, in both stores, and keeps
+the bot's own."""
 
 from __future__ import annotations
 
@@ -24,6 +27,7 @@ from tests.integration.test_delegation_tokens import served as served
 pytestmark = pytest.mark.asyncio
 
 KEY = "refund_window"
+COPY = "the refund desk closes at noon on Fridays"
 
 
 @pytest.fixture(autouse=True)
@@ -44,15 +48,17 @@ def one_process_fleet(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
 
 
-async def _addressable(w: World) -> None:
-    """A row of ada's whose address needs no sign-in link to count as hers, so the
-    audience `user:<ada>` names her: her password account's address is hers only once a
-    single sign-on link verifies it."""
+async def _handle(w: World) -> str:
+    """Ada's login handle, apart from her address: an account under the handle whose
+    address is hers and needs no sign-in link to count as hers, so the audience
+    `user:<her address>` names her by the handle. Her password account's address is hers
+    only once a single sign-on link verifies it."""
     now = _now()
+    handle = f"ada-{uuid.uuid4().hex[:6]}"
     row = {
         "org": w.org,
         "namespace": f"ada-notes-{uuid.uuid4().hex[:6]}",
-        "owner_email": w.ada,
+        "owner_email": handle,
         "contact_email": w.ada,
         "password_hash": "",
         "active": True,
@@ -60,14 +66,19 @@ async def _addressable(w: World) -> None:
         "updated_at": now,
     }
     await register_rows(w.ch, [row])
+    return handle
 
 
-async def _read(w: World, token: str, rid: str, audience: str = "", **headers: str) -> None:
-    """`memory.get` of the memory under the request id `rid`, for `audience` when given."""
-    body: dict[str, Any] = {"org": w.org, "namespace": w.ordinary, "agent": "w", "memory_key": KEY}
+async def _read(
+    w: World, token: str, rid: str, item: dict[str, str], audience: str = "", **headers: str
+) -> None:
+    """A read of `item` under the request id `rid`, for `audience` when given: the memory
+    by `memory.get`, the mirrored copy by `knowledge.get`."""
+    op = "knowledge.get" if "source_uri" in item else "memory.get"
+    body: dict[str, Any] = {"org": w.org, "namespace": w.ordinary, **item}
     if audience:
         body["audience"] = audience
-    r = await _op(w, token, "memory.get", body, **{"X-Request-Id": rid, **headers})
+    r = await _op(w, token, op, body, **{"X-Request-Id": rid, **headers})
     assert r.status_code == 200 and r.json()["found"], r.text[:400]
 
 
@@ -85,7 +96,9 @@ async def _rows(
 
 async def test_each_receipt_names_the_bot_the_person_and_the_audience(world: World) -> None:
     from server.erasure.app import saga_steps
+    from server.knowledge.domain.access_list import AccessList
     from server.observability.events import get_emitter
+    from tests.integration import _mirrored_copy
 
     set_query_tag("test.receipt_identity")
     w = world
@@ -93,41 +106,56 @@ async def test_each_receipt_names_the_bot_the_person_and_the_audience(world: Wor
     key = await _keyed_bot(w, bot)
     await _grant_ada(w, w.ordinary)
     delegated, _ = await _tokens(w, bot, key)
-    await _addressable(w)
+    handle = await _handle(w)
     ada = w.session(w.ada)
-    stored = {"org": w.org, "namespace": w.ordinary, "agent": "w", "memory_key": KEY}
+    memory = {"agent": "w", "memory_key": KEY}
+    stored = {"org": w.org, "namespace": w.ordinary, **memory}
     r = await _op(w, ada, "memory.set", {**stored, "value": "refunds close after 30 days"})
     assert r.status_code == 200, r.text[:400]
+    copy = await _mirrored_copy.install(w.org, w.ordinary, COPY, AccessList(emails=(w.ada,)))
+    mirrored = {"source_uri": copy.public_uri}
     trusted = w.mint(org=w.org, namespaces=[w.ordinary], roles=["viewer"], subject=FRONT_DOOR)
 
     tag = uuid.uuid4().hex[:8]
-    rid = {kind: f"ri-{kind}-{tag}" for kind in ("person", "bot", "delegated", "acting_for")}
-    await _read(w, ada, rid["person"])
-    await _read(w, w.bot_token(bot), rid["bot"])
-    await _read(w, delegated, rid["delegated"], f"user:{w.ada}")
-    await _read(w, trusted, rid["acting_for"], **{"X-Loom-On-Behalf-Of": w.ada})
+    kinds = ("person", "bot", "delegated", "acting_for", "copy_person", "copy_delegated")
+    rid = {kind: f"ri-{kind}-{tag}" for kind in kinds}
+    for item, prefix in ((memory, ""), (mirrored, "copy_")):
+        await _read(w, ada, rid[f"{prefix}person"], item)
+        await _read(w, delegated, rid[f"{prefix}delegated"], item, f"user:{w.ada}")
+    await _read(w, w.bot_token(bot), rid["bot"], memory)
+    await _read(w, trusted, rid["acting_for"], memory, **{"X-Loom-On-Behalf-Of": w.ada})
 
-    # (actor, bot, person, audience) of each read; ada's handle is her address
-    expected = {
-        rid["person"]: (w.ada, "", w.ada, ""),
+    # (actor, bot, person, audience) of each read: a delegated read for a person audience
+    # names the person by login handle, and its token's subject keeps her address
+    own = (w.ada, "", w.ada, "")
+    for_her = (w.ada, bot, handle, f"user:{handle}")
+    shared = {
+        rid["person"]: own,
         rid["bot"]: (f"sa:{bot}", bot, "", ""),
-        rid["delegated"]: (w.ada, bot, w.ada, f"user:{w.ada}"),
-        rid["acting_for"]: (w.ada, "", w.ada, ""),
+        rid["delegated"]: for_her,
+        rid["acting_for"]: own,
     }
+    private = {rid["copy_person"]: own, rid["copy_delegated"]: for_her}
     ids = list(rid.values())
+    columns = ["actor", "bot", "person", "audience"]
 
     async def receipts() -> dict[str, tuple[Any, ...]]:
-        found = await _rows(w, "loom.read_receipts", ["actor", "bot", "person", "audience"], ids)
+        found = await _rows(w, "loom.read_receipts", columns, ids)
+        found |= await _rows(w, "loom.read_receipts_private", columns, ids)
         return found if len(found) == len(ids) else {}
 
     landed = await eventually(receipts, max_wait=30, description="each read's receipt")
     assert {k: (*v[:3], list(v[3])) for k, v in landed.items()} == {
-        k: (*v[:3], [v[3]] if v[3] else []) for k, v in expected.items()
+        k: (*v[:3], [v[3]] if v[3] else []) for k, v in (shared | private).items()
     }
+    assert set(await _rows(w, "loom.read_receipts_private", columns, ids)) == set(private)
 
+    # a request that read a mirror files its ledger row in the private stream too
     await get_emitter().flush_now()
-    ledger = await _rows(w, "loom.agent_events", ["bot", "audience"], ids, " AND kind = 'request'")
-    assert ledger == {k: (v[1], v[3]) for k, v in expected.items()}
+    for table, reads in (("loom.agent_events", shared), ("loom.agent_events_private", private)):
+        ledger = await _rows(w, table, ["bot", "audience"], ids, " AND kind = 'request'")
+        assert ledger == {k: (v[1], v[3]) for k, v in reads.items()}, table
 
-    await saga_steps._step_delete_read_receipts_by_user(w.org, w.ada)
+    await saga_steps._step_delete_read_receipts_by_user(w.org, handle)
     assert set(await _rows(w, "loom.read_receipts", ["actor"], ids)) == {rid["bot"]}
+    assert await _rows(w, "loom.read_receipts_private", ["actor"], ids) == {}

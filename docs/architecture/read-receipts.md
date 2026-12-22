@@ -473,10 +473,10 @@ nothing:
   handle, the spelling the two are compared in; any other read names them as the token
   spells them. A read that binds no reach names the same person, read from the token.
 - **`audience`** holds the one principal the answer was addressed to
-  (`Audience.wire`): `user:<handle>`, `group:<id>`, `everyone` or `public`, as the
-  request named it. A group is never expanded into its members. It is empty when the
-  caller read for itself. The ledger row records the same audience once
-  `ops.capabilities.audience` reads `enforced`
+  (`Audience.wire`): a group (`group:<id>`), `everyone` or `public` as the request named
+  it, and a person as `user:<login handle>` whatever spelling the request sent. A group
+  is never expanded into its members. It is empty when the caller read for itself. The
+  ledger row records the same audience once `ops.capabilities.audience` reads `enforced`
   ([reading for an audience](sharing.md#reading-for-an-audience)).
 - An item read from Loom's copy has `leg` `indexed` and no `credential_mode`: it is read
   under the reader's grants and uses no upstream credential. A live leg's rows name its

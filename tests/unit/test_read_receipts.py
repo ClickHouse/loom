@@ -17,7 +17,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth.jwt import AuthInfo
 from server.core import background, instances, request_work
 from server.core.diagnostics import private_work
 from server.core.read_envelope import ReplyBudget, bind_budget
@@ -41,9 +40,9 @@ from server.memory.domain.read_receipts import (
     revision_of,
 )
 from server.memory.store import read_receipts as store
-from server.operations.base import Role
 from server.settings import settings
 from tests.unit._search_plan import SEARCHED
+from tests.unit.bot_auth_shapes import service_token
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.clock_fake import ManualClock, idle_time
 
@@ -389,18 +388,6 @@ def test_the_insert_is_a_background_async_insert(
 _INPUT = SimpleNamespace(org="o", namespace="n", agent="codex")
 
 
-def service_token(subject: str, token_id: str) -> AuthInfo:
-    """A service account's token, which reads for no person."""
-    return AuthInfo(
-        subject=subject,
-        org="o",
-        namespaces=("n",),
-        roles=(Role.VIEWER,),
-        is_service_account=True,
-        token_id=token_id,
-    )
-
-
 @pytest.fixture
 def written(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]]:
     """Receipts on and every live replica able to erase them: the rows of each insert."""
@@ -518,7 +505,7 @@ def test_the_reader_comes_from_the_request(
     from server.identity.domain.read_scope import ReadFilters
     from server.observability import genai, run_context
 
-    token = service_token("Alice@Example.com", "tok-1")
+    token = service_token("Alice@Example.com", token_id="tok-1")
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     own = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     monkeypatch.setattr(scope_mod, "request_scope", lambda: own)
@@ -779,7 +766,7 @@ def test_a_read_that_names_no_user_is_not_filed_under_the_tokens_subject(
     from server.auth import context as auth_context
     from server.observability import genai
 
-    token = service_token("svc-reader", "tok-1")
+    token = service_token("svc-reader", token_id="tok-1")
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     traced = {"agent": "planner", "user_id": "svc-reader"}
     monkeypatch.setattr(genai, "admitted_identity", lambda: traced)
@@ -799,7 +786,7 @@ def _scope_raises(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
     def refused() -> Any:
         raise error
 
-    token = service_token("support-bot", "tok-7")
+    token = service_token("support-bot", token_id="tok-7")
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     monkeypatch.setattr(scope_mod, "request_scope", refused)
     traced = {"agent": "planner", "user_id": "u-17", "session_id": "s-4"}
@@ -2895,7 +2882,7 @@ def test_the_match_and_the_receipt_name_one_subject(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(store, "request_items", request_items)
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
-    token = service_token("Alice@Example.com", "tok-1")
+    token = service_token("Alice@Example.com", token_id="tok-1")
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     items = [(MEMORY, "k"), (DOCUMENT, "doc://a")]
     assert asyncio.run(rr.recorded("o", "n", "req-1", items)) == {(MEMORY, "k")}

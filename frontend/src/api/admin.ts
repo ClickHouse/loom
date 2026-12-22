@@ -1378,7 +1378,7 @@ export interface CostRow {
   user_id: string | null;
   // Grouped by model: the model whose own cost the row books ('' = no model call).
   model: string | null;
-  // Grouped by bot: the bot the calls ran as ('' = none recorded).
+  // Grouped by bot: the bot behind the calls, by its name ('' = none recorded).
   bot?: string | null;
   // Grouped by source: its id ('' = work of no source) and name, a removed source's included
   // ('' = an id the registry no longer holds, or a source outside what the caller reads).
