@@ -42,6 +42,14 @@ it stops at 150 ms (`consent.LAST_USE_READ_S`), and the listing then answers
 `last_use_unread` within its budget. A row cut to the view answers no last use: a token
 issued under it can serve a read in a namespace the caller does not see.
 
+An org admin, and a platform admin, reach both from the dashboard's Users → Bots: a bot's
+detail lists its consents (`delegation.list` with `scope: "org"` and the bot), read when
+the detail first opens, filtered by a person and paged with the listing's cursor, and
+**Revoke** sends `delegation.revoke` after a confirmation. The detail shows what the
+listing answers: a consent's namespaces cut to the reader's view and no consent that view
+reaches none of, with no count of what was left out, as for the bot's roles, mappings and
+use beside it.
+
 ## Renewal
 
 From `auth_delegation_renew_notice_days` before the consent's end, at most half of

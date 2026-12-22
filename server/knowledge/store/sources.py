@@ -525,6 +525,51 @@ async def names_by_id(
     return [(str(r["source_id"]), str(r["namespace"]), str(r["name"])) for r in rows]
 
 
+async def reads_as_rows(
+    org: str,
+    labels: Sequence[str],
+    *,
+    hidden: Sequence[str],
+    readable: Sequence[str] | None,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str, tuple[str, ...]]]:
+    """`(namespace, name, labels)` of the org's active sources whose `reads_as` mapping
+    names one of `labels`, by namespace and name, `limit` at most: each with the labels
+    its mapping names. No row of a namespace in `hidden`, nor of a collection outside
+    `readable` (None: every collection), is read, so none decides the limit. No label
+    reads nothing."""
+    if not labels:
+        return []
+    if pg.enabled():
+        return await pg_sources.reads_as_rows(
+            org, labels, hidden=hidden, readable=readable, limit=limit
+        )
+    params: dict[str, Any] = {
+        "org": org,
+        "labels": sorted(set(labels)),
+        "map_hidden": sorted(hidden),
+        "limit": limit,
+    }
+    collections = ""
+    if readable is not None:
+        collections = (
+            " AND (NOT startsWith(namespace, {col_prefix:String})"
+            " OR namespace IN {col_readable:Array(String)})"
+        )
+        params |= {"col_prefix": COLLECTION_PREFIX, "col_readable": sorted(readable)}
+    keys = f"JSONExtractKeys(options_json, '{READS_AS}')"
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, name, {keys} AS labels FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND active AND NOT pending_delete "
+        f"AND hasAny({keys}, {{labels:Array(String)}}) "
+        f"AND NOT has({{map_hidden:Array(String)}}, namespace){collections} "
+        "ORDER BY namespace, name LIMIT {limit:UInt32}",
+        params=params,
+    )
+    return [(str(r["namespace"]), str(r["name"]), tuple(r["labels"])) for r in rows]
+
+
 async def active_sources_in(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:

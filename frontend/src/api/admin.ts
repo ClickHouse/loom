@@ -722,7 +722,7 @@ export async function changeOrgAdmin(org: string, subject: string, admin: boolea
   await post(admin ? "/v1/org.admin.add" : "/v1/org.admin.remove", { org, subject });
 }
 
-// ===== Admin: bot quotas =====
+// ===== Admin: bots =====
 
 /** A bot's own quota as set (`server/core/bot_quota.py`): a null rate (and its null burst)
  *  leaves the bot the subject tier's share, a set rate comes with its burst, and a 0 daily
@@ -736,17 +736,65 @@ export interface BotQuota {
   own: boolean;
 }
 
-/** One registered bot of `/v1/admin/bots.list`, the fields the dashboard reads; `quota` is
- *  absent from a server a release behind. */
+/** A bot's flags as its row holds them (`server/auth/bot_flags.py`); `label` words them. */
+export interface BotFlags {
+  read_only: boolean;
+  grants_only: boolean;
+  grants_only_max_role: string;
+  acting_for: string;
+  require_audience: boolean;
+  /** Flags this build does not know, kept as saved. */
+  unknown: string[];
+  delegation?: string;
+}
+
+/** An identity label the bot declares, with the sources within the reader's view that map it. */
+export interface BotMapping {
+  label: string;
+  sources: { namespace: string; name: string }[];
+}
+
+/** One registered bot of `/v1/admin/bots.list`, the fields the dashboard reads. Every
+ *  per-namespace field is cut to the reader's view. The optional fields are absent from a
+ *  server a release behind. */
 export interface AdminBotRow {
   name: string;
   org: string;
+  active: boolean;
+  namespace_roles: string[];
+  key: boolean;
+  issuer: string;
+  flags?: BotFlags;
+  label?: string;
+  audience_groups?: string[];
+  reads_as?: BotMapping[];
+  /** False when more sources map its labels than the answer lists. */
+  reads_as_complete?: boolean;
   quota?: BotQuota;
+  /** Its requests and spend over `use_window_s`; null when the ledger could not be read. */
+  use?: { requests: number; cost_usd: number } | null;
 }
 
-/** The registered bots of the orgs the caller may read; a platform admin's read. */
-export async function listBots(signal?: AbortSignal): Promise<{ bots: AdminBotRow[] }> {
+/** The answer of `/v1/admin/bots.list`; the fields beside `bots` are absent from a server a
+ *  release behind. */
+export interface AdminBotsPage {
+  bots: AdminBotRow[];
+  /** `enforced` once every replica enforces the flags a registration sets. */
+  bot_flags?: "pending" | "enforced";
+  use_window_s?: number;
+  use_unread?: boolean;
+}
+
+/** The registered bots the caller may read: an org admin's own org, or every org a platform
+ *  admin is admitted in. */
+export async function adminListBots({ signal }: { signal?: AbortSignal } = {}): Promise<AdminBotsPage> {
   return post("/v1/admin/bots.list", {}, signal);
+}
+
+/** Disable bot `name` (a platform admin's write): its tokens are revoked and its key leaves
+ *  the credential lists. `disabled` is false when no bot the caller reaches holds the name. */
+export async function adminDisableBot({ name }: { name: string }): Promise<{ disabled: boolean }> {
+  return post("/v1/admin/bots.disable", { name });
 }
 
 /** The bounds a quota sets; a field left out adds no bound. */
@@ -820,7 +868,12 @@ export const BY_EMAIL_NOT_READY = "Not every Loom replica can find erasures by e
  *  namespace-scoped erasures on their accessible namespaces. */
 export async function listErasures(
   id: Pick<Identity, "org">,
-  opts: { limit?: number; status?: ErasureListRow["status"]; personEmail?: string; cursor?: string } & RequestOpts = {},
+  opts: {
+    limit?: number;
+    status?: ErasureListRow["status"];
+    personEmail?: string;
+    cursor?: string;
+  } & RequestOpts = {},
 ): Promise<{ rows: ErasureListRow[]; next_cursor?: string | null }> {
   const body: Record<string, unknown> = {
     org: id.org,
@@ -831,11 +884,11 @@ export async function listErasures(
   if (opts.cursor) body["cursor"] = opts.cursor;
   // The speaker erasures of the person with this email (admins; the server matches its hash).
   if (opts.personEmail) body["person_email"] = opts.personEmail;
-  const out = await post<{ rows: ErasureListRow[]; next_cursor?: string | null; ignored_args?: string[] }>(
-    "/v1/erasure.list",
-    body,
-    opts.signal,
-  );
+  const out = await post<{
+    rows: ErasureListRow[];
+    next_cursor?: string | null;
+    ignored_args?: string[];
+  }>("/v1/erasure.list", body, opts.signal);
   if (opts.personEmail && out.ignored_args?.includes("person_email")) throw new Error(BY_EMAIL_NOT_READY);
   return out;
 }
@@ -1016,7 +1069,14 @@ export interface ExposureRow {
 export interface OwnerReport {
   user_id: string;
   live_rows: number;
-  reads: { namespace: string; agent: string; actor: string; calls: number; distinct_keys: number; last_read: string }[];
+  reads: {
+    namespace: string;
+    agent: string;
+    actor: string;
+    calls: number;
+    distinct_keys: number;
+    last_read: string;
+  }[];
 }
 
 /** The readers an owner report lists, the most frequent first. */
@@ -1032,7 +1092,13 @@ export async function getOwnerReport(
 ): Promise<OwnerReport> {
   return post(
     "/v1/memory.owner_report",
-    { org: id.org, namespace: id.namespace, user_id: userId, since_hours: OWNER_REPORT_HOURS, limit: OWNER_READS },
+    {
+      org: id.org,
+      namespace: id.namespace,
+      user_id: userId,
+      since_hours: OWNER_REPORT_HOURS,
+      limit: OWNER_READS,
+    },
     opts.signal,
   );
 }
@@ -1540,10 +1606,11 @@ export async function memoryHistory(
   period: { since?: string; until?: string; cursor?: string } = {},
 ): Promise<{ rows: MemoryHistoryEntry[]; next_cursor?: string | null }> {
   const sent = Object.fromEntries(Object.entries(period).filter(([, value]) => value));
-  const out = await post<{ rows: MemoryHistoryEntry[]; next_cursor?: string | null; ignored_args?: string[] }>(
-    "/v1/memory.history",
-    { ...id, memory_key: memoryKey, limit, ...sent },
-  );
+  const out = await post<{
+    rows: MemoryHistoryEntry[];
+    next_cursor?: string | null;
+    ignored_args?: string[];
+  }>("/v1/memory.history", { ...id, memory_key: memoryKey, limit, ...sent });
   const ignored = (out.ignored_args ?? []).filter((name) => name in sent);
   if (ignored.length) throw new Error(`This server does not read ${ignored.join(", ")} on memory.history.`);
   return out;
@@ -1680,7 +1747,11 @@ export async function adminSettingSet(name: string, value: unknown, expected: un
 
 /** POST /v1/admin/settings.set with `clear` — back to the environment's value or the default. */
 export async function adminSettingReset(name: string, expected: unknown): Promise<SettingChanged> {
-  const out = await post<SettingSetAnswer>("/v1/admin/settings.set", { name, clear: true, expected });
+  const out = await post<SettingSetAnswer>("/v1/admin/settings.set", {
+    name,
+    clear: true,
+    expected,
+  });
   return { setting: out.setting, warnings: out.warnings ?? [] };
 }
 

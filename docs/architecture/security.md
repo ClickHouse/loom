@@ -1452,8 +1452,13 @@ these rules, so a row or an entry an earlier build stored is not served.
 
 The bot registry is not a listing of what a namespace holds. `/v1/admin/bots.list`, for a
 token that wields `platform_admin`, shows the bots of the orgs that admit the caller, and
-`loom bot list`, for an operator on the host, the bots of every org. A listed bot is whole:
-each namespace and role it is registered with, a restricted namespace's included. Where
+`loom bot list`, for an operator on the host, the bots of every org. A bot they list is
+whole: each namespace and role it is registered with, a restricted namespace's included.
+For an org admin, `/v1/admin/bots.list` lists its own org's bots with each role, each
+source that maps the bot's identity labels, its use and its delegations cut to the org
+admin's org-wide view, with no mark of what is left out, so its page is the page of an
+org in which the bot holds nothing outside that view. The mappings, use and delegations
+follow a platform admin's view as well. Where
 `admin.users` leaves a restricted namespace's memberships out, a listed registration is
 shown whole, because a registration is the operator's configuration and not membership:
 only those two callers register one, and they replace or disable a bot from what the

@@ -167,7 +167,7 @@ async def _release(namespace: str = "payroll", *, by: str = "nsadmin") -> Any:
 def _listed() -> dict[str, dict[str, Any]]:
     """The bots as `POST /v1/admin/bots.list` answers a platform admin, by name."""
     app = FastAPI()
-    app.include_router(admin_account_routes.router)
+    app.include_router(admin_account_routes.org_router)
     token = mint_token(subject="ops", org="acme", namespaces=["*"], roles=["platform_admin"])
     answer = TestClient(app).post(
         "/v1/admin/bots.list", headers={"Authorization": f"Bearer {token}"}
