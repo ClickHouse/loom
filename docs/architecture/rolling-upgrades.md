@@ -13986,7 +13986,10 @@ in ClickHouse as before.
      floor above zero, and until its cursor passes a memory that holds no link,
      `namespace.validate` lists the memory as waiting for the link pass
      (`code_unlinked`); a recheck N-1 left cut and a catch-up start again; and a held
-     gate counts its wait from N's first pass. The paths N-1 left on an `unparsed/`
+     gate counts its wait from N's first pass. N runs no `rescan/` entry N-1 left for
+     such an org as that org's: a row of the entry's range that the read from seq 0
+     does not reach is linked at the memory's next revision or the namespace's next
+     rescan. The paths N-1 left on an `unparsed/`
      cursor and the documents on a `retry/` cursor are not retried: their links and
      anchors are rechecked once a later commit changes their file. Until then an
      anchor of such a document keeps the state of its checked commit, and N's guidance
@@ -14007,9 +14010,10 @@ in ClickHouse as before.
      and leaves it where it is one. N's keys of an org whose name holds `/` or `%`, as
      `seq/a%2Fb/c` and `rescan/a%2Fb/`, are to N-1 the keys of an org that is not live,
      and each N-1 pass deletes them. N then reads the org's namespaces from seq 0
-     again, a redo. The rescan a deleted entry stood for is lost: a row of its range
-     that this read does not reach is linked at the memory's next revision or the
-     namespace's next rescan.
+     again, a redo, and the rescan a deleted entry stood for is lost as that of an
+     entry N-1 left is. `namespace.validate` answers from the cursor of the build that
+     serves the call: on N, a memory of such an org that holds no link reads as
+     waiting for the link pass until N's cursor passes it again.
      One collision stays: an org whose name, up to its first `/`, is what N writes for
      another org's name, as `a%2Fb` and `a%2Fb/c` are for `a/b`. N-1's keys of it are
      keys N writes for the other org, and N reads them as the other org's:
