@@ -112,12 +112,14 @@ answer does. HTTP serves `NextCall` as it dumps, `{op, arguments}`, with no walk
 body. The full schema profile declares in each `outputSchema` a continuation as rendered
 (`{tool, arguments}`, or `{op, arguments}` from the previous build) and a lifecycle
 without a required `status`, which the lean pass leaves out when it is `current`
-(`mcp_schemas._leaf_served_shape`). The lean pass drops a document hit's `next` when it
-is the default read of its own whole document (`hit_evidence.is_default_next`), since
-the `loom_search` description tells a reader to make that read from the hit's address,
-and such a hit keeps its `namespace`; any other `next` is kept and rendered. A
-compact-shaped profile sends only the description's first paragraph, which does not
-say so, and there the default `next` stays (`mcp_call._AdmittedCall.reads_by_address`).
+(`mcp_schemas._leaf_served_shape`), and no `maxLength` on a field the fence of copied
+text lengthens (`mcp_schemas.full_descriptor`). The lean pass drops a document hit's
+`next` when it is the default read of its own whole document
+(`hit_evidence.is_default_next`), since the `loom_search` description tells a reader to
+make that read from the hit's address, and such a hit keeps its `namespace`; any other
+`next` is kept and rendered. A compact-shaped profile sends only the description's first
+paragraph, which does not say so, and there the default `next` stays
+(`mcp_call._AdmittedCall.reads_by_address`).
 
 ## Who asks
 

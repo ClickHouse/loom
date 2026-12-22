@@ -5715,9 +5715,11 @@ loom docs search 'token validation' --folder docs/ --top-k 5
   hit a block (the address, date and title; where the passage sits; its first lines),
   then a `ranked by:` line. It takes `--top-k` (5 by default), `--folder`, `--exact`,
   `--tag` or `--all-tags`, `--since`, `--until`, `--order relevance|recent` with
-  `more: --cursor <cursor>` on a page ordered by date, and `--explain`, and any other
-  field of `knowledge.search` as `name=value` after the query. It exits 0 when a passage
-  was printed, 1 when none matched and 2 when the search could not run.
+  `more: --cursor <cursor>` on a page ordered by date,
+  `--machine-authored demote|include|exclude` for the passages bots and agents wrote,
+  and `--explain`, and any other field of `knowledge.search` as `name=value` after the
+  query. It exits 0 when a passage was printed, 1 when none matched and 2 when the
+  search could not run.
 - `loom docs cat <address>` prints a document as stored; `--lines A:B` (or `A:` to the
   end, or `A` alone) prints a range, and `-n` prints each line as `path:line:text`.
 - `loom docs grep <pattern> [<prefix> ...]` prints each matching line as
@@ -6807,8 +6809,9 @@ removed it, so the restored document has none) or `none`. Otherwise `reason` say
 
 With `purged`, `purge_cause` names what removed the document (`retention`,
 `store_deleted`, `rule`, `channel_change`, `optout`, `erasure`, as a speaker erasure
-purges a deleted transcript that held the person, or `credential_revoked`, as a Slack
-source whose token stayed revoked purges its copies), `purged_at` when it
+purges a deleted transcript that held the person, `credential_revoked`, as a Slack
+source whose token stayed revoked purges its copies, or `excluded_author`, as a chat
+source removes a thread only authors it leaves out wrote), `purged_at` when it
 was purged (when it was removed, while the purge is still to run), and `doc_id` the
 removed document. Restore answers it whether or not the purge has run yet,
 and before `not_found` when no row is left. A removal a legal hold deferred answers

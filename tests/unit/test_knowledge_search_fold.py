@@ -4,6 +4,7 @@ one hit per document (`collapse_documents`), and the rows asked for so the page 
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
@@ -682,19 +683,25 @@ async def test_a_replacer_withheld_since_the_legs_ranked_replaces_nothing(
     # Fails when the replaces links read on the head before `fill` took a copy off it name
     # a replacer that is no hit: the replaced document would rank as replaced and lose the
     # keep to a later copy of its text.
-    from types import SimpleNamespace
-
-    from server.knowledge.app import hit_documents, links_read
+    from server.knowledge.app import copy_freshness, links_read
     from tests.unit.test_knowledge_search_evidence import _chunk, _row, _search
 
     async def replaced_among(org: str, docs: list[tuple[str, str]]) -> dict[Any, Any]:
         return {("team", "docs/old.md"): ("team", "docs/new.md")}
 
-    async def withheld_at(org: str, pairs: Any, **_k: Any) -> Any:
-        return SimpleNamespace(hides=lambda namespace, uri: uri == "docs/new.md")
+    class _ReplacerHeld(copy_freshness.Withheld):
+        """Hides the replacer alone; with every field empty, `kept` reads no tags and asks
+        only `hides_address`."""
+
+        def hides_address(self, namespace: str, source_uri: str, *, tags: Collection[str]) -> bool:
+            return source_uri == "docs/new.md"
+
+    async def withheld_for(org: str, pairs: Any, **_k: Any) -> copy_freshness.Withheld:
+        return _ReplacerHeld()
 
     monkeypatch.setattr(links_read, "replaced_among", replaced_among)
-    monkeypatch.setattr(hit_documents.copy_freshness, "withheld_at", withheld_at)
+    # What `fill` reads, and `kept_at` too should the page read rows through it.
+    monkeypatch.setattr(copy_freshness, "withheld_for", withheld_for)
     uris = ("docs/old.md", "docs/new.md", "docs/copy.md")
     rows = [_row(uri, {}) for uri in uris]
     chunks = [_chunk("docs/old.md"), _chunk("docs/new.md", at=5), _chunk("docs/copy.md")]

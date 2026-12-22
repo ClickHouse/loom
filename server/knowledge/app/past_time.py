@@ -583,7 +583,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
                 replaced={},
                 lifecycles=None,
             )
-            top = results[: input.top_k]
+            top = live.machine_order(results, input.machine_authored)[: input.top_k]
             if input.narrow_spans and top:
                 await live._narrow_spans(embedder, query_vec, top)
             await _mark(org, ns, top, restores, heads, found)

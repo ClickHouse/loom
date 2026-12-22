@@ -491,6 +491,10 @@ export interface KnowledgeSource {
   secret_policy?: string;
   /** How many allow patterns the source keeps; the patterns are not answered. */
   secret_allow_pattern_count?: number;
+  /** A chat source, to a namespace admin: the authors left out of its copies, member and
+   *  bot ids and `answer_app` for posts whose metadata event type is `loom_answer`; null or
+   *  absent otherwise. */
+  exclude_authors?: string[] | null;
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
@@ -3255,7 +3259,19 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   kind_options: "the source's options",
   secret_policy: "the secret policy",
   secret_allow_patterns: "the allow patterns",
+  exclude_authors: "the authors to leave out",
 };
+
+/** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`
+ *  out of a chat source. */
+export const ANSWER_APP_AUTHOR = "answer_app";
+
+/** The `exclude_authors` a chat source's form sends: the `loom_answer` entry when `app` is
+ *  on, then each member or bot id typed one per line, blank lines and repeats dropped. */
+export function excludedAuthors(app: boolean, ids: string): string[] {
+  const typed = nonBlankLines(ids).filter((id) => id !== ANSWER_APP_AUTHOR);
+  return [...new Set([...(app ? [ANSWER_APP_AUTHOR] : []), ...typed])];
+}
 
 /** The secret policies a namespace admin picks from, in the order the dialog lists them. */
 export const SECRET_POLICY_OPTIONS = [
@@ -3269,8 +3285,8 @@ export const SECRET_POLICY_OPTIONS = [
   { value: "refuse", label: "Refuse the document", hint: "A document that holds one is not stored." },
 ] as const;
 
-/** The allow patterns a textarea holds: one per line, blank lines dropped. */
-export function allowPatterns(text: string): string[] {
+/** A textarea's lines, each trimmed, blank lines dropped. */
+export function nonBlankLines(text: string): string[] {
   return text
     .split("\n")
     .map((line) => line.trim())

@@ -87,7 +87,7 @@ from server.memory.app.projections import (
     write_entity_types,
     write_entity_vectors,
 )
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import evidence_stored, writer_actor
 from server.memory.app.reused_vectors import ReusedVectors
 from server.memory.app.set_commit import set_peers
 from server.memory.app.set_entities import declared_entities
@@ -147,12 +147,13 @@ def value_updates_enabled(request_value: bool | None = None) -> bool:
 
 async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
     """Phase 1: one batched read of the live rows under this session's keys —
-    id, content hash, pin, creation time and the carried columns per key — into `state`.
-    Fails closed: without the live rows a batch would overwrite a read-only key, unpin a
-    pinned one and announce revisions as new writes, so a failed read refuses the batch
-    before anything is written, retryably: a coded store error passes as it is (503
-    `POSTGRES_UNAVAILABLE` or `OVERLOADED`, 504 `BACKEND_TIMEOUT`), any other failure is
-    a 503 `BACKEND_UNAVAILABLE`."""
+    id, content hash, pin, creation time and the carried columns per key — into `state`,
+    and whether the rows store the evidence class each entry states (`evidence_stored`),
+    read once a pass. Fails closed: without the live rows a batch would overwrite a
+    read-only key, unpin a pinned one and announce revisions as new writes, so a failed
+    read refuses the batch before anything is written, retryably: a coded store error
+    passes as it is (503 `POSTGRES_UNAVAILABLE` or `OVERLOADED`, 504 `BACKEND_TIMEOUT`),
+    any other failure is a 503 `BACKEND_UNAVAILABLE`."""
     import server.memory.store as memory_repo
 
     try:
@@ -192,6 +193,7 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     state.existing_carried = {
         k: {c: getattr(r, c, None) for c in _BULK_CARRIED_COLS} for k, r in rows.items()
     }
+    state.states_evidence = await evidence_stored()
 
 
 async def _bulk_suite_holds(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState) -> None:

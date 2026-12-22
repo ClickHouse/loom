@@ -714,7 +714,8 @@ export type PurgeCause =
   | "erasure"
   | "credential_revoked"
   | "source_removed"
-  | "rolling_expired";
+  | "rolling_expired"
+  | "excluded_author";
 
 export type KnowledgeRestoreResult = {
   doc_id: string;
@@ -920,6 +921,16 @@ export interface KnowledgeDocument {
   drafts?: Draft[] | null;
   /** Where the document lives in its store (an http(s) link), or null. */
   source_link?: string | null;
+  /** How its text entered Loom (`asserted`, `imported` for a copy of a source, `external`
+   *  for a page an agent fetched, ...), who wrote it ("" unknown, `person`, `bot` or
+   *  `agent`) and how its writer knows it ("" unstated, `firsthand`, `reported` or
+   *  `inferred`); null when not found, absent from an older server. */
+  source_class?: string | null;
+  author_kind?: "" | "person" | "bot" | "agent" | null;
+  evidence_class?: "" | "firsthand" | "reported" | "inferred" | null;
+  /** With `machine_authored: "exclude"`: how many parts bots or agents wrote were left out
+   *  of `content`; absent at 0. */
+  machine_omitted?: number;
   /** A meeting's or chat's fields: absent from a server that serves none, null for any other
    *  document. */
   discussion?: DiscussionDocument | null;

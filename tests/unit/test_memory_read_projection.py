@@ -81,6 +81,7 @@ _NOT_ON_A_PLAIN_READ = {
     "use_guidance",
     "kind_state",
     "shared",  # only on a read with include_shared
+    "evidence_class",  # only when the writer declared one
 }
 # What an entry of a list with no time field never carries: the item fields and the
 # provenance of the version a list at another time serves; `instruction_refs` while the

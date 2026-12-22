@@ -293,6 +293,7 @@ async def test_a_copy_past_its_sources_retention_says_so(
         "optout_reaction": "",
         "secret_policy": "",
         "secret_allow_patterns": [],
+        "exclude_authors": ["answer_app"],
         "version": 1,
     }
 

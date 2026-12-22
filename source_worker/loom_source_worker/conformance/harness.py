@@ -7,6 +7,11 @@ A word the spec does not claim is `not_claimed`. Without fixtures every claimed 
 fails `no_fixtures`; fixtures that cannot be read fail it `fixtures_<rule>`. A word with
 no criterion fails `no_criterion`, a criterion that raises fails its own word alone
 (`harness_error`), and a word whose time ran out fails `deadline`.
+
+A spec that declares a link pattern also has it checked on the fixtures
+(`criteria.link_pattern`): a check beside the words, `link_pattern`, whose failure names
+its rule (`link_pattern:<rule>`) and the fixture file it broke on, never a link or an id.
+A commit carries it as `link_pattern_check`, apart from the report's `checks`.
 """
 
 from __future__ import annotations
@@ -91,6 +96,7 @@ class Subject:
     identities: IdentityReader | None = None
     api_version: str = ""
     aclose: Callable[[], Awaitable[None]] = _holds_nothing
+    link_pattern: str = ""  # the link pattern the spec declares; '' for none
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,9 +111,10 @@ class WordResult:
 class CheckResult:
     """A check the report carries beside the words, which proves no word."""
 
-    name: Literal["mcp_conformance"]
+    name: Literal["mcp_conformance", "link_pattern"]
     outcome: Literal["passed", "failed", "not_run"]
     reason: str = ""
+    fixture: str = ""  # the fixture file a failed check names; '' for none
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,8 +130,25 @@ class CapabilityResult:
         """Whether every claimed word is proven."""
         return all(r.outcome == "proven" for r in self.results if r.outcome != "not_claimed")
 
+    def link_pattern(self) -> CheckResult | None:
+        """The check of the spec's link pattern; None for a spec that declares none."""
+        return next((c for c in self.checks if c.name == "link_pattern"), None)
+
+    def link_pattern_check(self) -> dict[str, str] | None:
+        """The commit's `link_pattern_check`, every value within the op's bounds; None for
+        a spec that declares no link pattern."""
+        check = self.link_pattern()
+        if check is None:
+            return None
+        return {
+            "outcome": "passed" if check.outcome == "passed" else "failed",
+            "reason": _bounded(_NOT_REASON, check.reason, REASON_MAX),
+            "fixture": _bounded(_NOT_FIXTURE, check.fixture, FIXTURE_NAME_MAX),
+        }
+
     def wire(self) -> dict[str, Any]:
-        """The commit's `qualification`, every value within the op's bounds."""
+        """The commit's `qualification`, every value within the op's bounds. The link
+        pattern's check is not among its `checks`: it rides `link_pattern_check`."""
         return {
             "spec_digest": self.spec_digest,
             "stage": self.stage,
@@ -145,6 +169,7 @@ class CapabilityResult:
                     "reason": _bounded(_NOT_REASON, c.reason, REASON_MAX),
                 }
                 for c in self.checks
+                if c.name != "link_pattern"
             ],
             "ran_at": self.ran_at.isoformat(),
         }
@@ -195,6 +220,27 @@ async def _checked(check: criteria.Check, bench: criteria.Bench) -> str:
     return "fixture_miss" if bench.fixtures.misses() != missed else reason
 
 
+async def _link_checked(
+    subject: Subject, fixtures: FixtureSet | None, *, deadline: float
+) -> CheckResult:
+    """The check of the spec's link pattern on `fixtures` (`criteria.link_pattern`). A
+    failure that is not the pattern's own names the fixtures directory."""
+    if fixtures is None:
+        return CheckResult("link_pattern", "failed", "link_pattern:no_fixtures")
+    named: list[str] = []
+
+    async def check(bench: criteria.Bench) -> str:
+        rule, fixture = await criteria.link_pattern(bench)
+        named.append(fixture)
+        return rule
+
+    rule = await _checked(check, criteria.Bench(subject, fixtures, deadline))
+    if not rule:
+        return CheckResult("link_pattern", "passed")
+    fixture = named[0] if named and rule in criteria.LINK_RULES else fixtures.name
+    return CheckResult("link_pattern", "failed", f"link_pattern:{rule}", fixture)
+
+
 async def run(
     subject: Subject,
     fixtures: FixtureSet | None,
@@ -205,7 +251,8 @@ async def run(
 ) -> CapabilityResult:
     """Each claimed word runs its criterion on `fixtures`; with stage `live`, a word
     proven there then runs its live check, and a live failure fails it `live:<rule>`.
-    `deadline` is on the running loop's clock."""
+    A declared link pattern is then checked on `fixtures` in either stage. `deadline` is
+    on the running loop's clock."""
     claimed = frozenset(subject.conformance.words)
     results: list[WordResult] = []
     for word in WORDS:
@@ -215,9 +262,18 @@ async def run(
             results.append(WordResult(word, "failed", "no_fixtures"))
         else:
             results.append(await _judged(word, subject, fixtures, stage=stage, deadline=deadline))
+    checks: tuple[CheckResult, ...] = ()
+    if subject.link_pattern:
+        checks = (await _link_checked(subject, fixtures, deadline=deadline),)
     return CapabilityResult(
-        subject.spec_digest, stage, subject.api_version, tuple(results), (), now()
+        subject.spec_digest, stage, subject.api_version, tuple(results), checks, now()
     )
+
+
+def unclaimed(spec_digest: str, *, stage: Stage, now: Callable[[], datetime]) -> CapabilityResult:
+    """The report of a spec with no `conformance` block: it claims no word."""
+    results = tuple(WordResult(word, "not_claimed") for word in WORDS)
+    return CapabilityResult(spec_digest, stage, "", results, (), now())
 
 
 def failed(

@@ -150,6 +150,10 @@
               ],
               "type": "string"
             },
+            "revision": {
+              "default": false,
+              "type": "boolean"
+            },
             "stage": {
               "const": "live",
               "default": "live",
@@ -486,6 +490,34 @@
           },
           "type": "object"
         },
+        "KnowledgeSourceWorkerLinkPatternCheck": {
+          "additionalProperties": false,
+          "properties": {
+            "fixture": {
+              "default": "",
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_./-]*$",
+              "type": "string"
+            },
+            "outcome": {
+              "enum": [
+                "passed",
+                "failed"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "default": "",
+              "maxLength": 64,
+              "pattern": "^[a-z0-9_:.-]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome"
+          ],
+          "type": "object"
+        },
         "KnowledgeSourceWorkerObservation": {
           "properties": {
             "document_id": {
@@ -806,6 +838,29 @@
           ],
           "default": null
         },
+        "link_pattern": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "link_pattern_check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KnowledgeSourceWorkerLinkPatternCheck"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "listing": {
           "default": "partial",
           "enum": [
@@ -915,6 +970,17 @@
           ],
           "default": null
         },
+        "revision_contract": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeclaredContract"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "seq": {
           "minimum": 1,
           "type": "integer"
@@ -980,6 +1046,7 @@
           "enum": [
             "",
             "stored",
+            "stored_revision",
             "other_digest",
             "not_last_commit"
           ],

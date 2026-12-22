@@ -30,6 +30,7 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, 
 from server.knowledge.workers import source_governance
 from server.workers import pass_context
 from server.workers.registry import worker_spec
+from server.workers.status import public_counts_of
 from server.workers.supervisor import next_interval_seconds
 
 ORG, NS = "acme", "eng"
@@ -1236,6 +1237,7 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         "tags_pending": 2,
         "cards_refreshed": 0,
         "cards_probed": 0,
+        "index_refreshed": 0,
         "optout_namespaces": 0,
         "optout_rewritten": 0,
     }
@@ -1359,6 +1361,31 @@ def test_the_catalogue_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyP
     finally:
         pass_context.clear()
     assert ctx.behind and not ctx.idle
+
+
+def test_a_pass_whose_only_work_was_an_index_refresh_counts_it_and_is_not_idle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the catalogue leg leaves its index refreshes out of its counts or of
+    `any()`, or the status row drops their count: a pass that refreshed two namespaces
+    would report no work, and would mark itself idle (`pass_context.mark_idle`), which
+    says the pass found none."""
+
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult()
+
+    catalog = source_governance.catalog_leg.Tally(indexed=2)
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally(), catalog=catalog)
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        counts = asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    assert counts["index_refreshed"] == 2
+    assert public_counts_of(ctx)["index_refreshed"] == 2  # the status row keeps it
+    assert not ctx.idle and not ctx.behind
 
 
 def test_a_pass_that_did_nothing_is_idle(monkeypatch: pytest.MonkeyPatch) -> None:

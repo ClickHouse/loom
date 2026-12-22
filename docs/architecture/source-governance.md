@@ -516,8 +516,8 @@ the governance rows of removed sources.
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
 pass's public counts are `removed`, `deferred`, `shortened`, `candidates_cancelled`,
 `sources`, `blocked` and `retired_links`, with the catalogue leg's `tags_rewritten`,
-`tags_pending`, `cards_refreshed` and `cards_probed`, and the opt-out leg's
-`optout_namespaces` and `optout_rewritten`;
+`tags_pending`, `cards_refreshed`, `cards_probed` and `index_refreshed`, and the opt-out
+leg's `optout_namespaces` and `optout_rewritten`;
 the counters `loom.knowledge.governance.removed` and `.deferred`
 carry the source kind, the cause and, for a removal a person asked for (a `document`
 rule's or a source's removal for good), its reason ([telemetry](../features/observability/telemetry.md)).
@@ -729,7 +729,8 @@ and whether its cards' read or its embedding finished or failed; the table's key
 one marker a namespace, and a refresh that leaves a namespace no other row deletes its
 marker, when it has one. A refresh that raised, stopped embedding at its bound or left
 tombstones past their keep to purge names its marker `incomplete`, so the next pass takes
-the namespace again, behind those refreshed before it. The refresh that an op above
+the namespace again, behind those refreshed before it. The state is in the `name` column,
+since a marker row stands for no card and has no card name. The refresh that an op above
 starts waits up to the index lease's 60-second TTL for a refresh the lane is running, so
 the change is not lost behind that refresh's marker. The lane takes the due namespaces
 with no marker first, then the others by their marker's time, the oldest first and by
@@ -741,7 +742,8 @@ marker, which only a failed marker write leaves, is found again through its acti
 sources. Nothing is read or written until every live replica runs the index table's
 migration. A refresh that fails is noted on the pass and keeps the lines it had; it marks
 no owner's tags pending and does not mark the pass behind, and the other namespaces go
-on. A retag that raises stops this lane too.
+on. A retag that raises stops this lane too. The pass counts the namespaces it refreshed
+as `index_refreshed`; a namespace whose index lease another refresh holds is not counted.
 
 ### Attribution opt-out leg
 

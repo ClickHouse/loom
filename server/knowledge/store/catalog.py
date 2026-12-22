@@ -1201,7 +1201,8 @@ def index_row(
 
 def index_marker(org: str, namespace: str, *, at: datetime, complete: bool) -> IndexRow:
     """The namespace's marker row as a refresh writes it: written at `at`, the time the
-    refresh started, and named INDEX_INCOMPLETE unless the refresh is `complete`."""
+    refresh started, and named INDEX_INCOMPLETE unless the refresh is `complete`. A marker
+    row stands for no card and has no card name, so its `name` holds the refresh's state."""
     row = index_row(
         org,
         namespace,

@@ -366,9 +366,16 @@ its words in a `conformance` block and names the fixtures they are judged on:
   ([conformance fixtures](../architecture/source-mapping.md#recording-fixtures)).
 - `fixtures_sha256`: the directory's digest, which `--fixtures-digest` prints. Fixtures
   that do not match it fail every claimed word. The block is part of the profile, so
-  pinning other fixtures changes the profile's digest, and the source must be assigned
-  the new one.
+  pinning other fixtures changes the profile's digest: a new profile for the source,
+  which takes effect only once it qualifies and is approved
+  ([qualify and approve a revision](#qualify-and-approve-a-revision)).
 - `scopes`: the scopes the profile's credential was granted, for `service_auth`.
+
+Beside the block, a profile may declare a `link_pattern`: a link with one `{id}`, such as
+`https://docs.example.com/pages/{id}`, that names the document a link a person pastes
+points at ([the link pattern](../architecture/source-contract.md#the-link-pattern)). Both
+stages check it on the fixtures: each fixture document's link must resolve to its own
+id. The pattern is part of the profile's digest too.
 
 Print the digest, then qualify the profile on its fixtures, and then against its
 upstream with its own credential:
@@ -393,11 +400,13 @@ table without a `container` column. A recording whose manifest names a `scope` i
 that item. Without them such a reader fails each word `reader:tool_not_allowed`.
 
 Each claimed word prints a line: the word, `proven` or `failed`, and for a failure the
-rule it broke, a code such as `transient_gone:rate_limited` or `fixture_miss`. `--json`
-prints the report instead. The command reads no settings file and calls no Loom op. It
-exits 0 when every claimed word is proven, 1 when one failed, and 2 for a usage error, a
-profile that cannot be read, one [`spec-check`](#draft-and-check-a-spec) refuses, or one
-with no `conformance` block.
+rule it broke, a code such as `transient_gone:rate_limited` or `fixture_miss`. A declared
+link pattern prints a `link_pattern` line after the words, with the rule it broke and the
+fixture file it broke on, never a link or an id. `--json` prints the report instead, the
+pattern's check as `link_pattern_check`. The command reads no settings file and calls no
+Loom op. It exits 0 when every claimed word is proven and a declared link pattern passed,
+1 when one failed, and 2 for a usage error, a profile that cannot be read, one
+[`spec-check`](#draft-and-check-a-spec) refuses, or one with no `conformance` block.
 
 The worker runs the same check on the source: once the source is assigned the
 profile's digest, Loom asks its turns to qualify until a report for that digest is
@@ -411,6 +420,44 @@ second in a row not again until the profile's digest changes: the live checks of
 `sitemap` profile wait its `delay_ms` about nine times, so one above 30,000 may not
 finish them. The catalogue shows each word declared and proven, and to a namespace admin
 the reason a word is not.
+
+## Qualify and approve a revision
+
+A new profile for an assigned source, with other fixtures, words, contract or link
+pattern, is a revision: the source keeps reading through the assigned profile until the
+revision qualified under its own digest and a namespace administrator approved it
+([revisions](../architecture/source-contract.md#revisions)).
+
+1. Write the revision as a new file in `profiles_dir`, beside the assigned profile, and
+   print its digest with `loom-source-sync --check`
+   ([step 1](#1-write-a-profile-and-print-its-digest)). Restart the worker so it holds
+   both digests; a worker of a build that does not qualify revisions needs an upgrade
+   first.
+2. As a namespace administrator, ask for its qualification:
+
+   ```bash
+   loom call knowledge.source.sync_now --org acme --namespace team-docs name=handbook \
+     qualify:=true profile_digest=<the revision's digest>
+   ```
+
+   The worker's next turn of the source runs the harness on the revision, lists nothing,
+   and records the report beside the assigned profile's. A qualification of the assigned
+   profile asked for at the same time or later runs first. A turn that ends with no
+   report, or never ends, is tried again a day after it started; ask again to run it at
+   the next turn. `knowledge.source.inspect`
+   shows it to a namespace administrator as `contract.revision`, with `approvable` and
+   the `refusal` an approval would get now.
+
+3. Approve it: assign the source again with the revision's digest, the other fields
+   unchanged. The assignment is refused `revision_unqualified` until a live report of
+   the revision is recorded, `link_pattern_failed` while its link pattern failed its
+   check or was never checked, and `rung_unproven` while it does not prove the words of a
+   rung an administrator chose on the source's card; a rung the call sends is checked as
+   on any change. The revision's terms and lag bounds cut a rung chosen on the card
+   rather than refuse the approval. A rung nobody chose is computed from the proven
+   words, so it follows the revision's. Once accepted, the revision's report, contract
+   and link pattern are the source's, and the old profile can be removed from
+   `profiles_dir`.
 
 ## A public documentation site from its sitemap
 
