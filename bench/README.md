@@ -167,8 +167,8 @@ built from it is right.
   `knowledge_retrieval.py`, except section collapse; `--op search.query` as there.
 - **`retrieval_gate.py`** — the paired verdict on a document-search ranking
   change: two `--out` reports of `knowledge_retrieval.py` or `beir_knowledge.py`,
-  one measurement that differs in one arm (`--arm-field`, a request knob each run
-  sent with `--param`, or `--arm-setting`, a runtime setting each run recorded with
+  one measurement that differs in one arm (`--arm-field`, a request knob both reports
+  carry in `params`, or `--arm-setting`, a runtime setting each run recorded with
   `--setting`), judged per query class on nDCG@10 at a -3-point non-inferiority
   margin. A class under 300 queries is `unresolved`; exit 0 only when every class
   passes. Offline: it reads the two files.
