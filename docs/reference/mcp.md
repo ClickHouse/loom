@@ -434,7 +434,8 @@ What a client gets with and without a plugin is in
   no audience: its `audience` is not looked up and does not address the call, so the gate
   refuses it on the namespace it names or the one filled in, in the words of a namespace
   that does not exist (`AUTH_INSUFFICIENT`), never `audience_unresolved`, whatever the
-  audience.
+  audience. `loom_erasure_speaker_preview` and `loom_erasure_export` are refused
+  `reason: grants_only` by name instead.
 - **Code scope.** A client may send `X-Loom-Code-Scope: <org>/<namespace>` (the
   Claude Code plugin sends the repository its checkout resolved to). It applies
   to every `code.*` call that names no namespace, and authorization then runs on
