@@ -1237,7 +1237,7 @@ class _ProvenanceBuilds:
         pytest.param((), 3, False, 0, id="waits-for-the-fleet"),
         pytest.param((), 1, True, 1, id="stored-beside-n-1"),
         pytest.param((), 10_000, False, 1, id="never-stored-once-n-1-stops"),
-        pytest.param(("327_provenance_columns.sql",), 1, False, 0, id="base-carries-it"),
+        pytest.param(("328_provenance_columns.sql",), 1, False, 0, id="base-carries-it"),
     ],
 )
 def test_n_stores_provenance_only_once_n_1_stops(
