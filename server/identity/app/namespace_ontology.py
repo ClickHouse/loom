@@ -133,6 +133,11 @@ _TEXT = {
         "Not registered: {name} matches the same words as {kind_word} {other}; edit {other} "
         "instead, or retire it first: in Structure, or with `{set}` or `{retire}`."
     ),
+    "name_unreadable": (
+        "Not registered: {name} is already {held} of relation {other}, whose stored relation "
+        "fields this server cannot read; register another name, or edit {other} by sending "
+        "all seven relation fields to replace them."
+    ),
     "relation_unreadable": (
         "Not registered: the stored relation fields of {name} are in a form this server "
         "cannot read; send all seven relation fields to replace them."
@@ -476,6 +481,12 @@ def _check_names(
     if hit is None:
         return
     theirs, other = hit
+    if _unreadable(other):
+        # Its `set` and `retire` are refused `relation_unreadable`, so the message names
+        # neither, under the reason a readable holder gets.
+        reason = "name_taken" if theirs is None else "alias_taken"
+        text = _TEXT["name_unreadable"].format(name=input.name, **_held_words(theirs, other))
+        raise ValidationError(text, reason=reason, field="name", **_who(other))
     commands = _commands(other, input.namespace)
     if theirs is None:
         text = _TEXT["name_taken"].format(name=input.name, **commands, **_other(other))
@@ -598,14 +609,12 @@ def _frees(
     register of `other` that the removal makes passes its definition and name checks over
     the namespace's `rows`, and `other` then serves no alias that folds as one of the
     term's words, which would refuse the term again. A word of a third term that folds as
-    `theirs` is left to the callers, which count the terms holding it in `holders`. A
-    relation verb this build cannot read frees nothing (`_unreadable`). Another kind serves
-    its other stored aliases. A relation verb is stored as `_candidate` builds it, over the
-    fields it serves: one of a seed relation's name left with no relation field follows
-    that seed, spelling its inverse and aliases; any other becomes a memory verb that
-    serves no alias."""
-    if _unreadable(other):
-        return False
+    `theirs` is left to the callers, which count the terms holding it in `holders`, and
+    name no command on a relation this build cannot read (`_unreadable`), so `other` is
+    never one. Another kind serves its other stored aliases. A relation verb is stored as
+    `_candidate` builds it, over the fields it serves: one of a seed relation's name left
+    with no relation field follows that seed, spelling its inverse and aliases; any other
+    becomes a memory verb that serves no alias."""
     rel = _served_relation(other)
     left = tuple(a for a in _served_aliases(other.get("aliases"), rel) if a != theirs)
     if rel is not None:
@@ -630,8 +639,8 @@ def _frees(
 def _unreadable(row: Mapping[str, Any]) -> bool:
     """Whether `row` is a relation verb this build cannot parse (`relations.from_row`): a
     register of it that sends fewer than all seven relation fields is refused
-    `relation_unreadable` (`_candidate`), so neither `loom ontology set --remove-alias` nor
-    `loom ontology retire` frees a word it holds."""
+    `relation_unreadable` (`_candidate`), so no refusal names its `loom ontology set` or
+    `loom ontology retire`, which send fewer."""
     return row["kind"] == "relation_verb" and relations.from_row(row) is None
 
 
@@ -858,7 +867,7 @@ def _definition_refusal(
 ) -> relations.Refusal | None:
     """The first refusal of `candidate` against the seed and the relations of `rows` but
     its own (`relations.check_definition`), or None."""
-    defs, _unreadable = _relation_defs(r for r in rows if r["name"] != candidate.name)
+    defs, _ = _relation_defs(r for r in rows if r["name"] != candidate.name)
     return relations.check_definition(
         candidate, relations.index(defs), attributes_max=attributes_max
     )
