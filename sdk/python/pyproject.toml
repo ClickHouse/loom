@@ -101,6 +101,9 @@ pipecat = ["pipecat-ai>=1.16,<1.17"]
 # DSPy 3.5 has dspy.Tool with async functions and the dspy.retrievers callables the
 # adapter mirrors; DSPy changes its retrieval API between minor versions.
 dspy = ["dspy>=3.5,<3.6"]
+# `loom.scip` and `loom scip-upload` read a SCIP index with the vendored bindings, which
+# protoc 35.1 generated: the runtime must be 7.35.1 or later.
+scip = ["protobuf>=7.35.1"]
 
 [project.urls]
 Homepage = "https://loom.clickhouse.com/docs/"

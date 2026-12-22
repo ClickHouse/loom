@@ -2,7 +2,7 @@
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 erasure | sources | live | memory | namespace | instructions | repo-group | docs | agent-use |
 rename-plan | lookup | suites | definitions | ontology | learnings | stewardship | tasks |
-git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
+git-hook | runs | guardrails | why | pr | catch-up | questions | parity | scip-upload`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -257,6 +257,7 @@ from loom import (
     cli_reports,
     cli_review,
     cli_runs,
+    cli_scip_upload,
     cli_secrets,
     cli_skill,
     cli_sources,
@@ -325,6 +326,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("catch-up", cli_catch_up),
     ("questions", cli_questions),
     ("parity", cli_parity),
+    ("scip-upload", cli_scip_upload),
 )
 # Families that read their server from their own flags and are handed none: a parity
 # replay goes only to a server it was named, so no stored session is read for it.

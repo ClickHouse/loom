@@ -2,7 +2,7 @@
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 erasure | sources | live | memory | namespace | instructions | repo-group | docs | agent-use |
 rename-plan | lookup | suites | definitions | ontology | learnings | stewardship | tasks |
-git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
+git-hook | runs | guardrails | why | pr | catch-up | questions | parity | scip-upload`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -113,6 +113,8 @@ SDK_COMMANDS = {
     "(`loom questions --help`).",
     "parity": "Replay a baseline system's recorded queries under read-only tokens and report "
     "coverage, recall and identifier parity (`loom parity --help`).",
+    "scip-upload": "Convert a SCIP index built on this host and upload it as a code "
+    "namespace's compiler tier (`loom scip-upload --help`).",
 }
 
 

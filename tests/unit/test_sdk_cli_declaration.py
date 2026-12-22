@@ -496,6 +496,7 @@ _NO_JSON = {
     "erasure speaker erase": "prints the erasure it started, then the notes of the answer",
     "erasure export": "writes the answer to --out, then prints its counts and notes",
     "erasure suppressions remove": "prints what comes back, then the notes of the answer",
+    "scip-upload": "prints the conversion's counts, the batch and the outcome of its apply",
 }
 
 

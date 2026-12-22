@@ -1,0 +1,160 @@
+"""The compiler tier from a build host: convert an `index.scip` into the delta
+`code.scip_ingest` accepts (`write_delta_file`), and upload it in parts and wait for its
+apply (`upload_delta`). `loom scip-upload` runs both.
+
+The conversion reads the index with protobuf: `pip install 'clickhouse-loom[scip]'`.
+The converter itself (`scip_to_delta.py`, with the helpers it imports and the vendored
+`scip_pb2` bindings) is the one the server's compiler-tier harness runs
+(`scripts/scip_harness/`), so a delta built here is the one an in-server pass builds.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from collections.abc import Collection
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from loom.scip.scip_to_delta import (
+    _MAX_PART_BYTES,
+    DeltaStream,
+    delta_version_for,
+    write_delta,
+)
+
+if TYPE_CHECKING:
+    from loom.agent import Agent
+
+__all__ = [
+    "MAX_PART_BYTES",
+    "PRODUCERS",
+    "Upload",
+    "split_parts",
+    "upload_delta",
+    "write_delta_file",
+]
+
+# The most bytes of one part by default: the server's default cap
+# (`code_scip_max_part_bytes`, 8 MiB) less the request's own fields.
+MAX_PART_BYTES = _MAX_PART_BYTES
+# The producers an upload names, by indexer: each advances its own tier's watermark
+# (`scip-clang` the C++ one).
+PRODUCERS = {
+    "clang": "scip-clang",
+    "typescript": "scip-typescript",
+    "go": "scip-go",
+    "python": "scip-python",
+}
+# How long `upload_delta` waits for the apply by default, and how often it asks.
+WAIT_S = 600.0
+POLL_S = 5.0
+
+
+def write_delta_file(
+    index: str | Path,
+    out: str | Path,
+    *,
+    commit: str,
+    producer: str,
+    base: str = "",
+    changed_files: Collection[str] | None = None,
+    deleted_files: Collection[str] = (),
+    source_root: str | Path | None = None,
+    full: bool = False,
+) -> dict[str, object]:
+    """Convert the SCIP index at `index` into the delta JSON at `out`; the counts the
+    converter reports (files, symbols, edges, skipped documents, features, sha256).
+
+    `changed_files`: the paths of the window the index was built for (None: every
+    document of the index). `deleted_files`: the paths the window deleted, whose rows
+    the apply removes. `source_root`: the directory the index's document paths are
+    relative to (default the index's own project root; "" reads none). `full`: the
+    index covers the whole repository."""
+    stream = DeltaStream(
+        str(index),
+        None if changed_files is None else set(changed_files),
+        list(deleted_files),
+        commit,
+        base,
+        source_root=None if source_root is None else str(source_root),
+        full=full,
+        delta_version=delta_version_for(producer),
+    )
+    with Path(out).open("w", encoding="utf-8") as fh:
+        return write_delta(stream, fh)
+
+
+def split_parts(data: bytes, part_bytes: int) -> list[str]:
+    """`data` (UTF-8 text) as parts of at most `part_bytes` bytes each, never cut inside
+    a character; one empty part for an empty delta."""
+    if part_bytes < 4:
+        raise ValueError("part_bytes must be at least 4: one UTF-8 character")
+    parts = []
+    start = 0
+    while start < len(data):
+        end = min(start + part_bytes, len(data))
+        while end < len(data) and data[end] & 0xC0 == 0x80:  # a continuation byte
+            end -= 1
+        parts.append(data[start:end].decode("utf-8"))
+        start = end
+    return parts or [""]
+
+
+@dataclass(frozen=True)
+class Upload:
+    """An uploaded batch: its id, how many parts it took, and its status when the wait
+    ended (`applied`, `failed` with the apply's `error`, or `pending`)."""
+
+    batch_id: str
+    parts: int
+    status: str
+    error: str = ""
+
+
+async def upload_delta(
+    agent: Agent,
+    delta: str | Path,
+    *,
+    namespace: str,
+    producer: str,
+    commit: str,
+    base: str = "",
+    org: str = "",
+    part_bytes: int = MAX_PART_BYTES,
+    wait_s: float = WAIT_S,
+    poll_s: float = POLL_S,
+) -> Upload:
+    """Upload the delta file at `delta` to `namespace` through `code.scip_ingest`, in
+    parts of at most `part_bytes` under one batch id, then ask `code.scip_status` every
+    `poll_s` seconds until the batch is applied or failed, for at most `wait_s` seconds
+    (0: return once the parts are in, as `pending`). The apply runs on the server's
+    `code_scip_apply` worker. A refused part raises the server's error; sending the same
+    batch again is idempotent."""
+    parts = split_parts(await asyncio.to_thread(Path(delta).read_bytes), part_bytes)
+    batch_id = uuid.uuid4().hex
+    for seq, payload in enumerate(parts):
+        await agent.client.code.scip_ingest(
+            {
+                "org": org,
+                "namespace": namespace,
+                "batch_id": batch_id,
+                "seq": seq,
+                "total_parts": len(parts),
+                "commit_sha": commit,
+                "base_sha": base,
+                "producer": producer,
+                "payload": payload,
+            }
+        )
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        await asyncio.sleep(min(poll_s, max(deadline - time.monotonic(), 0.0)))
+        status = await agent.client.code.scip_status(
+            {"org": org, "namespace": namespace, "batch_id": batch_id}
+        )
+        if status["status"] in ("applied", "failed"):
+            return Upload(batch_id, len(parts), status["status"], status.get("error", ""))
+    return Upload(batch_id, len(parts), "pending")

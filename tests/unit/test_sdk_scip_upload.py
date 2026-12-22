@@ -1,0 +1,216 @@
+"""`loom.scip` and `loom scip-upload` (the Python SDK's command): an index converted with
+the harness's converter, its delta cut into parts that each fit the byte cap, the parts
+sent under one batch id through `code.scip_ingest`, and the apply's outcome read from
+`code.scip_status`.
+
+The server is an `httpx.MockTransport` that keeps each part and answers each status
+question from a list."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from loom import cli
+from loom.agent import Agent
+from loom.scip import MAX_PART_BYTES, PRODUCERS, split_parts, upload_delta, write_delta_file
+
+from server.cli.login import SDK_COMMANDS
+from tests.unit.test_cli_curator import _wired
+from tests.unit.test_scip_to_delta_cli import _index
+
+SHA = "a" * 40
+
+
+class _Server:
+    """Keeps each `code.scip_ingest` body and answers `code.scip_status` with the next
+    of `statuses` (the last one again once they run out)."""
+
+    def __init__(self, *statuses: dict[str, Any], refuse: int = 0) -> None:
+        self.statuses, self.refuse = list(statuses), refuse
+        self.parts: list[dict[str, Any]] = []
+        self.asked: list[dict[str, Any]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if request.url.path == "/v1/code.scip_ingest":
+            if self.refuse:
+                return httpx.Response(self.refuse, json={"code": "validation", "message": "no"})
+            self.parts.append(body)
+            return httpx.Response(
+                200,
+                json={
+                    "batch_id": body["batch_id"],
+                    "parts_received": len(self.parts),
+                    "total_parts": body["total_parts"],
+                    "complete": len(self.parts) == body["total_parts"],
+                },
+            )
+        assert request.url.path == "/v1/code.scip_status"
+        self.asked.append(body)
+        status = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
+        return httpx.Response(200, json={"batch_id": body["batch_id"], **status})
+
+    def payload(self) -> str:
+        return "".join(p["payload"] for p in sorted(self.parts, key=lambda p: p["seq"]))
+
+
+APPLIED = {"status": "applied", "parts_received": 1, "total_parts": 1}
+PENDING = {"status": "pending", "parts_received": 1, "total_parts": 1}
+FAILED = {"status": "failed", "parts_received": 1, "total_parts": 1, "error": "bad delta"}
+
+
+def test_parts_fit_the_cap_and_never_split_a_character() -> None:
+    data = ("ab€" * 50).encode()  # € is three bytes
+    for cap in (4, 5, 7, 64):
+        parts = split_parts(data, cap)
+        assert all(len(p.encode()) <= cap for p in parts)
+        assert "".join(parts).encode() == data
+    assert split_parts(b"", 64) == [""]
+    with pytest.raises(ValueError, match="at least 4"):
+        split_parts(data, 3)
+
+
+def test_the_delta_file_is_the_converters(tmp_path: Path) -> None:
+    out = tmp_path / "delta.json"
+    counts = write_delta_file(_index(tmp_path), out, commit=SHA, producer="scip-clang")
+    delta = json.loads(out.read_text())
+    assert delta["commit"] == SHA
+    assert [f["path"] for f in delta["files"]] == ["src/a.cpp", "src/b.cpp"]
+    assert (counts["files"], counts["symbols"]) == (2, 3)
+    # a window converts its own files and lists the ones it deleted
+    write_delta_file(
+        _index(tmp_path),
+        out,
+        commit=SHA,
+        producer="scip-clang",
+        changed_files=["src/b.cpp"],
+        deleted_files=["src/gone.cpp"],
+        source_root="",
+    )
+    delta = json.loads(out.read_text())
+    assert [f["path"] for f in delta["files"]] == ["src/b.cpp"]
+    assert delta["deleted_files"] == ["src/gone.cpp"]
+
+
+async def _upload(server: _Server, delta: Path, **kw: Any) -> Any:
+    agent = Agent("acme", "", "loom-cli", base_url="http://example.invalid")
+    try:
+        return await upload_delta(
+            agent, delta, namespace="api", producer="scip-go", commit=SHA, poll_s=0, **kw
+        )
+    finally:
+        await agent.close()
+
+
+def test_the_parts_go_under_one_batch_and_the_apply_is_awaited(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server(PENDING, APPLIED))
+    delta = tmp_path / "delta.json"
+    write_delta_file(_index(tmp_path), delta, commit=SHA, producer="scip-go")
+    done = asyncio.run(_upload(server, delta, part_bytes=100, base="b" * 40))
+    assert done.status == "applied" and done.parts == len(server.parts) > 1
+    assert {p["batch_id"] for p in server.parts} == {done.batch_id}
+    assert [p["seq"] for p in server.parts] == list(range(done.parts))
+    assert {(p["total_parts"], p["namespace"], p["producer"]) for p in server.parts} == {
+        (done.parts, "api", "scip-go")
+    }
+    assert {(p["commit_sha"], p["base_sha"]) for p in server.parts} == {(SHA, "b" * 40)}
+    assert all(len(p["payload"].encode()) <= 100 for p in server.parts)
+    assert server.payload() == delta.read_text()
+    assert [a["batch_id"] for a in server.asked] == [done.batch_id] * 2
+
+
+def test_a_failed_apply_and_one_not_waited_for(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    delta = tmp_path / "delta.json"
+    delta.write_text("{}")
+    server = _wired(monkeypatch, tmp_path, _Server(FAILED))
+    done = asyncio.run(_upload(server, delta))
+    assert (done.status, done.error, done.parts) == ("failed", "bad delta", 1)
+    server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
+    done = asyncio.run(_upload(server, delta, wait_s=0))
+    assert (done.status, server.asked) == ("pending", [])
+
+
+def _cli(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]:
+    code = cli.main(["scip-upload", *argv])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def _args(index: Path, *extra: str) -> list[str]:
+    return [
+        "--index",
+        str(index),
+        "--namespace",
+        "api",
+        "--producer",
+        "clang",
+        "--commit",
+        SHA,
+        "--wait",
+        "1",
+        *extra,
+    ]
+
+
+def test_the_command_converts_uploads_and_reports_the_apply(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert "scip-upload" in cli.COMMANDS and "scip-upload" in SDK_COMMANDS
+    server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
+    code, out, err = _cli(capsys, *_args(_index(tmp_path), "--part-bytes", "200"))
+    assert (code, err) == (0, "")
+    batch = server.parts[0]["batch_id"]
+    assert out.splitlines()[0].startswith("delta: 2 files, 3 symbols")
+    assert out.splitlines()[1:] == [f"batch {batch}: {len(server.parts)} parts uploaded", "applied"]
+    assert {p["producer"] for p in server.parts} == {PRODUCERS["clang"]} == {"scip-clang"}
+    assert json.loads(server.payload())["commit"] == SHA
+
+
+@pytest.mark.parametrize(
+    ("statuses", "wait", "code", "said"),
+    [
+        ((FAILED,), "1", 1, "failed: bad delta"),
+        ((PENDING,), "0.05", 1, "pending: not applied after 0.05s"),
+        ((PENDING,), "0", 0, "pending: not waited for"),
+    ],
+)
+def test_the_exit_code_follows_the_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    statuses: tuple[dict[str, Any], ...],
+    wait: str,
+    code: int,
+    said: str,
+) -> None:
+    _wired(monkeypatch, tmp_path, _Server(*statuses))
+    got, out, err = _cli(capsys, *_args(_index(tmp_path), "--wait", wait))
+    assert got == code
+    assert said in out + err
+
+
+def test_a_refused_part_and_an_unreadable_index_exit_2(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server(APPLIED, refuse=422))
+    code, _out, err = _cli(capsys, *_args(_index(tmp_path)))
+    assert code == 2 and "scip-upload" in err and server.asked == []
+    bad = tmp_path / "bad.scip"
+    bad.write_bytes(b"\xff\xff\xff")
+    code, _out, err = _cli(capsys, *_args(bad))
+    assert code == 2 and "scip-upload" in err and server.parts == []
+
+
+def test_the_default_part_fits_the_servers_default_cap() -> None:
+    from server.settings import Settings
+
+    assert MAX_PART_BYTES < Settings.model_fields["code_scip_max_part_bytes"].default

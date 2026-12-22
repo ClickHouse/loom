@@ -26,7 +26,7 @@ Every tier runs the same five steps; only the first is language-specific.
 | ------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
 | window  | `<base>..<head>` of the source checkout: changed files, and deleted ones (a rename's old path included)      | `lib.sh` `window_files`                                                                                                       |
 | index   | the tier's indexer writes one SCIP file; a window of only deletions skips it (an empty index)                | `run_delta.sh` (scip-clang), `run_python_delta.sh`, `run_typescript_delta.sh`, `run_go_monorepo_delta.sh`, `run_jvm_delta.sh` |
-| convert | SCIP file to loom's JSON delta, documents sorted by path                                                     | `scip_to_delta.py`                                                                                                            |
+| convert | SCIP file to loom's JSON delta, documents sorted by path                                                     | `scip_to_delta.py` (Python SDK)                                                                                               |
 | deliver | `DELTA_OUT=<file>` (`DELTA_OUT_DIR` for Go) writes the delta; otherwise it is uploaded to `code.scip_ingest` | `lib.sh` `convert_delta`                                                                                                      |
 | apply   | the worker (or `code_scip_apply` for an upload) applies the delta and advances the tier's watermark          | `server/code/workers/scip_*.py`, `server/code/app/index/scip_delta.py`                                                        |
 
@@ -81,6 +81,9 @@ member failed.
   ~2–4 GB RAM per parallel job
 - `git`, `python3` with `pip install 'protobuf>=7.35.1' httpx`
   (harness-only deps — deliberately NOT loom server deps)
+- the converter, `scip_to_delta.py`, with `scip_ts_paths.py`, `utf8_paths.py` and
+  the `scip_pb2` bindings, from the Python SDK (`sdk/python/loom/scip/`); the harness
+  runs them from the checkout, the image or Loom Lite's wheel
 - a loom WRITER token for the code namespace in `LOOM_API_KEY`
 
 ## Per-merge delta
@@ -167,9 +170,23 @@ by `LOOM_CODE_REPOS_JSON` for the CLI runs the pass once from the worktree.
 ## Conversion only (no upload)
 
 ```bash
-python3 scripts/scip_harness/scip_to_delta.py \
+python3 sdk/python/loom/scip/scip_to_delta.py \
     --index index.scip --commit $sha --dry-run delta.json
 ```
+
+## An index built elsewhere
+
+A build that already writes `index.scip` (a CI job, a build host) converts and uploads
+it with the Python SDK alone, no checkout of this repository:
+
+```bash
+pip install 'clickhouse-loom[scip]'
+LOOM_API_KEY=... LOOM_BASE_URL=https://loom.example python -m loom scip-upload \
+    --index index.scip --namespace <ns> --producer clang --commit $sha --source-root .
+```
+
+`--producer` is `clang`, `typescript`, `go` or `python`; `--part-bytes` lowers the part
+size under a proxy's body cap; `loom scip-upload --help` lists the rest.
 
 ## Failure model
 
@@ -274,7 +291,7 @@ checkout, where a relative entry would find a file the repository committed.
 **An unbuilt monorepo loses every cross-package reference**: a package's
 `exports` table points at its `dist/`, which does not exist, so
 `import { f } from "@langfuse/shared"` resolves to nothing. Run
-`scip_ts_paths.py <checkout>` first — it derives `compilerOptions.paths` from
+`sdk/python/loom/scip/scip_ts_paths.py <checkout>` first — it derives `compilerOptions.paths` from
 the workspace packages' `exports` (dist → src) into each consumer's
 `tsconfig.json` (backups beside them; `--restore` puts them back) — or build the
 packages. Measured on langfuse: 4,603 files, ~4 min, a 384 MB index.

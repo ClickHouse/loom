@@ -829,6 +829,14 @@ index does.
 An upload from the JVM harness run elsewhere moves the Java, Kotlin and Scala tier too, and yields
 to the worker where the worker runs ([JVM tier](#jvm-tier)).
 
+A build that writes its own `index.scip` (scip-clang, scip-typescript, scip-go or
+scip-python, in a CI job or on a build host) uploads it with the Python SDK alone:
+`pip install 'clickhouse-loom[scip]'`, then `loom scip-upload --index index.scip
+--namespace <ns> --producer <clang|typescript|go|python> --commit <sha>` with a writer
+token. It converts the index with the converter the harness runs, uploads the delta
+through `code.scip_ingest` in parts of at most `--part-bytes`, and waits for
+`code_scip_apply` to apply it, which moves that tier's watermark.
+
 An entry that names no `scip_producer` gets every tier whose build file its tree carries:
 `go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at the
 root for TypeScript; a root `CMakeLists.txt` for C/C++; `pyproject.toml`, `setup.py` or
