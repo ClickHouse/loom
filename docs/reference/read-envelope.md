@@ -632,7 +632,10 @@ answers that caller's result, with `set_changed` when it differs.
 An op's own cursor (`memory.search`'s `next_page`, another op's `next_cursor`) stays on a
 cut page and reads the page after the uncut answer: follow `cut.next` first, then the
 cursor. For `memory.search` that is the first page's `next_page`: the parked pages its
-`cut.next` reads answer `next_page: ""`.
+`cut.next` reads answer `next_page: ""`. A cut with no `next` leaves the cursor past the
+items it left out, so paging by the cursor skips them: read them by narrowing the call.
+Every cut of `code.search` is one, since the op is never replayed: its `next_cursor` reads
+the hits after the uncut answer.
 
 ## Continuation
 
