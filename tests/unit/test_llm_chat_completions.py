@@ -1199,24 +1199,8 @@ def test_the_bench_judge_shapes_its_chat_request_with_this_wire() -> None:
 
 
 def test_the_bench_judge_counts_a_starved_reply_and_its_resend() -> None:
-    from bench.judges import achat
-
-    starved = {
-        "choices": [{"message": {"content": ""}, "finish_reason": "length"}],
-        "usage": {
-            "prompt_tokens": 40,
-            "completion_tokens": 8,
-            "completion_tokens_details": {"reasoning_tokens": 8},
-        },
-    }
-    replies = iter([starved, _OK])
-
-    def answer(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=next(replies))
-
-    async def run() -> tuple[str, dict[str, int]]:
-        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
-            return await achat(client, "gpt-thinks", "q", max_tokens=8, api_key="k")
-
-    # Both replies are billed: the starved one's tokens count with the resend's.
-    assert asyncio.run(run()) == ("ok", {"prompt_tokens": 41, "completion_tokens": 9})
+    starved = _content("", "length", _usage(40, 8, 8))
+    replies = [httpx.Response(200, json=starved), httpx.Response(200, json=_OK)]
+    text, usage, _sent = _achat("gpt-thinks", replies)
+    # Both replies are billed: the starved one's tokens count with the resend's, one call.
+    assert (text, usage) == ("ok", {"tin": 41, "tout": 9, "calls": 1})
