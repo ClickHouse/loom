@@ -1712,6 +1712,9 @@ type DelegationRow = wire.DelegationRow
 // DemonstrationRow is a model used by Loom operations.
 type DemonstrationRow = wire.DemonstrationRow
 
+// DependencyHoldOut is a model used by Loom operations.
+type DependencyHoldOut = wire.DependencyHoldOut
+
 // DeploymentBringIn is a model used by Loom operations.
 type DeploymentBringIn = wire.DeploymentBringIn
 
@@ -1999,6 +2002,9 @@ type FactsTraverseInput = wire.FactsTraverseInput
 
 // FactsTraverseOutput is the response from facts.traverse.
 type FactsTraverseOutput = wire.FactsTraverseOutput
+
+// FailedCountsOut is a model used by Loom operations.
+type FailedCountsOut = wire.FailedCountsOut
 
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence = wire.FindingEvidence
@@ -2584,6 +2590,12 @@ type KnowledgeIngestOptions = wire.KnowledgeIngestOptions
 
 // KnowledgeIngestOutput is the response from knowledge.ingest.
 type KnowledgeIngestOutput = wire.KnowledgeIngestOutput
+
+// KnowledgeIngestRetryInput is the request to knowledge.ingest_retry.
+type KnowledgeIngestRetryInput = wire.KnowledgeIngestRetryInput
+
+// KnowledgeIngestRetryOutput is the response from knowledge.ingest_retry.
+type KnowledgeIngestRetryOutput = wire.KnowledgeIngestRetryOutput
 
 // KnowledgeIngestStatusInput is the request to knowledge.ingest_status.
 type KnowledgeIngestStatusInput = wire.KnowledgeIngestStatusInput
@@ -9832,6 +9844,20 @@ func (s KnowledgeService) IngestCancel(ctx context.Context, ingestionID string, 
 	return callOperation[KnowledgeIngestCancelOutput](s.client, ctx, "knowledge.ingest_cancel", in)
 }
 
+// IngestRetry calls knowledge.ingest_retry.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) IngestRetry(ctx context.Context, ingestionID string, opts ...Option[KnowledgeIngestRetryInput]) (*KnowledgeIngestRetryOutput, error) {
+	in := applyOptions(opts)
+	in.IngestionID = ingestionID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeIngestRetryOutput](s.client, ctx, "knowledge.ingest_retry", in)
+}
+
 // IngestStatus calls knowledge.ingest_status.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) IngestStatus(ctx context.Context, ingestionID string, opts ...Option[KnowledgeIngestStatusInput]) (*KnowledgeIngestStatusOutput, error) {
@@ -14958,6 +14984,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.grep":                         {idempotent: true, readOnly: true, replays: true},
 	"knowledge.ingest":                       {idempotent: false, readOnly: false, replays: true},
 	"knowledge.ingest_cancel":                {idempotent: true, readOnly: false, replays: true},
+	"knowledge.ingest_retry":                 {idempotent: true, readOnly: false, replays: true},
 	"knowledge.ingest_status":                {idempotent: true, readOnly: true, replays: true},
 	"knowledge.inspect":                      {idempotent: true, readOnly: true, replays: true},
 	"knowledge.legal_hold.get":               {idempotent: true, readOnly: false, replays: true},
