@@ -242,6 +242,79 @@ at the current time; wait until the rollout completes before submitting a past c
 token on every fresh process, which is when an operator restarts the fleet after
 revoking a leaked token. The cost is a short 503 window at boot.
 
+**Sender-constrained tokens** (RFC 9449 DPoP, `server/auth/dpop.py`). A bot that sends a
+`DPoP` proof to `/oauth/token` for client credentials, a workload exchange, or a delegation
+code or refresh grant gets a token bound to the proof's key: its `cnf.jkt` claim is the
+key's RFC 7638 thumbprint, answered as `token_type: DPoP`. A token is bound only while
+`auth_sender_constrained_tokens` is `on` and every live process checks the binding
+(`dpop.SENDER_CONSTRAINED_MIGRATION`); otherwise the header is ignored and the token is a
+bearer token. A person's sign-in is never bound. The proof is checked before the grant spends
+its assertion or code, so a refused proof (400 `invalid_dpop_proof`) leaves them usable.
+
+A bound token is served, on every route and transport and whatever the setting says later,
+only with `Authorization: DPoP <token>` and one `DPoP` proof for the request
+(`dpop.enforce`, called from `jwt.authenticate_token`). The proof is a JWT of type
+`dpop+jwt` signed with ES256, EdDSA, RS256 or PS256 (an RSA key of 2048 to 4096 bits whose
+exponent fits 32 bits, so a key the caller picks costs no more to check than a usual one) by
+the public key in its `jwk` header, whose thumbprint must be the token's `cnf.jkt`; it names
+the request's method (`htm`) and URL (`htu`, compared without query and fragment, scheme and
+host in lower case and the default port dropped, against the path at the issuer origin the
+metadata advertises and at this host's own origin), carries the token's SHA-256 (`ath`), and
+was made within the last 60 seconds (`jwt_leeway_seconds` either way). Without the scheme or
+a proof the request is refused 401 with reason `dpop_proof_required`; with a proof that fails
+a check, two proofs, or a bearer token sent under the DPoP scheme, `dpop_proof_invalid`.
+Either refusal adds the challenge `WWW-Authenticate: DPoP error="invalid_token",
+algs="ES256 EdDSA RS256 PS256"`. A `jkt` that is not a thumbprint refuses the token; a
+`cnf` without `jkt` (a certificate's `x5t#S256`) binds nothing here. A child token minted
+with a bound one is not bound: the binding stops a stolen token from being used without its
+key, and a child is minted only by a caller that proved it.
+
+No server nonce is asked for and no proof `jti` is remembered. A replay store would have to
+be shared by every replica and cost a write per request; one per process stops nothing
+behind a load balancer. So a proof captured with its token (by a logging proxy, say) can be
+replayed within its 60 seconds, for the same method, URL and token, which is a bound
+narrower than a bearer token's hour. The SDKs make a new P-256 key for each process, never
+written down, and sign the URL the server's metadata names, so a bot reaching Loom by an
+internal address still signs the URL the server checks.
+
+**Security events** (`server/auth/security_events.py`). An identity provider pushes
+security event tokens (RFC 8417, push delivery RFC 8935) to `POST /v1/auth/security-events`
+as `application/secevent+jwt`. `auth_security_event_transmitters_json` names each
+transmitter by its issuer, with its keys URL, the audience its events name this receiver
+by, and the orgs it reaches by name (no `*`); a transmitter is never also a token issuer.
+An event verifies only against its own transmitter: an asymmetric signature by one of its
+keys (`issuer_keys`, never a federated one), its audience, an `iat` at most a day old, a
+`jti`, and exactly one event. A session-revoked event (OpenID CAEP) whose subject is an
+email (RFC 9493 `email`, or a `complex` subject whose `user` is one) names a person only in
+a listed org this cell holds (`tenancy.is_held`) that has an account with the email
+verified (`aliases.verified_tie`). There it revokes every token issued before the event's
+`event_timestamp` (else its `iat`) to every spelling the org's directory pairs with the
+email (`subject_revocation.revoke_in_org` with a cutoff, recorded by
+`security-event:<issuer>`). Sessions end and a later sign-in works; every replica reloads
+revocations within `jwt_revocation_cache_ttl_seconds`. Other events, subject formats and
+emails are accepted (202) and ignored.
+
+A subject's revocation holds in every org, as `/v1/admin/revoke_subject`'s does, and the
+sign-in sessions and bot tokens it ends are the subject's in every org. An org-scoped
+revocation exists only for an org's own SCIM token under the Postgres authority, on that
+SCIM's own key. So a transmitter's `orgs` decide whom it may name, not where the
+revocation holds: an email no listed org has verified is ignored, so a transmitter cannot
+end the sessions of a person outside its orgs, and one it may name loses their earlier
+tokens everywhere.
+
+An event that fails a check answers 400 with its RFC 8935 code (`invalid_request`,
+`invalid_issuer`, `invalid_key`, `invalid_audience`); keys or stores that cannot be read
+answer 503 with `Retry-After: 30`, which the transmitter retries, and the setting unset
+answers 404. A session-revoked event naming an email is remembered by its issuer and `jti`
+once handled, for the day its `iat` lets it verify, in the sign-in state every replica
+shares: a replay answers 202 `ignored` and reads and audits nothing. A delivery that failed
+is not remembered, so the transmitter's retry finishes it. An `event_timestamp` later than
+the event's `iat` (with `jwt_leeway_seconds`) is refused, so even a redelivery's cutoff
+never passes the event's own time. The receiver reads no bearer and acts on no caller's org, and logs no subject or event:
+`loom.auth.security_events` counts each outcome. Each cell revokes only for the orgs it
+holds, so a deployment of several cells registers the receiver of each cell with the
+transmitter.
+
 **A claim goes no further than the grant.** A token names namespaces, and a flat token's
 claim on one would otherwise admit it with the token's own role. Where the subject holds a
 grant row on the namespace, of any status, the claim is capped at that grant instead
@@ -4229,6 +4302,8 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
 | Token verification and mint | `server/auth/jwt.py` (`verify_token`, `mint_token`, `require_real_signing_secret`)                                          |
 | Bearer parsing              | `server/auth/bearer.py` (`verify_bearer`)                                                                                   |
 | Revocation                  | `server/auth/revocation.py` (`load_at_boot`, `is_revoked`)                                                                  |
+| Sender-constrained tokens   | `server/auth/dpop.py` (`verify_proof`, `enforce`, `token_endpoint_key`), `server/transport/proof_context.py`                |
+| Security events             | `server/auth/security_events.py` (`verify_set`, `apply`)                                                                    |
 | Authorization               | `server/auth/authz.py` (`check_authorized`, `row_reach`, `row_in_scope`); `server/core/grant_sql.py` (`LIVE_GRANT`)         |
 | Shared gate                 | `server/transport/gates.py` (`authorize`)                                                                                   |
 | Rate limiter                | `server/core/ratelimit.py` (`Limiter.check`, `op_class_for`), `server/core/ratelimit_shared.py`                             |

@@ -355,6 +355,8 @@ A bot registered with `loom bot create` needs no long-lived secret. With `LOOM_C
 - a key, set by exactly one of `LOOM_CLIENT_KEY_FILE` (a PEM file), `LOOM_CLIENT_KEY` (the PEM itself) or `LOOM_CLIENT_KEY_SECRET` (an AWS Secrets Manager id or ARN; install `@aws-sdk/client-secrets-manager`). The key is read again for each token, so rotation is picked up. P-256, Ed25519 and RSA keys sign as ES256, EdDSA and RS256.
 - a workload token: `LOOM_WORKLOAD_TOKEN`, or the file `LOOM_WORKLOAD_TOKEN_FILE` (re-read for each token), or, in GitHub Actions (`permissions: id-token: write`), one asked for `LOOM_WORKLOAD_AUDIENCE`.
 
+With `LOOM_DPOP=1` (or `dpop: true`) the bot also proves a key of its own, made for the process and never exported; a server that binds bot tokens to proof keys answers a DPoP token, and every request then goes as `Authorization: DPoP <token>` with a fresh proof ([tokens bound to the bot's key](https://github.com/ClickHouse/loom/blob/main/docs/operations/sso.md#tokens-bound-to-the-bots-key-dpop)).
+
 Bot sign-in is Node-only. `transport.apiKeyHint` reads `bot:<client id>`; pass `tokenProvider: new MachineLogin({...})`, or any `{ token(refused?) }`, to choose it in code.
 
 ### Your tokens

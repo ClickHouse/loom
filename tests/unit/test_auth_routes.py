@@ -152,7 +152,7 @@ def test_whoami_with_a_valid_token_returns_its_claims(monkeypatch: pytest.Monkey
     assert body["wielded_roles"] == ["WRITER"] and body["delegated"] is False
     assert body["reads_org"] is False
     assert isinstance(body["iat"], int)
-    assert set(body) == _WHOAMI_KEYS
+    assert set(body) == _WHOAMI_KEYS and body["sender_constrained"] is False
     # No acting-for header: the bearer's own subject, acting for no one.
     assert (body["effective_subject"], body["impersonated_by"]) == ("alice", "")
 
@@ -173,6 +173,7 @@ _WHOAMI_KEYS = {
     "effective_subject",
     "impersonated_by",
     "bot_flags",
+    "sender_constrained",
 }
 
 

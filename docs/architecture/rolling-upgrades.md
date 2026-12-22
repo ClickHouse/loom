@@ -14060,6 +14060,24 @@ in ClickHouse as before.
      `tests/unit/test_parked_refs.py` check N's side; the mixed-version gate does not
      check this rule.
 
+629. **A bot's token is bound to its proof key once every process checks the binding**
+     (`337_sender_constrained_gate.sql`, no statement; `dpop.SENDER_CONSTRAINED_MIGRATION`).
+     N mints a token with a `cnf.jkt` claim, answered as `token_type: DPoP`, when a bot
+     sends a DPoP proof to `/oauth/token` and `auth_sender_constrained_tokens` is `on`. N
+     serves such a token only under `Authorization: DPoP` with a proof of that key. N-1
+     ignores `cnf` and would serve the token as a bearer token, so N binds only once
+     `machines.fleet_at` says every live process runs migration 337 (read at most every
+     30 s); until then it ignores the DPoP header and answers a bearer token. N-1 reads
+     `Authorization: DPoP` as a malformed header and refuses it, which only a bound token
+     sends. N-1 answers 404 to `POST /v1/auth/security-events`, which a transmitter retries.
+     N remembers each session-revoked event it handled under a `security-event:` key of the
+     sign-in state, which N-1 neither writes nor reads; the key expires a day after the
+     event and is swept as any other. A rollback first turns `auth_sender_constrained_tokens` off and waits until every bound
+     token has expired (the longest of the bots' `max_access_token_s`, at most a day, and
+     `auth_delegation_token_ttl_s`), as `docs/operations/upgrades.md` says.
+     `tests/unit/test_oauth_dpop.py` checks the gate; the mixed-version gate does not check
+     this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

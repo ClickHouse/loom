@@ -937,13 +937,20 @@ def _read_grant(token: str, m: machines.Machine) -> tuple[str, str]:
 
 
 async def redeem_code(
-    m: machines.Machine, *, code: str, redirect_uri: str, code_verifier: str, since: int
+    m: machines.Machine,
+    *,
+    code: str,
+    redirect_uri: str,
+    code_verifier: str,
+    since: int,
+    jkt: str = "",
 ) -> dict[str, Any]:
     """Redeem the authorization code an approval sent bot `m` (its key already proved) for
     an access token and a refresh grant: the code the bot's, for this redirect URI and
     PKCE verifier, its consent live, and the code unspent. The code is spent last, once
     every read that decides the token has been made, so a redemption answered 503 can be
-    sent again. `since` was taken before anything was read."""
+    sent again. `since` was taken before anything was read; `jkt`, when given, the DPoP
+    key the access token is bound to."""
     from server.auth.oauth import verify_pkce_s256
 
     with _counted_unavailable():
@@ -962,17 +969,20 @@ async def redeem_code(
         ns_roles = await _checked_roles(m, consent, since)
         if not await _spend_once(f"delegation-code:{jti}", int(code_claims["exp"]), "code"):
             raise _counted_refusal("this code was used already")
-        answer = await _mint(m, consent, ns_roles, since)
+        answer = await _mint(m, consent, ns_roles, since, jkt)
     return {**answer, "refresh_token": refresh_grant(consent, now=_now())}
 
 
-async def exchange(m: machines.Machine, subject_token: str, *, since: int) -> dict[str, Any]:
+async def exchange(
+    m: machines.Machine, subject_token: str, *, since: int, jkt: str = ""
+) -> dict[str, Any]:
     """An access token for bot `m` (its key already proved) under its refresh grant
     `subject_token`: the bot consented and the consent live, read strongly. `since` was
-    taken before anything was read."""
+    taken before anything was read; `jkt`, when given, the DPoP key the token is bound
+    to."""
     with _counted_unavailable():
         consent = await _live_consent(m, *_read_grant(subject_token, m))
-        answer = await _mint(m, consent, await _checked_roles(m, consent, since), since)
+        answer = await _mint(m, consent, await _checked_roles(m, consent, since), since, jkt)
     return {**answer, "issued_token_type": machines.ACCESS_TOKEN_TYPE}
 
 
@@ -1058,11 +1068,11 @@ def token_claims(
 
 
 async def _mint(
-    m: machines.Machine, consent: Consent, ns_roles: dict[str, str], since: int
+    m: machines.Machine, consent: Consent, ns_roles: dict[str, str], since: int, jkt: str = ""
 ) -> dict[str, Any]:
     """The access token that reads as `consent`'s person for bot `m` with `ns_roles`
     (`_checked_roles`, `token_claims`). It lives `auth_delegation_token_ttl_s`, never past
-    the consent."""
+    the consent, and is bound to the DPoP key `jkt` when one is given."""
     bot = machines.subject(m["name"])
     ttl = min(settings.auth_delegation_token_ttl_s, int(consent.expires_at.timestamp()) - since)
     jti = new_jti()
@@ -1073,6 +1083,7 @@ async def _mint(
         [],
         jti=jti,
         bot_flags=bot_flags.to_claim(bot_flags.from_row(m)),
+        cnf_jkt=jkt,
         **token_claims(consent.person, bot, consent.consent_id, ns_roles, since=since, ttl=ttl),
     )
     await audit.emit(
@@ -1080,11 +1091,17 @@ async def _mint(
         org=consent.org,
         namespace="-",
         actor=bot,
-        subject={"jti": jti, "consent_id": consent.consent_id, "ttl_s": ttl},
+        subject={
+            "jti": jti,
+            "consent_id": consent.consent_id,
+            "ttl_s": ttl,
+            **({"bound": True} if jkt else {}),
+        },
     )
     metrics.record_delegation(outcome="issued")
     expires_in = since + ttl - int(time.time())
-    return {"access_token": token, "token_type": "Bearer", "expires_in": expires_in}
+    token_type = "DPoP" if jkt else "Bearer"
+    return {"access_token": token, "token_type": token_type, "expires_in": expires_in}
 
 
 # ---- every request -------------------------------------------------------------------------

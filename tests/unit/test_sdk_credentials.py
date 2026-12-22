@@ -2588,7 +2588,9 @@ def test_whoami_asks_with_a_bot_after_the_key_and_before_the_session(server, mon
     another order than a call: LOOM_API_KEY, then the bot, then the stored session."""
     from loom import machine
 
-    def post(url: str, *, data: dict[str, str], timeout: float) -> httpx.Response:
+    def post(
+        url: str, *, data: dict[str, str], headers: dict[str, str], timeout: float
+    ) -> httpx.Response:
         assert (url, data["client_id"]) == (f"{_SERVER}/oauth/token", "deploy")
         return httpx.Response(200, json={"access_token": "bot-token", "expires_in": 3600})
 

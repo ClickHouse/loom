@@ -62,6 +62,11 @@ loom mint-token --subject ci-reviewer --org <org> --namespace-role team-shared=v
 
 See [tokens and grants](tokens-and-grants.md) for roles, lifetimes and rotation.
 
+**A bot registered with a key** (`loom bot create`) needs no stored token: run it with
+`LOOM_CLIENT_ID` and its key, and the SDK gets and renews an hour's token itself. With
+`LOOM_DPOP=1` that token is bound to a key the process holds, so a copy of it is useless
+alone: see [tokens bound to the bot's key](../operations/sso.md#tokens-bound-to-the-bots-key-dpop).
+
 ## 2. Check the connection before the first run
 
 ```bash

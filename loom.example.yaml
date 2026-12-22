@@ -1236,6 +1236,15 @@ settings:
   # [restart]
   # jwt_end_user_jwks_refresh_seconds: 300.0
 
+  # `on`: a bot that sends a DPoP proof to /oauth/token gets a token bound to its key
+  # (RFC 9449); `off` binds no new token (a bound one still needs its proof). [live]
+  # auth_sender_constrained_tokens: "off"
+
+  # Transmitters whose session-revoked events end a person's earlier tokens: JSON or
+  # base64 {issuer: {"jwks_url", "audience", "orgs"}}. Empty: /v1/auth/security-events
+  # answers 404. [restart]
+  # auth_security_event_transmitters_json: ""
+
   # Kill switch for restricted namespaces. True requires a token naming the namespace
   # and a live direct grant, except registered-repository viewer reads by a token that
   # wields platform_admin (docs/architecture/security.md, who wields platform_admin).
