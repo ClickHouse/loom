@@ -264,8 +264,8 @@ async def _kept_read(
         if current is None and claimed and failed:
             return value
         if current is not None and (current[0] != hit[0] or current[1] != hit[1]):
-            # A failed read never replaces another entry; a successful read replaces failed entries.
-            if failed or (current[3] and (claimed or current[0] > now)):
+            # Failed reads never replace other entries; successes replace failed or older ones.
+            if failed or (current[3] and current[0] > now):
                 return current[1]
     elif current is not None and (current[3] and current[0] > now):
         return current[1]

@@ -634,6 +634,7 @@ def test_a_failed_refresh_never_supersedes_a_successful_retry(
     identity._kept.put(key, (0.0, "old", False, True))
 
     retry_paused, release_retry = asyncio.Event(), asyncio.Event()
+    fail_paused, release_fail = asyncio.Event(), asyncio.Event()
 
     async def fail_now() -> str:
         raise ConnectionError("ch down")
@@ -642,6 +643,11 @@ def test_a_failed_refresh_never_supersedes_a_successful_retry(
         retry_paused.set()
         await release_retry.wait()
         return "new"
+
+    async def slow_fail() -> str:
+        fail_paused.set()
+        await release_fail.wait()
+        raise ConnectionError("ch still down")
 
     async def scenario() -> None:
         with private_work():
@@ -655,9 +661,12 @@ def test_a_failed_refresh_never_supersedes_a_successful_retry(
             release_retry.set()
             assert await retry == "new"
         else:
+            failing = asyncio.create_task(identity._kept_read(key, slow_fail, "ns"))
+            await fail_paused.wait()
             release_retry.set()
             assert await retry == "new"
-            assert await identity._kept_read(key, fail_now, "ns") == "new"
+            release_fail.set()
+            assert await failing == "new"
         assert await identity._kept_read(key, fail_now, "ns") == "new"
 
     asyncio.run(scenario())
