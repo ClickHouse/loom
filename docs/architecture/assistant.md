@@ -291,8 +291,8 @@ its coverage it did not search, in every client that shows it:
   reason `label`, which the server gives only a withheld count, is left out the same way,
   so a leg that carries it is never named either.
 - The phrase is the one the coverage summary sentence names a leg with,
-  `<leg words> (<state words>[: <reason words>])`: `live:<name>` reads "live source
-  <name>", a leg with no words reads as its own name, a state or reason with no words adds
+  `<leg words> (<state words>[: <reason words>])`. `live:<name>` reads as `live source <name>`.
+  A leg with no words reads as its own name. A state or reason with no words adds
   none, and with neither the parenthesis is left out.
 
 The words are the coverage vocabulary's
