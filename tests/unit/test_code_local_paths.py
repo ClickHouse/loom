@@ -13,9 +13,11 @@ import asyncio
 import contextlib
 import dataclasses
 import errno
+import inspect
 import os
 import subprocess
 import sys
+import textwrap
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -1163,6 +1165,69 @@ def test_a_listed_directory_that_is_not_there_at_the_first_look_is_not_walked(
     assert _refusal(path) == _MISSING.format(local_server)
 
 
+def test_a_listed_entry_that_is_a_file_is_a_listed_directory_that_is_not_there(
+    local_server: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a regular file listed in LOOM_CODE_LOCAL_ROOTS has no fault: an add
+    of a path written under it would say that the caller's path is not a directory,
+    which is true of the listed entry and names the wrong one, and the rule after an
+    add would give a job the file as its mount. The fault is that of a listed directory
+    that is not there, whose sentence says it is no directory."""
+    listed = local_server.parent / "notes.txt"
+    listed.write_text("no directory\n")
+    _list(monkeypatch, listed)
+    path = listed / "widgets"
+    assert gitrepo.listed_root(str(path)) == str(listed)
+    assert gitrepo.mount_fault(str(path), str(listed)) == ("missing", str(listed))
+    assert gitrepo.mounted_root(str(path)) == ""
+    assert local_paths.path_entry_skip(_path_entry(path)) == gitrepo.PATH_NOT_MOUNTED
+    for written in (path, listed):
+        assert _refusal(written) == _MISSING.format(listed)
+
+
+def _answers(function: Any, named: dict[str, set[str]]) -> set[str]:
+    """What `function` returns as its answer, read from its source: a text constant,
+    alone or first of a pair, on either side of a conditional. A name in `named` stands
+    for the texts given for it. Fails for a return it cannot read so."""
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(function)))):
+        values = [node.value] if isinstance(node, ast.Return) and node.value else []
+        while values:
+            value = values.pop()
+            if isinstance(value, ast.IfExp):
+                values += [value.body, value.orelse]
+            elif isinstance(value, ast.Tuple):
+                values.append(value.elts[0])
+            elif isinstance(value, ast.Constant) and isinstance(value.value, str):
+                found.add(value.value)
+            elif isinstance(value, ast.Name) and value.id in named:
+                found |= named[value.id]
+            else:
+                raise AssertionError(f"{function.__name__} returns {ast.unparse(value)}")
+    return found
+
+
+def test_every_fault_of_a_listed_directory_has_a_sentence(
+    local_server: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `gitrepo.mount_fault` can return a fault `admit` has no sentence for,
+    or when `admit` reads a fault it does not know as no fault and walks under a
+    directory nothing was answered about. The faults are read from the source of
+    `mount_fault` and of `sandbox.mount_refusal`, whose answer it passes on."""
+    refusals = _answers(sandbox.mount_refusal, {})
+    assert refusals == {"", "home", "system", "missing"}
+    faults = _answers(gitrepo.mount_fault, {"why": refusals})
+    assert faults - {""} == set(local_paths._NO_MOUNT)
+
+    def _walked(*args: Any, **_kwargs: Any) -> int:
+        raise AssertionError(f"the path was walked: {args}")
+
+    monkeypatch.setattr(local_paths, "mount_fault", lambda _path, root: ("unnamed", root))
+    monkeypatch.setattr(local_paths, "descend", _walked)
+    with pytest.raises(KeyError):
+        local_paths.admit(str(_checkout(local_server / "widgets")))
+
+
 def test_a_file_url_of_an_entry_added_by_path_is_one_path_to_the_rule_and_the_job(
     local_server: Path,
 ) -> None:
@@ -1372,7 +1437,8 @@ def test_where_the_platform_cannot_walk_no_job_mounts_a_listed_directory(
 
 
 # The names in its arguments are taken from `os` before the module is loaded: a flag
-# by its name, and `dir_fd` for `os.open` in `os.supports_dir_fd`.
+# by its name, `dir_fd` and `stat_dir_fd` for `os.open` and `os.stat` in
+# `os.supports_dir_fd`, `stat_no_follow` for `os.stat` in `os.supports_follow_symlinks`.
 _LOADED_WHERE_NO_WALK_RUNS = """
 import errno, os, sys, tempfile
 for name in sys.argv[1:]:
@@ -1539,8 +1605,8 @@ def swapped(local_server: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
     return cfg, started
 
 
-# Each function of `gitrepo` that reads a remote, with what it is asked for.
-_REMOTE_READS: dict[str, tuple[Any, ...]] = {
+# What each read of a remote in `gitrepo` is asked for in the case below.
+_ASKED: dict[str, tuple[Any, ...]] = {
     "fetch": ("main",),
     "fetch_many": (["main", "dev"],),
     "remote_branches": (),
@@ -1549,6 +1615,38 @@ _REMOTE_READS: dict[str, tuple[Any, ...]] = {
     "remote_pull_heads": (),
     "fetch_pull_heads": ([7],),
 }
+# What gives a job the mount of its remote: a caller that starts a job of its own asks.
+_MOUNTS = ("remote_access", "job_access")
+
+
+def _by_path_defaulted() -> list[str]:
+    """Every function of `gitrepo` whose `by_path` has a default, read from the module:
+    a call of one that passes none decides as for an entry not added by path."""
+    found = []
+    for name, function in vars(gitrepo).items():
+        if inspect.isfunction(function) and function.__module__ == gitrepo.__name__:
+            by_path = inspect.signature(function).parameters.get("by_path")
+            if by_path is not None and by_path.default is not by_path.empty:
+                found.append(name)
+    return sorted(found)
+
+
+# The reads of a remote: those functions but the git helper and the two that give a
+# mount, which the census reads by rules of their own.
+_REMOTE_READS = [name for name in _by_path_defaulted() if name not in ("_git", *_MOUNTS)]
+
+
+def test_the_reads_of_a_remote_are_the_functions_that_take_by_path_with_a_default() -> None:
+    """Fails when the reads the census and the case below go through are not every
+    function of `gitrepo` that takes `by_path` with a default: a read added with one
+    would have callers nobody checks. Fails too when a read has no arguments for that
+    case, or when the list does not hold the reads this change gave the keyword."""
+    assert {"_git", *_MOUNTS} <= set(_by_path_defaulted())
+    assert set(_REMOTE_READS) >= {
+        "fetch", "fetch_many", "remote_branches", "fetch_branches", "fetch_shas",
+        "remote_pull_heads", "fetch_pull_heads",
+    }  # fmt: skip
+    assert set(_REMOTE_READS) == set(_ASKED)
 
 
 @pytest.mark.parametrize("read", _REMOTE_READS)
@@ -1562,7 +1660,7 @@ def test_a_read_of_an_entry_added_by_path_does_not_start_with_the_path_as_its_mo
     starts. An operator's entry over the same path is read with the path mounted, as
     with no directory listed."""
     cfg, started = swapped
-    call, asked = getattr(gitrepo, read), _REMOTE_READS[read]
+    call, asked = getattr(gitrepo, read), _ASKED[read]
     assert gitrepo.is_path_entry(cfg)
     with pytest.raises(gitrepo.PathNotMounted) as refused:
         asyncio.run(call(cfg.git_dir, cfg.git_remote, *asked, by_path=True))
@@ -1837,8 +1935,6 @@ def test_the_state_of_an_entry_added_by_path_names_it_where_a_remote_is_shown(
 
 
 _GITREPO = "server.code.app.index.gitrepo"
-# What gives a job the mount of its remote: a caller that starts a job of its own asks.
-_MOUNTS = ("remote_access", "job_access")
 
 
 def _remote_reads(source: str) -> tuple[dict[str, bool], list[str]]:
@@ -1998,6 +2094,31 @@ def test_init_reconcile_and_backfill_exit_with_the_reason(
             code_backfill._backfill_head(signed_in.git_dir, signed_in, argparse.Namespace())
         )
     assert str(backfill.value) == said
+
+
+def test_reconcile_heal_exits_with_the_reason_before_it_connects_or_takes_the_lease(
+    signed_in: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `loom code reconcile --heal` of an entry added by path whose rule does
+    not hold connects, which records the entry's org, or waits for the entry's refresh
+    lease before it exits with the reason: the entry is known before either."""
+    from types import SimpleNamespace
+
+    from server.cli import code_maintenance
+    from server.embedding import embedder
+
+    reached = _command(monkeypatch, signed_in)
+
+    async def _lease(*_args: Any, **_kwargs: Any) -> bool:
+        reached.append("lease")
+        return True
+
+    monkeypatch.setattr(code_maintenance, "_held_refresh_lease", _lease)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="unit"))
+    with pytest.raises(SystemExit) as heal:
+        asyncio.run(code_maintenance._reconcile(argparse.Namespace(heal=True, no_fetch=False)))
+    assert str(heal.value) == f"acme/code-widgets: {local_paths.SINGLE_USER_SKIP}"
+    assert reached == []
 
 
 def test_a_command_starts_no_job_with_the_path_of_an_entry_added_by_path_as_its_mount(

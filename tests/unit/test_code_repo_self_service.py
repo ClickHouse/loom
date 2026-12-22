@@ -12,7 +12,7 @@ import json
 import os
 import pwd
 import re
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -3989,15 +3989,19 @@ async def test_the_one_user_adds_a_branch_of_an_entry_added_by_path(
     from server.core import secrets_at_rest
 
     started, listed, added, release = await _added_by_path(plane, monkeypatch, tmp_path)
+    opened: list[str] = []
+    openers = secrets_at_rest._openers
 
-    def _no_token_is_opened(purpose: str) -> Any:
-        raise AssertionError(f"a stored {purpose} was opened for an entry added by path")
+    def _opened(purpose: str) -> Any:
+        opened.append(purpose)
+        return openers(purpose)
 
-    monkeypatch.setattr(secrets_at_rest, "_openers", _no_token_is_opened)
+    monkeypatch.setattr(secrets_at_rest, "_openers", _opened)
     with single_user.from_peer():
         out = await admin.handle_code_repo_add_branch(
             CodeRepoAddBranchInput(org=ORG, namespace=added.namespace, branch="release/1.2")
         )
+    assert opened == []
     assert out.model_dump() == {
         **added.model_dump(),
         "namespace": "code-widgets-release-1-2",
@@ -4025,8 +4029,7 @@ async def test_a_branch_of_an_entry_added_by_path_takes_readers_only_from_its_ch
     added by path on `main`: `approval` though the add said `open`, as the branch is, so
     whoever reads either was admitted by an admin. An operator's entry over the same
     directory under a name of its own is another repository, and a trunk that is `open`
-    while the branch is not is looser than the branch, which then keeps its own readers:
-    only `code.repo.set_access` on the trunk, an admin's call, opens both."""
+    while the branch is not is looser than the branch, which then keeps its own readers."""
     import dataclasses
 
     from server.code.app.index import gitrepo
@@ -4153,16 +4156,140 @@ async def test_a_path_that_gets_the_name_another_path_s_entry_holds_is_not_added
     assert _registered(plane)[0] == rows[0]
 
 
+async def _operator_holds(
+    monkeypatch: pytest.MonkeyPatch, name: str, remote: str, branch: str
+) -> None:
+    """The operator's entry `code-ops` named `name` over `remote` on `branch`, put in the
+    configuration now and read as the server reads it."""
+    from server.settings import settings
+
+    entry = {
+        "org": ORG, "namespace": "code-ops", "repo": name, "git_remote": remote,
+        "git_branch": branch,
+    }  # fmt: skip
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    await reg.refresh_db_repos(force=True)
+    (operator,) = [c for c in repos.configured_repos() if c.namespace == "code-ops"]
+    assert (operator.repo, operator.git_remote, operator.source) == (name, remote, "config")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("over", ["another path", "a network remote"])
+async def test_a_path_whose_name_an_operator_s_entry_holds_is_not_added(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, over: str
+) -> None:
+    """Fails when a path is added, or its branches are listed, where an operator's entry
+    holds the name the path gets: over another local path, where the two have one key,
+    or over a network remote on another host, where the keys differ and the maintainers
+    still group the two by the name as written. `BAD_REPO` on the operator's branch and
+    on another, and no row."""
+    from server.code.domain.index.remote import path_repo_name, repo_key
+
+    listed, source, _main, _release = _listed_repository(tmp_path)
+    _the_one_user(monkeypatch, listed)
+    name = path_repo_name(str(source))
+    remote = {
+        "another path": str(tmp_path / "mirrors" / "widgets.git"),
+        "a network remote": "https://git.example/acme/widgets.git",
+    }[over]
+    await _operator_holds(monkeypatch, name, remote, "main")
+    one_key = repo_key(name, remote) == repo_key(name, str(source))
+    assert one_key == (over == "another path")
+    with single_user.from_peer():
+        for call, request in (
+            (
+                admin.handle_code_repo_add,
+                CodeRepoAddInput(org=ORG, repo=str(source), branch="main"),
+            ),
+            (
+                admin.handle_code_repo_add,
+                CodeRepoAddInput(org=ORG, repo=str(source), branch="release/1.2"),
+            ),
+            (
+                admin.handle_code_repo_remote_branches,
+                CodeRepoRemoteBranchesInput(org=ORG, repo=str(source)),
+            ),
+        ):
+            with pytest.raises(ValidationError) as ei:
+                await call(request)
+            detail = ei.value.to_detail()
+            assert (detail["code"], detail["message"]) == ("BAD_REPO", _NAME_HELD), request
+    assert _registered(plane) == []
+
+
+@pytest.mark.asyncio
+async def test_a_branch_of_an_entry_whose_name_another_entry_holds_is_not_added(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when `code.repo.add_branch` on an entry added by path adds a branch, reads
+    the remote, or answers that the branch is already indexed, once an operator's entry
+    holds the entry's name over another path: that answer names the index of another
+    checkout. `BAD_REPO` for the branch the operator's entry indexes and for one it
+    does not, no job and no row."""
+    started, _listed, added, _release = await _added_by_path(plane, monkeypatch, tmp_path)
+    rows = copy.deepcopy(_registered(plane))
+    await _operator_holds(monkeypatch, added.repo, str(tmp_path / "mirrors" / "widgets.git"), "dev")
+    with single_user.from_peer():
+        for branch in ("dev", "release/1.2"):
+            with pytest.raises(ValidationError) as ei:
+                await admin.handle_code_repo_add_branch(
+                    CodeRepoAddBranchInput(org=ORG, namespace=added.namespace, branch=branch)
+                )
+            detail = ei.value.to_detail()
+            assert (detail["code"], detail["message"]) == ("BAD_REPO", _NAME_HELD), branch
+    assert started == [] and _registered(plane) == rows
+
+
 @pytest.mark.asyncio
 async def test_of_two_adds_at_once_of_paths_that_get_one_name_one_lands(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when two adds at once of two paths that get one name, on two branches, both
+    land: each passed the check before its claims while neither was stored. A claim
+    here is a lock per name, and the first add to hold one goes on only once the other
+    add has reached a claim, so the other asks again under the claim after the first
+    landed: one row, and `BAD_REPO` for the other."""
+    source, other, _claims = _two_paths_of_one_name(monkeypatch, tmp_path)
+    locks: dict[str, asyncio.Lock] = {}
+    reached: set[Any] = set()
+    both = asyncio.Event()
+
+    @contextlib.asynccontextmanager
+    async def _claim(_org: str, name: str, **_options: Any) -> AsyncIterator[None]:
+        reached.add(asyncio.current_task())
+        if len(reached) == 2:
+            both.set()
+        async with locks.setdefault(name, asyncio.Lock()):
+            await asyncio.wait_for(both.wait(), 10)
+            await asyncio.sleep(0)
+            yield
+
+    monkeypatch.setattr(admin, "account_change", _claim)
+    with single_user.from_peer():
+        answers = await asyncio.gather(
+            admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=str(source), branch="main")),
+            admin.handle_code_repo_add(
+                CodeRepoAddInput(org=ORG, repo=str(other), branch="release/1.2")
+            ),
+            return_exceptions=True,
+        )
+    refused = [answer for answer in answers if isinstance(answer, BaseException)]
+    assert len(refused) == 1 and isinstance(refused[0], ValidationError), answers
+    detail = refused[0].to_detail()
+    assert (detail["code"], detail["message"]) == ("BAD_REPO", _NAME_HELD)
+    assert len(_registered(plane)) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_add_by_path_claims_the_name_then_its_branch_and_asks_the_name_under_them(
     plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Fails when the name of a path is checked only before the add's claim, or when an
     add by path claims its branch alone: two adds at once of two paths that get one
     name, on two branches, would hold two claims and both find the name free. Here the
-    second add's check before the claim sees nothing, as when the first lands after it.
-    Every add by path, and a branch added to its entry, claims the name with no branch
-    first, then the branch as every add does."""
+    second add's check before the claim is patched to see nothing, as when the first
+    lands after it. Every add by path, and a branch added to its entry, claims the name
+    with no branch first, then the branch as every add does."""
     source, other, claims = _two_paths_of_one_name(monkeypatch, tmp_path)
     name_claim = admin._branch_claim_key(_ONE_NAME, str(source), "")
     assert name_claim == admin._branch_claim_key(_ONE_NAME, str(other), "")

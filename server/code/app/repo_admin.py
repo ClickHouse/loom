@@ -310,13 +310,15 @@ def _require_name_of_one_checkout(org: str, repo: str, git_remote: str) -> None:
     the branches listed as indexed, the trunk whose readers a branch takes, the group of
     its maintainers. The name is ten hex digits of a digest of the stored path and the
     last folder's name (`path_repo_name`), so two stored paths can get one name. `BAD_REPO`
-    where an entry of the org, an operator's included, holds the name over another path
-    or remote; the same path on another branch passes."""
+    where an entry of the org, an operator's included, holds the name or its key over
+    another path or remote; the same path on another branch passes. The maintainers
+    group by the name as written and the rest by the key, and an operator's entry of
+    that name over a network remote has a key of its own, so both are asked."""
     from server.code.app.index.gitrepo import local_path
 
     want, path = repo_key(repo, git_remote), local_path(git_remote)
     for c in code_repos.configured_repos():
-        if c.org == org and repo_key(c.repo, c.git_remote) == want:
+        if c.org == org and (c.repo == repo or repo_key(c.repo, c.git_remote) == want):
             if local_path(c.git_remote) != path:
                 raise ValidationError(_NAME_HELD, code="BAD_REPO")
 
@@ -794,7 +796,7 @@ async def _require_repo_room(org: str) -> None:
 # repository named by its path, whose HEAD can name a commit and no branch.
 _NO_DEFAULT_BRANCH = "the remote did not advertise a default branch"
 # A person reads the second as written, whatever sent the call: it names no argument.
-_NO_CHECKED_OUT_BRANCH = "the repository's HEAD names no branch that has a commit; name a branch"
+_HEAD_NAMES_NO_BRANCH = "the repository's HEAD names no branch that has a commit; name a branch"
 
 
 def _skipped_branches(out: CodeRepoAddOutput) -> bool:
@@ -977,7 +979,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         branch = str(discovered.get("default_branch") or "")
         if not branch:
             raise ValidationError(
-                _NO_CHECKED_OUT_BRANCH if by_path else _NO_DEFAULT_BRANCH, code="BAD_BRANCH"
+                _HEAD_NAMES_NO_BRANCH if by_path else _NO_DEFAULT_BRANCH, code="BAD_BRANCH"
             )
     _require_branch_name(branch)
     classification = input.classification
@@ -1612,6 +1614,12 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     else:
         join_policy = "approval"
     namespace = reg.namespace_for(src.repo, branch, stem)
+    from server.code.app.index.gitrepo import is_path_entry
+
+    if by_path := is_path_entry(src):
+        # Before the answer that the branch is indexed, which would name the index of
+        # another checkout that holds this entry's name.
+        _require_name_of_one_checkout(input.org, src.repo, src.git_remote)
     if _indexed(input.org, src.repo, src.git_remote, branch):
         raise ValidationError(f"{src.repo} @ {branch} is already indexed here", code="REPO_EXISTS")
     if await _namespace_taken(input.org, namespace):
@@ -1620,9 +1628,6 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             code="REPO_EXISTS",
         )
     await _require_repo_room(input.org)
-    from server.code.app.index.gitrepo import is_path_entry
-
-    by_path = is_path_entry(src)
     _require_remote_a_row_holds(input.namespace, remote, of_registry=src.source == "registry")
     try:
         head = await reg.remote_has_branch(

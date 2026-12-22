@@ -128,12 +128,14 @@ async def _reconcile(args: argparse.Namespace) -> int:
         await connect_declared(get_client(), org_free=reads("reads"))
         await _stale_at_head(CodeRepo(), cfg, args)
         return 0
-    # Before the connect and the lease: a heal refused for its embedder records no org and
-    # waits for no refresh.
+    # Before the connect and the lease: a heal refused for its embedder, or for an entry
+    # added by path that is not read here, records no org and waits for no refresh.
     embedder = get_embedder()
     if "fake" in embedder.model_name:
         print("refusing to heal with the fallback embedder; set OPENAI_API_KEY", file=sys.stderr)
         return 2
+    if not args.no_fetch:
+        await _require_remote_read(cfg)
     await connect_declared(get_client(), orgs=(cfg.org,))
     repo = CodeRepo()
     try:

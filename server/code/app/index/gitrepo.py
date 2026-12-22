@@ -148,8 +148,9 @@ def job_remote(remote: str) -> str:
 def local_path(remote: str) -> str:
     """The path the local remote `remote` names: `job_remote` without `file://`. The
     one spelling for what a job mounts (`remote_access`), what the rule after an add
-    asks about (`local_paths.path_entry_skip`) and what a stored text is cleared of
-    (`failed_read`), so the three decide about one path."""
+    asks about (`local_paths.path_entry_skip`), what a stored text is cleared of
+    (`failed_read`) and what tells two checkouts of one name apart
+    (`repo_admin._require_name_of_one_checkout`), so each decides about one path."""
     return job_remote(remote).removeprefix("file://")
 
 
@@ -330,15 +331,15 @@ def _linked(root: str, places: Sequence[str]) -> str:
 
 def mount_fault(path: str, root: str) -> tuple[str, str]:
     """(why, where) no job mounts the listed directory `root` to read `path` under it,
-    ('', '') when one does. With the directory: `missing` where it is not there,
-    `unreadable` where the server cannot look at it or resolve it (a link of it leads
-    back to itself, a directory above it is not searchable) and on a platform where no
-    walk runs (`_WALKS`), `home` or `system` as `sandbox.mount_refusal` answers, `data`
-    where it is inside Loom's data. `link` with a place a job hides under the directory
-    (`sandbox.hidden_places`) that is a link or passes through one: the job hides such
-    a place where the link leads, which no answer here may depend on, so it is asked
-    before Loom's own directories are resolved. `hidden` with the place that `path` is
-    in.
+    ('', '') when one does. With the directory: `missing` where it is not there or is
+    no directory, `unreadable` where the server cannot look at it or resolve it (a link
+    of it leads back to itself, a directory above it is not searchable) and on a
+    platform where no walk runs (`_WALKS`), `home` or `system` as
+    `sandbox.mount_refusal` answers, `data` where it is inside Loom's data. `link` with
+    a place a job hides under the directory (`sandbox.hidden_places`) that is a link or
+    passes through one: the job hides such a place where the link leads, which no
+    answer here may depend on, so it is asked before Loom's own directories are
+    resolved. `hidden` with the place that `path` is in.
 
     The directory, the server's home and Loom's own directories are resolved and looked
     at; under the directory the hidden places are walked, through no link; `path` is
@@ -349,7 +350,8 @@ def mount_fault(path: str, root: str) -> tuple[str, str]:
         return "unreadable", root
     mount = Path(root)
     try:
-        os.stat(root)
+        if not stat.S_ISDIR(os.stat(root).st_mode):
+            return "missing", root
         if why := sandbox.mount_refusal(mount):
             return why, root
         places = sandbox.hidden_places(mount)

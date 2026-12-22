@@ -140,7 +140,7 @@ def admit(path: str) -> tuple[str, str]:
     if not root:
         raise ValueError(not_listed())
     why, where = mount_fault(stored, root)
-    refusal = _NO_MOUNT.get(why, "").format(path=path, where=where)
+    refusal = _NO_MOUNT[why].format(path=path, where=where) if why else ""
     if not refusal:
         try:
             fd = descend(root, [part for part in stored[len(root) :].split("/") if part])
@@ -238,8 +238,9 @@ def path_entry_skip(cfg: Any) -> str:
     listed directory, the server's home and Loom's own directories are resolved and
     looked at, and under the listed directory the places every job hides are walked,
     through no link (`gitrepo.mount_fault`); a listed directory the server cannot
-    resolve or look at is one no job mounts. That is some 140 system calls for a listed
-    directory eleven directories deep, spent where the caller runs:
+    resolve or look at is one no job mounts. Resolving a directory looks at each part
+    of its path, and each hidden place is opened part by part below the listed
+    directory, so the cost grows with their depth. It is spent where the caller runs:
     `compiler_tier.unsandboxed_skip` asks on the worker's event loop, for each such
     entry at each pass, so a listed directory on a filesystem that hangs holds that
     loop for as long. The settings and the launch environment decide the rest, so a
