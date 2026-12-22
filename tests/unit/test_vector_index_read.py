@@ -1035,3 +1035,29 @@ async def test_a_namespace_with_a_withheld_source_is_scanned_as_a_filtered_reque
     assert left_out.sql({}) in sql
     assert params["nss"] == ["docs"]
     assert degradations.current() == [] and len(vector_index_read._skips) == 0
+
+
+async def test_a_namespace_the_label_condition_narrows_is_scanned(clock: ManualClock) -> None:
+    """Fails when a namespace whose rows the label condition leaves out is read through its
+    index: the condition would cut the graph's page short and put the namespace's index
+    out of use for every reader, so the scan ranks it under the condition, the reason is
+    `filtered`, and a namespace beside it with nothing left out keeps its index."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"docs": ("r#0:default_label",)})
+
+    label_scope.install(loader)
+    _hold(_state(), _state("wiki"))
+    near = [_candidate("doc://w", 0.3, namespace="wiki")]
+    ch = _CH(candidates=near, scan=[_scanned("doc://b", 0.2)])
+
+    hits, report = await _search(_q(namespaces=("docs", "wiki")), ch)
+
+    assert [(h.namespace, h.source_uri) for h in hits] == [("docs", "doc://b"), ("wiki", "doc://w")]
+    assert report.vector_index_skipped() == [("docs", vi.SKIP_FILTERED)]
+    assert ch.of("candidates")[1]["idx"] == ["wiki"]
+    sql, params, _settings = ch.of("scan")
+    assert "hasAny(reach_removed" in sql and ["r#0:default_label"] in params.values()
+    assert degradations.current() == [] and len(vector_index_read._skips) == 0

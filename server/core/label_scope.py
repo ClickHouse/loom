@@ -203,9 +203,14 @@ class LabelScope:
     @property
     def narrows(self) -> bool:
         """Whether the condition leaves out rows of the targets themselves, beyond their
-        names: a read that ranks from a copy without the label columns (postings, index
-        candidates) applies it to the rows it ranks."""
+        names: a read that ranks from a copy without the label columns (postings) applies
+        it to the rows it ranks."""
         return bool(self.unheld) or self.summary_unread
+
+    def leaves_out(self, target: str) -> bool:
+        """Whether the condition leaves out rows of `target` itself, beyond its name: a
+        vector index read, which filters only the rows its graph returned, scans it."""
+        return self.summary_unread or bool(self.unheld.get(target))
 
 
 def _column(column: str, alias: str) -> tuple[str, str]:
@@ -320,20 +325,15 @@ def key_sql(
 
 def pg_namespaces(
     scope: LabelScope,
-    args: list[Any],
+    bind: Callable[[Any], str],
     *,
     column: str = "namespace",
     row: str = "row",
     alias: str = "",
 ) -> str:
     """`namespaces_sql` for Postgres, over a head whose label fields sit in the `jsonb`
-    column `row`: each value appended to `args` and named by its `$n`. A row with no
+    column `row`: `bind` binds each value and returns its placeholder. A row with no
     removal field reads as one that carries none."""
-
-    def bind(value: Any) -> str:
-        args.append(value)
-        return f"${len(args)}"
-
     col, a = _column(column, alias)
     removed = f"({a}{row}->'reach_removed')"
 
@@ -458,8 +458,14 @@ async def where_pg(
     row: str = "row",
     alias: str = "",
 ) -> str:
-    """`pg_namespaces` of the current request's `scope(org, targets)`."""
-    return pg_namespaces(await scope(org, targets), args, column=column, row=row, alias=alias)
+    """`pg_namespaces` of the current request's `scope(org, targets)`, each value appended
+    to `args` and named by its `$n`."""
+
+    def bind(value: Any) -> str:
+        args.append(value)
+        return f"${len(args)}"
+
+    return pg_namespaces(await scope(org, targets), bind, column=column, row=row, alias=alias)
 
 
 # --- Content tables that carry no label column, each with its reason ---------------------

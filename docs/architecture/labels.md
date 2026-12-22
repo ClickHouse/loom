@@ -165,9 +165,9 @@ an org-wide read), so a read in an org with no removal entry tests no label colu
 
 `namespace_labels.request_scope`, the loader boot installs, computes this once per request
 and set of namespaces from one cached read per org of `label_removals` (the grant cache
-kind `label_removals`). A read that fails, or that meets `label_removals_max` entries,
-fails closed: the condition becomes `empty(reach_removed)`, hiding every row that carries
-any entry. A request with no caller (a worker, auth off) has no reader to hide a row from
+kind `label_removals`). A read that fails, or one that finds more than
+`label_removals_max` entries, fails closed: the condition becomes `empty(reach_removed)`,
+hiding every row that carries any entry. A request with no caller (a worker, auth off) has no reader to hide a row from
 and reads the plain filter; so does a process with no loader, such as the CLI. A serving
 replica reports not ready until the loader is installed.
 

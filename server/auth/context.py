@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -556,7 +555,8 @@ class OrgScopeFilter:
     A filter for a labelled table (``labelled=True``) holds the label scope's condition
     in place of its namespace term (`label_scope.namespaces_sql` of ``label``), and
     ``key`` the same filter over the namespace names alone (`label_scope.key_sql`),
-    which reads no label column. ``key`` is ``where`` for any other filter.
+    which reads no label column. ``key`` is None for an unlabelled filter, whose
+    ``names_where`` is ``where``.
     """
 
     accessible: bool
@@ -588,16 +588,12 @@ class OrgScopeFilter:
         (`resolve_org_scope`'s default column), so a term added to the filter, or a filter
         over another column, refuses the read rather than widening it. A labelled filter's
         namespace part is the label scope's Postgres condition over the head's `row`."""
-        label_terms: list[str] = []
-        if self.label is not None:
-            args: list[Any] = []
-            label_terms.append(_bound_pg(label_scope.pg_namespaces(self.label, args), args, bind))
         if "ns_list" in self.params:
             where = _member_sql("namespace")
             terms = [f"namespace = ANY({bind(self.params['ns_list'])}::text[])"]
         elif self.label is not None and self.label.targets is not None:
             where = " AND " + label_scope.namespaces_sql(self.label, {})
-            terms = label_terms
+            terms = [label_scope.pg_namespaces(self.label, bind)]
         else:
             where, terms = "", []
             if "col_prefix" in self.params:
@@ -615,7 +611,7 @@ class OrgScopeFilter:
                 terms.append(NOT_RESERVED_PG)
             else:
                 where += " AND " + label_scope.namespaces_sql(self.label, {})
-                terms += label_terms
+                terms.append(label_scope.pg_namespaces(self.label, bind))
             if self.hidden:
                 where += _hidden_sql("namespace", self.hidden)[0]
                 terms.append(f"NOT (namespace = ANY({bind(list(self.hidden))}::text[]))")
@@ -625,11 +621,6 @@ class OrgScopeFilter:
         if where != self.where:
             raise ValueError("pg_terms: the org scope's filter holds a term it does not render")
         return terms
-
-
-def _bound_pg(term: str, args: Sequence[Any], bind: Callable[[Any], str]) -> str:
-    """`term`, whose `$n` placeholders name `args`, with each bound through `bind` instead."""
-    return re.sub(r"\$(\d+)", lambda m: bind(args[int(m[1]) - 1]), term)
 
 
 async def rollup_member_namespaces(org: str) -> list[str]:

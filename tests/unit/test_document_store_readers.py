@@ -309,6 +309,7 @@ APPLIES = frozenset(
         "knowledge.app.list_directory.list_directory",
         "knowledge.app.past_time._get_at",
         "knowledge.app.past_time._get_revision",
+        "knowledge.app.past_time._head",
         "knowledge.app.past_time._kept",
         "knowledge.app.past_time.passages_as_served",
         "knowledge.app.query._live_versions",
@@ -391,12 +392,14 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the lineage of a mined decision records its document's head as stored
     "knowledge.app.document_state.head_facts": "writer",
     "knowledge.app.grep.served": ("inner", "knowledge.app.grep.run_grep"),
-    # the title of the one item `_admitted_item` admitted, which applied the bound
-    "knowledge.app.held_items._confirm_required": (
+    "knowledge.app.held_items._head": "writer",
+    # the heads of the page `_listable` served and the title of the one item
+    # `_admitted_item` admitted, both of which applied the bound
+    "knowledge.app.held_items._heads_admitted": (
         "inner",
+        "knowledge.app.held_items._listable",
         "knowledge.app.held_items.handle_knowledge_source_held",
     ),
-    "knowledge.app.held_items._head": "writer",
     "knowledge.app.hold_release._retire": "retirement and sync",
     "knowledge.app.ingest._recheck": "writer",
     # a retry compares the stored head's times with the job's, so an older file never

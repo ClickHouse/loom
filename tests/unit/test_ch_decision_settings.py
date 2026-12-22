@@ -38,9 +38,10 @@ from server.auth import (
 )
 from server.auth.alias_rows import AliasClaim
 
-# Imported before the unit suite's stand-in replaces the module's function for every gate
-# check (`_no_label_state`).
+# Imported before the unit suite's stand-ins replace the module's function for every gate
+# check and its read of an org's removal entries for every test (`_no_label_state`).
 from server.auth.namespace_labels import _load as load_label_settings
+from server.auth.namespace_labels import _load_removals
 from server.auth.reader_identity import ReaderIdentity
 from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
@@ -918,6 +919,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),
     "grant load": lambda c: grant_cache._load(("acme", "ada@example.com"), None, None),
+    # The removal entries that decide which labelled rows a read hides.
+    "label removals": lambda c: _load_removals("acme"),
     "restricted namespaces of an org": lambda c: _restricted_rows(
         lambda: namespace_classification.restricted_set("acme")
     ),

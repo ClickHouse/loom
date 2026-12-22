@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import AsOfAmbiguousError, PastTimeUnsupportedError, ValidationError
@@ -305,15 +305,23 @@ async def _exact(input: KnowledgeGetInput, head: DocumentRow, asked: _Asked) -> 
     )
 
 
+async def _head(org: str, ns: str, uri: str) -> DocumentRow | None:
+    """Today's head of the document, a deleted one included, which a read at another
+    time names its title and metadata from. None for a withheld copy, which answers as
+    an address that holds nothing, and for a head the label condition leaves out, which
+    answers as missing at every time: an older ingestion is never served in its place."""
+    if await copy_freshness.hidden(org, ns, uri):
+        return None
+    head = await documents_repo.get_one(org, ns, uri, include_superseded=True)
+    if head is None or not label_scope.admits(head, await label_scope.scope(org, [ns])):
+        return None
+    return head
+
+
 async def _get_at(input: KnowledgeGetInput, asked: _Asked) -> KnowledgeGetOutput:
     # served: hidden_text.served
     org, ns, uri = input.org, input.namespace, input.source_uri
-    # A withheld document is not read: it answers as an address that holds nothing.
-    head = (
-        None
-        if await copy_freshness.hidden(org, ns, uri)
-        else await documents_repo.get_one(org, ns, uri, include_superseded=True)
-    )
+    head = await _head(org, ns, uri)
     if head is None:
         # Only the namespace's own document is read at a past time.
         return await _missing(input, asked, _Found(level="none", reason=_NO_ORDINARY_ROW))
@@ -338,11 +346,7 @@ async def _get_at(input: KnowledgeGetInput, asked: _Asked) -> KnowledgeGetOutput
 async def _get_revision(input: KnowledgeGetInput, revision: int) -> KnowledgeGetOutput:
     # served: hidden_text.served
     org, ns, uri = input.org, input.namespace, input.source_uri
-    head = (
-        None  # a withheld document, as in `_get_at`
-        if await copy_freshness.hidden(org, ns, uri)
-        else await documents_repo.get_one(org, ns, uri, include_superseded=True)
-    )
+    head = await _head(org, ns, uri)
     if head is None:
         return await _missing(input, _now(), _Found(level="none", reason=_NO_ORDINARY_ROW))
     if head.superseded_at is None and head.revision == revision:

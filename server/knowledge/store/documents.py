@@ -395,8 +395,18 @@ async def head_facts(
     return await _newest(org, namespace, source_uris, True, ch, _HEAD_FACTS)
 
 
-# What a reader that labels a document it cites selects: its title and metadata, no text.
-_HEAD_LABELS = ("source_uri", "version", "superseded_at", "revision", "title", "tags", "metadata")
+# What a reader that labels a document it cites selects: its title and metadata, no text,
+# and the label columns a serving reader applies `label_scope.admits` to.
+_HEAD_LABELS = (
+    "source_uri",
+    "version",
+    "superseded_at",
+    "revision",
+    "title",
+    "tags",
+    "metadata",
+    *label_scope.DEPENDENT_COLUMNS,
+)
 
 
 async def head_labels(

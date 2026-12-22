@@ -20,7 +20,7 @@ from collections.abc import Sequence
 from typing import Any, Final
 
 from server.auth import machines
-from server.core import ch, governance_journal
+from server.core import ch, governance_journal, label_scope
 from server.core.cursor_envelope import filters_digest, is_text, pack, unpack
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
@@ -178,14 +178,28 @@ def _page(
     return KnowledgeSourceHeldOutput(items=[item for _, item in found], next_cursor=cursor)
 
 
+async def _heads_admitted(org: str, home: str, uris: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """The live heads of `uris` in `home` that the label condition keeps, without text."""
+    if not uris:
+        return {}
+    heads = await documents_repo.head_labels(org, home, list(uris))
+    scope = await label_scope.scope(org, [home])
+    return {
+        uri: head
+        for uri, head in heads.items()
+        if label_scope.admits({**head, "namespace": home}, scope)
+    }
+
+
 async def _listable(
     src: KnowledgeSource, plan: ReadPlan | None, home: str, rows: Sequence[dict[str, Any]]
 ) -> list[tuple[tuple[str, str], HeldItemOut]]:
     """The rows of `rows` at their document's live revision that the admin may read, each
     with its position; one head read per page, and one admission check on a mirror. A
-    copy a read withholds (`copy_freshness`) is left out as a document that holds none."""
+    copy a read withholds (`copy_freshness`) is left out as a document that holds none,
+    and so is a head the label condition leaves out."""
     uris = await copy_freshness.served(src.org, home, sorted({str(r["source_uri"]) for r in rows}))
-    heads = await documents_repo.head_labels(src.org, home, uris) if uris else {}
+    heads = await _heads_admitted(src.org, home, uris)
     readable = await _readable(src, plan, home, sorted(heads))
     out: list[tuple[tuple[str, str], HeldItemOut]] = []
     for r in rows:
@@ -288,7 +302,7 @@ async def _confirm_required(
     """The refusal of an unconfirmed release or purge: what the call would act on, never
     the value."""
     uri = str(row["source_uri"])
-    head = (await documents_repo.head_labels(src.org, _home(src), [uri])).get(uri) or {}
+    head = (await _heads_admitted(src.org, _home(src), [uri])).get(uri) or {}
     after = " Earlier versions of this document are deleted for good." if action == "purge" else ""
     return ValidationError(
         f"Confirm the {action} of this held value: send confirm={row['item_id']}.{after}",

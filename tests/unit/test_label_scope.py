@@ -158,14 +158,18 @@ def test_the_postgres_condition_reads_the_entries_from_the_row_document() -> Non
     row's removals with `?|`."""
     scope = LabelScope(targets=("a", "b"), unheld={"a": ("r#0:public",)})
     args: list[Any] = ["org"]
-    sql = label_scope.pg_namespaces(scope, args, alias="h")
+
+    def bind(value: Any) -> str:
+        args.append(value)
+        return f"${len(args)}"
+
+    sql = label_scope.pg_namespaces(scope, bind, alias="h")
     assert sql == (
         "(((h.namespace = ANY($2::text[])) AND NOT coalesce((h.row->'reach_removed')"
         " ?| $3::text[], false)) OR h.namespace = ANY($4::text[]))"
     )
     assert args == ["org", ["a"], ["r#0:public"], ["b"]]
-    unread: list[Any] = []
-    sql = label_scope.pg_namespaces(LabelScope(targets=("a",), summary_unread=True), unread)
+    sql = label_scope.pg_namespaces(LabelScope(targets=("a",), summary_unread=True), bind)
     assert "jsonb_array_length((row->'reach_removed'))" in sql
 
 

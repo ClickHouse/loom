@@ -96,8 +96,12 @@ async def passages_at(
     the model whose name sorts last, so one written under another embedding model is not
     left out. Two ingestions live then are both returned: a read at a past time under
     the ClickHouse authority serves every ingestion live then. `newest_only` returns the
-    newest alone, as the Postgres authority serves a document's current ingestion alone."""
-    newest = " AND doc_version = newest" if newest_only else ""
+    newest alone, as the Postgres authority serves a document's current ingestion alone.
+
+    The label condition is applied after the newest ingestion is found: a document whose
+    newest ingestion live then the reader may not see has no row, and an older one is
+    not served in its place."""
+    newest = " AND doc_version = latest.1" if newest_only else ""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -106,7 +110,8 @@ async def passages_at(
         "k": k,
         "k_s": k_s,
     }
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    scope = await label_scope.scope(org, [namespace])
+    # `latest`: the newest ingestion's stamp, and whether a row of it is left out.
     return await (ch or _default_client()).query_all(
         f"""
         SELECT {_PASSAGE} FROM (
@@ -114,12 +119,13 @@ async def passages_at(
                    embedding_model = argMax(
                        embedding_model, (embedding_model = {{em:String}}, embedding_model)
                    ) OVER (PARTITION BY doc_version) AS served,
-                   max(doc_version) OVER () AS newest
+                   {label_scope.namespaces_sql(scope, params)} AS admitted,
+                   max((doc_version, NOT admitted)) OVER () AS latest
             FROM loom.chunks
-            WHERE org = {{org:String}} AND {names} AND source_uri = {{uri:String}}
-              AND {_LIVE_AT_DOC}
+            WHERE org = {{org:String}} AND {label_scope.key_sql(scope, params)}
+              AND source_uri = {{uri:String}} AND {_LIVE_AT_DOC}
         )
-        WHERE served{newest}
+        WHERE served AND admitted AND NOT latest.2{newest}
         ORDER BY chunk_idx, doc_version
         """,
         params=params,
@@ -137,17 +143,19 @@ async def passages_of_revision(
 ) -> list[dict[str, Any]]:
     """The chunks of the document's newest ingestion that records `revision`, retired or
     not, in document order: under `model` when that ingestion has chunks of it, else
-    under the model it has."""
+    under the model it has. The label condition is applied to that ingestion's chunks:
+    when the reader may not see it, nothing is returned, never an older ingestion."""
     params: dict[str, Any] = {"org": org, "uri": source_uri, "rev": revision, "em": model}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    scope = await label_scope.scope(org, [namespace])
     of_revision = (
-        f"org = {{org:String}} AND {names} AND source_uri = {{uri:String}}"
-        f" AND doc_superseded_at IS NULL AND {_REVISION} = {{rev:UInt64}}"
+        f"org = {{org:String}} AND {label_scope.key_sql(scope, params)}"
+        f" AND source_uri = {{uri:String}} AND doc_superseded_at IS NULL"
+        f" AND {_REVISION} = {{rev:UInt64}}"
     )
     return await (ch or _default_client()).query_all(
         f"""
         SELECT {_PASSAGE} FROM loom.chunks
-        WHERE {of_revision}
+        WHERE {of_revision} AND {label_scope.namespaces_sql(scope, params)}
           AND (doc_version, toString(embedding_model)) IN (
               SELECT max(doc_version),
                      argMax(toString(embedding_model),
@@ -225,7 +233,9 @@ async def ingestions_at(
     `read_by_legs`, whether a chunk of it live then is embedded under `model`, the one a
     search's legs read (a move copies a document's live chunks under every model to one
     stamp). The flag applies no request filter: an ingestion with a chunk under `model`
-    is read under `model` alone, as `passages_at` reads it."""
+    is read under `model` alone, as `passages_at` reads it. The label condition is
+    applied after each document's newest ingestion is found, as `passages_at` applies
+    it: a document whose newest ingestion live then the reader may not see has no row."""
     if not source_uris:
         return []
     params: dict[str, Any] = {
@@ -236,18 +246,24 @@ async def ingestions_at(
         "k": k,
         "k_s": k_s,
     }
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    scope = await label_scope.scope(org, [namespace])
+    # `latest`: the newest ingestion's stamp, and whether a row of it is left out.
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT source_uri, doc_version, any(user_id) AS user_id,
-               min(ingested_at) AS ingested_at,
-               max(doc_version) OVER (PARTITION BY source_uri) AS newest,
-               countIf(embedding_model = {{em:String}} AND embedding_dim > 0) > 0
-                   AS read_by_legs
-        FROM loom.chunks
-        WHERE org = {{org:String}} AND {names} AND source_uri IN {{uris:Array(String)}}
-          AND {_LIVE_AT_DOCS}
-        GROUP BY source_uri, doc_version
+        SELECT source_uri, doc_version, user_id, ingested_at, latest.1 AS newest, read_by_legs
+        FROM (
+            SELECT source_uri, doc_version, any(user_id) AS user_id,
+                   min(ingested_at) AS ingested_at,
+                   countIf(embedding_model = {{em:String}} AND embedding_dim > 0) > 0
+                       AS read_by_legs,
+                   min({label_scope.namespaces_sql(scope, params)}) AS admitted,
+                   max((doc_version, NOT admitted)) OVER (PARTITION BY source_uri) AS latest
+            FROM loom.chunks
+            WHERE org = {{org:String}} AND {label_scope.key_sql(scope, params)}
+              AND source_uri IN {{uris:Array(String)}} AND {_LIVE_AT_DOCS}
+            GROUP BY source_uri, doc_version
+        )
+        WHERE admitted AND NOT latest.2
         """,
         params=params,
     )

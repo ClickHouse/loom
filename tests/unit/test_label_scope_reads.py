@@ -32,14 +32,14 @@ _WRITE = (
     "row, so each write carries the row's label columns"
 )
 _KEYED = (
-    "the keyed head read writes share: it reads every row, and a serving caller applies "
-    "`admits` to the rows it returns"
+    "the keyed head read that writes, removals, syncs and erasures share: it reads every "
+    "row, and a caller that serves a row applies `admits` to the rows it returns"
 )
 _BUILDER = "builds its statement around the namespace condition its caller took from label_scope"
 _STATISTICS = "a corpus statistic or a namespace-wide fact a reply reports: no row is served"
 _UPKEEP = (
-    "upkeep that serves no caller: index fills, reconciles, purges and garbage collection "
-    "read every row"
+    "upkeep that serves no caller: index fills, reconciles, purges, garbage collection and "
+    "the decision cascade read every row"
 )
 _SOURCE = (
     "a source's sync, retirement, governance or status: it reads the copies the source "
@@ -49,9 +49,13 @@ _MIRROR = "a read of a source copy at an identity the source's own permission ch
 _HOLD = "a legal hold covers every row of its scope, whatever a reader may see"
 _SCHEMA = "a schema check, a view definition or a census count"
 _OPERATOR = "called only by the CLI, an operator's tool"
+_PERSON_ERASURE = (
+    "a person erasure's or an attribution opt-out's read of the documents it previews, "
+    "rewrites or deletes: it covers every row of its scope, whatever a reader may see"
+)
 _PLAIN = (
-    "keeps the plain namespace filter: no build writes a removal to these rows yet, and the "
-    "read leaves this list when it takes the condition"
+    "a read of memory, records, conversations, briefs, skills, reports or working memory: it "
+    "keeps the plain namespace filter until every read of its table takes the condition"
 )
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
@@ -87,6 +91,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.restore:retired_by_delete",
             "server.knowledge.store.vector_index:_copy_revision",
             "server.knowledge.store.vector_index:copy_revisions_rows",
+            "server.memory.store.learnings:rule_promoted",
         ),
         _WRITE,
     ),
@@ -104,10 +109,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.domain.live_chunks:live_chunk_keys_sql",
             "server.knowledge.store.chunk_terms:_candidates",
             "server.knowledge.store.chunk_terms:group_nearest",
+            "server.knowledge.store.document_drafts:_effective_open",
+            "server.knowledge.store.document_parses:_current_of_live",
             "server.knowledge.store.lexical:keys_ranked",
             "server.knowledge.store.lexical:keys_tie_group",
             "server.knowledge.store.lexical:ranked",
             "server.knowledge.store.lexical:tie_group",
+            "server.knowledge.store.near_duplicates:_checked_out",
             "server.knowledge.store.past_time:other_model_ingestions",
             "server.knowledge.store.source_candidates:answered_statement",
             "server.knowledge.store.source_candidates:chunks_at",
@@ -134,6 +142,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.chunk_terms:batch_end",
             "server.knowledge.store.chunk_terms:fill",
             "server.knowledge.store.chunk_terms:missing",
+            "server.knowledge.store.document_drafts:expired",
             "server.knowledge.store.documents:document_orgs",
             "server.knowledge.store.documents:reconcile_page",
             "server.knowledge.store.documents:reconcile_rows",
@@ -147,6 +156,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_index:fill",
             "server.knowledge.store.vector_index:fill_versions",
             "server.knowledge.store.vector_index:missing",
+            "server.memory.store.decision_sources:candidates",
+            "server.memory.store.decision_sources:document_fingerprints",
+            "server.memory.store.decision_sources:orphans",
             "server.memory.store.term_freq:rebuild",
         ),
         _UPKEEP,
@@ -237,6 +249,20 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.knowledge.store.speaker_matches:discussion_namespaces_sql",
+            "server.knowledge.store.speaker_matches:label_counts",
+            "server.knowledge.store.speaker_matches:matching_by_hash",
+            "server.knowledge.store.speaker_matches:pending_uris",
+            "server.knowledge.store.speaker_matches:titles_naming",
+            "server.knowledge.store.speaker_matches:titles_naming_org",
+            "server.knowledge.store.speaker_matches:top_labels",
+            "server.knowledge.store.speaker_matches:unchecked_counts",
+            "server.knowledge.store.speaker_matches:versions_naming",
+        ),
+        _PERSON_ERASURE,
+    ),
+    **dict.fromkeys(
+        (
             "server.core.ch:probe_reader_user",
             "server.core.pg_profile:_ch_holds_memory",
             "server.identity.app.namespace_audit:_value_check",
@@ -276,7 +302,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.insights.store.mentor:active_records",
             "server.insights.store.mentor:credited_keys",
             "server.insights.store.mentor:indexed_writes",
-            "server.insights.store.mentor:live_documents",
             "server.insights.store.mentor:live_value_chars",
             "server.insights.store.mentor:namespace_rows",
             "server.insights.store.mentor:prefix_is_live",
@@ -320,18 +345,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:tombstone_embedding_if_message_gone",
             "server.knowledge.store.conversations:unsave_message",
             "server.knowledge.store.conversations:untitle_emptied_threads",
-            "server.knowledge.store.document_drafts:_effective_open",
-            "server.knowledge.store.document_drafts:expired",
-            "server.knowledge.store.document_links:gone_sources",
-            "server.knowledge.store.document_parses:_current_of_live",
-            "server.knowledge.store.document_parses:over_budget",
-            "server.knowledge.store.document_parses:parse_coverage",
-            "server.knowledge.store.document_parses:unresolved_links",
-            "server.knowledge.store.near_duplicates:other_model_documents",
-            "server.knowledge.store.near_duplicates:section_counts",
-            "server.knowledge.store.near_duplicates:section_spans",
-            "server.knowledge.store.near_duplicates:section_vectors",
-            "server.knowledge.store.near_duplicates:section_vectors_page",
             "server.knowledge.store.pg_conversation_states:tombstoned",
             "server.knowledge.store.pg_reports:_taken_batch",
             "server.knowledge.store.pg_reports:copies_at",
@@ -364,20 +377,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.session_lexical:session_source",
             "server.knowledge.store.session_lexical:session_writers",
             "server.knowledge.store.session_lexical:sessions_with_conversations",
-            "server.knowledge.store.speaker_matches:discussion_namespaces_sql",
-            "server.knowledge.store.speaker_matches:label_counts",
-            "server.knowledge.store.speaker_matches:matching_by_hash",
-            "server.knowledge.store.speaker_matches:pending_uris",
-            "server.knowledge.store.speaker_matches:titles_naming",
-            "server.knowledge.store.speaker_matches:titles_naming_org",
-            "server.knowledge.store.speaker_matches:top_labels",
-            "server.knowledge.store.speaker_matches:unchecked_counts",
-            "server.knowledge.store.speaker_matches:versions_naming",
             "server.knowledge.store.thread_turns:has_live_turn",
             "server.knowledge.store.thread_turns:live_threads",
             "server.knowledge.store.thread_turns:opening_turns",
-            "server.knowledge.store.tune:document_writers",
-            "server.knowledge.store.tune:sample_documents",
             "server.memory.app.activity_trivia_cleanup:find",
             "server.memory.app.activity_trivia_cleanup:find_junk",
             "server.memory.app.ask.completion:bridge_rows_by_key",
@@ -530,11 +532,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.decision_purge:shared_keys",
             "server.memory.store.decision_reviews:attested_without_records",
             "server.memory.store.decision_reviews:namespaces_with_attested_decisions",
-            "server.memory.store.decision_sources:candidates",
-            "server.memory.store.decision_sources:document_fingerprints",
             "server.memory.store.decision_sources:extractor_namespaces",
             "server.memory.store.decision_sources:kept_edges",
-            "server.memory.store.decision_sources:orphans",
             "server.memory.store.decision_sources:source_decisions",
             "server.memory.store.decision_sources:unbacked_keys",
             "server.memory.store.dedup:canonical_rows_by_ids",
@@ -586,7 +585,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.key_slices:agent_keys_through_sql",
             "server.memory.store.key_slices:next_memory_org",
             "server.memory.store.key_slices:slice_end_sql",
-            "server.memory.store.learnings:rule_promoted",
             "server.memory.store.lexical_pool:level_nearest",
             "server.memory.store.lexical_pool:ranked",
             "server.memory.store.lexical_pool:rows_at",
@@ -806,6 +804,24 @@ def test_every_exempt_entry_names_an_unguarded_read(server: dict[str, Module]) -
     list."""
     unguarded = {fn.key for _, fn in _reads(server) if not fn.guarded}
     assert sorted(set(LABEL_SCOPE_EXEMPT) - unguarded) == []
+
+
+# The tables every read of which takes the condition: no read of them alone keeps the plain
+# filter.
+CONVERTED_TABLES = frozenset({"documents", "chunks", "chunk_vectors"})
+
+
+def test_a_plain_filter_is_kept_only_for_a_table_not_yet_converted(
+    server: dict[str, Module],
+) -> None:
+    """Fails when a read listed as keeping the plain filter reads documents, chunks or
+    chunk vectors alone: such a read takes the condition, or names the reason it reads
+    every row."""
+    plain = {key for key, reason in LABEL_SCOPE_EXEMPT.items() if reason == _PLAIN}
+    converted = sorted(
+        fn.key for _, fn in _reads(server) if fn.key in plain and fn.tables <= CONVERTED_TABLES
+    )
+    assert converted == []
 
 
 def test_every_category_names_its_reason() -> None:

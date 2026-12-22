@@ -15,6 +15,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.drafts import CODE_DRAFT_AGENT, DraftRow, OpenCounts, OpenRow
 from server.knowledge.store.documents import excluded_sql
@@ -81,7 +82,8 @@ _HOLDS = f"""((o.base_revision > 0 AND h.live = 1 AND h.revision = o.base_revisi
        AND h.live = 1 AND h.revision = 0))"""
 
 # The effective-open drafts of the namespaces `{dns}`: stored `open` and still on their
-# base (`_HOLDS`). `org` names the org's parameter, so a list statement can bind its own;
+# base (`_HOLDS`), read against the documents `names` keeps (the label scope's condition).
+# `org` names the org's parameter, so a list statement can bind its own;
 # `detail` adds what a lister serves (the author's agent, the stored dry run and both
 # sizes); `docs` keeps the drafts of `{docs}` only; `excluded`
 # (`documents.excluded_sql`) leaves out the drafts at the addresses its term leaves out.
@@ -99,7 +101,7 @@ _LIVE_BYTES = ", content.size AS live_bytes"
 
 
 def _effective_open(
-    org: str, *, detail: bool = False, docs: bool = False, excluded: str = ""
+    org: str, names: str, *, detail: bool = False, docs: bool = False, excluded: str = ""
 ) -> str:
     # What both reads of the drafts table keep.
     kept = " AND (namespace, source_uri) IN {docs:Array(Tuple(String, String))}" if docs else ""
@@ -116,7 +118,7 @@ FROM (
 LEFT JOIN (
     SELECT namespace, source_uri, revision, 1 AS live{_LIVE_BYTES if detail else ""}
     FROM loom.documents FINAL
-    WHERE org = {{{org}:String}} AND namespace IN {{dns:Array(String)}}
+    WHERE org = {{{org}:String}} AND {names}
       AND (namespace, source_uri) IN (
           SELECT namespace, source_uri FROM loom.document_drafts
           WHERE org = {{{org}:String}} AND namespace IN {{dns:Array(String)}}
@@ -298,7 +300,8 @@ async def open_counts(
         "actor": actor,
         "n": len(namespaces),
     }
-    effective = _effective_open("org", excluded=excluded_sql(params, exclude))
+    names = await label_scope.where(params, org=org, targets=namespaces)
+    effective = _effective_open("org", names, excluded=excluded_sql(params, exclude))
     rows = await (ch or _default_client()).query_all(
         "SELECT namespace, count() AS total, countIf(actor = {actor:String}) AS mine,"
         f" min(created_at) AS oldest FROM ({effective}) GROUP BY namespace"
@@ -327,8 +330,9 @@ async def open_rows(
     params: dict[str, Any] = {"org": org, "dns": sorted(set(namespaces)), "n": limit}
     if docs is not None:
         params["docs"] = [tuple(d) for d in docs]
+    names = await label_scope.where(params, org=org, targets=namespaces)
     effective = _effective_open(
-        "org", detail=True, docs=docs is not None, excluded=excluded_sql(params, exclude)
+        "org", names, detail=True, docs=docs is not None, excluded=excluded_sql(params, exclude)
     )
     rows = await (ch or _default_client()).query_all(
         f"SELECT * FROM ({effective}) ORDER BY created_at, namespace, source_uri, draft_id"
@@ -383,12 +387,14 @@ async def published_notes(
 
 def open_keys_term(params: dict[str, Any], org: str, namespaces: Sequence[str]) -> str:
     """A `loom.documents` list term keeping the documents of `namespaces` that hold an
-    effective-open draft (none for no namespace); sets its parameters in `params`."""
+    effective-open draft (none for no namespace); sets its parameters in `params`. The
+    list it narrows takes the label condition, so its own read of the documents names
+    the namespaces alone."""
     if not namespaces:
         return "0"
     params["dorg"] = org
     params["dns"] = sorted(set(namespaces))
-    effective = _effective_open("dorg")
+    effective = _effective_open("dorg", "namespace IN {dns:Array(String)}")
     return f"(namespace, source_uri) IN (SELECT namespace, source_uri FROM ({effective}))"
 
 

@@ -19,8 +19,8 @@ build that applies the label writes one (`label_scope.LABEL_READER_MIGRATION`).
 The read condition of a labelled table comes from `request_scope`, the loader boot installs
 behind `label_scope.scope` (`install`): per request and per set of targets, the removal
 entries whose rule lapsed and which the caller does not hold, from one cached read per org of
-`loom.label_removals`. A read of the removals that fails, or that meets
-`label_removals_max`, hides every row that carries a removal.
+`loom.label_removals`. A read of the removals that fails, or an org that holds more than
+`label_removals_max` entries, hides every row that carries a removal.
 """
 
 from __future__ import annotations
@@ -278,11 +278,12 @@ def _state_of(settings_rows: Sequence[Mapping[str, Any]]) -> _OrgState:
 
 # --- The read condition of a labelled table ---------------------------------------------
 
-# The scopes the current request built, by (org, targets): its reads of one set of targets
-# share one. Binding a principal clears it (`context.set_current_auth`).
-scope_memo: ContextVar[dict[tuple[str, tuple[str, ...] | None], LabelScope] | None] = ContextVar(
-    "loom_label_scopes", default=None
-)
+# The scopes the current request built, by (org, targets), beside the principal they were
+# built for: its reads of one set of targets share one. Binding a principal clears it
+# (`context.set_current_auth`), and a principal bound another way starts a new one.
+scope_memo: ContextVar[
+    tuple[object, dict[tuple[str, tuple[str, ...] | None], LabelScope]] | None
+] = ContextVar("loom_label_scopes", default=None)
 
 
 def install() -> None:
@@ -298,12 +299,14 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     carries one; a grant that cannot be read raises, and the request fails."""
     from server.auth import context
 
-    if context.current_auth() is None:
+    auth = context.current_auth()
+    if auth is None:
         return LabelScope(targets=targets)
-    memo = scope_memo.get()
-    if memo is None:
-        memo = {}
-        scope_memo.set(memo)
+    held = scope_memo.get()
+    if held is None or held[0] is not auth:
+        held = (auth, {})
+        scope_memo.set(held)
+    memo = held[1]
     found = memo.get((org, targets))
     if found is not None:
         return found
@@ -328,18 +331,19 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
 async def _scope(
     org: str, targets: tuple[str, ...] | None, removals: tuple[Removal, ...] | None
 ) -> LabelScope:
-    """The scope over `targets` under the org's `removals` (None: more than one read
-    takes). An entry whose rule lapsed is held only by a caller the gate admits to its
-    namespace now, at the incarnation the entry names; an answer the gate could not verify
-    holds nothing."""
+    """The scope over `targets` under the org's `removals` (None: the org holds more than
+    `label_removals_max` entries). An entry whose rule lapsed is held only by a caller the
+    gate admits to its namespace now, at the incarnation the entry names; an answer the
+    gate could not verify holds nothing."""
     from server.auth import authz
     from server.auth.fail_closed import note_answered_unverified
 
     if removals is None:
         return LabelScope(targets=targets, summary_unread=True)
+    wanted = None if targets is None else frozenset(targets)
     of_target: dict[str, list[Removal]] = {}
     for r in removals:
-        if targets is None or r.target in targets:
+        if wanted is None or r.target in wanted:
             of_target.setdefault(r.target, []).append(r)
     reach: dict[str, bool] = {}
     unheld: dict[str, tuple[str, ...]] = {}

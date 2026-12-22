@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz, namespace_labels
-from server.auth.context import set_current_auth
+from server.auth.context import current_auth_var, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import grant_cache, label_scope
 from server.core.label_scope import GrantFacts, LabelScope, Removal
@@ -135,7 +135,8 @@ async def test_one_request_reads_one_scope_per_set_of_targets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the memo is keyed by anything but (org, targets), when two orgs share
-    an entry, or when binding a principal keeps the last request's scopes."""
+    an entry, or when binding a principal, through `set_current_auth` or not, keeps the
+    last principal's scopes."""
     loads = _removals(monkeypatch, LAPSED)
     calls: list[str] = []
 
@@ -152,7 +153,10 @@ async def test_one_request_reads_one_scope_per_set_of_targets(
     assert calls == ["acme/s", "acme/s", "globex/s"]
     assert loads == ["acme", "globex"]  # the summary is cached per org
     set_current_auth(_caller())
-    assert await namespace_labels.request_scope(ORG, ("t",)) is not first
+    again = await namespace_labels.request_scope(ORG, ("t",))
+    assert again is not first
+    current_auth_var.set(_caller())
+    assert await namespace_labels.request_scope(ORG, ("t",)) is not again
 
 
 async def test_a_request_with_no_caller_reads_the_plain_filter(
