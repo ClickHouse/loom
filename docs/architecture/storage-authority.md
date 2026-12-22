@@ -682,16 +682,11 @@ partition after its deletes, before it reports a document done or audits it `pur
 (`document_purge.purge_documents`), as a decision purge does before its edges. The
 `knowledge_document_purge` worker purges an org's batches of a pass first and rewrites once
 for all of them, so a pass rewrites a partition once an org, not once a batch; a take-back
-and the drop are no erasure's and rewrite nothing. That drop runs from a read, so it waits
-for the lock only as long as a commit waits for a lock (`pg_commit_lock_timeout_ms`), the
-namespace's next commits waiting behind it meanwhile; past that it leaves the head for a
-later read to drop, and the read leaves the head out either way. A commit holds the lock
-while it seals and writes its documents, which for a document of many megabytes can outlast
-that wait: a writer whose read then left the head out has its commit refused as a conflict
-(`HeadMoved`). The head's row lock alone would not keep a commit out: a first commit of the
-source, which found no head to lock, may hold the key of a head another first commit wrote
-since, and once the drop deletes that head and its key, the first commit's insert of its
-head no longer conflicts and commits rows sealed under a deleted key. A settled delivery,
+is no erasure's and rewrites nothing. The head's row lock alone would not keep a commit
+out: a first commit of the source, which found no head to lock, may hold the key of a head
+another first commit wrote since, and once that head and its key are deleted, the first
+commit's insert of its head no longer conflicts and commits rows sealed under a deleted
+key. A settled delivery,
 which no reader opens without its head, keeps no key. A head taken back while an older
 delivery is owed leaves the key to that delivery, and once it is published ClickHouse alone
 holds the source: the erasure step also deletes the keys of the sources ClickHouse holds in

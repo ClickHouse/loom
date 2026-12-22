@@ -2182,6 +2182,52 @@ async def test_a_read_before_the_reconcile_leaves_the_head_a_restored_clickhouse
     assert api.live(early)
 
 
+async def test_a_postgres_restore_and_a_read_leave_the_head_of_a_document_whose_removal_reads_purged(
+    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
+) -> None:
+    """A document removed for privacy and purged after the point Postgres is restored to:
+    the restore brings its settled live head back, ClickHouse holds no row of the document
+    and its removal record reads `purged`. The reconcile and a full read leave the head
+    and the org's document count, the read answers as for a missing document, and the
+    record still reads `purged`."""
+    from server.core import pg
+    from server.knowledge.app import document_removals
+    from server.knowledge.workers import document_purge as purge_worker
+    from tests.integration import _lineage
+    from tests.integration.test_erasure_legal_holds import _admin, _rows
+
+    org, tag = unique_org("restorepgpurged"), uuid.uuid4().hex[:6]
+    ns, uri = f"rr-{tag}", f"doc://removed-{tag}.md"
+    # The restore puts the org's document count back with its heads.
+    tables = (*_PG_TABLES, "org_usage_counts")
+    api = _admin(control_plane_url, mint_test_token, org, ns)
+    api.add(uri)
+    owed = await pg.fetchval(
+        "SELECT count(*) FROM loom.knowledge_deliveries WHERE org = $1 AND NOT settled", org
+    )
+    assert int(owed) == 0  # the write's own publication finished: the head owes nothing
+    before = await _head_and_count(org, ns, uri)
+    assert before[0] is not None and before[1] == 1
+    copy = await _copy_authority_rows(org, tables=tables)
+    point = datetime.now(UTC)
+
+    await _lineage.privacy_remove(org, ns, uri)
+    removed = await document_removals.removals_where(org, ns, state="removed", limit=10)
+    batch = await purge_worker._purge_batch(org, ns, removed, f"p_{tag}")
+    assert await purge_worker._record(batch, f"p_{tag}") == (1, 0, 0)
+    assert await _head_and_count(org, ns, uri) == (None, 0)
+    assert _rows(ch_client, "loom.documents", org, ns, uri) == 0
+
+    await _put_back(org, copy, tables=tables)
+    assert await _head_and_count(org, ns, uri) == before
+
+    assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
+    assert not api.ok("knowledge.get", source_uri=uri)["found"]
+    assert await _head_and_count(org, ns, uri) == before
+    (record,) = await document_removals.removals_where(org, ns, state="purged", limit=10)
+    assert (record.source_uri, record.kind) == (uri, "privacy")
+
+
 def _bucket(monkeypatch: pytest.MonkeyPatch) -> Any:
     """A document bucket for this process alone, where the reconcile runs: the server
     under test keeps its originals in ClickHouse, whose bytes rows a ClickHouse restore

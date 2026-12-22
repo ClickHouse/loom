@@ -419,6 +419,7 @@ async def test_under_postgres_a_replica_behind_the_head_never_drops_it(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "heads", _heads)
+    _no_postgres_write(monkeypatch)
     out = await get_one("clickhouse", "ns", "kb://policy.md", ch=_LaggingCH())
     assert out is not None and out.version == 3
     assert sequential == [False, True]
