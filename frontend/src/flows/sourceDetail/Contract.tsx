@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { readSourceCard, type ModeAdvice } from "../../api/catalog";
 import { ModeAdvicePanel } from "../../components/ModeAdvicePanel";
-import { errorRequestId } from "../../lib/errors";
+import { UnreadLine } from "../../components/ReadFailure";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 
@@ -15,19 +15,24 @@ type Advice = { kind: "none" } | { kind: "error"; error: unknown } | { kind: "re
 
 /** A source's contract: how it is read and what it proves, empty until the server
  *  describes it. Below it, the card's mode advice, read when the section opens, with Apply
- *  on each move. An applied move reads the advice again and calls `onChanged`. A server
- *  without the catalogue shows no advice, and a failed read says so with its request id. */
+ *  on each move. An applied move hands the focus to the section's heading, reads the advice
+ *  again and calls `onChanged`. A server without the catalogue shows no advice, and a
+ *  failed read says so with its request id. */
 export function Contract({
   org,
   namespace,
   name,
-  kind,
+  rolling,
+  headingId,
   onChanged,
 }: {
   org: string;
   namespace: string;
   name: string;
-  kind: string;
+  /** Whether the source's mode is its rolling window (`isRolling`). */
+  rolling: boolean;
+  /** The section's heading, which stays when the advice leaves. */
+  headingId: string;
   onChanged: () => void;
 }) {
   const [read, setRead] = useState<Advice>({ kind: "none" });
@@ -44,28 +49,23 @@ export function Contract({
     },
     [org, namespace, name, nonce],
   );
-  const requestId = read.kind === "error" ? errorRequestId(read.error) : "";
   return (
     <div className="space-y-3">
       <p className="text-sm text-text-muted">{CONTRACT_EMPTY}</p>
       {read.kind === "ready" && (
         <ModeAdvicePanel
           advice={read.advice}
-          kind={kind}
+          rolling={rolling}
           scope={{ org, namespace }}
           name={name}
+          focusAfterId={headingId}
           onApplied={() => {
             setNonce((n) => n + 1);
             onChanged();
           }}
         />
       )}
-      {read.kind === "error" && (
-        <div className="text-sm">
-          <p className="text-text-muted">{ADVICE_UNREAD}</p>
-          {requestId && <p className="font-mono text-xs text-text-muted">{`request id ${requestId}`}</p>}
-        </div>
-      )}
+      {read.kind === "error" && <UnreadLine line={ADVICE_UNREAD} error={read.error} />}
     </div>
   );
 }

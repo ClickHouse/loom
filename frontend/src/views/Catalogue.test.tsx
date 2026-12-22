@@ -124,7 +124,8 @@ describe("the Catalogue tab", () => {
   });
 
   // Fails when an applied move does not read the tab again, or the card still shows the
-  // advice the server cleared, or another card's part is lost in the read.
+  // advice the server cleared, or another card's part is lost in the read, or the focus
+  // leaves with the panel rather than staying on the card's name.
   it("reads again once a move of a card's advice is applied, and the move is gone", async () => {
     const [runbooks, ...rest] = ADMIN.sources;
     answers = [page(ADMIN), page({ ...ADMIN, sources: [{ ...runbooks, mode_advice: null }, ...rest] })];
@@ -143,6 +144,7 @@ describe("the Catalogue tab", () => {
       modes: { documents: runbooks.mode_advice?.moves[0].to },
     });
     expect(within(card).getByText(/^Rate:/)).toBeInTheDocument();
+    expect(within(card).getByRole("heading", { name: "runbooks" })).toHaveFocus();
   });
 
   // Fails when a failed read hides its request id or shows an empty catalogue.

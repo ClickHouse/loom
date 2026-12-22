@@ -7,28 +7,32 @@ import { moveLine } from "../lib/catalogCard";
 import { humanizeError } from "../lib/errorWords";
 import { useMounted } from "../lib/hooks";
 import { APPLY_LABELS, appliedLine, applyQuestion, moveApply } from "../lib/modeAdvice";
-import { requireApplied } from "../lib/notApplied";
+import { notAppliedLine, refusedField, requireApplied, type AppliedOpts } from "../lib/notApplied";
 import { toast } from "./Toast";
 import { Alert, ListTime, SectionHeading } from "./ui";
 import { BusyButton } from "./ui/BusyButton";
 
 type Scope = Pick<Identity, "org" | "namespace">;
 
-/** One move in words, then, for a reader who may set the mode, Apply and its confirm step,
- *  which sends one audited update and stays open with the server's words when it fails. */
-function MoveRow({
-  move,
-  kind,
-  scope,
-  name,
-  onApplied,
-}: {
-  move: ModeMove;
-  kind: string;
+// Apply is a governance save: a field the server did not apply fails the open step.
+const NOT_APPLIED: AppliedOpts = { governance: true, labels: APPLY_LABELS };
+
+/** What the panel's rows share: the source, and where the focus goes once a move is taken. */
+interface PanelProps {
+  /** Whether the source's mode is its rolling window, which decides what a move sets. */
+  rolling: boolean;
+  /** The source's org and namespace. */
   scope: Scope;
   name: string;
+  /** The heading that takes the focus once a move is applied: one that outlives the panel,
+   *  since the read again drops the move's row, and the panel with its last move. */
+  focusAfterId: string;
   onApplied: () => void;
-}) {
+}
+
+/** One move in words, then, for a reader who may set the mode, Apply and its confirm step,
+ *  which sends one audited update and stays open with the server's words when it fails. */
+function MoveRow({ move, rolling, scope, name, focusAfterId, onApplied }: PanelProps & { move: ModeMove }) {
   const lineId = useId();
   const questionId = useId();
   const mounted = useMounted();
@@ -39,7 +43,8 @@ function MoveRow({
   const [done, setDone] = useState(false);
   const applyRef = useRef<HTMLButtonElement>(null);
   const stepRef = useRef<HTMLFieldSetElement>(null);
-  // The focus follows the step: to its question when it opens, back to Apply on Cancel.
+  // The focus follows the step: to its question when it opens, back to Apply on Cancel, and
+  // to `focusAfterId` once the move is taken.
   const moved = useRef(false);
   useEffect(() => {
     if (!moved.current) return;
@@ -51,7 +56,7 @@ function MoveRow({
     setError(null);
     setConfirming(open);
   };
-  const apply = moveApply(kind, move);
+  const apply = moveApply(rolling, move);
 
   const confirm = async () => {
     if (!apply) return;
@@ -59,15 +64,21 @@ function MoveRow({
     setError(null);
     try {
       const out = await updateKnowledgeSource(scope, name, apply.changes);
-      requireApplied("knowledge.source.update", out, [apply.field], { governance: true, labels: APPLY_LABELS });
+      requireApplied("knowledge.source.update", out, [apply.field], NOT_APPLIED);
     } catch (e) {
       if (!mounted.current) return;
-      setError(humanizeError(e));
+      // An older build that knows the field but not what it holds (`kind_options` without
+      // `rolling_days`) refuses it with a validation 422: not applied either.
+      const refused = refusedField(e, [apply.field]);
+      setError(refused ? notAppliedLine([refused], NOT_APPLIED) : humanizeError(e));
       setBusy(false);
       return;
     }
     toast(appliedLine(name, move), "ok");
-    if (mounted.current) setDone(true);
+    if (mounted.current) {
+      document.getElementById(focusAfterId)?.focus();
+      setDone(true);
+    }
     onApplied();
   };
 
@@ -117,21 +128,7 @@ function MoveRow({
  * one `knowledge.source.update` after a confirm step; a viewer reads the advice without
  * it. `onApplied` reads the card again, which no longer holds the move.
  */
-export function ModeAdvicePanel({
-  advice,
-  kind,
-  scope,
-  name,
-  onApplied,
-}: {
-  advice: ModeAdvice;
-  /** The source's kind, which decides what a move to a rolling rung sets. */
-  kind: string;
-  /** The source's org and namespace. */
-  scope: Scope;
-  name: string;
-  onApplied: () => void;
-}) {
+export function ModeAdvicePanel({ advice, ...row }: PanelProps & { advice: ModeAdvice }) {
   const id = useId();
   return (
     <section aria-labelledby={id} className="space-y-1 text-sm">
@@ -142,7 +139,7 @@ export function ModeAdvicePanel({
       </p>
       <ul className="divide-y divide-border">
         {advice.moves.map((move) => (
-          <MoveRow key={move.data_set} move={move} kind={kind} scope={scope} name={name} onApplied={onApplied} />
+          <MoveRow key={move.data_set} move={move} {...row} />
         ))}
       </ul>
     </section>

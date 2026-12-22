@@ -1,7 +1,7 @@
 // Applying a catalogue card's mode advice: the one update an admin's Apply sends for a move,
 // and the words of its confirm step. Pure: no request, no view. A move reads in words
 // through `catalogCard.moveLine`.
-import type { ModeMove, RungView } from "../api/catalog";
+import type { CatalogCard, ModeMove, RungView } from "../api/catalog";
 import { ROLLING_KINDS } from "./knowledgeSources";
 import { rungWords } from "./sourceContract";
 
@@ -16,14 +16,21 @@ export const APPLY_LABELS: Readonly<Record<MoveApply["field"], string>> = {
   kind_options: "the rolling window",
 };
 
-/** The update Apply sends for `move` on a source of `kind`, or null when the reader may not
- *  set the mode. The move's `to` goes as the server served it, never rebuilt from words. A
- *  rolling source's mode is its window, so a move to a rolling rung on a rolling kind sets
- *  the window's days; any other move sets the data set's rung, which a source of a rolling
- *  kind takes when it keeps no window (the only one advised a rung other than rolling). */
-export function moveApply(kind: string, move: ModeMove): MoveApply | null {
+/** Whether a card's source has its rolling window for its mode, as `isRolling` reads a
+ *  listed source: one of a rolling kind that Loom syncs, not a worker's. */
+export function cardRolling(card: Pick<CatalogCard, "kind" | "engine">): boolean {
+  return ROLLING_KINDS.includes(card.kind) && card.engine === "native";
+}
+
+/** The update Apply sends for `move`, or null when the reader may not set the mode. The
+ *  move's `to` goes as the server served it, never rebuilt from words. A source whose mode
+ *  is its rolling window (`rolling`, as `isRolling` reads it: a Drive source Loom syncs)
+ *  refuses a rung for a data set, so a move to a rolling rung sets the window's days; the
+ *  advice moves such a source to no other rung. Any other source takes the data set's rung,
+ *  a Drive source a worker syncs included, which keeps no window and takes no kind options. */
+export function moveApply(rolling: boolean, move: ModeMove): MoveApply | null {
   if (!move.applicable) return null;
-  if (ROLLING_KINDS.includes(kind) && move.to.name === "rolling" && move.to.days !== null)
+  if (rolling && move.to.name === "rolling" && move.to.days !== null)
     return { field: "kind_options", changes: { kind_options: { rolling_days: move.to.days } } };
   return { field: "modes", changes: { modes: { [move.data_set]: move.to } } };
 }

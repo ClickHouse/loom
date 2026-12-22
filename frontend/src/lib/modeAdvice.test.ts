@@ -1,13 +1,12 @@
-// Applying a card's mode advice: the one update Apply sends for each kind of move, none
-// for a move the reader may not set, and the words of the confirm step and of a taken
-// Apply.
+// Applying a card's mode advice: the one update Apply sends for each move, on a source
+// whose mode is its rolling window and on any other, none for a move the reader may not
+// set, and the words of the confirm step and of a taken Apply.
 import { describe, expect, it } from "vitest";
 import type { ModeMove, RungView } from "../api/catalog";
-import { appliedLine, applyQuestion, moveApply } from "./modeAdvice";
+import { appliedLine, applyQuestion, cardRolling, moveApply } from "./modeAdvice";
 
 const LIVE: RungView = { name: "live", days: null, ttl_s: null };
 const ROLLING: RungView = { name: "rolling", days: 28, ttl_s: null };
-const INDEX: RungView = { name: "index", days: null, ttl_s: null };
 const move = (over: Partial<ModeMove> = {}): ModeMove => ({
   data_set: "issues",
   current: LIVE,
@@ -23,7 +22,7 @@ describe("moveApply", () => {
   // field beside it.
   it("sends the move's to unchanged as the data set's mode", () => {
     const m = move();
-    const apply = moveApply("notion", m);
+    const apply = moveApply(false, m);
     expect(apply).toEqual({
       field: "modes",
       changes: { modes: { issues: { name: "rolling", days: 28, ttl_s: null } } },
@@ -31,24 +30,31 @@ describe("moveApply", () => {
     expect(apply?.field === "modes" && apply.changes.modes.issues).toBe(m.to);
   });
 
-  // Fails when a rolling kind's move to a rolling rung sends `modes`, which such a source
-  // refuses, or a move to another rung (advised only to a rolling-kind source that keeps no
-  // window, which takes `modes`) has no Apply.
-  it("sets a rolling kind's window for a move to a rolling rung, and the mode for any other", () => {
-    expect(moveApply("gdrive", move())).toEqual({
+  // Fails when a move to a rolling rung on a source whose mode is its window sends `modes`,
+  // which such a source refuses, or sends the window's days beside it.
+  it("sets the window of a source whose mode is its rolling window", () => {
+    expect(moveApply(true, move())).toEqual({
       field: "kind_options",
       changes: { kind_options: { rolling_days: 28 } },
     });
-    expect(moveApply("gdrive", move({ to: INDEX }))).toEqual({
+  });
+
+  // Fails when a Drive source a worker syncs, which keeps no window and refuses every kind
+  // option, reads as rolling from its kind alone, so its Apply sends the window's days.
+  it("reads a card's source as rolling only when Loom syncs a rolling kind", () => {
+    expect(cardRolling({ kind: "gdrive", engine: "native" })).toBe(true);
+    expect(cardRolling({ kind: "gdrive", engine: "worker" })).toBe(false);
+    expect(cardRolling({ kind: "notion", engine: "native" })).toBe(false);
+    expect(moveApply(cardRolling({ kind: "gdrive", engine: "worker" }), move())).toEqual({
       field: "modes",
-      changes: { modes: { issues: INDEX } },
+      changes: { modes: { issues: ROLLING } },
     });
   });
 
   // Fails when a move the server does not mark applicable (a viewer's, or a role that may
-  // not set the mode) gets Apply on any kind.
+  // not set the mode) gets Apply on any source.
   it("gives no Apply for a move that is not applicable", () => {
-    for (const kind of ["notion", "gdrive", "web"]) expect(moveApply(kind, move({ applicable: false }))).toBeNull();
+    for (const rolling of [false, true]) expect(moveApply(rolling, move({ applicable: false }))).toBeNull();
   });
 });
 

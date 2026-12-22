@@ -1,11 +1,12 @@
 // A card's mode advice over a fake `fetch`: each reader sees every move in words, an
 // admin's figures and Apply only where the server sent them, and Apply sends the move's `to`
 // unchanged in one update after a confirm step that stays open on a refusal or on a server
-// that ignored the field. That the update sets the mode and clears the move is held by the
-// server's test of the same call (tests/integration/test_mode_advice.py).
+// that ignored or refused the field, and hands the focus to the heading named once the move
+// is taken. That the update sets the mode and clears the move is held by the server's test
+// of the same call (tests/integration/test_mode_advice.py).
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ModeAdvice, ModeMove, RungView } from "../api/catalog";
+import type { ModeAdvice, RungView } from "../api/catalog";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import { renderAsRoles, ROLE_NAMESPACE } from "../test/renderAsRoles";
@@ -19,7 +20,6 @@ const SCOPE = { org: "dev", namespace: ROLE_NAMESPACE };
 const UPDATE = "/v1/knowledge.source.update";
 const LIVE: RungView = { name: "live", days: null, ttl_s: null };
 const ROLLING: RungView = { name: "rolling", days: 28, ttl_s: null };
-const INDEX: RungView = { name: "index", days: null, ttl_s: null };
 const CACHE: RungView = { name: "cache", days: null, ttl_s: 900 };
 
 /** A card's advice as `knowledge.catalog` answers an admin: two moves with their figures. */
@@ -67,8 +67,23 @@ const sent = () =>
   });
 
 const onApplied = vi.fn();
-const panel = (advice: ModeAdvice, kind = "notion") => (
-  <ModeAdvicePanel advice={advice} kind={kind} scope={SCOPE} name="team-wiki" onApplied={onApplied} />
+// The panel in its card, whose heading outlives the panel and takes the focus once a move
+// is taken.
+const HEADING_ID = "card-heading";
+const panel = (advice: ModeAdvice, rolling = false) => (
+  <section aria-labelledby={HEADING_ID}>
+    <h3 id={HEADING_ID} tabIndex={-1}>
+      team-wiki
+    </h3>
+    <ModeAdvicePanel
+      advice={advice}
+      rolling={rolling}
+      scope={SCOPE}
+      name="team-wiki"
+      focusAfterId={HEADING_ID}
+      onApplied={onApplied}
+    />
+  </section>
 );
 const row = (text: string) => screen.getByText(text, { exact: false }).closest("li") as HTMLElement;
 
@@ -111,7 +126,8 @@ describe("ModeAdvicePanel", () => {
   });
 
   // Fails when Apply sends without a confirm step, sends a field beside the mode, sends the
-  // rung rebuilt from its words, sends twice, or does not hand over for the read again.
+  // rung rebuilt from its words, sends twice, does not hand over for the read again, or
+  // leaves the focus on the closed step rather than on the heading named.
   it("sends the move's to as the data set's mode, once, after the confirm step", async () => {
     const user = userEvent.setup();
     const { baseElement } = render(panel(ADMIN_ADVICE));
@@ -124,6 +140,7 @@ describe("ModeAdvicePanel", () => {
     await vi.waitFor(() => expect(onApplied).toHaveBeenCalledTimes(1));
     expect(sent()).toEqual([{ org: "dev", namespace: ROLE_NAMESPACE, name: "team-wiki", modes: { issues: ROLLING } }]);
     expect(toast).toHaveBeenCalledWith("Changed issues of team-wiki to rolling (28 days).", "ok");
+    expect(screen.getByRole("heading", { name: "team-wiki" })).toHaveFocus();
     // Until the read again drops the move, its row offers nothing to send twice.
     expect(within(row(ISSUES)).queryByRole("button")).toBeNull();
     expect(within(row("Move pages")).getByRole("button", { name: "Apply" })).toBeInTheDocument();
@@ -148,21 +165,22 @@ describe("ModeAdvicePanel", () => {
     expect(within(row("Move pages")).getByRole("button", { name: "Apply" })).toBeInTheDocument();
   });
 
-  // Fails when a rolling kind's move to a rolling rung sends `modes`, which that source
-  // refuses, or sends the window beside the mode, or its move to another rung has no Apply.
-  it("sets a rolling kind's window for a move to a rolling rung, and the mode for another", async () => {
+  // Fails when a source whose mode is its rolling window is sent `modes`, which it refuses,
+  // or the window beside the rung; or when a Drive source a worker syncs, which keeps no
+  // window and refuses every kind option, is sent the window's days.
+  it("sets the window of a rolling source, and the rung of a source that keeps none", async () => {
     const user = userEvent.setup();
-    const toIndex: ModeMove = { ...ADMIN_ADVICE.moves[0], data_set: "documents", to: INDEX };
-    render(panel({ ...ADMIN_ADVICE, moves: [ADMIN_ADVICE.moves[0], toIndex] }, "gdrive"));
-    await user.click(within(row(ISSUES)).getByRole("button", { name: "Apply" }));
-    await user.click(screen.getByRole("button", { name: "Confirm" }));
-    await vi.waitFor(() => expect(onApplied).toHaveBeenCalledTimes(1));
-    await user.click(within(row("Move documents")).getByRole("button", { name: "Apply" }));
-    await user.click(screen.getByRole("button", { name: "Confirm" }));
-    await vi.waitFor(() => expect(onApplied).toHaveBeenCalledTimes(2));
+    const issues = { ...ADMIN_ADVICE, moves: [ADMIN_ADVICE.moves[0]] };
+    for (const rolling of [true, false]) {
+      render(panel(issues, rolling));
+      await user.click(within(row(ISSUES)).getByRole("button", { name: "Apply" }));
+      await user.click(screen.getByRole("button", { name: "Confirm" }));
+      await vi.waitFor(() => expect(screen.getByRole("heading", { name: "team-wiki" })).toHaveFocus());
+      cleanup();
+    }
     expect(sent()).toEqual([
       { org: "dev", namespace: ROLE_NAMESPACE, name: "team-wiki", kind_options: { rolling_days: 28 } },
-      { org: "dev", namespace: ROLE_NAMESPACE, name: "team-wiki", modes: { documents: INDEX } },
+      { org: "dev", namespace: ROLE_NAMESPACE, name: "team-wiki", modes: { issues: ROLLING } },
     ]);
   });
 
@@ -180,6 +198,31 @@ describe("ModeAdvicePanel", () => {
     expect(screen.getByRole("button", { name: "Confirm" })).toBeInTheDocument();
     expect(onApplied).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
+  });
+
+  // Fails when a build that knows `kind_options` but not the window, and so refuses it
+  // with a validation 422, shows the raw validation text rather than the field not
+  // applied, or closes the step.
+  it("says the window was not applied when an older server refuses it", async () => {
+    answer = [
+      422,
+      {
+        code: "VALIDATION_FAILED",
+        message: "Input validation failed",
+        errors: [{ loc: ["kind_options", "rolling_days"], msg: "Extra inputs are not permitted" }],
+      },
+    ];
+    const user = userEvent.setup();
+    render(panel(ADMIN_ADVICE, true));
+    await user.click(within(row(ISSUES)).getByRole("button", { name: "Apply" }));
+    await user.click(screen.getByRole("button", { name: "Confirm" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Not applied by this server: the rolling window. Try again after the upgrade.");
+    expect(screen.getByRole("group")).toContainElement(alert);
+    expect(sent()).toEqual([
+      { org: "dev", namespace: ROLE_NAMESPACE, name: "team-wiki", kind_options: { rolling_days: 28 } },
+    ]);
+    expect(onApplied).not.toHaveBeenCalled();
   });
 
   // Fails when a rung the server refuses closes the step or hides the server's words.

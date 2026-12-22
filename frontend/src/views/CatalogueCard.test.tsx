@@ -1,11 +1,11 @@
 // One catalogue card as the server answered it: its headline in words, a failed
 // registration's state, its items (the first ten, Show all, a mirrored item by name), the
 // summary line that names it, its probe for an admin and a viewer, the withheld
-// description, and the admin block's spend, rate and lint, which show only when the answer
-// carries them.
+// description, the admin block's spend, rate and lint, which show only when the answer
+// carries them, and what its mode advice's Apply sends for the card's source.
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CatalogCard, CatalogItem, KnowledgeCatalogOutput } from "../api/catalog";
+import type { CatalogCard, CatalogItem, KnowledgeCatalogOutput, ModeMove } from "../api/catalog";
 import fixture from "../api/catalog.fixture.json";
 import { CLOCK_WORDS, MIRRORED_SPEND_NOTE, TIER_WORDS } from "../lib/catalogCard";
 import { rateWords } from "../lib/knowledgeSources";
@@ -29,7 +29,10 @@ function show(card: CatalogCard, summary: string[] = [], onEdit?: () => void) {
   return screen.getByRole("region", { name: card.name });
 }
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe("CatalogueCard", () => {
   // Fails when kind and type are joined as a tag, the mode or state reads as a code, or
@@ -192,6 +195,37 @@ describe("CatalogueCard", () => {
     expect(show({ ...RUNBOOKS, mode_advice: undefined })).not.toHaveTextContent(/^Move /m);
     cleanup();
     expect(show(PRIVATE)).not.toHaveTextContent("Move documents");
+  });
+
+  // Fails when a Drive source a worker syncs, which keeps no window and refuses every kind
+  // option, is sent the window's days for a move to a rolling rung, or one Loom syncs,
+  // whose mode is its window and which refuses a rung, is sent the rung.
+  it("applies a move to a rolling rung as the window only on a Drive source Loom syncs", async () => {
+    const fetchMock = vi.fn(async (_path: string, _init: { body: string }) => Response.json({ name: "drive" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const move: ModeMove = {
+      data_set: "documents",
+      current: { name: "live", days: null, ttl_s: null },
+      to: { name: "rolling", days: 28, ttl_s: null },
+      reasons: ["reads_high", "latency_over_share"],
+      signals: null,
+      applicable: true,
+    };
+    const advice = { computed_at: "2026-12-01T09:30:00Z", window_days: 30, moves: [move] };
+    const user = userEvent.setup();
+    for (const engine of ["worker", "native"]) {
+      const card = show({ ...RUNBOOKS, name: "drive", kind: "gdrive", engine, mode_advice: advice });
+      await user.click(within(card).getByRole("button", { name: "Apply" }));
+      await user.click(within(card).getByRole("button", { name: "Confirm" }));
+      await vi.waitFor(() => expect(within(card).getByRole("heading", { name: "drive" })).toHaveFocus());
+      cleanup();
+    }
+    const scope = { org: "acme", namespace: RUNBOOKS.namespace, name: "drive" };
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(Array(2).fill("/v1/knowledge.source.update"));
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body))).toEqual([
+      { ...scope, consumer: expect.any(String), modes: { documents: move.to } },
+      { ...scope, consumer: expect.any(String), kind_options: { rolling_days: 28 } },
+    ]);
   });
 
   // Fails when an admin's card with no spend (its ledger read failed), no rate (a

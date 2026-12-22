@@ -14,13 +14,14 @@ import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import * as api from "../api/knowledgeSources";
-import { readSourceCard, type KnowledgeCatalogOutput } from "../api/catalog";
+import { readSourceCard, type CatalogCard, type KnowledgeCatalogOutput, type ModeMove } from "../api/catalog";
 import catalogFixture from "../api/catalog.fixture.json";
 import { getSuiteAt, readSuiteResults } from "../api/suiteResults";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { ListTime } from "../components/ui/ListTime";
 import { ToastViewport } from "../components/Toast";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
+import { ADVICE_UNREAD } from "./sourceDetail/Contract";
 
 /** A reader of the place: no standing on any source. */
 const READER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
@@ -2175,6 +2176,11 @@ describe("the details' sections by role", () => {
     );
   };
   const sectionHeadings = () => screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent ?? "");
+  afterEach(() => {
+    // A case that fails halfway leaves no answer and no call for the next one.
+    vi.mocked(readSourceCard).mockReset();
+    vi.mocked(api.updateKnowledgeSource).mockReset();
+  });
 
   // Fails when a viewer is shown a section kept for the place's administrator, or a
   // Coverage control.
@@ -2212,8 +2218,9 @@ describe("the details' sections by role", () => {
   });
 
   // Fails when the Contract section reads more than the advice, shows none the card holds,
-  // or an applied move does not read the advice again and tell the list; or when a viewer's
-  // details, which have no Contract, read the advice.
+  // or an applied move does not read the advice again, tell the list and leave the focus on
+  // the section's heading; or when a viewer's details, which have no Contract, read the
+  // advice.
   it("an admin's Contract shows the card's mode advice, read again once a move is applied", async () => {
     const admin: KnowledgeCatalogOutput = catalogFixture.admin;
     const card = { ...admin.sources[0], name: "design-docs" };
@@ -2224,16 +2231,15 @@ describe("the details' sections by role", () => {
       advised += 1;
       return advised === 1 ? card : { ...card, mode_advice: null };
     });
-    vi.mocked(api.updateKnowledgeSource)
-      .mockClear()
-      .mockResolvedValue({ name: "design-docs" } as api.KnowledgeSourceUpdateResult);
+    vi.mocked(api.updateKnowledgeSource).mockResolvedValue({ name: "design-docs" } as api.KnowledgeSourceUpdateResult);
     open(READER);
     await screen.findByRole("heading", { name: "Overview" });
     expect(advised).toBe(0);
     cleanup();
 
     const onChanged = vi.fn();
-    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue(DETAIL);
+    // The card's source, of a kind with no rolling window, so the move sets its rung.
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue({ ...DETAIL, kind: card.kind });
     render(
       <SourceDetailsDialog
         org="acme"
@@ -2265,6 +2271,62 @@ describe("the details' sections by role", () => {
       { modes: { documents: card.mode_advice?.moves[0].to } },
     );
     expect(onChanged).toHaveBeenCalledTimes(1);
-    vi.mocked(readSourceCard).mockImplementation(async () => null);
+    expect(within(contract).getByRole("heading", { name: "Contract" })).toHaveFocus();
+  });
+
+  // Fails when a Drive source Loom syncs, whose mode is its window, is sent the rung for a
+  // move to a rolling rung, or one a worker syncs, which keeps no window and refuses every
+  // kind option, is sent the window's days.
+  it("an admin's Contract sets the window only of a Drive source Loom syncs", async () => {
+    const move: ModeMove = {
+      data_set: "documents",
+      current: { name: "live", days: null, ttl_s: null },
+      to: { name: "rolling", days: 28, ttl_s: null },
+      reasons: ["reads_high", "latency_over_share"],
+      signals: null,
+      applicable: true,
+    };
+    const card: CatalogCard = catalogFixture.admin.sources[0];
+    const advice = { computed_at: "2026-12-01T09:30:00Z", window_days: 30, moves: [move] };
+    vi.mocked(readSourceCard).mockResolvedValue({ ...card, name: "design-docs", mode_advice: advice });
+    vi.mocked(api.updateKnowledgeSource).mockResolvedValue({ name: "design-docs" } as api.KnowledgeSourceUpdateResult);
+    const user = userEvent.setup();
+    for (const worker_subject of [undefined, "acme-worker"]) {
+      open(ADMIN, { worker_subject });
+      const contract = await screen.findByRole("region", { name: "Contract" });
+      const panel = await within(contract).findByRole("region", { name: "Mode advice" });
+      await user.click(within(panel).getByRole("button", { name: "Apply" }));
+      await user.click(within(panel).getByRole("button", { name: "Confirm" }));
+      await waitFor(() => expect(within(contract).getByRole("heading", { name: "Contract" })).toHaveFocus());
+      cleanup();
+    }
+    expect(vi.mocked(api.updateKnowledgeSource).mock.calls.map(([, , changes]) => changes)).toEqual([
+      { kind_options: { rolling_days: 28 } },
+      { modes: { documents: move.to } },
+    ]);
+  });
+
+  // Fails when a failed read of the advice hides its request id or shows an empty panel,
+  // or a server without the catalogue is shown as a failure.
+  it("an admin's Contract says a failed read of the advice with its request id, and nothing without the op", async () => {
+    vi.mocked(readSourceCard).mockImplementation(async (_scope, _name, fields) => {
+      if (!fields.includes("mode_advice")) return null;
+      throw new ApiError({ status: 500, code: "INTERNAL", requestId: "req-advice" });
+    });
+    open(ADMIN);
+    const contract = await screen.findByRole("region", { name: "Contract" });
+    expect(await within(contract).findByText(ADVICE_UNREAD)).toBeInTheDocument();
+    expect(within(contract).getByText("request id req-advice")).toBeInTheDocument();
+    expect(within(contract).queryByRole("region", { name: "Mode advice" })).toBeNull();
+    cleanup();
+
+    vi.mocked(readSourceCard).mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP" }));
+    open(ADMIN);
+    const absent = await screen.findByRole("region", { name: "Contract" });
+    await waitFor(() =>
+      expect(readSourceCard).toHaveBeenCalledWith(expect.anything(), "design-docs", ["mode_advice"], expect.anything()),
+    );
+    expect(within(absent).queryByText(ADVICE_UNREAD)).toBeNull();
+    expect(within(absent).queryByRole("region", { name: "Mode advice" })).toBeNull();
   });
 });

@@ -2,9 +2,9 @@ import { useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { readSourceCard, type CatalogCard, type SourceCardSummary } from "../../api/catalog";
 import { CardClocks, Word } from "../../components/CardClocks";
+import { UnreadLine } from "../../components/ReadFailure";
 import { Chip, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { AUTHORITY_WORDS, EDIT_CARD, TIER_WORDS, wordsOf } from "../../lib/catalogCard";
-import { errorRequestId } from "../../lib/errors";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 
@@ -59,7 +59,6 @@ export function CardBlock({
   const tier = read ? wordsOf(TIER_WORDS, read.quality_tier) : null;
   const authority = card ? wordsOf(AUTHORITY_WORDS, card.authority ?? "unrated") : null;
   const edit = onEdit && card != null;
-  const requestId = clocks.kind === "error" ? errorRequestId(clocks.error) : "";
   if (card === undefined && !read?.clocks && !tier && clocks.kind !== "error") return null;
   return (
     <section aria-labelledby={id} className="space-y-2">
@@ -92,12 +91,7 @@ export function CardBlock({
           )}
         </MetaList>
       )}
-      {clocks.kind === "error" && (
-        <div className="text-sm">
-          <p className="text-text-muted">{CLOCKS_UNREAD}</p>
-          {requestId && <p className="font-mono text-xs text-text-muted">{`request id ${requestId}`}</p>}
-        </div>
-      )}
+      {clocks.kind === "error" && <UnreadLine line={CLOCKS_UNREAD} error={clocks.error} />}
       {edit && (
         <Button type="secondary" htmlType="button" onClick={onEdit}>
           {EDIT_CARD}

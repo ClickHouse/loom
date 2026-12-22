@@ -8,6 +8,7 @@ import {
   excludeLabel,
   exclusionRefusal,
   hasExclusionList,
+  isRolling,
   LET_BACK_IN,
   letInConfirm,
   letInLabel,
@@ -46,12 +47,12 @@ function buttonKey(action: ExclusionAction, uri: string): string {
   return `${action}:${uri}`;
 }
 
-/** One of the details' fixed sections, under its heading. */
-function DetailSection({ section, children }: { section: SourceSection; children: ReactNode }) {
-  const id = useId();
+/** One of the details' fixed sections, under its heading `id`, which a control of the
+ *  section hands the focus to when the part that held it leaves. */
+function DetailSection({ id, section, children }: { id: string; section: SourceSection; children: ReactNode }) {
   return (
     <section aria-labelledby={id} className="space-y-2">
-      <SectionHeading label={SECTION_TITLE[section]} level={3} id={id} />
+      <SectionHeading label={SECTION_TITLE[section]} level={3} id={id} focusable />
       {children}
     </section>
   );
@@ -137,6 +138,8 @@ export function SourceDetailsDialog({
     const button = focusTo.key ? buttons.current.get(focusTo.key) : undefined;
     (button ?? document.getElementById(excludedId))?.focus();
   }, [focusTo, excludedId]);
+  // Each section's heading is `${sectionsId}-${section}`.
+  const sectionsId = useId();
   // A Slack source's channels: the one Read again opened for, the one whose removal is
   // in flight, and where the focus goes once the reloaded list renders (a channel's row,
   // else the Channels heading).
@@ -275,7 +278,7 @@ export function SourceDetailsDialog({
       {detail && view && (
         <div className="space-y-6">
           {SECTION_ORDER.filter((section) => sectionShown(section, caller, changesExclusions)).map((section) => (
-            <DetailSection key={section} section={section}>
+            <DetailSection key={section} id={`${sectionsId}-${section}`} section={section}>
               {section === "overview" && (
                 <Overview
                   org={org}
@@ -322,7 +325,8 @@ export function SourceDetailsDialog({
                   org={org}
                   namespace={namespace}
                   name={name}
-                  kind={detail.kind}
+                  rolling={isRolling(detail)}
+                  headingId={`${sectionsId}-contract`}
                   onChanged={() => {
                     setNonce((n) => n + 1);
                     onChanged();
