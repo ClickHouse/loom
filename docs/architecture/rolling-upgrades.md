@@ -10459,9 +10459,9 @@ in ClickHouse as before.
 
 500. **A coding-agent token refused for its session says so**
      (`reason: sign_in_required` on `/v1/me/personal_tokens.create`'s
-     `AUTH_INSUFFICIENT`; no migration): N's refusal of a session that is no password
-     or SSO sign-in carries the reason, and N's dashboard words it as the token's
-     refusal, not the role's. N-1's
+     `AUTH_INSUFFICIENT`; no migration): N's refusal of a token that is no single
+     sign-on sign-in of the dashboard or `loom login` session carries the reason, and
+     N's dashboard words it as the token's refusal, not the role's. N-1's
      refusal carries no reason, so a dashboard on N whose request an N-1 replica answered
      words it as a role refusal, as N-1's own does; N-1's dashboard ignores the reason.
      The code, the status and the message are unchanged. Nothing is stored, so a rollback

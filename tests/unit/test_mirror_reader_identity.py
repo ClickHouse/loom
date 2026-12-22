@@ -132,7 +132,7 @@ async def test_service_account_mint_never_takes_a_reader_claim_from_the_body(
 @pytest.mark.parametrize(
     "claims",
     [
-        {},
+        {},  # a password sign-in to the dashboard: no sign-in session
         {"session_id": "sid", "first_party": False},
         {"session_id": "sid", "first_party": True, "is_service_account": True},
         {"session_id": "sid", "first_party": True, "creator": "alice"},
@@ -150,7 +150,8 @@ async def test_personal_mint_refuses_nonprimary_sessions_before_writing(
     # The refusal names the step that makes one, not a role the caller lacks, and says so
     # in `reason`, which the dashboard words as the session's refusal.
     assert failure.value.detail["message"].startswith(
-        "sign in with your password or SSO to connect your own agent"
+        "sign in to the dashboard with single sign-on, or with `loom login`, to connect your"
+        " own agent"
     )
     assert failure.value.detail["reason"] == "sign_in_required"
     assert saved == []
