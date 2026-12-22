@@ -571,9 +571,10 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     `reason: audience_user_rows` when it names an audience and a user's rows (a `user_id`,
     a token pinned to a user, `read_scope` `own_session`); an op that cannot keep its
     answer to an audience, and a route outside the op endpoint called with an
-    audience-bound token, answer `reason: audience_unsupported`: send it without an
-    audience, or read through an op that takes one. `assistant.ask` and the chat route
-    answer `reason: assistant_audience_unsupported` for any audience while
+    audience-bound token or `X-Loom-Audience` (an MCP request with the header among
+    them), answer `reason: audience_unsupported`: send it without an audience, or read
+    through an op that takes one. `assistant.ask` and the chat route answer
+    `reason: assistant_audience_unsupported` for any audience while
     `ops.capabilities.assistant_audience` reads `unsupported`: ask without one.
     """
 

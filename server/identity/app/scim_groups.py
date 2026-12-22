@@ -39,6 +39,7 @@ from server.auth.jwt import (
     TokenError,
     authenticate_token,
 )
+from server.auth.reach import AUDIENCE_HEADER
 from server.auth.scim_routes import (
     LAST_INDEX,
     LIST_SCHEMA,
@@ -95,6 +96,8 @@ async def _caller(request: Request) -> _Caller:
     if token is None:
         record_auth_refusal(None, transport="scim")
         raise ScimError(401, message)
+    if (request.headers.get(AUDIENCE_HEADER) or "").strip():
+        raise _audience_refused()
     try:
         if scim.authorized(token):
             return _Caller(org="", actor="scim")
@@ -121,10 +124,8 @@ async def _caller(request: Request) -> _Caller:
         raise ScimError(401, message) from None
     if bot_flags.refuses(auth):  # its grants change through the grant ops alone
         raise ScimError(403, str(bot_flags.route_refusal(transport="scim")))
-    if auth.aud_principal:  # no answer here is kept to the token's audience
-        unsupported = audience_unsupported()
-        record_auth_refusal(unsupported, transport="scim")
-        raise ScimError(403, str(unsupported))
+    if auth.aud_principal:
+        raise _audience_refused()
     # Groups decide who holds a group's grants: only an org admin's token its principal
     # uses itself pushes them (`authz.org_reach`), as only one changes who administers it.
     if not authz.org_reach(auth, auth.org) or is_end_user(auth):
@@ -134,6 +135,13 @@ async def _caller(request: Request) -> _Caller:
         record_auth_refusal(refused, transport="scim")
         raise ScimError(403, str(refused))
     return _Caller(org=auth.org, actor=auth.subject)
+
+
+def _audience_refused() -> ScimError:
+    """The 403 for an audience, a token's or the header's: no answer here is kept to it."""
+    unsupported = audience_unsupported()
+    record_auth_refusal(unsupported, transport="scim")
+    return ScimError(403, str(unsupported))
 
 
 router = APIRouter(prefix="/scim/v2", route_class=ScimRoute)

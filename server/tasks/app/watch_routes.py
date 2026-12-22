@@ -127,8 +127,13 @@ async def _bearer_auth(request: Request) -> Any:
     tokens for strangers); a missing bearer is a 401 only when auth is on,
     and None (no principal, every scope check answers yes) otherwise."""
     from server.auth.bearer import missing_bearer, verify_bearer_header
+    from server.auth.reach import AUDIENCE_HEADER
 
-    auth = await verify_bearer_header(request.headers.get("Authorization"), serves_delegation=True)
+    auth = await verify_bearer_header(
+        request.headers.get("Authorization"),
+        serves_delegation=True,
+        audience_header=request.headers.get(AUDIENCE_HEADER),
+    )
     if auth is None and settings.auth_actually_required():
         raise missing_bearer()
     return auth

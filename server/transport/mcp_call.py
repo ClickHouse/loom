@@ -1369,9 +1369,10 @@ async def _call_reach(
     request_id: str,
 ) -> reach.Reach | dict[str, Any]:
     """The call's reach (`gates.audience`): its `audience` argument or the token's claim.
-    The connection's header is not read, as one connection serves many turns. Returns the
-    reach, or the refusal as a tool result: VALIDATION_FAILED (`audience_conflict`,
-    `audience_unresolved`) or AUTH_INSUFFICIENT (`audience_bound`)."""
+    A connection that sends the header was refused before any call
+    (`mcp_auth._audience_header_refused`). Returns the reach, or the refusal as a tool
+    result: VALIDATION_FAILED (`audience_conflict`, `audience_unresolved`) or
+    AUTH_INSUFFICIENT (`audience_bound`)."""
     try:
         return await gates.audience(op, auth, input_obj, None, transport="mcp")
     except LoomServerError as e:

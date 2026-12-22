@@ -13,8 +13,10 @@ from pydantic import ValidationError
 from server.auth import account_lifecycle, org_host, tenancy
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import PENDING_TTL, token_id
 from server.auth.public_url import public_base_url
+from server.auth.reach import AUDIENCE_HEADER
 from server.clients.connected_oauth import OAuthError
 from server.core import request_work, write_deadline
 from server.core.diagnostics import private_work
@@ -29,9 +31,17 @@ def _cookie(state: str) -> str:
     return "loom_connection_" + token_id(state)[:16]
 
 
+async def _bearer(request: Request) -> AuthInfo | None:
+    """The request's verified bearer: none of these routes answers for an audience, so a
+    token or an `X-Loom-Audience` naming one is refused."""
+    return await verify_bearer_header(
+        request.headers.get("Authorization"), audience_header=request.headers.get(AUDIENCE_HEADER)
+    )
+
+
 @router.post("/v1/connect/{kind}/start")
 async def start(kind: str, request: Request) -> JSONResponse:
-    auth = await verify_bearer_header(request.headers.get("Authorization"))
+    auth = await _bearer(request)
     if auth is None:
         raise missing_bearer()
     # This route never applies an on-behalf header, including from a trusted caller. The
@@ -157,7 +167,7 @@ async def worker_start(request: Request) -> JSONResponse:
     """Start the caller's own authorization on a worker profile. Every refusal, of the
     caller, the approval, the profile, the worker or the store, is `unavailable`."""
     arrived = asyncio.get_running_loop().time()
-    auth = await verify_bearer_header(request.headers.get("Authorization"))
+    auth = await _bearer(request)
     if auth is None:
         raise missing_bearer()
     set_current_auth(auth)  # the caller, as an op's transport binds it
@@ -197,7 +207,7 @@ async def worker_finish(request: Request) -> JSONResponse:
     with request_work.bind(request_work.RequestWork()):
         request_work.mark_mirrored()
         with private_work():
-            auth = await verify_bearer_header(request.headers.get("Authorization"))
+            auth = await _bearer(request)
             if auth is None:
                 raise missing_bearer()
             set_current_auth(auth)  # standing is read from this token, never the cookie

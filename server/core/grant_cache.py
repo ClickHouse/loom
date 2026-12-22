@@ -47,7 +47,7 @@ from server.core import readiness
 from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT, VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
-from server.core.principals import PUBLIC, account_address_refusal, has_aliases
+from server.core.principals import PUBLIC, account_address_refusal, has_aliases, is_public
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
@@ -648,7 +648,7 @@ async def _read(org: str, subject: str) -> GrantMap:
     from server.core import pg
     from server.core.ch import get_client, own_write_reads
 
-    human = has_aliases(subject) and subject != PUBLIC
+    human = has_aliases(subject) and not is_public(subject)
     if pg.enabled():
         return await _read_in_postgres(org, subject, human)
     with own_write_reads():

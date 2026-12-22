@@ -121,8 +121,11 @@ async def require_authed_info(request: Request) -> AuthInfo:
 async def _authed(request: Request) -> AuthInfo:
     """The verified bearer's principal; 401 when the request carries none."""
     from server.auth.bearer import missing_bearer, verify_bearer_header
+    from server.auth.reach import AUDIENCE_HEADER
 
-    info = await verify_bearer_header(request.headers.get("Authorization"))
+    info = await verify_bearer_header(
+        request.headers.get("Authorization"), audience_header=request.headers.get(AUDIENCE_HEADER)
+    )
     if info is None:
         raise missing_bearer()
     return info
@@ -192,9 +195,12 @@ async def lowered_aliases(org: str, subject: str) -> list[str]:
 async def caller_identity(request: Request) -> tuple[str, str]:
     """The supplied bearer's identity, or the deliberate no-bearer dev identity."""
     from server.auth.bearer import missing_bearer, verify_bearer_header
+    from server.auth.reach import AUDIENCE_HEADER
 
     info = await verify_bearer_header(
-        request.headers.get("Authorization"), fallback_org=settings.self_signup_org
+        request.headers.get("Authorization"),
+        fallback_org=settings.self_signup_org,
+        audience_header=request.headers.get(AUDIENCE_HEADER),
     )
     if info is None:
         if settings.auth_actually_required():

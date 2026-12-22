@@ -68,11 +68,16 @@ async def _platform_admin(request: Request) -> AuthInfo | None:
     """The caller's auth when its bearer token verifies as a platform admin's, who reads
     each code-index entry that is not restricted. No token, one that does not verify, a
     grants-only bot's or one bound to an audience, which no route outside the op endpoint
-    serves, is an anonymous caller (None): `/v1/health` refuses no one."""
+    serves, is an anonymous caller (None), and so is any token sent with an
+    `X-Loom-Audience` header: `/v1/health` refuses no one."""
     from server.auth import bot_flags
     from server.auth.bearer import bearer_token
     from server.auth.jwt import TokenError, authenticate_token
+    from server.auth.reach import AUDIENCE_HEADER
     from server.operations.base import Role
+
+    if (request.headers.get(AUDIENCE_HEADER) or "").strip():
+        return None
 
     try:
         token = bearer_token(request.headers.get("Authorization"))

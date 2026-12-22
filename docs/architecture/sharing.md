@@ -262,11 +262,16 @@ per request from the cached grant maps, never per namespace. Each search leg an 
 cut answers `partial` with reason `audience`, so the answer never reads as complete, and
 the answer echoes the audience sent (`audience`, left out when none was). An authority
 Loom keeps for an owner, such as a source's registration, is decided for that owner
-alone, never for the audience of the request that reads it. Over MCP, a token bound to an
-audience gets its `initialize` and `server/discover` instructions without the caller's
-profile, and the primer's other surfaces (the `loom` prompt, `resources/read` and the
-`loom_activate` tool) refuse it with `audience_unsupported`: the primer is the caller's
-own.
+alone, never for the audience of the request that reads it. A route that verifies a
+bearer, other than the op endpoint, the download and the chat route, refuses both a token
+bound to an audience and an `X-Loom-Audience` header with `audience_unsupported`, with a
+token or without; `/v1/whoami` reports the audience instead, and `/v1/health` serves its
+anonymous view. Over MCP, a tool call names its audience in its `audience` argument, and a
+request that sends the header is refused: one connection serves many turns. A token bound
+to an audience gets its `initialize` and
+`server/discover` instructions without the caller's profile, and the primer's other
+surfaces (the `loom` prompt, `resources/read` and the `loom_activate` tool) refuse it with
+`audience_unsupported`: the primer is the caller's own.
 
 | Refusal                              | When                                                                                                               |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
@@ -274,7 +279,7 @@ own.
 | 403 `audience_bound`                 | The request names another audience than the token's `aud_principal`                                                |
 | 422 `audience_unresolved`            | No audience, no group of the org with a member, no person of the org, or unreadable members                        |
 | 403 `audience_user_rows`             | The request names an audience and a user's rows, or its token is pinned to one user (an end-user token among them) |
-| 403 `audience_unsupported`           | The op, or a route outside the op endpoint, cannot keep its answer to the audience                                 |
+| 403 `audience_unsupported`           | The op, a route outside the op endpoint or an MCP request cannot keep its answer to the audience                   |
 | 403 `assistant_audience_unsupported` | `assistant.ask` and the chat route, for any audience                                                               |
 | 503 `audience_directory_unread`      | The namespace directory, which decides the repositories the audience reads, could not be read                      |
 

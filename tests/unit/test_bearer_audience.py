@@ -1,7 +1,8 @@
-"""An audience-bound token (`aud_principal`) outside the op endpoint: a route that cannot
-keep its answer to the audience refuses it 403 `audience_unsupported`, counted once, and
-so do MCP's prompts, resources and `loom_activate`, before anything is rendered; MCP's
-startup instructions leave the caller's profile out for it."""
+"""An audience outside the op endpoint: a route that cannot keep its answer to it refuses
+an audience-bound token (`aud_principal`) and an `X-Loom-Audience` header 403
+`audience_unsupported`, counted once; MCP refuses a request that sends the header, and
+an audience-bound token on its prompts, resources and `loom_activate`, before anything is
+rendered; MCP's startup instructions leave the caller's profile out for such a token."""
 
 from __future__ import annotations
 
@@ -58,6 +59,65 @@ async def test_a_route_that_keeps_to_it_and_a_plain_token_pass(
     _serving(monkeypatch, plain)
     assert await bearer.verify_bearer_header("Bearer t") is plain
     assert refusals == []
+
+
+@pytest.mark.parametrize("token", ["Bearer t", None])
+async def test_a_route_that_cannot_keep_to_the_audience_refuses_the_header(
+    monkeypatch: pytest.MonkeyPatch, refusals: list[str], token: str | None
+) -> None:
+    """With a plain token or none (a deployment with sign-in off), the header refuses."""
+    _serving(monkeypatch, principal("viewer"))
+    with pytest.raises(HTTPException) as refused:
+        await bearer.verify_bearer_header(token, audience_header="group:g")
+    assert refused.value.status_code == 403
+    assert refused.value.detail["reason"] == "audience_unsupported"
+    assert refusals == ["audience_unsupported"]
+
+
+async def test_a_blank_header_and_a_route_that_reads_it_pass(
+    monkeypatch: pytest.MonkeyPatch, refusals: list[str]
+) -> None:
+    plain = principal("viewer")
+    _serving(monkeypatch, plain)
+    assert await bearer.verify_bearer_header("Bearer t", audience_header=" ") is plain
+    served = await bearer.verify_bearer_header(
+        "Bearer t", audience="route", audience_header="group:g"
+    )
+    assert served is plain
+    assert refusals == []
+
+
+async def test_mcp_refuses_a_request_that_sends_the_header(
+    monkeypatch: pytest.MonkeyPatch, refusals: list[str]
+) -> None:
+    """Before any message is dispatched; the same request without the header is."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    dispatched: list[Any] = []
+
+    async def verified(_request: Any) -> AuthInfo:
+        return principal("viewer")
+
+    async def dispatch(payload: Any, **_: Any) -> dict[str, Any]:
+        dispatched.append(payload)
+        return {"jsonrpc": "2.0", "id": payload["id"], "result": {}}
+
+    monkeypatch.setattr(mcp, "_verify_bearer", verified)
+    monkeypatch.setattr(mcp, "_gate_and_observe", dispatch)
+    app = FastAPI()
+    mcp.attach(app)
+    call = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "loom_search"}}
+    with TestClient(app) as client:
+        refused = client.post("/mcp", json=call, headers={"X-Loom-Audience": "group:g"})
+        assert dispatched == []
+        served = client.post("/mcp", json=call)
+    assert refused.status_code == 403
+    error = refused.json()["error"]
+    assert (refused.json()["id"], error["data"]["reason"]) == (7, "audience_unsupported")
+    assert "X-Loom-Audience" in error["message"]
+    assert refusals == ["audience_unsupported"]
+    assert served.status_code == 200 and dispatched == [call], "the control"
 
 
 @pytest.mark.parametrize("method", ["prompts/get", "resources/read"])

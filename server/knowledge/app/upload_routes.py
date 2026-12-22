@@ -31,6 +31,7 @@ from server.auth.authz import check_acted_for, check_authorized
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth, personal_namespace
+from server.auth.reach import AUDIENCE_HEADER
 from server.auth.single_user import bind_http_peer
 from server.core import ratelimit, tenant_slots
 from server.core.document_formats import format_of
@@ -108,7 +109,10 @@ async def knowledge_upload(
     namespace leaves the audit row an op leaves. Answers the upload's id,
     sha256, size, detected format and expiry."""
     auth = await verify_bearer_header(
-        request.headers.get("Authorization"), acts_for_end_users=True, serves_delegation=True
+        request.headers.get("Authorization"),
+        acts_for_end_users=True,
+        serves_delegation=True,
+        audience_header=request.headers.get(AUDIENCE_HEADER),
     )
     if auth is None and settings.auth_actually_required():
         raise missing_bearer()

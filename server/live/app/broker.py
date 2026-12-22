@@ -466,6 +466,7 @@ def request_reach(auth: AuthInfo | None) -> LiveReach:
         headless=bool(auth.is_service_account and not auth.reads_as_creator),
         reader=reader_subject(auth),
         bot=bot_name(auth),
+        audience=bound.audience.wire() if bound is not None else "",
         narrowed=bool(bound is not None and bound.narrowed),
     )
 

@@ -14541,9 +14541,16 @@ in ClickHouse as before.
      user under any spelling the directory ties to them, where N-1's matches
      `user:<user id>` as given. N therefore writes the audience to the ledger only once
      `ops.capabilities.audience` reads `enforced`, when no N-1 process is left to run a
-     user erasure that would miss it, and `''` before. A rollback leaves the revoked
-     `public` rows revoked and stores nothing else, and N-1 again ignores the field and
-     the header.
+     user erasure that would miss it, and `''` before. N also names in each ledger row
+     the bot the request ran as (`bot`), which N-1 leaves empty. N refuses the header on
+     every other route that verifies a bearer and on MCP, where N-1 serves the request
+     for the caller alone. A rollback leaves the revoked `public` rows revoked, and the
+     ledger rows N wrote keep their `bot` and, once `enforced`, a person audience by
+     login handle, which N-1's user erasure misses for a person erased by email: a user
+     erasure N-1 completed after the rollback is run again once N serves again. N-1
+     reads a grant under `public` as the grant of an account whose login handle is
+     `public`, so every such grant is revoked before a rollback below N. N-1 again
+     ignores the field and the header.
      `tests/unit/test_reach_audience.py`, `tests/unit/test_idempotency_transport.py`,
      `tests/unit/test_principal_of.py` and `tests/unit/test_erasure_repo.py` check N's side,
      `tests/integration/test_grant_cache_spellings.py` the statement on both stores; the

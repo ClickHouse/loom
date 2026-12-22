@@ -68,6 +68,7 @@ from server.transport import mcp_runs as _mcp_runs
 from server.transport.arg_check import unservable_name
 from server.transport.assistant_call import set_answer_run
 from server.transport.mcp_auth import (
+    _audience_header_refused,
     _echo_request_id,
     _effective_auth_mode,
     _first_method_requiring_auth,
@@ -937,6 +938,8 @@ def attach(app: FastAPI) -> None:
                 payload,
                 message=f"missing bearer token ({gated} requires auth in mcp_auth_mode={mode!r})",
             )
+        if (refused := _audience_header_refused(request, response, payload)) is not None:
+            return refused
 
         async def _dispatch_one(req: Any) -> dict[str, Any] | None:
             nonlocal session_id

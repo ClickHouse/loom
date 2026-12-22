@@ -21,6 +21,8 @@ from tests.integration._eventually import ACL_OPS, acl_change_adopted
 from tests.integration._resources import past_rate_limit_sync, seed_namespaces, unique_org
 
 READER = "ana"
+# The user of K's memory of one user.
+USER_ID = f"{READER}-user"
 # The words every document and memory holds beside its own.
 PHRASE = "quarterly renewal plan"
 
@@ -165,7 +167,7 @@ def audience_world(base: str, mint: Callable[..., str], ch_client: Any) -> World
         {
             "namespace": world.k,
             "agent": "a",
-            "user_id": f"{READER}-user",
+            "user_id": USER_ID,
             "memory_key": f"mine-{tag}",
             "value": f"{world.user_word} {PHRASE}",
         },

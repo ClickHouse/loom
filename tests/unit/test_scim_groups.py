@@ -213,21 +213,26 @@ def test_a_grants_only_bot_pushes_no_group(store: _Store) -> None:
     assert "grants-only bot" in refused.text
 
 
-def test_an_audience_bound_token_pushes_no_group(
-    store: _Store, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("sent", ["claim", "header"])
+def test_an_audience_pushes_no_group(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, sent: str
 ) -> None:
-    """Fails when an org admin's token bound to an audience is served here: no answer of
-    this route is kept to the audience, so it is refused as every raw route refuses one."""
+    """Fails when an org admin's token bound to an audience, or one sent with an
+    `X-Loom-Audience` header, is served here: no answer of this route is kept to the
+    audience, so it is refused as every raw route refuses one."""
     counted: list[str] = []
     monkeypatch.setattr(
         scim_groups, "record_auth_refusal", lambda e, **_: counted.append(auth_refusal_reason(e))
     )
     c = _client()
-    token = mint_token("sa:idp", ORG, ["*"], ["org_admin"], secret=SECRET, aud_principal="everyone")
+    bound = "everyone" if sent == "claim" else ""
+    token = mint_token("sa:idp", ORG, ["*"], ["org_admin"], secret=SECRET, aud_principal=bound)
     c.headers["Authorization"] = "Bearer " + token
+    if sent == "header":
+        c.headers["X-Loom-Audience"] = "everyone"
     refused = c.get("/scim/v2/Groups")
     assert refused.status_code == 403
-    assert "token's audience" in refused.text
+    assert "keep its answer to an audience" in refused.text
     assert counted == ["audience_unsupported"]
 
 

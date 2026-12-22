@@ -95,6 +95,7 @@ async def verify_bearer_header(
     op_gate: bool = False,
     serves_delegation: bool = False,
     audience: Literal["refuse", "route"] = "refuse",
+    audience_header: str | None = None,
 ) -> AuthInfo | None:
     """The principal an `Authorization` header names, None when it carries
     no credential; HTTPException 401 / 503 as `verify_bearer`, and 403 for an
@@ -106,8 +107,10 @@ async def verify_bearer_header(
     every call by the token's grants, so a delegation token's consent and its bot's roles
     bound it; every other route refuses one 403 `delegation_route`, since it would act
     there as the person with no bound. `audience`: `route` on a route that keeps its
-    answer to the token's `aud_principal` claim (the op endpoint, downloads, the chat
-    route); every other route refuses such a token 403 `audience_unsupported`."""
+    answer to an audience or refuses one itself (the op endpoint, downloads, the chat
+    route); every other route refuses 403 `audience_unsupported` a token with an
+    `aud_principal` claim, and a request whose `X-Loom-Audience` (`audience_header`)
+    names one, with a token or without."""
     try:
         token = bearer_token(authorization)
     except TokenError as e:
@@ -126,25 +129,27 @@ async def verify_bearer_header(
         raise grants_only_refused(surface=surface)
     if info is not None and not serves_delegation and info.act:
         raise delegation_refused(surface=surface)
-    if info is not None and audience == "refuse" and info.aud_principal:
+    if audience == "refuse" and (
+        (info is not None and info.aud_principal) or (audience_header or "").strip()
+    ):
         raise audience_refused(surface=surface)
     return info
 
 
 def audience_refused(*, surface: str = "other") -> HTTPException:
-    """The 403 for an audience-bound token on a route that cannot keep its answer to the
-    audience, counted in `loom.auth.refusals` as `audience_unsupported`."""
+    """The 403 for an audience on a route that cannot keep its answer to it, counted in
+    `loom.auth.refusals` as `audience_unsupported`."""
     refused = audience_unsupported()
     record_auth_refusal(refused, transport="http", surface=surface)
     return HTTPException(status_code=403, detail=refused.to_detail())
 
 
-def audience_unsupported() -> AuthInsufficientError:
-    """The refusal of an audience-bound token where no answer can be kept to its audience."""
-    return AuthInsufficientError(
-        "this route cannot keep its answer to the token's audience; call the op endpoint",
-        reason="audience_unsupported",
-    )
+def audience_unsupported(
+    message: str = "this route cannot keep its answer to an audience; call the op endpoint",
+) -> AuthInsufficientError:
+    """The refusal of an audience, a token's or a header's, where no answer can be kept to
+    it."""
+    return AuthInsufficientError(message, reason="audience_unsupported")
 
 
 def gateway_refused() -> HTTPException:

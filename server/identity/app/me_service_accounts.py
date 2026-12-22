@@ -284,8 +284,11 @@ async def save_token(
 async def dev_bearer(request: Request) -> AuthInfo | None:
     """A supplied bearer is checked in dev mode too; only absence returns None."""
     from server.auth.bearer import verify_bearer_header
+    from server.auth.reach import AUDIENCE_HEADER
 
-    return await verify_bearer_header(request.headers.get("Authorization"))
+    return await verify_bearer_header(
+        request.headers.get("Authorization"), audience_header=request.headers.get(AUDIENCE_HEADER)
+    )
 
 
 async def dev_caller(request: Request, params: Mapping[str, object]) -> tuple[str, str]:

@@ -33,7 +33,10 @@ included. One registered `acting_for: strict` reads only what that person may re
 ## 2. Send every read of the request with the audience
 
 The host sends the audience on each content read: in the op's `audience` field, or over
-HTTP in the `X-Loom-Audience` header. Every content read of a token bound to an
+HTTP in the `X-Loom-Audience` header on the op endpoint and `GET /v1/knowledge.download`.
+Over MCP it goes in each tool call's `audience` argument: an MCP request that sends the
+header is refused (403 `audience_unsupported`), since one connection serves many turns,
+and so is the header on any other route. Every content read of a token bound to an
 audience by its `aud_principal` claim is served for that audience, and one that names
 another is refused (403 `audience_bound`). A field and a header that name different
 audiences answer 400 `audience_conflict`.
@@ -144,7 +147,7 @@ the table is a convention of the host, not a disclosure guarantee of the server:
 | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | 422 `audience_unresolved`            | The audience names no group of the org with a member or no person of the org, or Loom could not read its members, in the same words             | Post nothing to that audience; check the spelling                                         |
 | 403 `audience_user_rows`             | The read names a user's rows (`user_id`, `read_scope` `own_session`), or its token is pinned to one user                                        | Send it without them; for an end-user token, [compute the scope](#with-an-end-user-token) |
-| 403 `audience_unsupported`           | The op or route cannot keep its answer to an audience: an op such as `live.query`, or a route outside the op endpoint called with a bound token | Send it without the audience, or read through an op that takes one                        |
+| 403 `audience_unsupported`           | An op such as `live.query`, any route outside the op endpoint called with a bound token or the header, or any MCP request that sends the header | Send it without the audience, or through an op or MCP tool call that takes one            |
 | 403 `assistant_audience_unsupported` | `assistant.ask` or the chat route, for any audience, while `ops.capabilities.assistant_audience` reads `unsupported`                            | Ask without one, or again once that field reads `enforced`                                |
 | 503 `audience_directory_unread`      | Loom could not read the namespace directory that decides which repositories the audience reads, and served nothing                              | Resend the read after `retry_after_s`; the answer is `retryable`                          |
 

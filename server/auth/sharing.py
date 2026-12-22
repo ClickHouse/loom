@@ -219,13 +219,13 @@ def owns_personal(auth: AuthorizationClaims, org: str, namespace: str) -> bool:
 def _best(
     maps: list[grant_cache.GrantMap],
     lineage: list[str],
-    own: Sequence[grant_cache.GrantMap] = (),
+    public: Sequence[grant_cache.GrantMap] = (),
 ) -> Role | None:
-    """The highest role `maps` grant on a collection or an ancestor, and `own` on the
-    collection itself, at most viewer: a public grant opens only the collection it
-    names."""
+    """The highest role `maps` grant on a collection or an ancestor, and the public
+    principal's maps (`public`) on the collection itself, at most viewer: a public grant
+    opens only the collection it names."""
     inherited = max((m.rank(ns) or 0 for m in maps for ns in lineage), default=0)
-    direct = max((m.rank(lineage[0]) or 0 for m in own), default=0) if lineage else 0
+    direct = max((m.rank(lineage[0]) or 0 for m in public), default=0) if lineage else 0
     return rank_role(max(inherited, min(direct, grant_rank("viewer"))))
 
 
@@ -235,20 +235,22 @@ async def _subject_maps(
     """`_grant_maps(org, subjects)` with the public principal's map apart: (the others,
     [the public principal's]). A subject is told by its name, wherever it sits."""
     maps = await _grant_maps(org, list(subjects))
-    shared = [m for s, m in zip(subjects, maps, strict=True) if not is_public(s)]
-    own = [m for s, m in zip(subjects, maps, strict=True) if is_public(s)]
-    return shared, own
+    others = [m for s, m in zip(subjects, maps, strict=True) if not is_public(s)]
+    public = [m for s, m in zip(subjects, maps, strict=True) if is_public(s)]
+    return others, public
 
 
 def _shared(
-    collections: Tree, maps: list[grant_cache.GrantMap], own: list[grant_cache.GrantMap]
+    collections: Tree, maps: list[grant_cache.GrantMap], public: list[grant_cache.GrantMap]
 ) -> set[str]:
     """The shared collections `maps` grant, with every collection below them, and those
-    `own` grant themselves, without their children."""
+    the public principal's maps (`public`) grant themselves, without their children."""
     granted = {
         ns for m in maps for ns, rank in m.ranks.items() if rank and ns in collections.parent
     }
-    opened = {ns for m in own for ns, rank in m.ranks.items() if rank and ns in collections.parent}
+    opened = {
+        ns for m in public for ns, rank in m.ranks.items() if rank and ns in collections.parent
+    }
     return collections.with_descendants(granted) | opened
 
 
@@ -310,10 +312,10 @@ async def granted_role(org: str, subject: str, namespace: str) -> Role | None:
     collections = await tree(org)
     if namespace not in collections.parent:
         return None
-    maps, own = await _subject_maps(
+    maps, public = await _subject_maps(
         org, [subject, *await groups_of(org, subject), EVERYONE, PUBLIC]
     )
-    return _best(maps, collections.lineage(namespace), own)
+    return _best(maps, collections.lineage(namespace), public)
 
 
 async def role(auth: AuthorizationClaims, org: str, namespace: str) -> Role | None:
@@ -339,9 +341,9 @@ async def roles(
     if not shared:
         return out
     collections = await tree(org)
-    maps, own = await _subject_maps(org, await principals(auth, org))
+    maps, public = await _subject_maps(org, await principals(auth, org))
     # Every creator holds the public principal as every caller does.
-    creator, creator_own = (
+    creator, creator_public = (
         await _subject_maps(org, [auth.creator, PUBLIC]) if auth.creator else ([], [])
     )
     for ns in shared:
@@ -350,7 +352,7 @@ async def roles(
             continue
         lineage = collections.lineage(ns)
         out[ns] = _capped(
-            auth, org, ns, _best(maps, lineage, own), _best(creator, lineage, creator_own)
+            auth, org, ns, _best(maps, lineage, public), _best(creator, lineage, creator_public)
         )
     return out
 
@@ -376,8 +378,8 @@ async def audience_collections(org: str, principals: Sequence[str]) -> set[str]:
     caller holding exactly them, with no token to cap them; never a personal one. A
     failed read raises."""
     collections = await tree(org)
-    maps, own = await _subject_maps(org, principals)
-    return _shared(collections, maps, own)
+    maps, public = await _subject_maps(org, principals)
+    return _shared(collections, maps, public)
 
 
 async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
@@ -399,8 +401,8 @@ async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
         if auth.has_role(Role.PLATFORM_ADMIN):
             shared = set(collections.parent)
         else:
-            maps, own = await _subject_maps(org, await principals(auth, org))
-            shared = _shared(collections, maps, own)
+            maps, public = await _subject_maps(org, await principals(auth, org))
+            shared = _shared(collections, maps, public)
             if auth.has_ns_roles() or auth.creator:
                 capped = await roles(auth, org, sorted(shared))
                 shared = {ns for ns, r in capped.items() if r is not None}

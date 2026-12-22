@@ -6,7 +6,8 @@ no live code assembles a digest of its own, so a later cache entry or stored pag
 to it never crosses principals. A grant is never folded into it; `admits` reads the
 caller's role on each namespace through `authz.row_reach`, once per namespace and role
 for the request. Under a request cut to an audience (`narrowed`), a namespace the audience
-does not read is refused as one the caller cannot read, before any grant is read.
+does not read is refused as one the caller cannot read; `row_reach` applies the same rule
+in the gate, and the audience's set is read first only to skip the grant read.
 """
 
 from __future__ import annotations
@@ -42,8 +43,9 @@ class LiveReach:
     # With no reader, the bot whose own token this is (`bot_name`), checked as the
     # principals a source's `reads_as` maps its labels to; "" for every other caller.
     bot: str = ""
-    # The bound request's audience narrows the read: a leg runs only where the audience
-    # reads too.
+    # The bound request's audience (`Audience.wire`, "" for none), and whether it narrows
+    # the read: a leg then runs only where the audience reads too.
+    audience: str = ""
     narrowed: bool = False
     # One read per (namespace, role), shared by the legs that ask while it runs.
     _reads: dict[tuple[str, Role], asyncio.Task[bool | None]] = field(
@@ -64,8 +66,10 @@ class LiveReach:
 
     async def _read(self, namespace: str, role: Role) -> bool | None:
         try:
+            # Outside the audience `row_reach` answers False too; read from the request's
+            # set of the audience's namespaces, that answer costs no grant read.
             if self.narrowed and not await self._audience_reads(namespace):
-                return False  # outside the audience: as a namespace the caller cannot read
+                return False
             return await authz.row_reach(self.org, namespace, role)
         except Exception as e:  # noqa: BLE001 — an unreadable reach refuses the leg, never serves it
             log.warning("live reach unreadable: %s", type(e).__name__)
