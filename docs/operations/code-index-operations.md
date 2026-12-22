@@ -1095,9 +1095,12 @@ memory the workers process has. The full index of such a tree takes about an hou
   counts for an alias, so the one package of a checkout counts for none. A package's own
   files import it by its name, by its `exports`, and a `#` import by the `imports` of the
   nearest `package.json`, named or not, read as the compiler reads one, past comments and
-  trailing commas, one in a dot-directory a config's `include` or `files` names among
-  them (by its path, or by a component that begins with a dot, as `**/.storybook/**/*`
-  names `.storybook`, where `**/*` names no dot-directory), with no link and no alias,
+  trailing commas, one in a dot-directory, which the walk of the package scopes passes
+  over, among them where a config's `include` or `files` names the directory (by its
+  path, or by a component that begins with a dot, as `**/.storybook/**/*` names
+  `.storybook`, where `**/*` names no dot-directory) or the window adds, deletes or
+  relinks a path in the package (the targets of its `imports` and `exports` lie inside
+  it), with no link and no alias,
   under `node16`, `nodenext` and `bundler`
   resolution (which `moduleResolution` names or `module` implies; the config the harness
   generates for a member with none is `nodenext`; one whose `extends` chain cannot be
@@ -1114,7 +1117,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   whatever it holds, each config the package holds innermost, whose
   directory holds it, or whose `include` or `files` reach into it, its own or those its
   `extends` chain gives it, read from the directory of the config that sets them (any
-  package, where a config of the chain cannot be read), reaches it so, under its own
+  package, where a config of the chain cannot be read, one in a dot-directory among them
+  where the window touches a path in it), reaches it so, under its own
   suffixes (under unknown ones, any module whose name begins with an entry's name), by
   each target as written, and where the config lies in the package and sets `outDir` or
   `declarationDir`, which the compiler reads an output path below as its source below

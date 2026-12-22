@@ -3326,14 +3326,18 @@ def test_a_link_in_a_package_a_root_config_includes_counts_for_its_files(
 
 @pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
 @pytest.mark.parametrize("where", [".storybook", ".storybook/addons"], ids=["head", "below-head"])
+@pytest.mark.parametrize(
+    "include", [".storybook/**/*", "**/.storybook/**/*"], ids=["named", "named-past-a-wildcard"]
+)
 def test_a_link_in_a_dot_directory_a_config_includes_counts_for_its_files(
-    tmp_path: Path, rewrite: bool, where: str
+    tmp_path: Path, rewrite: bool, where: str, include: str
 ) -> None:
-    """`app`'s config includes `.storybook/**/*`, which names a dot-directory the walk of
-    the package scopes does not go into, under NodeNext and `[".native", ""]`. A file
-    there imports `@x/lib` through a `node_modules/@x/lib` beside it, in `.storybook` or
-    below it, that leads to `lib` (tsc 5.9.3), so adding `lib`'s `src/index.native.ts`
-    moves the import, with the rewrite or without it, which the config check counts."""
+    """`app`'s config includes `include`, which names a dot-directory the walk of the
+    package scopes does not go into, by its path or by a component past a wildcard, under
+    NodeNext and `[".native", ""]`. A file there imports `@x/lib` through a
+    `node_modules/@x/lib` beside it, in `.storybook` or below it, that leads to `lib`
+    (tsc 5.9.3), so adding `lib`'s `src/index.native.ts` moves the import, with the
+    rewrite or without it, which the config check counts."""
     _write(tmp_path, ".gitignore", "node_modules/\n")
     lib = {"name": "@x/lib", "exports": {".": "./src/index.js"}}
     _write(tmp_path, "packages/lib/package.json", json.dumps(lib))
@@ -3341,7 +3345,7 @@ def test_a_link_in_a_dot_directory_a_config_includes_counts_for_its_files(
     _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
     options = {"module": "NodeNext", "moduleResolution": "NodeNext"}
     config = {"compilerOptions": {**options, "moduleSuffixes": [".native", ""]}}
-    config["include"] = ["src", ".storybook/**/*"]
+    config["include"] = ["src", include]
     _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
     _write(tmp_path, "packages/app/src/a.ts", "export const a = 1;\n")
     use = 'import { f } from "@x/lib";\nexport { f };\n'
@@ -3363,33 +3367,31 @@ def test_a_link_in_a_dot_directory_a_config_includes_counts_for_its_files(
 
 @pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
 @pytest.mark.parametrize(
-    ("include", "moves"),
+    "specs",
     [
-        (".storybook/**/*", True),
-        (".storybook/src/**/*", True),
-        ("**/.storybook/**/*", True),
-        (".*/**/*", True),
-        ("**/*", False),
+        {"include": ["src", ".storybook/**/*"]},
+        {"include": ["src", ".storybook/src/**/*"]},
+        {"include": ["src", "**/.storybook/**/*"]},
+        {"include": ["src", ".*/**/*"]},
+        {"include": ["src"], "files": [".storybook/src/use.ts"]},
     ],
-    ids=["head", "below-the-scope", "named-past-a-wildcard", "dot-wildcard", "no-dot-directory"],
+    ids=["head", "below-the-scope", "named-past-a-wildcard", "dot-wildcard", "files"],
 )
 def test_a_hash_import_in_a_dot_directory_a_config_includes_reads_the_package_json_there(
-    tmp_path: Path, rewrite: bool, include: str, moves: bool
+    tmp_path: Path, rewrite: bool, specs: dict[str, list[str]]
 ) -> None:
-    """`app`'s NodeNext config, under `[".native", ""]`, includes `src` and `include`, and
-    `.storybook/package.json`, in a dot-directory the walk of the package scopes does not
-    go into, maps `#feature` to `./src/index.js`. `.storybook/src/use.ts` imports
-    `#feature`, which the compiler resolves by that `package.json`, the file's nearest,
-    where the include takes the file: one that names `.storybook` or a directory below
-    it, or one a component of which that begins with a dot matches it, as
-    `**/.storybook/**/*` and `.*/**/*` do. Adding `.storybook/src/index.native.ts` then
-    moves the import from `index.ts` (tsc 5.9.3), which the config check counts, with the
-    rewrite or without it. `**/*` takes no file of a dot-directory: the window moves
-    nothing."""
+    """`app`'s NodeNext config, under `[".native", ""]`, includes `src` and takes
+    `.storybook/src/use.ts` by `specs`: an `include` entry that names `.storybook` or a
+    directory below it, or one a component of which that begins with a dot matches it, as
+    `**/.storybook/**/*` and `.*/**/*` do, or a `files` entry. `.storybook/package.json`,
+    in a dot-directory the walk of the package scopes does not go into, maps `#feature`
+    to `./src/index.js`, and `use.ts` imports `#feature`, which the compiler resolves by
+    that `package.json`, the file's nearest: adding `.storybook/src/index.native.ts` moves
+    the import from `index.ts` (tsc 5.9.3), which the config check counts, with the
+    rewrite or without it."""
     _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
     options = {"module": "NodeNext", "moduleResolution": "NodeNext"}
-    config = {"compilerOptions": {**options, "moduleSuffixes": [".native", ""]}}
-    config["include"] = ["src", include]
+    config = {"compilerOptions": {**options, "moduleSuffixes": [".native", ""]}, **specs}
     _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
     _write(tmp_path, "packages/app/src/a.ts", "export const a = 1;\n")
     storybook = {"type": "module", "imports": {"#feature": "./src/index.js"}}
@@ -3401,11 +3403,82 @@ def test_a_hash_import_in_a_dot_directory_a_config_includes_reads_the_package_js
     added = "packages/app/.storybook/src/index.native.ts"
     _write(tmp_path, added, "export const f = 2;\n")
     _commit(tmp_path, "native")
-    moved = _MOD.sources_moved(tmp_path, base, [added], [], ["packages/app"], paths=rewrite)
-    assert moved is moves
+    assert _MOD.sources_moved(tmp_path, base, [added], [], ["packages/app"], paths=rewrite)
     paths = ["--workspace-paths"] if rewrite else []
     out = _run("has-config", tmp_path, added, "--base", base, *paths, "packages/app")
+    assert out.returncode == 0, out.stderr
+
+
+@pytest.mark.parametrize("where", [".storybook", "tools"], ids=["dot-directory", "plain"])
+@pytest.mark.parametrize(
+    ("reach", "moves"),
+    [("import", True), ("unread-extends", True), ("outside", False)],
+    ids=["imported", "unread-extends", "outside-the-config"],
+)
+def test_a_hash_import_in_a_scope_a_config_s_directory_holds_counts_however_its_file_joins(
+    tmp_path: Path, where: str, reach: str, moves: bool
+) -> None:
+    """`app`'s NodeNext config, under `[".native", ""]`, includes `src`, and
+    `<where>/package.json` in `app`, a dot-directory the walk of the package scopes does
+    not go into or a plain one, maps `#feature` to `./src/index.js`, which
+    `<where>/src/use.ts` imports. The file joins the program through `src/a.ts`'s export
+    from it, or through the include of the base config `app`'s config extends by `app`'s
+    own `#base` import, which the check cannot follow, and the compiler resolves the import
+    by that `package.json` (tsc 5.9.3): adding `<where>/src/index.native.ts` moves it,
+    which the config check counts, in a dot-directory as in a plain one. The same scope
+    beside `app`, which no config reaches, moves nothing."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    options = {"module": "NodeNext", "moduleResolution": "NodeNext"}
+    options["moduleSuffixes"] = [".native", ""]
+    app: dict[str, Any] = {"name": "@x/app"}
+    config: dict[str, Any] = {"compilerOptions": options, "include": ["src"]}
+    if reach == "unread-extends":
+        app["imports"] = {"#base": "@x/tsconfig/base.json"}
+        config = {"extends": "#base"}
+        shared = {"compilerOptions": options, "include": ["${configDir}/src"]}
+        shared["include"].append(f"${{configDir}}/{where}/**/*")
+        installed = "packages/app/node_modules/@x/tsconfig"
+        _write(tmp_path, f"{installed}/package.json", json.dumps({"name": "@x/tsconfig"}))
+        _write(tmp_path, f"{installed}/base.json", json.dumps(shared))
+    _write(tmp_path, "packages/app/package.json", json.dumps(app))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    a = f'export {{ f }} from "../{where}/src/use.js";\n' if reach == "import" else ""
+    _write(tmp_path, "packages/app/src/a.ts", a + "export const a = 1;\n")
+    scope = f"packages/{where}" if reach == "outside" else f"packages/app/{where}"
+    feature = {"type": "module", "imports": {"#feature": "./src/index.js"}}
+    _write(tmp_path, f"{scope}/package.json", json.dumps(feature))
+    _write(tmp_path, f"{scope}/src/index.ts", "export const f = 1;\n")
+    _write(tmp_path, f"{scope}/src/use.ts", 'import { f } from "#feature";\nexport { f };\n')
+    base = _commit(tmp_path, "base")
+    added = f"{scope}/src/index.native.ts"
+    _write(tmp_path, added, "export const f = 2;\n")
+    _commit(tmp_path, "native")
+    out = _run("has-config", tmp_path, added, "--base", base, "packages/app")
     assert out.returncode == (0 if moves else 1), out.stderr
+
+
+def test_a_dotted_include_a_shared_base_config_gives_is_matched_once_a_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`tsconfig.base.json` at the root includes `**/.storybook/**/*` with no
+    `${configDir}`, so the entry resolves from the root for each of `a` and `b`, which
+    extend it: the walk for the dot-directories it can match runs once a check
+    (`_DotWalks.matching`), for both configs."""
+    shared = {"compilerOptions": _NATIVE, "include": ["**/.storybook/**/*"]}
+    _write(tmp_path, "tsconfig.base.json", json.dumps(shared))
+    for name in ("a", "b"):
+        _write(tmp_path, f"packages/{name}/package.json", json.dumps({"name": f"@x/{name}"}))
+        config = {"extends": "../../tsconfig.base.json"}
+        _write(tmp_path, f"packages/{name}/tsconfig.json", json.dumps(config))
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/a/src/b.ts", "export const b = 1;\n")
+    _commit(tmp_path, "b")
+    walks: list[tuple[Path, list[str]]] = []
+    walk = _MOD._dot_directories
+    monkeypatch.setattr(_MOD, "_dot_directories", lambda *args: walks.append(args) or walk(*args))
+    added = ["packages/a/src/b.ts"]
+    assert not _MOD.sources_moved(tmp_path, base, added, [], ["packages/a", "packages/b"])
+    assert walks == [(tmp_path.resolve(), [".storybook"])]
 
 
 def test_the_config_check_counts_a_linked_package_s_earlier_source_without_the_rewrite(

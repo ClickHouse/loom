@@ -2193,9 +2193,10 @@ def sources_moved_for(
     that of a config it holds, from any of its files, one whose nearest `package.json` is
     another, or one the compiler reads as `{}`, among them: the configs the package
     holds innermost, whose directory holds it, or whose `include` or `files`, its own or
-    those its `extends` chain gives it, reach into it, a package in a dot-directory they
-    name, which the walk of the checkout passes over, among them (`_self_named`,
-    `_included_elsewhere`, `_DotWalks`), reach it so, each with its own
+    those its `extends` chain gives it, reach into it, reach it so, a package in a
+    dot-directory, which the walk of the checkout passes over, among them where they name
+    the directory or the window adds, deletes or relinks a path in the package
+    (`_self_named`, `_included_elsewhere`, `_DotWalks`), each with its own
     suffixes, and the window moves their projects' imports where it adds or
     deletes a file such an import can take (`_resolution_moved`, `by_name`), each form an
     export can be emitted from among them, or changes a link on the way to one."""
@@ -2256,6 +2257,18 @@ def sources_moved_for(
     # their own name, or by a `#` import (`_fielded`)
     scoped = [*scopes, *(pkg for pkg in seen if not pkg[0])]
     fielded = list(filter(_fielded, scopes))
+    # of the scopes below a dot-directory, which the walk of the checkout passes over, those
+    # that hold a path the window adds, deletes or relinks, or are one, read from the walks
+    # of the dot-directories on the way to it: the targets of a scope's `exports` and
+    # `imports` lie inside it, so the window moves the resolution of no other one by them
+    window_scopes = {
+        pkg[1]: pkg
+        for path in sorted(added | deleted | relinked)
+        if "/." in f"/{path}"
+        for pkg in dots.scopes(root / path)
+        if f"{root / path}{os.sep}".startswith(f"{pkg[1]}{os.sep}")
+    }
+    window_fielded = list(filter(_fielded, window_scopes.values()))
     # whether a link in a `node_modules` inside each package, or in or above its own
     # directory, leads back to it (`_Links`), read once for every config that reaches it
     links_back: dict[Path, bool] = {}
@@ -2276,7 +2289,7 @@ def sources_moved_for(
             shape = (frozenset(options.paths or ()), options.tried)
             shape_id = shapes.setdefault(shape, len(shapes))
         holder = rewrite.owner(config, seen)
-        elsewhere = _included_elsewhere(config, config_file, root, parent_reads)
+        elsewhere = _included_elsewhere(config, config_file, root, parent_reads, dots)
         # the packages a file of the config can resolve through a link (`_Links`)
         reaching = links.reaching(config, elsewhere)
         # each package the config reaches by its own name: by its `exports` and `imports`,
@@ -2284,11 +2297,12 @@ def sources_moved_for(
         reached: dict[Path, tuple[tuple[str, Path, dict[str, Any]], bool]] = {}
         if options is None or options.package_scoped:
             for top in (config, *elsewhere):
-                # below a dot-directory, the scopes the walks on the way to it find too
+                # each scope inside the directory, one below a dot-directory the window
+                # touches among them, and for one below a dot-directory, those the walks
+                # on the way to it find
                 hidden = dots.scopes(top)
-                around = [*scoped, *hidden] if hidden else scoped
-                fields = [*fielded, *filter(_fielded, hidden)] if hidden else fielded
-                for pkg in _self_named(top, rewrite.owner(top, around), fields):
+                fields = [*fielded, *window_fielded, *filter(_fielded, hidden)]
+                for pkg in _self_named(top, rewrite.owner(top, [*scoped, *hidden]), fields):
                     reached[pkg[1]] = (pkg, False)
         # a file of the holder, or of a package the config reaches by its own name, whose
         # nearest `package.json` is another, or under a resolution that reads no own name,
@@ -2330,8 +2344,8 @@ def sources_moved_for(
     # each moved own-name resolution, then those of packages a source of which names them
     moving = _named_moving(root, rewrite, named, (at_base, added | deleted, relinked))
     moved_packages = [pkg for pkg, _reaching in moving]
-    around = [*scoped, *dots.walked_scopes()]
-    naming = _naming_themselves(root, rewrite, moved_packages, around, linked_back)
+    every_scope = [*scoped, *dots.walked_scopes()]
+    naming = _naming_themselves(root, rewrite, moved_packages, every_scope, linked_back)
     by_name = frozenset(
         project for pkg, reaching in moving if pkg[1] in naming for project in reaching
     )
@@ -2772,7 +2786,7 @@ def _fielded(pkg: tuple[str, Path, dict[str, Any]]) -> bool:
 
 
 def _included_elsewhere(
-    config: Path, config_file: Path, root: Path, memo: _ParentReads
+    config: Path, config_file: Path, root: Path, memo: _ParentReads, dots: _DotWalks
 ) -> list[Path]:
     """The directories outside `config`, the directory of the config file `config_file`,
     that the `include` and `files` the compiler reads for the config name
@@ -2780,14 +2794,18 @@ def _included_elsewhere(
     walk of the package scopes passes over: each `include` entry up to the directory
     before its first wildcard, the directory of each `files` entry, and each
     dot-directory below the first that a component past the wildcard which begins with
-    a dot can match (`_dot_directories`), as `**/.storybook/**/*` matches `.storybook`.
-    A file of the project can lie there, import the package that holds it by its own
-    name, by the nearest `package.json`, which can lie in a dot-directory (`_self_named`,
+    a dot can match (`_dot_directories`, read once a check for each directory and set of
+    components, `dots`), as `**/.storybook/**/*` matches `.storybook`. A file of the
+    project can lie there, import the package that holds it by its own name, by the
+    nearest `package.json`, which can lie in a dot-directory (`_self_named`,
     `_DotWalks`), and import a package through a link in or above the directory, or
     below it (`_Links.reaching`). Where those are unknown, as where a config of the
     `extends` chain cannot be read, or one is no list, the checkout `root`, which holds
-    every package scope. Nothing for a config file that does not exist, such as the one
-    the harness generates, which includes its own directory alone."""
+    every package scope: of those below a dot-directory, which the walk of the checkout
+    passes over, the check reads the ones that hold a path the window touches
+    (`sources_moved_for`), the only ones whose resolution it can move. Nothing for a
+    config file that does not exist, such as the one the harness generates, which
+    includes its own directory alone."""
     if not config_file.is_file():
         return []
     specs = _file_specs(config_file, frozenset({config_file}), memo)
@@ -2804,8 +2822,7 @@ def _included_elsewhere(
                 past = path[len(os.path.dirname(head)) :].split("/")[:-1]
                 path = os.path.dirname(head)
                 if dotted := [part for part in past if part.startswith(".")]:
-                    at = Path(os.path.normpath(directory / path))
-                    named.update(_dot_directories(at, dotted))
+                    named.update(dots.matching(Path(os.path.normpath(directory / path)), dotted))
             named.add(Path(os.path.normpath(directory / path)))
     top = f"{config}{os.sep}"
     return sorted(
@@ -3199,6 +3216,17 @@ class _DotWalks:
     def __init__(self, root: Path, rewrite: Any) -> None:
         self.root, self.rewrite = root, rewrite
         self.walked: dict[Path, Any] = {}
+        self.matched: dict[tuple[Path, tuple[str, ...]], list[Path]] = {}
+
+    def matching(self, top: Path, components: list[str]) -> list[Path]:
+        """The dot-directories below `top` an `include` entry's `components` that begin
+        with a dot can match (`_dot_directories`), walked once for each directory and set
+        of components: the entry of a config several others extend, with no
+        `${configDir}`, resolves from the same directory for each."""
+        key = (top, tuple(components))
+        if key not in self.matched:
+            self.matched[key] = _dot_directories(top, components)
+        return self.matched[key]
 
     def trees(self, directory: Path) -> list[Any]:
         """The walks of each dot-directory on the way from the root down to `directory`,
