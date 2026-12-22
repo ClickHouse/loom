@@ -2251,23 +2251,24 @@ keeps a space between two operator characters that can join one operator (`i++ +
 not got, so a statement edited between `!= -1` and `!=-1` reads unchanged, and so does
 HCL's `<<-EOT` heredoc opener edited to `<< -EOT`. A string ends at its line, so the text
 of a heredoc (PHP, HCL), a Jsonnet `|||` block, a SQL `$$` body and the lines of a
-multi-line string after its first lose the spaces too. A quote opens a string to the next
-same quote or to the end of its line, so the quote that closes a multi-line string on a
-later line opens one there, and the rest of that line keeps its spaces and comments as
-written: an edit there can flag. Ruby, the shell, Swift, Scala, YAML and markup keep them,
-as a space there can separate arguments or tokens (`empty_? : Boolean` is not `empty_?:
-Boolean` in Scala). A head runs from the definition's first line through the attribute and
-annotation lines before the line naming it (`[HttpGet]`, `@Throws(...)`), on through the
-lines a parameter list stays open over, and stops at the body: `{`, `=>`, or `=` after the
-parameter list (`fun total() = a + b`). Where it names, nests and ends is read outside
-strings, so `@GetMapping("/orders")` is an annotation over `fun orders(...)`, not the line
-naming it. A SQL function's or procedure's head runs through its parameters and what it
-returns, to `AS`, `IS`, `BEGIN` or `$$`; a ClickHouse function's parameters follow its
-`AS` (`AS (x, k) -> k * x`), so its head runs to the `->`. Any other SQL head and a
-Markdown head is its first line, as a SQL table's `(` opens its columns. A proto or Prisma
-field, a C# auto-property and a GraphQL field other than a root operation type's are not
-definitions in the index, so they stay in the container's own text. A language with no
-comment syntax there (Markdown, plain text) only has its whitespace folded.
+multi-line string after its first lose the spaces too. Ruby, the shell, Swift, Scala, YAML
+and markup keep them, as a space there can separate arguments or tokens (`empty_? :
+Boolean` is not `empty_?: Boolean` in Scala). A quote opens a string to the next same
+quote or to the end of its line, so the quote that closes a multi-line string on a later
+line opens one there, and the rest of that line keeps the spaces beside its punctuation
+and its comments, so an edit there can read as a change. A head runs from the definition's
+first line through the attribute and annotation lines before the line naming it
+(`[HttpGet]`, `@Throws(...)`), on through the lines a parameter list stays open over, and
+stops at the body: `{`, `=>`, or `=` after the parameter list (`fun total() = a + b`).
+Where it names, nests and ends is read outside strings, so `@GetMapping("/orders")` is an
+annotation over `fun orders(...)`, not the line naming it. A SQL function's or procedure's
+head runs through its parameters and what it returns, to `AS`, `IS`, `BEGIN` or `$$`; a
+ClickHouse function's parameters follow its `AS` (`AS (x, k) -> k * x`), so its head runs
+to the `->`. Any other SQL head and a Markdown head is its first line, as a SQL table's
+`(` opens its columns. A proto or Prisma field, a C# auto-property and a GraphQL field
+other than a root operation type's are not definitions in the index, so they stay in the
+container's own text. A language with no comment syntax there (Markdown, plain text) only
+has its whitespace folded.
 
 ## The code hook
 

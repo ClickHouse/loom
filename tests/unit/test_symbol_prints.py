@@ -220,6 +220,7 @@ _EDITS = [
     ("a.scala", "x + -tol", "x +- tol", _BODY),  # one operator, not `+` and a negation
     ("a.md", "How we bill.", "How we bill .", _OWN),
     ("db/v.sql", "'a ,", "'a,", _OWN),  # the line a string opens on
+    ("db/v.sql", "c' AS t", "c'AS t", _OWN),  # the rest of the line a string closes on
     ("n.php", "array( 1, 2 )", "array( 1, 3 )", _OWN),
     ("N.cs", "i++ + j", "i + ++j", _BODY),  # two operators, not `i+++j` either way
     ("N.cs", "i - -1", "i --1", _BODY),  # `-` joins a sign after it: `--` is one operator
@@ -453,7 +454,7 @@ _PINNED = {
     "db/o.sql": "4af27b40cc251469",
     "db/schema.sql": "af26d32b4e09f4ea",
     "db/tax.sql": "6d03b8f7bf8c27c2",
-    "db/v.sql": "6b03f9b78cc82672",
+    "db/v.sql": "ef87303eed48e48d",
     "models/orders.sql": "a22f5107f0ae6c07",
     "n.php": "0d53acca89e51d26",
     "q.graphql": "341eca7d72c55525",
