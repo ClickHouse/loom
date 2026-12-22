@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.code.app.index import entry_lock, ingest_pass, store_sweep
+from server.code.app.index import entry_lock, ingest_pass, store_fill, store_sweep
 from server.code.app.index.entry_lock import EntryLockHeld
 from server.code.domain.index import repos
 from server.code.store.index import CodeRepo, content_store
@@ -87,17 +87,42 @@ async def test_a_store_that_was_held_or_failed_is_tried_again_on_the_next_pass(
     assert listed.await_count == 1, "the listing is read once a day, not at each pass"
 
 
-def test_vectors_written_to_a_store_republish_the_branches_that_read_it(
+async def test_vectors_written_to_a_store_republish_the_branches_that_name_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A branch whose chunks are all embedded does not count as landed for the vectors of
+    another's, and a stub that no branch names counts for none."""
     a = SimpleNamespace(org="o", namespace="a", content_store=STORE)
     b = SimpleNamespace(org="o", namespace="b", content_store=STORE)
     own = SimpleNamespace(org="o", namespace="own", content_store="")
-    monkeypatch.setattr(repos, "configured_repos", lambda: [a, b, own])
+    erased = SimpleNamespace(org="o", namespace="erased", content_store=STORE)
+    monkeypatch.setattr(repos, "configured_repos", lambda: [a, b, own, erased])
+    monkeypatch.setattr(store_fill, "store_of", lambda cfg: STORE if cfg is own else "")
 
-    landed = embed_recovery._branches_of({("o", STORE), ("o", "own")})
+    async def being_erased(org: str, ns: str) -> bool:
+        return ns == "erased"
 
-    assert landed == {("o", "a"), ("o", "b"), ("o", "own")}
+    monkeypatch.setattr(embed_recovery.erasing, "being_erased", being_erased)
+    asked: list[Any] = []
+
+    async def naming_branches(
+        repo: Any, org: str, rows: list[dict[str, Any]], branches: Any
+    ) -> dict[tuple[str, str], set[str]]:
+        asked.append(sorted(branches))
+        return {("m", "1"): {"b"}, ("m", "2"): {"b", "own"}}
+
+    monkeypatch.setattr(content_store, "naming_branches", naming_branches)
+    rows = [
+        {"embedding_model": "m", "chunk_id": "1", "embedding_dim": 3},
+        {"embedding_model": "m", "chunk_id": "2", "embedding_dim": 0},
+        {"embedding_model": "m", "chunk_id": "3", "embedding_dim": 3},
+    ]
+
+    kept, branches = await embed_recovery._named(None, "o", STORE, rows)
+
+    assert asked == [["a", "b", "own"]], "the branches not being erased, the held index with them"
+    assert kept == rows[:2], "a chunk no eligible branch names is dropped"
+    assert branches == {"b"}, "the branches that name a vector, not a stub"
 
 
 async def test_a_replacement_row_goes_to_the_store_only_when_a_member_row_names_its_chunk(
@@ -119,10 +144,12 @@ async def test_a_replacement_row_goes_to_the_store_only_when_a_member_row_names_
     monkeypatch.setattr("server.code.app.index.entry_lock.holding", holding)
     named = {"embedding_model": "m", "chunk_id": "1"}
 
-    async def named_rows(repo: Any, org: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [r for r in rows if r["chunk_id"] == "1"]
+    async def named_in_store(
+        repo: Any, org: str, store: str, rows: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], set[str]]:
+        return [r for r in rows if r["chunk_id"] == "1"], {"b"}
 
-    monkeypatch.setattr(content_store, "named_rows", named_rows)
+    monkeypatch.setattr(embed_recovery, "_named", named_in_store)
     written: list[list[dict[str, Any]]] = []
 
     class _Repo:
@@ -133,13 +160,15 @@ async def test_a_replacement_row_goes_to_the_store_only_when_a_member_row_names_
     kept = {"org": "o", "namespace": STORE, **named}
     erased = {"org": "o", "namespace": STORE, "embedding_model": "m", "chunk_id": "2"}
 
-    _written, _waiting, unnamed = await embed_recovery._insert_replacements(
+    inserted = await embed_recovery._insert_replacements(
         _Repo(), "code_chunks", [own, kept, erased]
     )
+    unnamed = inserted.unnamed
 
     assert written == [[own], [kept]]
     assert unnamed == [erased], "a row no branch names is not written, and is not counted"
     assert leased == [entry_lock.pass_lease_name("code_store", "o", STORE)]
+    assert inserted.landed == {("o", "b")}, "the branch that names the vector, no other"
 
 
 def _registry(monkeypatch: pytest.MonkeyPatch, order: list[str], *, readable: bool = True) -> None:

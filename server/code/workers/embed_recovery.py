@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
 from server.clients._http_errors import CredentialsRefused, refused_credentials, refused_key
-from server.code.app.index import erasing
+from server.code.app.index import erasing, store_fill
 from server.code.store.index import content_store
 from server.core import governance_journal, org_registry
 from server.core.ch import sequential_reads
@@ -616,16 +616,16 @@ async def _embed_rows(
     embedded = 0
     unanswered: list[dict[str, Any]] = []
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    landed: set[tuple[str, str]] = set()
     for r in rows:
         groups.setdefault((str(r["org"]), str(r["namespace"])), []).append(r)
     for (org, ns), whole in calls.order(groups):
         if not org_registry.takes_work(org, refused):  # its stubs wait, attempts untouched
             continue
         if is_store_name(ns):
-            # Text no branch names (its last member was deleted, the freeing has not run) is
-            # not sent; the check is made again under the store's lease before the insert.
-            whole = await content_store.named_rows(repo, org, whole)
+            # Text no branch that is not being erased names (its last member was deleted or
+            # is being erased, the freeing has not run) is not sent; the check is made again
+            # under the store's lease before the insert.
+            whole, _branches = await _named(repo, org, ns, whole)
             if not whole:
                 continue
         set_worker_identity("code_embed_recovery", org=org, namespace=ns)
@@ -643,13 +643,10 @@ async def _embed_rows(
             embedded += _stage_replacements(
                 repo, table, group, vectors, failures, max_attempts, result, replacements
             )
-            if vectors:
-                landed.add((org, ns))
-    written, waiting, unnamed = await _insert_replacements(repo, table, replacements)
+    written, waiting, unnamed, landed = await _insert_replacements(repo, table, replacements)
     result.rows_written += written
     result.provider_unavailable += len(unanswered)
     if table == "code_chunks":
-        landed = _branches_of(landed)
         _unpublished.update(landed)
         result.chunks_landed.update(landed)
     # A row that waited for a freeing, or that no branch named any more, is no vector landed.
@@ -661,25 +658,56 @@ async def _embed_rows(
     )
 
 
-def _branches_of(landed: set[tuple[str, str]]) -> set[tuple[str, str]]:
-    """`landed` with each store replaced by the branches that read it: the counts and coverage
-    rows a store's vectors change are the branches'."""
+async def _eligible(org: str, store: str) -> list[str]:
+    """The branches whose chunk content `store` holds that are not being erased: the shared
+    ones, and the indexes with rows of their own that the repository holds in it
+    (`store_fill.store_of`)."""
     from server.code.domain.index.repos import configured_repos
 
-    stores = {key for key in landed if is_store_name(key[1])}
-    return (landed - stores) | {
-        (c.org, c.namespace) for c in configured_repos() if (c.org, c.content_store) in stores
+    return [
+        c.namespace
+        for c in configured_repos()
+        if c.org == org
+        and (c.content_store or store_fill.store_of(c)) == store
+        and not await erasing.being_erased(org, c.namespace)
+    ]
+
+
+async def _named(
+    repo: Any, org: str, store: str, rows: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], set[str]]:
+    """The `rows` of `store` that a live member row of an eligible branch names, and the
+    branches that name the ones that hold a vector: the counts and coverage rows those vectors
+    change are theirs."""
+    named = await content_store.naming_branches(repo, org, rows, await _eligible(org, store))
+    kept = [r for r in rows if content_store.row_key(r) in named]
+    return kept, {
+        ns
+        for r in kept
+        if int(r.get("embedding_dim") or 0) > 0
+        for ns in named[content_store.row_key(r)]
     }
+
+
+class _Inserted(NamedTuple):
+    """What `_insert_replacements` did: the rows written, those that waited for a freeing, those
+    no branch named any more, and the (org, namespace) of the branches that now name a vector
+    it wrote."""
+
+    written: int
+    waiting: list[dict[str, Any]]
+    unnamed: list[dict[str, Any]]
+    landed: set[tuple[str, str]]
 
 
 async def _insert_replacements(
     repo: Any, table: str, replacements: list[dict[str, Any]]
-) -> tuple[int, list[dict[str, Any]], list[dict[str, Any]]]:
+) -> _Inserted:
     """The pass's replacement rows in one insert, except the store's: the rows of a store are
-    written under its lease (`grants.granted`) and only those a live member row still names,
-    read under it, since the branch the stub belonged to may have been erased while the embed
-    call was out. A store held by a freeing keeps its stubs for the next pass. The number of
-    rows written, the rows that waited for that, and those no branch named any more."""
+    written under its lease (`grants.granted`) and only those a live member row of a branch not
+    being erased still names, read under it, since the branch the stub belonged to may have been
+    erased while the embed call was out. A store held by a freeing keeps its stubs for the next
+    pass."""
     from server.code.app.index import grants
     from server.code.app.index.entry_lock import EntryLockHeld, pass_lease_name
 
@@ -687,6 +715,7 @@ async def _insert_replacements(
     held = {id(r) for r in stored}
     plain = [r for r in replacements if id(r) not in held]
     await repo.insert_rows(table, plain)
+    landed = {(str(r["org"]), str(r["namespace"])) for r in plain if r.get("embedding_dim")}
     written, waiting, unnamed = len(plain), [], []
     for org, store in sorted({(str(r["org"]), str(r["namespace"])) for r in stored}):
         rows = [r for r in stored if (r["org"], r["namespace"]) == (org, store)]
@@ -695,17 +724,19 @@ async def _insert_replacements(
                 org,
                 store,
                 pass_lease_name("code_store", org, store),
-                lambda org=org, rows=rows: content_store.named_rows(repo, org, rows),  # type: ignore[misc]
+                lambda org=org, store=store, rows=rows: _named(repo, org, store, rows),  # type: ignore[misc]
                 fence=True,
             ) as grant:
-                await repo.insert_rows(table, grant.values)
-                written += len(grant.values)
-                named = {id(r) for r in grant.values}
+                kept, branches = grant.values
+                await repo.insert_rows(table, kept)
+                written += len(kept)
+                landed |= {(org, ns) for ns in branches}
+                named = {id(r) for r in kept}
                 unnamed += [r for r in rows if id(r) not in named]
         except EntryLockHeld:
             logger.info("code_embed_recovery: store %s/%s is held; its stubs wait", org, store)
             waiting += rows
-    return written, waiting, unnamed
+    return _Inserted(written, waiting, unnamed, landed)
 
 
 def _reuse_source(table: str, org: str, ns: str) -> str:

@@ -70,8 +70,12 @@ _CLASSIFIED: dict[str, str] = {
     "server/code/store/index/content_store.py:write_chunk_rows": (
         "the write: member rows and the store's rows of new chunks for a shared branch"
     ),
-    "server/code/store/index/content_store.py:named_rows": (
-        "reads the member rows of the org that name the store rows it is given"
+    "server/code/store/index/content_store.py:naming_branches": (
+        "reads the member rows of the branches it is given that name the store rows it is given"
+    ),
+    "server/code/store/index/content_store.py:own_tombstones": (
+        "reads the branch's member retirements as they stand and writes them as chunk "
+        "tombstones of its own, for a pin"
     ),
     "server/code/store/index/files.py:live_member_rows_for_path": (
         "reads the branch's own member rows as they stand, so that the file's reconcile retires "

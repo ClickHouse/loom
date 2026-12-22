@@ -55,7 +55,8 @@ def _chunk_tables() -> tuple[str, ...]:
 
 # What a branch's own row of a chunk says besides the content: its lines, and whether it
 # still holds the chunk, since when, as of which write.
-_ROW_COLUMNS = (*MEMBER_COLUMNS, "tombstoned_at", "created_at", "version")
+_RETIRED_COLUMNS = ("tombstoned_at", "created_at", "version")
+_ROW_COLUMNS = (*MEMBER_COLUMNS, *_RETIRED_COLUMNS)
 
 # The model a row of a chunk table stands for: a prefix twin's rows carry the twin's label
 # (`prefix:<dim>:<model>`), its member rows those of the model.
@@ -184,6 +185,27 @@ async def own_chunk_rows(repo: Any, org: str, ns: str, table: str, store: str) -
     return n
 
 
+async def own_tombstones(repo: Any, org: str, ns: str) -> int:
+    """Write the retirements `ns`'s member rows hold as chunk tombstones of its own, read as
+    the member rows stand, not through the store's content, which the freeing deletes while
+    the retirement stays: the retirements of an interrupted repair (`rows_after_head`,
+    `has_retired_file_chunks`) are the same ones after the branch is given rows of its own.
+    The tombstones written."""
+    members = await repo._ch.query_all(
+        "SELECT * REPLACE (toString(indexed_commit) AS indexed_commit)"
+        " FROM loom.code_chunk_members FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND tombstoned_at IS NOT NULL",
+        {"org": org, "ns": ns},
+    )
+    keep = ("org", "namespace", "embedding_model", "path", *MEMBER_COLUMNS, *_RETIRED_COLUMNS)
+    rows = [
+        build_row("code_chunks", chunk_id=str(m["chunk_id"]), **{c: m[c] for c in keep})
+        for m in members
+    ]
+    await repo.insert_rows("code_chunks", rows)
+    return len(rows)
+
+
 async def drop_chunk_rows(repo: Any, org: str, ns: str, table: str) -> None:
     """Delete the rows of `ns` in `table`."""
     await repo._ch.execute(
@@ -297,25 +319,36 @@ def ranked_version(row: dict[str, Any]) -> int:
     return clock | VECTORED if held else clock
 
 
-async def named_rows(repo: Any, org: str, rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The `rows` of a store whose chunk a live member row of the org still names."""
+def row_key(row: dict[str, Any]) -> tuple[str, str]:
+    """The (model, chunk id) a member row of a branch names a store row by."""
+    return member_model(str(row["embedding_model"])), str(row["chunk_id"])
+
+
+async def naming_branches(
+    repo: Any, org: str, rows: Sequence[dict[str, Any]], branches: Collection[str]
+) -> dict[tuple[str, str], set[str]]:
+    """For each chunk of the store `rows` that a live member row of one of `branches` names
+    (`row_key`), the branches that name it: a chunk no branch of `branches` names is no key."""
     from server.core.repo_base import query_all_sliced
 
-    pairs = sorted({(member_model(str(r["embedding_model"])), str(r["chunk_id"])) for r in rows})
-    if not pairs:
-        return []
+    pairs = sorted({row_key(r) for r in rows})
+    if not pairs or not branches:
+        return {}
     found = await query_all_sliced(
         repo._ch,
-        "SELECT embedding_model, chunk_id FROM loom.code_chunk_members FINAL "
+        "SELECT embedding_model, chunk_id, namespace FROM loom.code_chunk_members FINAL "
         "WHERE org = {org:String} AND tombstoned_at IS NULL "
+        "AND namespace IN {branches:Array(String)} "
         "AND (embedding_model, chunk_id) IN {pairs:Array(Tuple(String, UUID))}",
-        {"org": org, "pairs": pairs},
+        {"org": org, "branches": sorted(branches), "pairs": pairs},
         "pairs",
     )
-    named = {(str(f["embedding_model"]), str(f["chunk_id"])) for f in found}
-    return [
-        r for r in rows if (member_model(str(r["embedding_model"])), str(r["chunk_id"])) in named
-    ]
+    named: dict[tuple[str, str], set[str]] = {}
+    for f in found:
+        named.setdefault((str(f["embedding_model"]), str(f["chunk_id"])), set()).add(
+            str(f["namespace"])
+        )
+    return named
 
 
 async def retired_member_rows(

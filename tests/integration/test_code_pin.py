@@ -250,3 +250,48 @@ async def test_a_pinned_branch_keeps_the_symbol_ids_its_member_row_holds(pin_env
         {"o": ORG, "n": ns},
     )
     assert [list(r["symbol_ids"]) for r in own] == [["mine"]]
+
+
+async def test_a_pin_keeps_the_retirements_of_an_interrupted_repair(pin_env: Any) -> None:
+    """The member tombstones become tombstones of the branch's own rows, also when the store's
+    row of the chunk was freed meanwhile: a repair's evidence is the same after the pin."""
+    from server.code.app.index import store_sweep
+
+    repo, cfg, _written, monkeypatch = pin_env
+    ns = cfg.namespace
+    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    kept, retired = _row(ns, 0, "a.py", 1, "zero"), _row(ns, 1, "a.py", 5, "one")
+    await write_chunk_rows(repo, ORG, ns, new=[kept, retired])
+    await write_chunk_rows(
+        repo,
+        ORG,
+        ns,
+        gone=[
+            CodeRepo.tombstone_of("code_chunk_members", m) for m in await _members(repo, ns, IDS[1])
+        ],
+    )
+    await store_sweep.free_store(ORG, STORE)  # nothing names the retired chunk's store row now
+
+    async def after_head() -> bool:
+        return await repo.rows_after_head(ORG, ns, "a" * 40, "", MODEL)
+
+    assert await after_head(), "the shared branch reads the retirement from its member rows"
+    assert await store_pin.pin(cfg) == 1
+    monkeypatch.setitem(repos._content_stores, (ORG, ns), "")
+
+    assert await after_head(), "and the pinned one from its own tombstone"
+    rows = await repo._ch.query_all(
+        "SELECT chunk_id FROM loom.code_chunks FINAL WHERE org = {o:String} AND namespace = {n:String}"
+        " AND tombstoned_at IS NOT NULL",
+        {"o": ORG, "n": ns},
+    )
+    assert {str(r["chunk_id"]) for r in rows} == {IDS[1]}
+
+
+async def _members(repo: Any, ns: str, chunk_id: str) -> list[dict[str, Any]]:
+    return await repo._ch.query_all(
+        "SELECT * REPLACE (toString(indexed_commit) AS indexed_commit)"
+        " FROM loom.code_chunk_members FINAL WHERE org = {o:String} AND namespace = {n:String}"
+        " AND chunk_id = {c:UUID} AND tombstoned_at IS NULL",
+        {"o": ORG, "n": ns, "c": chunk_id},
+    )

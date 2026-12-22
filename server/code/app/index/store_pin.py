@@ -82,6 +82,7 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
             for table in content_store.chunk_tables():
                 if table not in twin_tables:
                     copied += await content_store.own_chunk_rows(repo, org, ns, table, store)
+            await content_store.own_tombstones(repo, org, ns)
             for label in twins:  # widths of one model may share a physical table
                 await fill_twin(ch, org, ns, label)
             await _publish(cfg, ch, repo, store)

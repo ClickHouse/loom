@@ -13,6 +13,7 @@ from server.code.app.index.ingest_chunks import chunk_row
 from server.code.domain.index import repos
 from server.code.store.index import CodeRepo, content_store
 from server.code.store.index.content_store import write_chunk_rows
+from tests.unit.code_fixtures import repo_config
 
 ORG = "o-" + os.urandom(4).hex()
 STORE = "crs-0123456789abcdef01234567"
@@ -650,3 +651,132 @@ async def test_only_a_vector_that_lands_is_counted(
         {"o": ORG, "s": store},
     )
     assert int(row["d"]) == 0
+
+
+def _branches(monkeypatch: pytest.MonkeyPatch, store: str, *names: str, erased: str = "") -> None:
+    """The registry holds `names` as shared branches of `store`; `erased` is being erased."""
+    from server.code.workers import embed_recovery as er
+
+    entries = [repo_config(org=ORG, namespace=n, repo="x/y", content_store=store) for n in names]
+    for n in names:
+        monkeypatch.setitem(repos._content_stores, (ORG, n), store)
+    monkeypatch.setattr(repos, "configured_repos", lambda: entries)
+
+    async def being_erased(_org: str, ns: str) -> bool:
+        return ns == erased
+
+    monkeypatch.setattr(er.erasing, "being_erased", being_erased)
+
+
+def _stub(ns: str, i: int, text: str, id_: str) -> dict:
+    return {
+        **_row(ns, i, "a.py", 1 + i, text),
+        "chunk_id": id_,
+        "embedding": [],
+        "embedding_dim": 0,
+    }
+
+
+async def test_text_of_a_branch_being_erased_alone_does_not_reach_the_provider(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While A is erased but still has member rows, the store stays in the scan for B; a stub
+    only A names is not sent, and one B names too is."""
+    from server.embedding.embedder import get_embedder
+
+    store = "crs-" + "3" * 24
+    _branches(monkeypatch, store, "erase-a", "erase-b", erased="erase-a")
+    only_a = _stub("erase-a", 0, "text of a alone", "00000000-0000-4000-8000-0000000000b1")
+    both = _stub("erase-a", 1, "text of both", "00000000-0000-4000-8000-0000000000b2")
+    await write_chunk_rows(repo, ORG, "erase-a", new=[only_a, both])
+    await write_chunk_rows(repo, ORG, "erase-b", new=[{**both, "namespace": "erase-b"}])
+    embedder = _Counting(get_embedder())
+
+    call, result = await _recover(repo, store, embedder)
+
+    assert embedder.sent == ["text of both"]
+    assert call.embedded == 1 and result.rows_written == 1
+
+
+async def test_a_branch_erased_while_the_call_is_out_is_not_written_for(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.embedding.embedder import get_embedder
+
+    store = "crs-" + "4" * 24
+    _branches(monkeypatch, store, "late-a")
+    await write_chunk_rows(
+        repo,
+        ORG,
+        "late-a",
+        new=[_stub("late-a", 0, "text of a alone", "00000000-0000-4000-8000-0000000000b3")],
+    )
+    embedder = _Counting(get_embedder())
+
+    async def erasure_starts() -> None:
+        _branches(monkeypatch, store, "late-a", erased="late-a")
+
+    embedder.during = erasure_starts
+    call, result = await _recover(repo, store, embedder)
+
+    assert embedder.sent == ["text of a alone"]
+    assert call.embedded == 0 and result.rows_written == 0, "nothing is written for it"
+
+
+async def test_a_drained_branch_is_republished_while_another_still_embeds(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A and B hold different chunks of one store: the vectors written for B make B the branch
+    that landed, not A, whose counts and coverage the first pass republishes as drained."""
+    from server.code.workers import embed_recovery as er
+    from server.embedding.embedder import get_embedder
+
+    store = "crs-" + "5" * 24
+    _branches(monkeypatch, store, "drain-a", "drain-b")
+    await write_chunk_rows(
+        repo, ORG, "drain-a", new=[_row("drain-a", 0, "a.py", 1, "the chunk of a")]
+    )
+    await write_chunk_rows(
+        repo,
+        ORG,
+        "drain-b",
+        new=[_stub("drain-b", 1, "the chunk of b", "00000000-0000-4000-8000-0000000000b4")],
+    )
+    er._unpublished.clear()
+    er._unpublished.update({(ORG, "drain-a"), (ORG, "drain-b")})
+
+    _call, result = await _recover(repo, store, _Counting(get_embedder()))
+
+    assert result.chunks_landed == {(ORG, "drain-b")}
+    assert (ORG, "drain-a") not in result.chunks_landed
+    er._unpublished.clear()
+
+
+async def test_nothing_landed_when_the_store_was_held(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store a freeing holds keeps its stubs for the next pass: no vector landed, so no
+    branch is marked as having received one."""
+    from server.code.app.index import entry_lock
+    from server.code.workers import embed_recovery as er
+    from server.core import leases
+    from server.embedding.embedder import get_embedder
+
+    store = "crs-" + "6" * 24
+    _branches(monkeypatch, store, "held-a")
+    await write_chunk_rows(
+        repo,
+        ORG,
+        "held-a",
+        new=[_stub("held-a", 0, "text held", "00000000-0000-4000-8000-0000000000b5")],
+    )
+    er._unpublished.clear()
+    lease = await entry_lock.take_claim(
+        ORG, store, entry_lock.pass_lease_name("code_store", ORG, store)
+    )
+    try:
+        _call, result = await _recover(repo, store, _Counting(get_embedder()))
+    finally:
+        await leases.release_shielded(lease)
+
+    assert result.chunks_landed == set() and er._unpublished == set()
