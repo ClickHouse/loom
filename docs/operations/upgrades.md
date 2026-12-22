@@ -2487,7 +2487,7 @@ namespace, which grants nothing; a disable of the bot there, or the member's own
 of it there, ends the opt-out, and the member opts out again after the roll forward. While
 it is still live, a newer build refuses a new group consent or opt-out with 503
 `rollout_incomplete` and answers each person-assertion exchange 503 with `Retry-After`,
-and the bot retries ([rolling upgrades](../architecture/rolling-upgrades.md), rule 670).
+and the bot retries ([rolling upgrades](../architecture/rolling-upgrades.md), rule 675).
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).

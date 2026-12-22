@@ -277,7 +277,7 @@ process runs that migration, the newer build writes no group consent or opt-out 
 with `Retry-After: 30`, before either assertion is spent, so the bot sends both again. The
 older build never meets a group consent during the roll. A rollback past the migration
 first ends every group consent, or turns delegation off and waits 15 minutes
-([rolling upgrades](rolling-upgrades.md), rule 670).
+([rolling upgrades](rolling-upgrades.md), rule 675).
 
 ## Rejected alternatives
 
