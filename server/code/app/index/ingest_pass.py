@@ -797,8 +797,14 @@ async def _settle_paths(
     tree = await gitrepo.ls_tree_blobs(cfg.git_dir, head)
     # Read as empty, a failed ignore file would keep the paths it refuses live
     in_scope = await scope_at(cfg, head, strict=True)
-    present = [p for p in paths if p in tree and in_scope(p)]
-    gone = [p for p in paths if p not in tree or not in_scope(p)]
+    # No build reads a name that is not UTF-8, so a row under what it decodes to is no file's
+    unnamed = await gitrepo.unread_names(cfg.git_dir, head, [p for p in paths if p in tree])
+    present = [p for p in paths if p in tree and p not in unnamed and in_scope(p)]
+    gone = sorted(set(paths).difference(present))
+    if gone:  # a wide commit may change thousands of files the entry never indexed
+        live = {path for path, _commit, _blob in await repo.file_identities(org, ns)}
+        live |= await repo.paths_without_file_row(org, ns, get_embedder().model_name)
+        gone = [p for p in gone if p in live]
     # Recorded before the write as every reconcile writer does; `_retire_refused` settles it
     await owe_dependents(repo, cfg, await read_owed(repo, org, ns), [*present, *gone])
     left: set[str] = set()
@@ -825,10 +831,7 @@ async def _settle_paths(
                 head[:12],
                 healed.no_source_paths[:5],
             )
-        # No build reads a name that is not UTF-8, so no row of one waits for a read
-        odd = {p for p in healed.no_source_paths if "\ufffd" in p}
-        unnamed = odd - await gitrepo.names_at(cfg.git_dir, head, odd)
-        left = {*healed.failed_paths, *healed.no_source_paths} - unnamed
+        left = {*healed.failed_paths, *healed.no_source_paths}
         if healed.partial:
             return sorted(left.union(present[healed.attempted :] or present, gone))
     done: set[str] = set()

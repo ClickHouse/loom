@@ -381,7 +381,7 @@ async def test_a_cut_settle_goes_on_where_it_stopped(
     assert await _row(store) == ""
 
 
-def _odd_name_commit(work: Path, content: str) -> str:
+def _odd_name_commit(work: Path, content: str, name: bytes = b"\xff.py") -> str:
     """A commit of a name that is not UTF-8, made in git's index: not every disk holds it."""
     blob = subprocess.run(
         ["git", "-C", str(work), "hash-object", "-w", "--stdin"],
@@ -391,7 +391,7 @@ def _odd_name_commit(work: Path, content: str) -> str:
     ).stdout.strip()
     subprocess.run(
         ["git", "-C", str(work), "update-index", "--index-info"],
-        input=b"100644 " + blob + b"\t\xff.py\n",
+        input=b"100644 " + blob + b"\t" + name + b"\n",
         check=True,
     )
     git(work, "commit", "-qm", "odd name")
@@ -413,6 +413,32 @@ async def test_a_path_no_build_reads_does_not_hold_the_row(tmp_path: Path) -> No
     result = await _settle(store, work, a)
     assert result.errors == []
     assert await _row(store) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settler", ["settle", "backfill"])
+async def test_a_name_no_build_reads_does_not_keep_the_file_it_decodes_to(
+    tmp_path: Path, settler: str
+) -> None:
+    """a's name that is not UTF-8 reads as the name of the file b adds."""
+    work = tmp_path / "work"
+    _commit(work, {"a_lib.py": A["a_lib.py"]})
+    a = _odd_name_commit(work, "a = 1\n")
+    b = _odd_name_commit(work, B["x.py"], "\ufffd.py".encode())
+    git(work, "reset", "-q", "--soft", a)
+    store = _Store()
+    await _index(store, work, a, "a_lib.py")
+    await _round_of(store, work, a, b)
+    assert _of(store, "code_chunks", "\ufffd.py")
+    if settler == "settle":
+        await _abandon(store, a, f"{a}..{b}:1")
+        assert (await _settle(store, work, a)).errors == []
+        assert await _row(store) == ""
+    else:
+        run = _backfill_run(store, work, a, abandoned=f"{a}..{b}:1")
+        tree = await gitrepo.ls_tree(str(work / ".git"), a)
+        await code_backfill._retire_gone(run, tree, {"errors": 0})
+    assert _live(store) == await _fresh(work, a, {"a_lib.py": ""})
 
 
 @pytest.mark.asyncio
@@ -442,6 +468,37 @@ async def test_a_failed_retire_in_any_table_keeps_the_row(
     store.fail_inserts_into = ""
     await _settle(store, work, a)
     assert _live(store) == await _fresh(work, a, A)
+    assert await _row(store) == ""
+
+
+@pytest.mark.asyncio
+async def test_a_settle_reads_only_the_paths_that_have_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A commit may change thousands of files the entry never indexed."""
+    work = tmp_path / "work"
+    a = _commit(work, dict(A))
+    b = _commit(work, {**B, **{f"other/{i}.py": "x = 1\n" for i in range(5)}})
+    git(work, "reset", "-q", "--hard", a)
+    store = _Store()
+    await _index(store, work, a, *sorted(A))
+    store.fail_inserts_into = "code_files"
+    await _round_of(store, work, a, b)
+    store.fail_inserts_into = ""
+    for rows in store.tables.values():
+        for key in [k for k, r in rows.items() if r["path"].startswith("other/")]:
+            del rows[key]
+    await _abandon(store, a, f"{a}..{b}:1")
+    asked: list[str] = []
+    retire = ingest.retire_file
+
+    async def retiring(*args: Any, **kw: Any) -> Any:
+        asked.append(kw["path"])
+        return await retire(*args, **kw)
+
+    monkeypatch.setattr(ingest, "retire_file", retiring)
+    await _settle(store, work, a)
+    assert asked == ["new.py"]
     assert await _row(store) == ""
 
 

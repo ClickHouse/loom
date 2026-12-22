@@ -158,13 +158,17 @@ def test_only_a_listed_file_whose_blob_is_missing_counts_as_no_source(
 ) -> None:
     from types import SimpleNamespace
 
-    from server.code.app.index import ingest
+    from server.code.app.index import gitrepo, ingest
     from server.code.app.index.ingest_stats import FileIngestStats
 
     async def read_capped(*_a: object, **_k: object) -> tuple[bytes | None, object]:
         return source, FileIngestStats(path=path, error="skipped: …") if oversize else None
 
+    async def names_at(*_a: object) -> set[str]:
+        return set()
+
     monkeypatch.setattr(ingest, "read_capped", read_capped)
+    monkeypatch.setattr(gitrepo, "names_at", names_at)
     run = code_backfill._Run(
         repo=object(),
         cfg=SimpleNamespace(git_dir="repo.git"),

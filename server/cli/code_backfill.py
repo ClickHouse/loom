@@ -239,7 +239,7 @@ class _Run:
             _count_record(self.counters, recorded)
         elif source is None and not _is_repair(self.args):
             # `ls_tree` lists it as a blob. Not a name that is not UTF-8: no build reads one.
-            if "\ufffd" not in path or await gitrepo.names_at(self.cfg.git_dir, self.head, [path]):
+            if not await gitrepo.unread_names(self.cfg.git_dir, self.head, [path]):
                 add_counters(self.counters, {NO_SOURCE: 1})
         return path, source
 
@@ -766,12 +766,14 @@ async def _retire_gone(run: _Run, tree: list[str], counters: dict[str, int]) -> 
     retires every one, the run keeps `abandoned_slice` (`_clear_abandoned`). The listing and
     each file's rows are read sequentially: a lagging replica would hide a file an ingest
     pass wrote a moment ago, and the run would leave it live."""
+    from server.code.app.index import gitrepo
     from server.code.app.index.denylist import under_prefixes
     from server.code.app.index.ingest import retire_file, tombstone_file
     from server.core.ch import own_write_reads
 
     if run.abandoned:
-        tree = [p for p in tree if under_prefixes(run.cfg.path_prefixes, p)]
+        unnamed = await gitrepo.unread_names(run.cfg.git_dir, run.head, tree)
+        tree = [p for p in tree if p not in unnamed and under_prefixes(run.cfg.path_prefixes, p)]
     with own_write_reads():
         live = {path for path, _commit, _blob in await run.repo.file_identities(run.org, run.ns)}
         if run.abandoned:
@@ -790,9 +792,10 @@ async def _retire_gone(run: _Run, tree: list[str], counters: dict[str, int]) -> 
             continue
         counters["retired"] = counters.get("retired", 0) + 1
     if gone:
+        outside = " or the entry's prefixes leave out" if run.abandoned else ""
         print(
             f"retired {counters.get('retired', 0)} of {len(gone)} indexed files "
-            f"that {run.head[:12]} does not have"
+            f"that {run.head[:12]} does not have{outside}"
         )
 
 
