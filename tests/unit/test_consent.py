@@ -642,6 +642,53 @@ async def test_one_persons_consents_to_a_bot_are_revoked_one_after_another(
     assert done.index("expired") < done.index("renewed")
 
 
+def _failing_revoke(fails: set[str], started: list[str]) -> Callable[..., Awaitable[None]]:
+    """A revoke that records each consent it starts and fails for those in `fails`."""
+
+    async def revoke(org: str, key: consent.ConsentKey, *, by: str, reason: str) -> None:
+        started.append(key.consent_id)
+        if key.consent_id in fails:
+            raise consent.ConsentUnavailable(f"{key.consent_id} not revoked", retryable=True)
+
+    return revoke
+
+
+async def test_a_failed_revoke_starts_none_of_that_persons_later_consents_to_the_bot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a person's later consent to a bot is revoked once an earlier one of
+    theirs failed, or when that failure stops another person's: the pair's revokes go in
+    turn, and a rerun revokes the rest."""
+    started: list[str] = []
+    monkeypatch.setattr(consent, "revoke", _failing_revoke({"expired"}, started))
+    keys = [
+        consent.ConsentKey("helpdesk", "ada", "expired"),
+        consent.ConsentKey("helpdesk", "bob", "bobs"),
+        consent.ConsentKey("helpdesk", "ada", "renewed"),
+    ]
+    with pytest.raises(consent.ConsentUnavailable, match="expired"):
+        await consent.revoke_each("acme", keys, by="ops", reason="bot disabled")
+    assert sorted(started) == ["bobs", "expired"]
+
+
+async def test_the_failure_raised_is_the_first_failed_pairs_in_the_order_of_their_first_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the failure raised is other than that of the first pair that failed,
+    the pairs taken in the order of their first key: for [A1, B1, A2] whose B1 and A2
+    fail, A2's, though B1 comes first among the keys."""
+    started: list[str] = []
+    monkeypatch.setattr(consent, "revoke", _failing_revoke({"bobs", "renewed"}, started))
+    keys = [
+        consent.ConsentKey("helpdesk", "ada", "expired"),
+        consent.ConsentKey("helpdesk", "bob", "bobs"),
+        consent.ConsentKey("helpdesk", "ada", "renewed"),
+    ]
+    with pytest.raises(consent.ConsentUnavailable, match="renewed"):
+        await consent.revoke_each("acme", keys, by="ops", reason="bot disabled")
+    assert sorted(started) == ["bobs", "expired", "renewed"]
+
+
 async def test_a_failed_revoke_lets_the_others_end_with_their_audit_rows(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

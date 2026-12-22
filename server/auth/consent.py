@@ -427,12 +427,12 @@ async def revoke(org: str, key: ConsentKey, *, by: str, reason: str) -> None:
 
 async def revoke_each(org: str, keys: Iterable[ConsentKey], *, by: str, reason: str) -> None:
     """`revoke` each of the consents `keys` of `org`, a few people at a time. One person's
-    consents to one bot go one after another: each revoke holds the pair's claim, and a
-    person can hold two unended consents to a bot, an expired one a token may outlive and
-    the one they approved since. A revoke that fails stops no other that has started: each
-    runs to its end, and the first failure in the order of `keys` is raised once all have
-    ended. A person's later
-    consents to the same bot do not start once one of theirs fails; a rerun revokes them."""
+    consents to one bot go one after another, in the order of `keys`: each revoke holds
+    the pair's claim, and a person can hold two unended consents to a bot, an expired one
+    a token may outlive and the one they approved since. A failure stops that person's
+    later consents to the bot, which a rerun revokes, and no other pair: each runs to its
+    end. Then the failure of the first pair that failed is raised, the pairs taken in the
+    order of their first key: for keys [A1, B1, A2] whose B1 and A2 fail, A2's."""
     by_pair: dict[tuple[str, str], list[ConsentKey]] = {}
     for key in keys:
         by_pair.setdefault((key.bot, key.person), []).append(key)
@@ -739,11 +739,12 @@ async def approve(
     those, each at the role shown. Then, with the claim let go, the audit row, written
     whenever the consent landed, a cancellation's included, and the redirect to the bot
     with a code and its state.
+
     Nothing is spent while no code can be signed. Once the nonce is spent, a store failure
     before the consent lands, or a write still running at the claims' end, is
-    LinkSpentUnrecorded; a claim's time bound (`grant_claims.CHANGE_S`) that cuts the change
-    off once the consent landed changes nothing the bot gets; and a code that cannot be
-    signed is BotNotTold: neither is retryable, since the link is spent."""
+    LinkSpentUnrecorded; a claim's time bound (`grant_claims.CHANGE_S`) that cuts the
+    change off once the consent landed changes nothing the bot gets; and a code that
+    cannot be signed is BotNotTold: neither is retryable, since the link is spent."""
     now = datetime.now(UTC)
     m = await opened_by(
         state,

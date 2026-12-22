@@ -402,8 +402,7 @@ async def _take(tid: str) -> None:
 async def decide(request: Request) -> Response:
     """Approve or deny what the ticket's page showed. Approve records the consent through
     `consent.approve` with the ticket's namespaces and roles; Deny records none
-    (`consent.deny`).
-    Both spend the link, and then the ticket."""
+    (`consent.deny`). Both spend the link, and then the ticket."""
     rid = _bound(request)
     f = await oauth.form_body(request)
     tid = token_id(f.get("ticket", ""))

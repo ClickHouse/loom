@@ -815,20 +815,20 @@ passes `--clear-flags`, so a key rotation never turns delegation off by omission
 one bot reading as people, disable it (`loom bot disable`) and create it again with
 `--clear-flags` and without them. A disable revokes every consent people gave the bot in
 its org, whether or not it delegates then, so a bot created again under its name, with
-delegation or without, holds none until people approve it afresh. A create over a
-delegating bot that still holds one (a disable that stopped part way), one that moves a
-delegating bot to another org while it does, a replace that turns delegation off while it
-does, and a save that turns delegation on in an org where the bot still holds one are
-refused until a disable there revokes them. An approval holds the bot while it records the
-consent, so none is recorded for a bot disabled, moved or no longer delegating.
-A grants-only bot reads no content, so it cannot be registered with `--delegation`.
-`loom bot list` labels such a bot "reads as consenting people". A user erasure revokes and
-deletes the consents the person gave, and deletes those they revoked by disabling a bot. A
-namespace erasure revokes and deletes every consent whose newest version names the
-namespace. Each goes whole, so no earlier version is served as the consent again. A
-consent narrowed since, whose newest version no longer names the namespace, stays
-as that version, and only its older versions that name it are deleted. An expired consent
-is revoked too while a token minted under it may still live.
+delegation or without, holds none until people approve it afresh. A create over a delegating
+bot that still holds one (a disable that stopped part way), one that moves a delegating bot
+to another org while it does, a replace that turns delegation off while it does, and a save
+that turns delegation on in an org where the bot still holds one are refused until a disable
+there revokes them. An approval holds the bot while it records the consent, so none is
+recorded for a bot disabled, moved or no longer delegating. A grants-only bot reads no
+content, so it cannot be registered with `--delegation`. `loom bot list` labels such a bot
+"reads as consenting people". A user erasure revokes and deletes the consents the person
+gave, and deletes those they revoked by disabling a bot. A namespace erasure revokes and
+deletes every consent whose newest version names the namespace. Each goes whole, so no
+earlier version is served as the consent again. A consent narrowed since, whose newest
+version no longer names the namespace, stays as that version, and only its older versions
+that name it are deleted. An expired consent is revoked too while a token minted under it
+may still live.
 
 ## Sessions and logout
 
