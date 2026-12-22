@@ -133,7 +133,6 @@ async def test_a_refused_call_raises_its_error_code_alone() -> None:
         "channel_not_found",
         False,
     )
-    assert caught.value.method == "chat.postMessage"
 
 
 @pytest.mark.parametrize(
@@ -161,7 +160,7 @@ async def test_a_person_is_read_once_and_kept_for_ten_minutes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = [1000.0]
-    monkeypatch.setattr("loom_chat_app.adapters.slack.adapter.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("loom_chat_app.adapters.slack.adapter._now", lambda: now[0])
     user = {
         "id": "U1",
         "is_email_confirmed": True,
@@ -191,7 +190,7 @@ async def test_a_person_whose_entry_expired_is_forgotten_at_the_next_lookup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = [1000.0]
-    monkeypatch.setattr("loom_chat_app.adapters.slack.adapter.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("loom_chat_app.adapters.slack.adapter._now", lambda: now[0])
     api = Api(**{"users.info": lambda r: ok(user={"id": r.url.params["user"]})})
     platform = adapter(api)
     await platform.person("U1")

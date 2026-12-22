@@ -1,9 +1,9 @@
 """An answer's citation markers become numbers by where they first appear, a marker Loom
-did not verify leaves the answer, and a statement the answer shows stays as written."""
+did not verify leaves the answer, and a statement the answer shows stays as written only
+when Loom verified it."""
 
 from __future__ import annotations
 
-import pytest
 from loom.assistant import AssistantCitation
 from loom_chat_app import sources
 
@@ -42,9 +42,17 @@ def test_a_date_that_does_not_parse_leaves_the_month_out() -> None:
 STATEMENT = "```sql\nSELECT count() FROM signups\n```"
 
 
-@pytest.mark.parametrize("verified", [True, False])
-def test_a_statement_stays_in_the_answer_as_written_and_is_never_listed(verified: bool) -> None:
-    ran = AssistantCitation("sql", STATEMENT, verified)
+def test_a_verified_statement_stays_in_the_answer_as_written_and_is_never_listed() -> None:
+    ran = AssistantCitation("sql", STATEMENT, True)
     body, listed = sources.number(f"Signups rose 4% [doc:deploys.md]:\n{STATEMENT}", [ran, FREEZE])
     assert body == f"Signups rose 4% [1]:\n{STATEMENT}"
     assert listed == "[1] Deploy handbook (Mar 2026)"
+
+
+def test_an_unverified_statement_is_replaced_by_a_line_saying_it_was_left_out() -> None:
+    unchecked = AssistantCitation(
+        "sql", STATEMENT, False, reason="this answer did not read this source"
+    )
+    body, listed = sources.number(f"Signups rose 4%:\n{STATEMENT}\nSo far.", [unchecked])
+    assert body == f"Signups rose 4%:\n{sources.UNCHECKED}\nSo far."
+    assert "SELECT" not in body and listed == ""

@@ -27,6 +27,8 @@ PERSON_TTL_S: Final = 600.0
 REPLIES_PAGE: Final = 200
 # What `conversations.replies` answers for a message or thread that is gone.
 _GONE: Final = frozenset({"thread_not_found", "message_not_found"})
+# The person cache's clock, apart from the event loop's so a test can move it alone.
+_now = time.monotonic
 
 
 def _person(user_id: str, user: Mapping[str, Any]) -> Person:
@@ -71,11 +73,11 @@ class SlackAdapter:
 
     async def person(self, user_id: str) -> Person:
         cached = self._people.get(user_id)
-        if cached is not None and time.monotonic() - cached[0] < PERSON_TTL_S:
+        if cached is not None and _now() - cached[0] < PERSON_TTL_S:
             return cached[1]
         user = (await self._web.call("users.info", user=user_id)).get("user")
         if not isinstance(user, Mapping):
-            raise PlatformError("users.info", "invalid_response")
+            raise PlatformError("invalid_response")
         found = _person(user_id, user)
         self._remember(user_id, found)
         return found
@@ -83,7 +85,7 @@ class SlackAdapter:
     def _remember(self, user_id: str, person: Person) -> None:
         """Keep `person` for `PERSON_TTL_S`, dropping every entry that expired: the
         oldest reads come first, so the expired ones are at the front."""
-        now = time.monotonic()
+        now = _now()
         people = self._people
         people.pop(user_id, None)
         while people and now - next(iter(people.values()))[0] >= PERSON_TTL_S:
@@ -170,7 +172,7 @@ class SlackAdapter:
         if not self._own_bot_id:
             self._own_bot_id = str((await self._web.call("auth.test")).get("bot_id") or "")
             if not self._own_bot_id:
-                raise PlatformError("auth.test", "invalid_response")
+                raise PlatformError("invalid_response")
         return self._own_bot_id
 
 

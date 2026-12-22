@@ -45,10 +45,8 @@ class PlatformError(base.PlatformError):
     """A call failed. `code` is the platform's error code, such as `channel_not_found`,
     or `unreachable`; never text from the response."""
 
-    def __init__(self, method: str, error: str, *, status: int = 200) -> None:
+    def __init__(self, error: str, *, status: int = 200) -> None:
         super().__init__(error, retryable=error in _TRANSIENT or status >= 500)
-        self.method = method
-        self.status = status
 
 
 class WebApi:
@@ -71,23 +69,23 @@ class WebApi:
             try:
                 resp = await self._send(spec, self.BASE + method, args, headers)
             except httpx.HTTPError:
-                raise PlatformError(method, "unreachable") from None
+                raise PlatformError("unreachable") from None
             if resp.status_code != 429:
                 break
             if retry == self.RATE_RETRIES:
-                raise PlatformError(method, "ratelimited", status=429)
+                raise PlatformError("ratelimited", status=429)
             await asyncio.sleep(
                 min(_seconds(resp.headers.get("Retry-After")), self.RATE_WAIT_MAX_S)
             )
         if resp.status_code >= 500:
-            raise PlatformError(method, f"http_{resp.status_code}", status=resp.status_code)
+            raise PlatformError(f"http_{resp.status_code}", status=resp.status_code)
         try:
             body = resp.json()
         except ValueError:
-            raise PlatformError(method, "invalid_response", status=resp.status_code) from None
+            raise PlatformError("invalid_response", status=resp.status_code) from None
         if not isinstance(body, dict) or body.get("ok") is not True:
             error = body.get("error") if isinstance(body, dict) else None
-            raise PlatformError(method, str(error or "invalid_response"), status=resp.status_code)
+            raise PlatformError(str(error or "invalid_response"), status=resp.status_code)
         return body
 
     async def _send(

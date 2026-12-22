@@ -411,17 +411,18 @@ may not have been read. `request_id` is sent as `X-Request-Id`, so the answer's 
 row is found by the caller's own id; one the server would not keep is replaced by a
 generated id, with a warning. `on_behalf_of` sends `X-Loom-On-Behalf-Of`, which a
 trusted caller's token uses to ask acting for that person, and `extra_headers` adds
-headers of the caller's own: one named like a header the SDK sets, in any letter case,
-is left out, so neither replaces one, and a header value a request cannot carry, or an
-`Authorization`, raises the `input` `LoomError` before anything is sent. A `loom.text_retry` event voids the text streamed so far: the pieces
-already yielded stay yielded, and `AssistantAnswer.text` holds only the text written
-after it. With `progress=True` the stream also yields an `AssistantProgress` (`steps`)
-at each `loom.step` and an `AssistantTextRetry` at each `loom.text_retry`, in stream
-order. Otherwise those events, `loom.text_done` and any other `loom.*` event, such as
-one a newer server sends, are skipped, and `loom.done` is read into `completion`. `ask`
-takes the same `request_id`, `on_behalf_of` and `extra_headers` and returns the
-`AssistantAnswer` whole. The generated
-`client.assistant_ask` op method returns the server's output as it is. A refusal raises
+headers of the caller's own: one named like a header the SDK sets, the transport's
+defaults and `X-Loom-Session-Protection` among them, in any letter case, is left out, so
+none replaces or doubles one, and a header value a request cannot carry, or an
+`Authorization`, raises the `input` `LoomError` before anything is sent. A
+`loom.text_retry` event voids the text streamed so far: the pieces already yielded stay
+yielded, and `AssistantAnswer.text` holds only the text written after it. With
+`progress=True` the stream also yields an `AssistantProgress` (`steps`) at each
+`loom.step` and an `AssistantTextRetry` at each `loom.text_retry`, in stream order.
+Otherwise those events, `loom.text_done` and any other `loom.*` event, such as one a
+newer server sends, are skipped, and `loom.done` is read into `completion`. `ask` takes
+the same `request_id`, `on_behalf_of` and `extra_headers` and returns the
+`AssistantAnswer` whole. The generated `client.assistant_ask` op method returns the server's output as it is. A refusal raises
 its typed error before any text, and an `error` event after the answer began raises the
 same way. A stream that ends before the answer began, or before its end, raises a
 `LoomError` whose `.category` is `dependency`, not retryable, as a response that was cut

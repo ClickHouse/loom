@@ -778,6 +778,38 @@ def test_on_behalf_of_names_the_person_and_extra_headers_never_replace_the_sdk_s
     assert "X-Loom-On-Behalf-Of" not in _sent_headers()
 
 
+@pytest.mark.parametrize("declared", [True, False])
+def test_extra_headers_never_replace_a_client_default_or_declare_session_protection(
+    declared: bool,
+) -> None:
+    """httpx lets a request's header replace a client default: the session protection
+    declaration stays the constructor's, made or not."""
+    sent: list[httpx.Request] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, content=ANSWER)
+
+    agent = _agent(handler)
+    if declared:
+        agent.transport._client.headers["X-Loom-Session-Protection"] = "v1"
+    agent.transport._client.headers["X-Client-Default"] = "kept"
+    spoofed = {"x-loom-session-protection": "spoof", "x-client-default": "spoof"}
+    _collect(agent, extra_headers=spoofed)
+    [request] = sent
+    declaration = request.headers.get_list("X-Loom-Session-Protection")
+    assert declaration == (["v1"] if declared else [])
+    assert request.headers.get_list("X-Client-Default") == ["kept"]
+
+
+def test_a_stream_error_carries_the_request_id_sent_when_the_server_echoes_none() -> None:
+    with pytest.raises(LoomError, match="before the answer began") as ended:
+        _collect(
+            _agent(lambda r: httpx.Response(200, content=b"data: [DONE]\n\n")), request_id="rid-3"
+        )
+    assert ended.value.request_id == "rid-3"
+
+
 @pytest.mark.parametrize(
     ("extra", "named"),
     [

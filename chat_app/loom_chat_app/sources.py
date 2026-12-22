@@ -3,8 +3,10 @@
 Loom checks every citation the answer writes and marks each verified or not. A verified
 citation's marker becomes `[n]`, numbered by where the marker first appears; an
 unverified one's marker is removed, so the answer never points at a source Loom could
-not confirm. A fenced `sql` block is a citation too, but no marker: the statement stays
-in the answer as written, its own evidence.
+not confirm. A fenced `sql` block is a citation too, but no marker: a verified statement
+stays in the answer as written, its own evidence. Loom leaves a statement unverified when
+the answer never ran it, so an unverified one is replaced by `UNCHECKED`, and the post
+never shows a statement that did not run as its evidence.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from typing import Final
 
 from loom.assistant import AssistantCitation
 
+UNCHECKED: Final = "(A statement that could not be checked is left out.)"
 _MONTHS: Final = (
     "Jan",
     "Feb",
@@ -49,6 +52,9 @@ def _line(n: int, c: AssistantCitation) -> str:
 def number(text: str, citations: Sequence[AssistantCitation]) -> tuple[str, str]:
     """`text` with its citation markers numbered or removed, and the numbered sources,
     one line each: `[n] <title or ref>`, then ` (<Mon YYYY>)` when the date parses."""
+    for c in citations:
+        if c.kind == "sql" and c.text and not c.verified:
+            text = text.replace(c.text, UNCHECKED)
     markers = [c for c in citations if c.kind != "sql" and c.text]
     verified: dict[str, AssistantCitation] = {}
     for c in markers:

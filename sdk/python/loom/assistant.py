@@ -399,9 +399,10 @@ class AssistantClient:
         `request_id` is sent as `X-Request-Id` when it is 1 to 64 letters, digits, `.`,
         `_` or `-`, else a new uuid is. `on_behalf_of` names the person a trusted caller
         asks for (`X-Loom-On-Behalf-Of`). `extra_headers` are more headers for the
-        request; one named like a header the SDK sets, in any letter case, is left out,
-        and one that a request cannot carry, or an `Authorization`, is refused before
-        anything is sent.
+        request; one named like a header the SDK sets, the transport's defaults and
+        `X-Loom-Session-Protection` among them, in any letter case, is left out, and one
+        that a request cannot carry, or an `Authorization`, is refused before anything is
+        sent.
 
         `progress=True` also yields an `AssistantProgress` at each progress event, and an
         `AssistantTextRetry` when the answer voids its text so far and writes it again.
@@ -424,7 +425,8 @@ class AssistantClient:
             read_timeout_s=read_timeout_s,
             request_id=request_id,
         ) as resp:
-            request_id = resp.headers.get("X-Request-Id", "")
+            # The id the server echoed, else the one sent: every error below carries it.
+            rid = resp.headers.get("X-Request-Id") or resp.request.headers["X-Request-Id"]
             async for line in resp.aiter_lines():
                 if line == "data: [DONE]":
                     complete = True
@@ -441,7 +443,7 @@ class AssistantClient:
                     error = event["error"]
                     # A build that sent no status: the answer failed upstream, as a 503.
                     raise from_response(
-                        {"detail": error}, _int(error.get("status")) or 503, request_id=request_id
+                        {"detail": error}, _int(error.get("status")) or 503, request_id=rid
                     )
                 text = _read(event, reading)
                 if text:
@@ -449,9 +451,9 @@ class AssistantClient:
                 elif progress and (shown := _progress(event)) is not None:
                     yield shown
         if not reading.run_id:
-            raise _cut_off("the stream ended before the answer began", request_id)
+            raise _cut_off("the stream ended before the answer began", rid)
         if not complete:
-            raise _cut_off("the stream ended before completion", request_id)
+            raise _cut_off("the stream ended before completion", rid)
         yield reading.answer()
 
     async def ask(

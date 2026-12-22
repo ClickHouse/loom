@@ -57,8 +57,6 @@ class AskRequest:
 class AnswerResult:
     text: str
     run_id: str
-    request_id: str
-    support: str
     outcome: str
     citations: tuple[AssistantCitation, ...]
 
@@ -318,7 +316,7 @@ class LoomClient:
                     elif isinstance(event, AssistantTextRetry):
                         yield TextRetry()
                     elif isinstance(event, AssistantAnswer):
-                        yield Final(_result(event, req))
+                        yield Final(_result(event))
         except LoomError as e:
             raise LoomFailure.of(e, req) from e
 
@@ -327,13 +325,6 @@ class LoomClient:
             await self._agent.close()
 
 
-def _result(answer: AssistantAnswer, req: AskRequest) -> AnswerResult:
+def _result(answer: AssistantAnswer) -> AnswerResult:
     done = answer.completion
-    return AnswerResult(
-        answer.text,
-        answer.run_id,
-        (done.request_id if done else "") or req.request_id,
-        answer.support,
-        done.outcome if done else "",
-        answer.citations,
-    )
+    return AnswerResult(answer.text, answer.run_id, done.outcome if done else "", answer.citations)

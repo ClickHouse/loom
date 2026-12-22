@@ -214,8 +214,11 @@ each verified citation appears, `[1]`, `[2]`, and removes the marker of a citati
 did not verify. The answer entry's small print lists each number with the source's
 title, or else its reference, and its month and year when the citation's date parses:
 `[1] Deploy handbook (Mar 2026)`. A fenced `sql` block the answer shows is a citation
-but no marker: it stays in the answer as written and is not listed. An answer with no
-text posts the `unavailable` entry and settles `failed` with the reason `empty_answer`.
+but no marker, and is not listed. Loom verifies a statement only when the answer ran it,
+so a verified block stays in the answer as written, and an unverified one is replaced by
+"(A statement that could not be checked is left out.)": the post never shows a statement
+that did not run as its evidence. An answer with no text posts the `unavailable` entry
+and settles `failed` with the reason `empty_answer`.
 
 When the platform cannot take the whole answer, the adapter cuts it and counts what it
 left out (`Payload.omitted`); the post then ends with "The rest of this answer was left
