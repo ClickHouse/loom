@@ -13,7 +13,10 @@ from typing import Any
 import pytest
 
 from server.auth.consent import Consent
+from server.core import pg
+from server.core.cell import ORG_MAX_BYTES
 from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.sealed_columns import STORED, SealedColumn
 from server.identity.api.models_credentials import CredentialsListInput
 from server.identity.app import credentials as handler
@@ -410,6 +413,47 @@ async def test_a_cursor_names_its_row_source_and_resumes_there(world: dict[str, 
     world["monkeypatch"].setattr(handler.store, "sources", lambda: sources)
     nxt = await _list(limit=1, cursor=first.next_cursor)
     assert [c.owner for c in nxt.credentials] == ["quinn"]
+
+
+# The longest value of each key column, in the characters `json.dumps` escapes most: an
+# org of ORG_MAX_BYTES control characters (one UTF-8 byte, six JSON bytes each), a namespace
+# of NAMESPACE_MAX_LEN characters past the BMP (twelve JSON bytes each), and for a column no
+# rule bounds (a subject, a name, an id) a value longer than both.
+_LONGEST_ORG = "\x01" * ORG_MAX_BYTES
+_LONGEST_NAMESPACE = "\U0001f5dd" * NAMESPACE_MAX_LEN
+_UNBOUNDED = "\U0001f5dd" * 4096
+# The key columns of the row sources read whole, as a registry entry names its own.
+_KEY_COLUMNS = {
+    handler.PROFILES.name: ("org", "namespace", "name"),
+    handler.CONNECTIONS.name: ("org", "namespace", "connection_id"),
+    handler.BOTS.name: ("org", "name"),
+    handler.DELEGATIONS.name: ("org", "bot", "person", "consent_id"),
+    handler.TRACKERS.name: ("org", "name"),
+}
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+@pytest.mark.parametrize("scope", ["org", "deployment"])
+def test_the_longest_cursor_of_each_row_source_is_taken_back(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool, scope: str
+) -> None:
+    """A cursor holds its row's key whole. With an org and a namespace at their longest, a
+    subject or name longer than both, and every one in the characters JSON escapes longest,
+    the input takes each row source's cursor and it resumes at that row source."""
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    sources = handler._row_sources()
+    for at, source in enumerate(sources):
+        columns = source.registry.entry.key if source.registry else _KEY_COLUMNS[source.name]
+        assert len(columns) == source.key_len, source.name
+        key = tuple(
+            {"org": _LONGEST_ORG, "namespace": _LONGEST_NAMESPACE}.get(c, _UNBOUNDED)
+            for c in columns
+        )
+        written = Cursor(source.name, key, scope, _LONGEST_ORG)
+        sent = CredentialsListInput.model_validate(
+            {"scope": scope, "cursor": encode_cursor(written)}
+        )
+        assert handler._cursor(sent, _LONGEST_ORG, sources) == (at, written), source.name
 
 
 async def test_holders_keep_the_rows_that_name_them_in_view(world: dict[str, Any]) -> None:
