@@ -412,10 +412,10 @@ def check_corpus(
 
 def check_reranked(rerank: str, reranked: int, named_by: str = "the arm") -> None:
     """Fail an arm whose reranker did not run as `named_by` names it: `none` with an
-    answer naming a reranker (a deployment default reached the baseline), or a named
-    reranker no answer names (the server refused the name, or a read that may call no
-    model skipped it). A reranker that keeps the fused order names none, so a rerank arm
-    needs one reranked answer, not every one."""
+    answer naming a reranker, or a named reranker no answer names, such as
+    `builtin:openai` on a read that may call no model, or a recorded default the server
+    refused. A reranker that keeps the fused order names none, so a rerank arm needs one
+    reranked answer, not every one."""
     if rerank == "none" and reranked:
         raise SystemExit(f"{reranked} answers name a reranker, though {named_by} names none")
     if rerank != "none" and not reranked:

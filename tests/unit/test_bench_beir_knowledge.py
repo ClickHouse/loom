@@ -316,7 +316,9 @@ def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_defau
     leg = {"leg": "knowledge", "state": "searched", "literal": "none"}
     answer = {"knowledge": {"results": hits}, "coverage": {"legs": [leg]}}
     queries, qrels = {"q1": "x"}, {"q1": {"d1": 1}}
-    with pytest.raises(SystemExit, match="rerank_default names 'builtin:openai': it did not run"):
+    with pytest.raises(
+        SystemExit, match="knowledge_search_rerank_default names 'builtin:openai': it did not run"
+    ):
         bk.search(
             lambda p, b: answer,
             "o",

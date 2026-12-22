@@ -554,8 +554,8 @@ deployment default, and an arm whose answers contradict what it sent fails: answ
 name a reranker under `none`, or none under a named one, end the run, as does an answer
 that names a field the arm sent in `ignored_args`, or in `applied` as served otherwise
 (such as `rewrite` on a deployment that turned the leg off). A reranked search calls the
-server's `llm_model` once. The named namespace is kept: the ingest prints the `loom
-namespaces-gc` command that erases it.
+server's `llm_model` once. The named namespace is kept: the ingest prints the
+`loom namespaces-gc` command that erases it.
 
 `--compare` reads reports and asks no server. The first report is the baseline and each
 other one a pass of the treatment. It prints every report's metrics, overall and by query
@@ -573,16 +573,28 @@ a request knob both carry in `params` (`--arm-field rerank`), or a runtime setti
 between the two runs under equal `params` (`--arm-setting search_fusion_weights`). A
 setting arm needs each run to record the setting's value in force (`--setting`, with an
 admin token), and the gate refuses two runs that record one value or none, so a change
-that never reached the server cannot pass. Nor can an arm of a setting the two runs cannot
-measure, which the gate refuses before it asks for a missing record: the default reranker
-in runs that send `rerank`, as every `knowledge.search` run does (run each arm on `--op
-search.query` without `--param rerank`); a reranker's own settings, such as
-`knowledge_search_rerank_top`, in runs that rerank nothing;
-`knowledge_search_rerank_timeout_s` under an operator endpoint, whose own `timeout_s`
-overrides it (run each arm with a builtin reranker); and `search_rewrite_enabled`, which
-only a request for the rewrite leg reads, while a run whose `rewrite: "on"` is served off
-fails, so that leg is measured as a field arm (`--arm-field rewrite`) on a deployment that
-turns it on. A field arm needs both reports to carry the knob's value in `params`
+that never reached the server cannot pass. The gate also refuses, before it asks for a
+missing record, a setting arm it knows the two runs cannot measure:
+
+- the default reranker in runs that send `rerank`, as every `knowledge.search` run does:
+  run each arm on `--op search.query` without `--param rerank`;
+- a reranker's own settings (`knowledge_search_rerank_top`,
+  `knowledge_search_rerank_excerpt_chars`, `knowledge_search_rerank_timeout_s`) in runs
+  that rerank nothing: run each arm with `--param rerank=NAME`;
+- `knowledge_search_rerank_timeout_s` under an operator endpoint, which may set its own
+  `timeout_s` that overrides it: run each arm with a builtin reranker;
+- `search_rewrite_enabled`, which only a request for the rewrite leg reads, while a run
+  whose `rewrite: "on"` is served off fails: measure the leg as a field arm
+  (`--arm-field rewrite`) on a deployment that turns it on;
+- `memory_search_hyde_timeout_s`, the rewrite leg's model timeout, in runs that never ask
+  for the leg: run each arm with `--param rewrite=on`;
+- `search_prior_max_boost` in runs that send no `prefer` of `current` or `authoritative`,
+  and `search_prior_recent_half_life_days` in runs that send no `prefer` of `recent`.
+
+It checks no other setting: a weight of `search_fusion_weights` for a leg the runs never
+fire, for one, changes no hit and still passes.
+
+A field arm needs both reports to carry the knob's value in `params`
 (`--param KNOB=VALUE`; a `knowledge.search` report carries `rerank` without one, `none`
 when the arm leaves it out): a run that left the knob out, or sent it blank or null, ran
 at the op's default, which may be the other arm's value, and its report is refused. Per
