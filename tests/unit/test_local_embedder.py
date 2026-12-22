@@ -314,7 +314,7 @@ async def test_local_embed_returns_unit_norm_vector_offline(
     # [3,4,0,...] normalizes to [0.6, 0.8, 0, ...]
     assert vec[0] == pytest.approx(0.6, abs=1e-6)
     assert vec[1] == pytest.approx(0.8, abs=1e-6)
-    # The stub loaded the right HF model id, and exactly once (lazy load).
+    # The stub loaded the model by its fastembed name, and exactly once (lazy load).
     assert _StubTextEmbedding.instantiated_with == ["BAAI/bge-small-en-v1.5"]
     assert _StubTextEmbedding.loaded_from[0].endswith("bge-small")
     # The library's cache directory is the model's own: it makes none of its choosing.
