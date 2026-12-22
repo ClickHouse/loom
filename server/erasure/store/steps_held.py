@@ -362,9 +362,7 @@ def _originals_sql(*, held: bool, stored: bool = False, among: bool = False) -> 
     name, or with `stored` those every stored version of them names, as a user's scope
     reads the kept ones. A hold keeps a document's stored versions, so for a held
     document whose held head ClickHouse stores, the original of an older version stays
-    while its row does. A document held only through a head not yet published is not
-    among the documents this reads: `_stored_at` reads what is stored at its address.
-    With `among`, only those of the hashes bound as `{shas}`."""
+    while its row does. With `among`, only those of the hashes bound as `{shas}`."""
     final = "" if stored else " FINAL"
     return (
         "SELECT DISTINCT namespace, sha FROM (SELECT namespace, "
