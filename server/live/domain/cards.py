@@ -36,7 +36,7 @@ CARD_ROOT: Final = "live-card:"
 CARD_TAG: Final = "live-card"
 # The migration every live replica runs before the catalogue index holds a live line: an
 # earlier build's index refresh turns each line it did not produce into a tombstone.
-CATALOG_LINES_MIGRATION: Final = 338
+CATALOG_LINES_MIGRATION: Final = 339
 # not a setting: a longer value is no category, and its column is left out of the index
 VALUE_MAX_CHARS: Final = 256
 NO_DESCRIPTION: Final = "No description."
