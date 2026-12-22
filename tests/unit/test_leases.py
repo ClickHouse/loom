@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.core import leases, pg
+from server.core import leases, pg, rmt_carry
 from server.core.errors import BackendUnavailableError
 from tests.unit.claims_fake import FakeLockTable
 from tests.unit.clock_fake import ManualClock
@@ -1022,14 +1022,6 @@ async def test_a_renewal_thread_that_fails_to_start_leaves_no_key_and_no_registr
     assert not leases._thread_renewals._held
 
 
-@pytest.fixture
-def lease_table(monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock) -> FakeLockTable:
-    """The lock table and `leases` on the clock the test's loop runs on (`pg_clock`), which
-    moves only while every task waits: a claim's bound is no race with a loaded host."""
-    monkeypatch.setattr(leases, "time", SimpleNamespace(monotonic=pg_clock.monotonic))
-    return FakeLockTable(pg_clock.monotonic)
-
-
 @pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("settle_writes", [False, True])
 async def test_a_block_cut_off_from_a_commit_on_says_its_write_may_be_in_force(
@@ -1040,7 +1032,7 @@ async def test_a_block_cut_off_from_a_commit_on_says_its_write_may_be_in_force(
     refusal must not read as a call that wrote nothing."""
     conn = SilentStandbys()
     pooled(monkeypatch, conn)
-    with pytest.raises(leases.ClaimExpired, match="may be in force; read it") as cut:
+    with pytest.raises(leases.ClaimExpired, match="may be in force; read what") as cut:
         async with leases.holding(
             "signup:x", ttl_s=60, ch=lease_table, settle_writes=settle_writes
         ) as held:
@@ -1064,9 +1056,7 @@ async def test_a_block_cut_off_with_a_send_unanswered_says_its_write_may_be_in_f
 ) -> None:
     """Under a claim that settles its writes, a send the server has not answered when the
     bound cuts the block may still run there."""
-    from server.core import rmt_carry
-
-    with pytest.raises(leases.ClaimExpired, match="may be in force; read it") as cut:
+    with pytest.raises(leases.ClaimExpired, match="may be in force; read what") as cut:
         async with leases.holding("job:x", ttl_s=60, ch=lease_table, settle_writes=True) as held:
             assert held
             rmt_carry.note_send("insert-1")

@@ -78,7 +78,7 @@ async def test_cancelled_unanswered_send_keeps_keeper_key_until_its_safe_expiry(
 
 async def test_handled_lost_reply_cannot_turn_an_unsettled_claim_into_success(monkeypatch):
     keeper = Keeper(monkeypatch)
-    with pytest.raises(leases.LeaseUnavailable, match="unanswered") as unsettled:
+    with pytest.raises(leases.LeaseUnavailable, match="sent and not answered") as unsettled:
         async with leases.holding("claim", ttl_s=60, settle_writes=True):
             keeper.send("lost-reply")
     assert "claim" in keeper.keys

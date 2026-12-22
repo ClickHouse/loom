@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,7 +17,6 @@ from server.knowledge.app import source_claims
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.claims_fake import FakeLockTable
-from tests.unit.clock_fake import ManualClock
 from tests.unit.document_admission import admitting
 from tests.unit.source_claims_fake import FakeLeases
 
@@ -290,7 +288,7 @@ async def test_claim_or_held_inside_bulk_hold(monkeypatch: pytest.MonkeyPatch) -
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_a_document_insert_the_claim_cuts_inside_its_publish_may_have_landed(
-    monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock
+    monkeypatch: pytest.MonkeyPatch, lease_table: FakeLockTable
 ) -> None:
     """With no Postgres authority a document's rows are published to ClickHouse under the
     source claim. Cut inside that publish by the claim's bound, the rows may still land,
@@ -299,9 +297,7 @@ async def test_a_document_insert_the_claim_cuts_inside_its_publish_may_have_land
     async def unanswered(rows: list[Any], **kw: Any) -> None:
         await asyncio.Event().wait()
 
-    table = FakeLockTable(pg_clock.monotonic)
-    monkeypatch.setattr(leases, "time", SimpleNamespace(monotonic=pg_clock.monotonic))
-    monkeypatch.setattr("server.core.ch.get_client", lambda: table)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: lease_table)
     monkeypatch.setattr(documents_repo, "publish", unanswered)
     row = {
         "org": "o",

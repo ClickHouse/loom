@@ -1601,7 +1601,10 @@ async def _claim_block(
                         yield
                     if pending:
                         raise LeaseUnavailable(
-                            "claim has unanswered writes", operation=name, outcome_unknown=True
+                            f"a write under claim {name} was sent and not answered, and may "
+                            "be in force; read what it wrote before sending the call again",
+                            operation=name,
+                            outcome_unknown=True,
                         )
                 else:
                     yield
@@ -1609,7 +1612,7 @@ async def _claim_block(
         if pg.timeout_cut_a_commit(e) or pending:
             raise ClaimExpired(
                 f"the work under claim {name} was cut off at a write that may be in "
-                "force; read it before sending it again",
+                "force; read what it wrote before sending the call again",
                 operation=name,
                 outcome_unknown=True,
             ) from e
