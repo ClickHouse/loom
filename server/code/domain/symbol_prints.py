@@ -219,20 +219,16 @@ def clean_lines(text: str, language: str) -> list[str]:
 # a line that starts with one is an attribute or an annotation: `[HttpGet]`, `@Override`,
 # `#[Route('/x')]`
 _ANNOTATIONS = ("[", "@", "#[")
-# what a head ends at: a line break outside parentheses, a body's `{` or `=>`, and `=`
-# once a parameter list closed (`fun total() = a + b`); before that, `=` binds a value
-# (`M.total = function(a, b)`), which stays in the head as a constant's does on the
-# grammar lanes
+# the marks `_head` reads a head's end from: a parenthesis, a line break, `{`, `=>`, and
+# an `=` that is not part of `==`, `!=`, `<=` or `>=`
 _HEAD_ENDS = re.compile(r"[(){\n]|=>|(?<![=!<>])=(?!=)")
-# the languages whose definition's head is its first line: a SQL table's `(` opens its
-# columns, a Markdown heading is one line
+# the languages whose definition's head is its first line, but for a SQL routine
 _LINE_HEADS = frozenset({"sql", "doc"})
-# a SQL function's or procedure's head runs on through its parameters and what it
-# returns, to its body: `AS` or `IS` (PL/SQL), `BEGIN` or `$$`. ClickHouse writes a
-# function's parameters after its `AS` (`AS (x, k) -> k * x`): an `AS` before a `(`
-# stays in the head, which then ends at the `->`. An aggregate keeps its first line,
-# which holds its argument types (`CREATE AGGREGATE sum_sq (int) (`)
+# the SQL kinds whose head runs past its first line; an aggregate is not one, as its first
+# line holds its argument types (`CREATE AGGREGATE sum_sq (int) (`)
 _SQL_ROUTINES = frozenset({"function", "procedure"})
+# the marks `_head` reads a SQL routine's head's end from: a parenthesis, an `AS` or `IS`
+# not before a `(`, `BEGIN`, `$$` and `->`
 _SQL_ROUTINE_ENDS = re.compile(r"[()]|\b(?:AS|IS)\b(?!\s*\()|\bBEGIN\b|\$\$|->", re.IGNORECASE)
 
 

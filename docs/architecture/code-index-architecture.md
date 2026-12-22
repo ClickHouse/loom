@@ -2294,9 +2294,12 @@ prints as the number `1.2`.
 A head runs from the definition's first line through the attribute and annotation lines
 before the line naming it (`[HttpGet]`, `@Throws(...)`), on through the lines a parameter
 list stays open over, and stops at the first line break outside parentheses or at the body
-before it: `{`, `=>`, or `=` after the parameter list (`fun total() = a + b`). A body on
-the head's line that none of those opens is in the head: Scala's
-`def isEmpty: Boolean = size == 0` and Ruby's `def name; @name; end` are their own heads.
+before it: `{`, `=>`, or `=` after the parameter list (`fun total() = a + b`). An `=`
+before any parameter list stays in the head, as it most often binds a value
+(`M.total = function(a, b)`, an HCL local's `region = "us-east-1"`), which a constant's
+head holds on a grammar lane too. A body on the head's line that none of those opens is in
+the head as well: Scala's `def isEmpty: Boolean = size == 0` and Ruby's
+`def name; @name; end` are their own heads.
 Two known limits follow. When a line before the one naming the definition is no attribute
 or annotation line (a return type or modifiers on a line of their own), the head stops on
 that line, so the name and the parameter list after it are outside it: a C# method written

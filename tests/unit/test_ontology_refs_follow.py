@@ -8,12 +8,12 @@
   before and after and the commit of the change.
 - A definition renamed on a lane without a grammar reads Renamed, or Unresolved for a
   small one under an unrelated name, and a reformat there is quiet.
-- On such a lane a leaf reads Changed only with its head: an HCL block's attribute, a
-  Jsonnet local's field, a Swift return type on the line after the parameter list and a
-  C# method's parameters under its return type's own line are quiet, the last two for
-  the function's class too, while an HCL local's value and a Scala body on its head's
-  line read a signature change, and an HCL `module` block, a container, reads a members
-  change.
+- On such a lane a leaf other than a data leaf reads Changed only with its head: an HCL
+  resource's attribute, a Jsonnet local's field, a Swift return type on the line after
+  the parameter list and a C# method's parameters under its return type's own line are
+  quiet, the last two for the function's class too, while an HCL local's value and a
+  Scala body on its head's line read a signature change, and an HCL `module` block, a
+  container, reads a members change.
 - A Markdown section reads Changed with its lines around the change, read again against
   its baseline at each change. When that baseline has left the mirror, the lists the row
   holds stay until a later change; after it, as when the row holds none, the section's
@@ -683,10 +683,28 @@ async def test_a_graphql_reformat_is_quiet(table: RefsTable, repo: _Repo) -> Non
     assert (row["shown_state"], row["change_kind"], result.quiet) == ("current", "", 1)
 
 
+async def _edited(
+    table: RefsTable, repo: _Repo, path: str, src: str, name: str, old: str, new: str
+) -> tuple[str, str, str]:
+    """A ref to `name` in `src`, stored with the kinds the resolver gives its parsed
+    definition and followed past `old` edited to `new`: its def kind, shown state and
+    change kind."""
+    c0 = repo.commit({path: src})
+    file = await memory_links.parsed(ORG, CNS, c0, path)
+    assert file is not None
+    (d,) = [d for d in file.defs if d.name == name]
+    kinds = follow._kinds(d)  # what the resolver stores for the ref
+    await _baselined(table, c0, path, name, kind=kinds["symbol_kind"], def_kind=kinds["def_kind"])
+    c1 = repo.commit({path: src.replace(old, new)})
+    row, _ = await _followed(table, c0, c1)
+    return kinds["def_kind"], row["shown_state"], row["change_kind"]
+
+
 @pytest.mark.parametrize(
     ("path", "src", "name", "old", "new", "state", "change"),
     [
-        # an HCL block's head is its type and labels: an attribute edited or added is quiet
+        # an HCL resource's head is its type and labels: an attribute edited or added is
+        # quiet
         ("main.tf", TERRAFORM, "aws_instance.web", "t3.micro", "m5.large", "current", ""),
         (
             "main.tf",
@@ -697,23 +715,18 @@ async def test_a_graphql_reformat_is_quiet(table: RefsTable, repo: _Repo) -> Non
             "current",
             "",
         ),
-        # but a `module` block is a container, whose own lines are compared
-        ("main.tf", TERRAFORM, "module.vpc", "10.0.0.0", "10.1.0.0", "changed", "members"),
         # a local's value is on its head's line
         ("main.tf", TERRAFORM, "local.region", "us-east-1", "eu-west-1", "changed", "signature"),
         ("app.jsonnet", JSONNET, "cfg", "replicas: 3", "replicas: 4", "current", ""),
-        # a return type on the line after the parameter list is in neither the function's
-        # head nor the line its class holds for it
+        # a return type on the line after the parameter list is outside the head
         ("a.swift", METER_SWIFT, "total", "-> Int", "-> String", "current", ""),
-        ("a.swift", METER_SWIFT, "Meter", "-> Int", "-> String", "current", ""),
-        # nor are the name and the parameters after a return type on a line of its own
+        # and so are the name and the parameters after a return type on a line of its own
         ("O.cs", PENDING_CS, "Pending", "int limit", "long limit", "current", ""),
-        ("O.cs", PENDING_CS, "Orders", "int limit", "long limit", "current", ""),
         # but a body on its head's line is in the head
         ("a.scala", STACK_SCALA, "isEmpty", "size == 0", "size == 1", "changed", "signature"),
     ],
 )
-async def test_without_a_grammar_a_leaf_reads_changed_only_with_its_head(
+async def test_without_a_grammar_a_callable_or_other_leaf_reads_changed_only_with_its_head(
     table: RefsTable,
     repo: _Repo,
     path: str,
@@ -724,19 +737,36 @@ async def test_without_a_grammar_a_leaf_reads_changed_only_with_its_head(
     state: str,
     change: str,
 ) -> None:
-    """A leaf is compared by its head, as `symbol_prints` reads it, so an edit outside it
-    reads quiet, and so does the class around a function, which holds that head for it,
-    while an edit inside it reads a signature change. A container's own lines are
-    compared: a `module` block's argument reads a members change."""
-    c0 = repo.commit({path: src})
-    file = await memory_links.parsed(ORG, CNS, c0, path)
-    assert file is not None
-    (d,) = [d for d in file.defs if d.name == name]
-    kinds = follow._kinds(d)  # what the resolver stores for the ref
-    await _baselined(table, c0, path, name, kind=kinds["symbol_kind"], def_kind=kinds["def_kind"])
-    c1 = repo.commit({path: src.replace(old, new)})
-    row, _ = await _followed(table, c0, c1)
-    assert (row["shown_state"], row["change_kind"]) == (state, change)
+    """A leaf other than a data leaf is compared by its head, as `symbol_prints` reads it:
+    an edit outside the head reads quiet, and one inside it a signature change."""
+    assert await _edited(table, repo, path, src, name, old, new) == ("leaf", state, change)
+
+
+@pytest.mark.parametrize(
+    ("path", "src", "name", "old", "new", "state", "change"),
+    [
+        # an HCL `module` block's argument is one of its own lines
+        ("main.tf", TERRAFORM, "module.vpc", "10.0.0.0", "10.1.0.0", "changed", "members"),
+        # a class holds a function as its name and head, so an edit the head leaves out is
+        # quiet for the class too
+        ("a.swift", METER_SWIFT, "Meter", "-> Int", "-> String", "current", ""),
+        ("O.cs", PENDING_CS, "Orders", "int limit", "long limit", "current", ""),
+    ],
+)
+async def test_without_a_grammar_a_container_reads_changed_with_its_own_lines_or_member_heads(
+    table: RefsTable,
+    repo: _Repo,
+    path: str,
+    src: str,
+    name: str,
+    old: str,
+    new: str,
+    state: str,
+    change: str,
+) -> None:
+    """A container is compared by its head, its own lines and its members' names and
+    heads, as `symbol_prints` reads them, and not by its members' other lines."""
+    assert await _edited(table, repo, path, src, name, old, new) == ("container", state, change)
 
 
 async def test_a_class_moved_to_another_file_reads_current_at_its_new_path(
