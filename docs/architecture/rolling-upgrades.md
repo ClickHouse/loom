@@ -13434,7 +13434,7 @@ in ClickHouse as before.
      `tests/unit/test_knowledge_source_gdrive_gate.py` checks the gate; the mixed-version
      gate does not check this rule.
 
-610. **Who wrote a passage and how its writer knows it** (`328_provenance_columns.sql`;
+611. **Who wrote a passage and how its writer knows it** (`329_provenance_columns.sql`;
      `ifc.PROVENANCE_MIGRATION`): the migration adds `author_kind` to `loom.documents`,
      `loom.chunks`, `loom.knowledge_ingestions` and `loom.document_drafts`,
      `evidence_class` to `loom.documents`, `loom.document_drafts`, `loom.memory` and
@@ -13588,7 +13588,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   build writes with an evidence class store no author kind and no class; the base build
   reads both and writes over them, and this build reads that text with neither; once the
   base build stops, this build stores its writer's kind and the class, and the base
-  build, started again, reads that text (`provenance_waits_for_the_fleet`, rule 610;
+  build, started again, reads that text (`provenance_waits_for_the_fleet`, rule 611;
   skipped where the base build has the migration);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build

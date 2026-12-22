@@ -8,8 +8,8 @@ from typing import Final, Literal
 
 # The migration that adds the author kind and the evidence class: both are written only
 # once every live process runs it, since an older build's rewrite of a row or a Postgres
-# head drops what it does not know (schemas/migrations/328_provenance_columns.sql).
-PROVENANCE_MIGRATION: Final = 328
+# head drops what it does not know (schemas/migrations/329_provenance_columns.sql).
+PROVENANCE_MIGRATION: Final = 329
 # The stored author kinds of text a program wrote, not a person; '' is unknown.
 MACHINE_AUTHOR_KINDS: Final = frozenset({"bot", "agent"})
 # The source classes of text copied from outside Loom (`imported`) or read live from an
