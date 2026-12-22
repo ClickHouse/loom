@@ -912,6 +912,9 @@ _UNNOTED_CALLERS = {
     ("server/code/app/repos.py", "_my_role"): (
         "words `my_role` of a read-only listing, which stores no answer"
     ),
+    ("server/identity/app/caller_home.py", "first_home"): (
+        "picks the namespace of an unaddressed search, a read-only op, which stores no answer"
+    ),
     ("server/identity/app/caller_home.py", "search_home"): (
         "picks the namespace of an unaddressed search, a read-only op, which stores no answer"
     ),

@@ -23,7 +23,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from server.auth import context
+from server.auth import context, reach
 from server.auth.default_namespace import auth_off_subject
 from server.auth.directory import directory
 from server.settings import settings
@@ -124,13 +124,17 @@ async def resolve_fanout(org: str, cap: int | None = None, kinds: str | None = N
     priority only when `ordered` (a scoped token). `cap`: the most a search
     will read (the fan-out setting by default), so the public ones are fetched
     only when it would cut. `kinds`: the namespace kinds it spans (the memory
-    fan-out's by default). Memoised per org, cap and kinds for the request:
-    binding a principal clears the memo. Inside `named_scope` it is the named set,
-    with no directory read and no memo: the set is the request's."""
+    fan-out's by default). Memoised for the request per org, cap, kinds and the
+    audience that narrows it (`reach`): binding a principal clears the memo. Inside
+    `named_scope` it is the named set, with no directory read and no memo: the set is
+    the request's."""
     cap = settings.memory_search_fanout_max_namespaces if cap is None else cap
     if (named := _named(org)) is not None:
         return Fanout(org=org, namespaces=named, cap=cap, ordered=True, kinds=kinds, named=True)
-    key = (org, cap, kinds)
+    # MCP resolves the fan-out that addresses a search before it binds the call's reach,
+    # so a fan-out the audience narrows is never one resolved for the caller alone.
+    bound = reach.current()
+    key = (org, cap, kinds, bound.audience if bound is not None and bound.narrowed else None)
     memo = context.fanout_memo.get() or {}
     if (cached := memo.get(key)) is not None:
         return cached

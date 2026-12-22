@@ -71,8 +71,13 @@ MATURITIES: tuple[Maturity, ...] = get_args(Maturity)
 MCP_HIDDEN: JsonDict = {"x-mcp-hidden": True}
 
 # An input field that carries an upstream credential: a password, token or secret. No op
-# whose input holds one is served over MCP (tests/unit/test_mcp_credential_ops_hidden.py).
-# The marker changes neither validation nor what the HTTP schema means.
+# whose input holds one is served over MCP (tests/unit/test_mcp_credential_ops_hidden.py),
+# the `args` of a call's ledger row are built without the field, and the hash of a body
+# stored with an idempotency key is taken under a key only the deployment holds
+# (`server.core.credential_fields`). The mark is read on a field of the input model or of
+# a model it holds, not under a holder that is no model (a typed dict, a dataclass) and
+# not on one member of a field's union (`Annotated[str, Field(...)] | None`). It changes
+# neither validation nor what the HTTP schema means.
 CREDENTIAL: JsonDict = {"x-loom-credential": True}
 
 
@@ -171,8 +176,8 @@ class Operation:
     # The op reference and `loom call <op> --help` print it beside the maturity.
     contract: int = 0
     # The MCP tool name when it is not derived from `name`: a name clients already
-    # hold (`search.query` is the `loom_search` tool), or a rename, whose former name
-    # `RENAMED_TOOLS` in `server/transport/mcp_op.py` still answers.
+    # hold (`search.query` is the `loom_search` tool), or a rename (`knowledge.get` is
+    # `loom_fetch`). A former name answers as any unknown tool does.
     mcp_tool: str = ""
     # What an `audit=True` row records, from the input and the response; None records
     # the input as `audit.input_subject` shapes it (naming fields as sent, other text

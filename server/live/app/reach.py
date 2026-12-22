@@ -5,7 +5,9 @@ namespace or an operation's audience, checked at serve time for every leg.
 no live code assembles a digest of its own, so a later cache entry or stored page bound
 to it never crosses principals. A grant is never folded into it; `admits` reads the
 caller's role on each namespace through `authz.row_reach`, once per namespace and role
-for the request.
+for the request. Under a request cut to an audience (`narrowed`), a namespace the audience
+does not read is refused as one the caller cannot read; `row_reach` applies the same rule
+in the gate, and the audience's set is read first only to skip the grant read.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from server.auth import authz
+from server.auth import reach as auth_reach
 from server.operations.base import Role
 
 log = logging.getLogger(__name__)
@@ -40,6 +43,10 @@ class LiveReach:
     # With no reader, the bot whose own token this is (`bot_name`), checked as the
     # principals a source's `reads_as` maps its labels to; "" for every other caller.
     bot: str = ""
+    # The bound request's audience (`Audience.wire`, "" for none), and whether it narrows
+    # the read: a leg then runs only where the audience reads too.
+    audience: str = ""
+    narrowed: bool = False
     # One read per (namespace, role), shared by the legs that ask while it runs.
     _reads: dict[tuple[str, Role], asyncio.Task[bool | None]] = field(
         default_factory=dict, repr=False
@@ -59,10 +66,20 @@ class LiveReach:
 
     async def _read(self, namespace: str, role: Role) -> bool | None:
         try:
+            # Outside the audience `row_reach` answers False too; read from the request's
+            # set of the audience's namespaces, that answer costs no grant read.
+            if self.narrowed and not await self._audience_reads(namespace):
+                return False
             return await authz.row_reach(self.org, namespace, role)
         except Exception as e:  # noqa: BLE001 — an unreadable reach refuses the leg, never serves it
             log.warning("live reach unreadable: %s", type(e).__name__)
             return None
+
+    async def _audience_reads(self, namespace: str) -> bool:
+        bound = auth_reach.current()
+        if bound is None:
+            return False
+        return bool(await auth_reach.audience_allows(self.org, [namespace], bound.audience))
 
     async def audience_admits(self, namespace: str, audience: Sequence[str]) -> bool | None:
         """Whether the caller is in an operation's `audience` on `namespace`: an empty

@@ -1580,14 +1580,19 @@ async def owner_reads(auth: Any, op_name: str, org: str | None, namespace: str |
     of (org, namespace)'s live row (`owner_completes`), calling an op that reads it. Asked
     once the role gate refused; the token must still pass the gate on the org alone at
     the viewer role, as `namespace.register` does, so every refusal but the namespace's
-    stands (another org, an ended subject, an end user). An unread row admits nobody, and
-    the refusal is counted as the server's (`fail_closed.note_unreadable`)."""
+    stands (another org, an ended subject, an end user). The row is read for that owner
+    alone, so under an audience that narrows the request (`server.auth.reach`) the
+    refusal stands too. An unread row admits nobody, and the refusal is counted as the
+    server's (`fail_closed.note_unreadable`)."""
+    from server.auth import reach
     from server.auth.authz import check_authorized
     from server.auth.fail_closed import note_unreadable
     from server.auth.gateway import is_end_user
     from server.core.errors import IdentityIncompleteError
 
     if auth is None or not org or not namespace or op_name not in OWNER_READ_OPS:
+        return False
+    if reach.narrowed():
         return False
     # Only a token its principal uses itself (`owners_complete`), asked of `auth` itself.
     if auth.org != org or not auth.subject or is_end_user(auth) or not auth.principal_own:

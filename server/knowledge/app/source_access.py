@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
+from server.auth import reach
 from server.auth.aliases import canonical_subject
 from server.auth.answer_tokens import is_answer_token
 from server.auth.authz import check_authorized
@@ -781,7 +782,9 @@ async def prepare(
     Under `Items.NONE` it serves no mirrored copy: it reads nothing, or, for a read that
     counts when the scope counts, binds the sources it would serve to `left_out_sources`
     without marking the request, which it serves nothing from. A failed read then binds
-    none, and the answer names no count."""
+    none, and the answer names no count. A request cut to an audience gets the plain
+    plan: a mirrored copy is checked for one reader, never for an audience, so none is
+    read, and the per-item scope leaves none out."""
     scope = per_item_scope.current()
     serves = scope.items is per_item_scope.Items.ADMITTED
     plan = ReadPlan(org, keeps_stale=keeps_stale and serves, counts_left_out=counts_left_out)
@@ -790,6 +793,7 @@ async def prepare(
     if (
         not (serves or (counts_left_out and scope.counts))
         or auth is None
+        or reach.narrowed()
         or not settings.auth_actually_required()
         or any(is_reserved_name(ns) for ns in namespaces)
         or (is_answer_token(auth) and not (auth.session_protection and auth.answer_mirrors))

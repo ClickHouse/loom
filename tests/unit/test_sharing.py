@@ -15,7 +15,7 @@ from server.auth import gateway, sharing
 from server.auth.jwt import AuthInfo, TokenError, mint_token, verify_token
 from server.core import grant_cache
 from server.core.grant_cache import GrantMap, watermark_row
-from server.core.principals import personal_name
+from server.core.principals import PUBLIC, personal_name
 from server.identity.app.collections import check_placement
 from server.identity.app.scim_groups import COLUMNS as GROUP_COLUMNS
 from server.identity.app.scim_groups import group_row
@@ -538,6 +538,111 @@ def test_a_delegated_token_reaches_a_collection_no_further_than_its_creator(
     assert _role(token, "col-q3") is Role.VIEWER
     org_state["grants"] = {"sa:ci": {"col-q3": 2}}
     assert _role(token, "col-q3") is None, "the creator holds nothing there"
+
+
+# The cached group read `org_state` replaces.
+_GROUPS_OF = sharing.groups_of
+CREATOR = "ann@acme.io"
+
+
+@pytest.fixture
+def members(org_state: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`org_state` with each org's groups read as a server reads them, through the grant
+    cache: the members of each org and their groups, by org."""
+    by_org: dict[str, dict[str, list[str]]] = {}
+
+    async def load(org: str) -> dict[str, list[str]]:
+        return {member: list(groups) for member, groups in by_org.get(org, {}).items()}
+
+    monkeypatch.setattr(sharing, "groups_of", _GROUPS_OF)
+    monkeypatch.setattr(sharing, "_load_groups", load)
+    return by_org
+
+
+def _child(subject: str, role: str, *namespaces: str, **claims: Any) -> AuthInfo:
+    """A delegated token naming `namespaces` at `role`, made by `CREATOR` unless `claims`
+    name another."""
+    return AuthInfo(
+        **{
+            "subject": subject,
+            "org": ORG,
+            "namespaces": namespaces,
+            "roles": (),
+            "ns_roles": tuple((ns, role) for ns in namespaces),
+            "is_service_account": False,
+            "creator": CREATOR,
+            **claims,
+        }
+    )
+
+
+def test_a_child_reaches_a_collection_through_its_creators_group(
+    org_state: dict[str, Any], members: dict[str, Any]
+) -> None:
+    """Fails when the creator cap counts the creator's own grants alone: ann reads
+    `col-q3` through her group, and so does the token minted for her answer, within its
+    claim."""
+    members[ORG] = {CREATOR: ["group:finance"]}
+    org_state["grants"] = {"group:finance": {"col-q3": 2}}
+    assert _role(_child(CREATOR, "viewer", "col-q3"), "col-q3") is Role.VIEWER
+    assert _role(_child(CREATOR, "writer", "col-q3"), "col-q3") is Role.WRITER
+
+
+def test_a_child_loses_a_collection_when_its_creator_leaves_the_group(
+    org_state: dict[str, Any], members: dict[str, Any]
+) -> None:
+    """The token's own subject keeps its grant and only the creator's membership moves:
+    fails when the cap is not read again from the group cache once a group write drops
+    it."""
+    members[ORG] = {CREATOR: ["group:finance"]}
+    org_state["grants"] = {"sa:ci": {"col-q3": 2}, "group:finance": {"col-q3": 2}}
+    token = _child("sa:ci", "writer", "col-q3")
+    assert _role(token, "col-q3") is Role.WRITER
+    members[ORG] = {}
+    grant_cache.invalidate(ORG, kind=grant_cache.GROUPS)  # what a group write does
+    assert _role(token, "col-q3") is None
+
+
+def test_a_creators_group_in_another_org_reaches_nothing(
+    org_state: dict[str, Any], members: dict[str, Any]
+) -> None:
+    org_state["grants"] = {"sa:ci": {"col-q3": 2}, "group:finance": {"col-q3": 2}}
+    token = _child("sa:ci", "writer", "col-q3")
+    members["globex"] = {CREATOR: ["group:finance"]}
+    assert _role(token, "col-q3") is None
+    members[ORG] = {CREATOR: ["group:finance"]}
+    grant_cache.invalidate(ORG, kind=grant_cache.GROUPS)
+    assert _role(token, "col-q3") is Role.WRITER, "the control"
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {},  # an answer token: `delegate` mints it for its creator
+        {"act": "sa:helper"},  # a delegation token: a bot reads as the person
+        # a strict acting-for token, as `gateway.effective_auth` builds it
+        {"creator": CREATOR, "impersonated_by": "sa:caller", "ceiling_bound": True},
+    ],
+    ids=["answer", "delegation", "strict"],
+)
+def test_a_childs_public_reach_stays_on_its_collection_and_a_group_grant_descends(
+    org_state: dict[str, Any], members: dict[str, Any], claims: dict[str, Any]
+) -> None:
+    """A creator holding only the parent's public grant caps its child at viewer there and
+    at nothing below. Once the creator is in a group holding writer on the parent, the
+    child writes both: the public grant neither widens nor narrows that."""
+    names = ["col-q3", "col-q3-docs"]
+
+    def roles(role: str) -> dict[str, Role | None]:
+        token = _child(CREATOR, role, *names, **claims)
+        return asyncio.run(sharing.roles(token, ORG, names))
+
+    org_state["grants"] = {PUBLIC: {"col-q3": 1}}
+    assert roles("viewer") == {"col-q3": Role.VIEWER, "col-q3-docs": None}
+    members[ORG] = {CREATOR: ["group:finance"]}
+    grant_cache.invalidate(ORG, kind=grant_cache.GROUPS)
+    org_state["grants"] = {PUBLIC: {"col-q3": 1}, "group:finance": {"col-q3": 2}}
+    assert roles("writer") == {"col-q3": Role.WRITER, "col-q3-docs": Role.WRITER}
 
 
 def test_a_delegated_everything_token_reads_no_collection_its_claim_does_not_name(

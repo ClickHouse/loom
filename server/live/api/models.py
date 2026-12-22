@@ -20,7 +20,7 @@ from pydantic import (
 
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
-from server.core.read_envelope import Cut, Envelope
+from server.core.read_envelope import AudienceEcho, AudienceInput, Cut, Envelope
 from server.live.domain.formats import Format
 from server.live.domain.reduce import REDUCE_GROUPS_MAX
 from server.operations.arguments import PerItemInput
@@ -161,7 +161,7 @@ class LiveCallIn(ClosedModel):
         return self
 
 
-class LiveQueryInput(ReplyChars, PerItemInput):
+class LiveQueryInput(ReplyChars, PerItemInput, AudienceInput):
     org: str
     # The calls, run in parallel; at most live_query_max_calls. Not with handle.
     calls: list[LiveCallIn] | None = Field(
@@ -337,7 +337,7 @@ class LiveCallResult(BaseModel):
     receipt: LiveReceipt | None = None
 
 
-class LiveQueryOutput(Envelope):
+class LiveQueryOutput(Envelope, AudienceEcho):
     # The request's id, which every statement's query id and log comment carry.
     request_id: str
     # Each call's answer, in the request's order.

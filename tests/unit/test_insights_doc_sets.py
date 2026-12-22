@@ -1190,5 +1190,5 @@ def test_the_ledger_keeps_each_sets_counts_and_flags() -> None:
 
 def test_the_ledger_records_no_set_field_of_the_request() -> None:
     body = _query("SELECT count() FROM docs_a", {"a": {"contains": "secret words"}})
-    args = project_args(body.model_dump())
+    args = project_args(body.model_dump(), None)
     assert "doc_sets" not in args and "secret words" not in json.dumps(args)
