@@ -13,7 +13,7 @@ import dataclasses
 import json
 import math
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -30,6 +30,7 @@ from server.core.read_envelope import (
     fanout_coverage,
     finish_coverage,
 )
+from server.knowledge.app import catalog_section, knowledge_search
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import fanout, sections
 from server.memory.app.loom_search.answer_first import HELD_BACK, Lead
@@ -361,6 +362,8 @@ class _Reads:
     # What an `all_mine` conversation search's own fan-out left unread.
     conversations_skipped: list[str] = field(default_factory=lambda: ["team-x", "team-y"])
     asked: list[str] = field(default_factory=list)
+    # The live catalogue lines each namespace holds; one not named holds a line.
+    catalog_lines: dict[str, int] = field(default_factory=dict)
 
 
 @pytest.fixture
@@ -376,6 +379,13 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
 
     async def namespaces(org: str, namespace: str, scope: str) -> tuple[list[str], list[str]]:
         return [namespace], ["team-x", "team-y"] if scope == "all_mine" else []
+
+    async def knowledge_namespaces(
+        org: str, namespace: str, scope: str, **_kinds: Any
+    ) -> tuple[list[str], list[str]]:
+        """The knowledge fan-out the catalogue section reads: what the knowledge search
+        left unread."""
+        return [namespace], list(got.knowledge_skipped) if scope == "all_mine" else []
 
     async def memory(inp: Any, *, repo_namespace: str) -> MemorySearchOutput:
         got.asked.append("memory")
@@ -414,7 +424,16 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
     async def tracker(*_args: Any, **_kwargs: Any) -> None:
         got.asked.append("tracker")
 
+    async def catalog(*_args: Any, **_kwargs: Any) -> tuple[list[Any], None]:
+        return [], None
+
+    async def catalog_lines(org: str, namespaces: Sequence[str]) -> dict[str, int]:
+        return {ns: got.catalog_lines.get(ns, 1) for ns in namespaces}
+
     monkeypatch.setattr(auth_fanout, "namespaces_to_search", namespaces)
+    monkeypatch.setattr(catalog_section.catalog_store, "live_lines", catalog_lines)
+    monkeypatch.setattr(knowledge_search, "namespaces_to_search", knowledge_namespaces)
+    monkeypatch.setattr(catalog_section, "search", catalog)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
     monkeypatch.setattr(fanout, "drop_off_line_search_hits", nothing)
     monkeypatch.setattr("server.memory.app.loom_search.plan._prepare_knowledge", knowledge_scope)
@@ -629,6 +648,7 @@ async def test_reviewed_only_skips_every_corpus_that_records_no_review(
         "profile": ("skipped", "filtered_out"),
         "conversations": ("skipped", "filtered_out"),
         "tracker": ("skipped", "filtered_out"),
+        "catalog": ("skipped", "filtered_out"),
     }
     assert payload["knowledge"] == fanout.NOT_SEARCHED
     this = await search_plan(
@@ -686,14 +706,15 @@ async def test_a_failed_leg_leaves_the_answer_incomplete_and_the_others_served(
         "knowledge": ("searched", None),
         "profile": ("searched", None),
         "conversations": ("searched", None),
+        "catalog": ("searched", None),
     }
     assert not finish_coverage(cov, empty=True, view="summary").complete
 
 
 async def test_the_fanout_names_unread_namespaces_on_each_leg(reads: _Reads) -> None:
     """Fails when a namespace the fan-out's limit left unread is not named on the legs
-    that read the fan-out, or the knowledge and conversations legs name other names than
-    their own searches left unread."""
+    that read the fan-out, or the knowledge, catalogue and conversations legs name other
+    names than their own scopes left unread."""
     reads.knowledge_skipped = ["docs-z"]
     reads.conversations_skipped = ["team-y"]
     plan = await search_plan(org=ORG, namespace=HOME, query="deploy day")
@@ -705,8 +726,42 @@ async def test_the_fanout_names_unread_namespaces_on_each_leg(reads: _Reads) -> 
         "knowledge": ("partial", "fanout_limit", ["docs-z"]),
         "profile": fanned,
         "conversations": ("partial", "fanout_limit", ["team-y"]),
+        "catalog": ("partial", "fanout_limit", ["docs-z"]),
     }
     assert not finish_coverage(cov, empty=True, view="summary").complete
+
+
+async def test_the_catalogues_namespace_bound_leaves_the_answer_complete_and_its_gap_recorded(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a knowledge fan-out past the catalogue's line bound leaves its leg
+    partial: every search over that many lines would answer incomplete and record no gap
+    when nothing answers it. The leg names the namespaces it left out."""
+    from server.knowledge.app import gaps as gaps_app
+    from server.memory.app.loom_search import handler
+    from server.settings import settings
+
+    fanned = [HOME, *(f"docs-{n:02}" for n in range(39))]
+
+    async def forty(org: str, namespace: str, scope: str, **_kinds: Any) -> Any:
+        return fanned, []
+
+    misses: list[dict[str, Any]] = []
+    full = catalog_section.INDEX_LINES_MAX
+    reads.catalog_lines = dict.fromkeys(fanned, full)
+    monkeypatch.setattr(knowledge_search, "namespaces_to_search", forty)
+    monkeypatch.setattr(gaps_app, "record_miss", lambda **kw: misses.append(kw))
+    monkeypatch.setattr(gaps_app, "reads_whole_namespace", lambda: True)
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", True)
+    plan = await search_plan(org=ORG, namespace=HOME, query="deploy day", namespace_scope="this")
+    payload, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    [leg] = [leg for leg in cov.legs if leg.leg == "catalog"]
+    assert (leg.state, leg.reason) == ("searched", "namespace_bound")
+    assert leg.namespaces == fanned[catalog_section.SCOPE_LINES_MAX // full :]
+    done = finish_coverage(cov, empty=True, view="summary")
+    assert done.complete
+    handler._record_gap_miss(plan, payload, done)
+    assert [m["op"] for m in misses] == ["search.query"]
 
 
 async def test_the_documents_leg_carries_its_sources_withheld_copies_and_floor_trim(
@@ -1106,7 +1161,7 @@ async def test_the_answer_carries_coverage_and_no_top_level_lists(
     dumped = out.model_dump(mode="json")
     assert "withheld" not in dumped and "namespaces_skipped" not in dumped
     legs = {leg["leg"]: leg for leg in dumped["coverage"]["legs"]}
-    assert list(legs) == ["memory", "knowledge", "profile", "conversations"]
+    assert list(legs) == ["memory", "knowledge", "profile", "conversations", "catalog"]
     assert legs["memory"]["namespaces"] == ["team-x", "team-y"]
     assert dumped["coverage"]["summary"].startswith("Searched")
 

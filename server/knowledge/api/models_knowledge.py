@@ -155,7 +155,8 @@ DecisionEntry = Annotated[str, Field(min_length=1, max_length=300)]
 class KnowledgeAddInput(PerItemInput):
     org: str
     namespace: str
-    # The document's stable identifier in the namespace; `get`, `upsert` and `delete` name it.
+    # The document's stable identifier in the namespace; `get`, `upsert` and `delete` name
+    # it. A new document is not stored at a `catalog://` address, a catalogue card's.
     source_uri: str
     # The document's extracted text; it is split into chunks, and each chunk is embedded.
     content: str
@@ -1177,7 +1178,7 @@ class CharRange(ClosedModel):
 
 
 class KnowledgeGetInput(ReplyResume, PerItemInput):
-    """Fetch a single document by source_uri.
+    """Fetch a single document by source_uri, or a `catalog://` catalogue card.
 
     Returns the latest non-superseded version by default; set
     `include_superseded=True` to read an old (soft-deleted) row.
@@ -1185,7 +1186,8 @@ class KnowledgeGetInput(ReplyResume, PerItemInput):
 
     org: str
     namespace: str
-    # The document to fetch.
+    # The document to fetch; `catalog://<namespace>/<card>` reads that catalogue card
+    # as Markdown.
     source_uri: str
     # Also return a soft-deleted or superseded version; False returns only the live one.
     include_superseded: bool = False
@@ -2385,7 +2387,8 @@ class KnowledgeIngestInput(BaseModel):
     # `recheck_hidden`.
     upload_id: str = ""
     # The document's stable identifier in the namespace; a later ingest of the same
-    # source_uri publishes its next revision.
+    # source_uri publishes its next revision. A new document is not stored at a
+    # `catalog://` address, a catalogue card's.
     source_uri: str
     # Document title; empty takes the upload's file name, or for a `.transcript.json`
     # upload the file's own `title` when it has one.

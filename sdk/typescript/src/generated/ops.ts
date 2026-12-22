@@ -21672,7 +21672,7 @@ export interface SearchQueryInput {
   include_scoped?: boolean;
   page?: string;
   include_turns?: boolean;
-  sections?: Array<"memory" | "knowledge" | "profile" | "conversations" | "tracker"> | null;
+  sections?: Array<"memory" | "knowledge" | "profile" | "conversations" | "tracker" | "catalog"> | null;
   coverage?: "summary" | "full";
   lifecycle?: "include" | "down_rank" | "exclude_archived";
   exclude?: string[];
@@ -21722,6 +21722,25 @@ export interface DecisionQuoteHit {
   next?: NextCall | null;
 }
 
+export interface CatalogSearchSection {
+  results?: CatalogSearchHit[];
+  error?: string;
+  skipped?: string;
+  cut_off?: string;
+}
+
+export interface CatalogSearchHit {
+  type: "source" | "item";
+  name: string;
+  namespace: string;
+  kind: string;
+  description?: string | null;
+  mode?: string | null;
+  state: "current" | "behind" | "not_syncing" | "paused" | "unknown";
+  evidence?: "discovery";
+  next?: NextCall | null;
+}
+
 export interface SearchQueryOutput {
   coverage?: Coverage | null;
   tracker?: Record<string, unknown> | null;
@@ -21733,6 +21752,7 @@ export interface SearchQueryOutput {
   knowledge?: SearchSection;
   profile?: Record<string, unknown>;
   conversations?: Record<string, unknown>;
+  catalog?: CatalogSearchSection | null;
 }
 
 export interface SessionBriefCloseInput {

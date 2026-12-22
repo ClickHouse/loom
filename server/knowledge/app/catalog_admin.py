@@ -92,6 +92,8 @@ class CardUpdate:
     changes: Callable[[CardContext, Mapping[str, Any]], Mapping[str, Any]]
     # What runs once a write changed one of the entry's columns, after the sources lease.
     after: Callable[[KnowledgeSource], None] | None = None
+    # The card columns whose change runs `after`; empty for the columns its fields name.
+    after_on: tuple[str, ...] = ()
     # The fields whose changes read `ctx.names`, when sent.
     needs_names: tuple[str, ...] = ()
     # Whether the entry's changes read `ctx.detail`.
@@ -164,6 +166,14 @@ def _start_probe(src: KnowledgeSource) -> None:
     catalog_probe.start(src)
 
 
+def start_index(src: KnowledgeSource) -> None:
+    """The catalogue index of the source's namespace refreshed, beside the caller."""
+    # catalog_section reads the catalogue, which imports this module
+    from server.knowledge.app import catalog_section
+
+    catalog_section.start_refresh(src.org, src.namespace)
+
+
 def _preferred_entry(namespace: str, entry: str) -> str:
     """A replacement of a source of `namespace` as stored, the name lower-cased: `name`
     for a source of `namespace`, however it was written, `namespace/name` for one
@@ -214,14 +224,27 @@ def _lifecycle_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, A
 # Every card field of knowledge.source.update. A change that adds one appends its entry,
 # and `update_card` writes every sent card field of every entry in one row.
 CARD_UPDATES: tuple[CardUpdate, ...] = (
-    CardUpdate(_TEXT_FIELDS, _text_changes),
+    # The text a card's index line holds: its description's first sentence and its items'.
+    CardUpdate(
+        _TEXT_FIELDS,
+        _text_changes,
+        after=start_index,
+        after_on=("description", "item_descriptions"),
+    ),
     CardUpdate(
         ("archived_on", "preferred_sources"),
         _lifecycle_changes,
         needs_names=("preferred_sources",),
     ),
     CardUpdate(("examples",), _example_changes, after=_start_probe),
-    CardUpdate(contract_admin.CONTRACT_FIELDS, contract_admin.changes, needs_detail=True),
+    # A contract change moves the mode and tier the card's index line shows.
+    CardUpdate(
+        contract_admin.CONTRACT_FIELDS,
+        contract_admin.changes,
+        after=start_index,
+        after_on=contract_choice.CONTRACT_COLUMNS,
+        needs_detail=True,
+    ),
 )
 CARD_FIELDS = tuple(f for u in CARD_UPDATES for f in u.fields)
 REPO_CARD_FIELDS = ("description", "tags", "item_descriptions")  # a repository set takes no grade
@@ -488,6 +511,12 @@ def summary_for(
     return summary
 
 
+def shown_card(row: Mapping[str, Any] | None) -> SourceCardSummary:
+    """A stored card as every reader is shown it, its item texts included: what its
+    catalogue index lines say."""
+    return summary_for(_fields(row), admin=False, items=True, item_maps_for_all=True)
+
+
 def shown_examples(raw: str) -> list[card.CardExample]:
     """A card's stored examples (`raw`) as its answers show them (`summary_for`): each one
     whose query no refusing finding holds now. The probe runs these, so each of its
@@ -716,10 +745,15 @@ async def update_card(
 
 
 def _after(src: KnowledgeSource, before: Mapping[str, Any], row: Mapping[str, Any]) -> None:
-    """Each entry's `after` whose columns the write changed, once."""
-    for u in CARD_UPDATES:
-        if u.after is not None and any(before[f] != row[f] for f in u.fields):
-            u.after(src)
+    """Each `after` of an entry whose `after_on` columns the write changed, once, however
+    many such entries name it."""
+    hooks = [
+        u.after
+        for u in CARD_UPDATES
+        if u.after is not None and any(before[c] != row[c] for c in u.after_on or u.fields)
+    ]
+    for hook in dict.fromkeys(hooks):
+        hook(src)
 
 
 async def check_add_card(
