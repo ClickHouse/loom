@@ -316,6 +316,23 @@ async def test_a_lead_of_whitespace_alone_is_cut_and_its_items_follow() -> None:
     assert served == ["k00", "k01", "k02"]
 
 
+async def test_a_large_call_led_by_whitespace_is_refused_for_a_page_it_can_continue() -> None:
+    """A replayed range read whose arguments take more than half its page, its text led by
+    whitespace: the cut with no `next` that such a call falls back to serves no page of
+    the whitespace, which no call could continue, and the refusal the cut with its `next`
+    gave is raised; a retry at it is served a page with its `next`."""
+    payload = {"body": " " * 300 + "x" * 2_000, "title": "t"}
+    args = {**ARGS, "query": "q" * 80}
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _page(payload, DEFAULT_SHAPE, 200, args=args)
+    least = refused.value.extra["min_reply_chars"]
+    page = await _page(payload, DEFAULT_SHAPE, least, args=args)
+    print(f"refused at 200 for {least}, served {len(page.payload['body'])}")
+    assert page.payload["body"] and payload["body"].startswith(page.payload["body"])
+    assert page.payload["cut"]["next"]["arguments"]["reply_offset"] == len(page.payload["body"])
+    assert HTTP_MEASURE.whole(page.payload) <= least
+
+
 async def test_a_text_answer_pages_by_characters():
     payload = {"body": "z" * 9_000, "title": "t"}
     pages = await _walk(payload, DEFAULT_SHAPE, 2_000)

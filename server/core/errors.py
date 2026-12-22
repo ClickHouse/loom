@@ -161,7 +161,8 @@ class ValidationError(LoomServerError):
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or its text through its first
-    non-blank character, or an answer that is never cut does not fit whole.
+    non-blank character or a page of the whitespace before it, or an answer that is never
+    cut does not fit whole.
     `search.query` and `knowledge.search` answer it with `reason` `limit_exceeded`
     (`LimitExceededError`) and `field`, `setting`, `limit` and `sent` for a `top_k`, or a
     count of `sources` or `kinds`, past the setting that bounds it (`search_top_k_max`,
@@ -374,12 +375,13 @@ def unknown_source(field: str, index: int, nearest: Sequence[str]) -> Validation
 class ReplyBudgetTooSmallError(ValidationError):
     """422 `VALIDATION_FAILED`, `reason` `reply_budget_too_small` — the reply does not fit
     its budget with one item kept, clipped where it can be, or its text through its first
-    non-blank character, or, for an answer that is never cut (a person preview, a memory
-    chain), whole. `min_reply_chars` is the least budget that serves it, `bound_by` what set
-    the budget (`call`, `connection` or `transport_ceiling`), `narrow` the input fields that
-    make the reply smaller and `next_step` the action: a retry at `min_reply_chars` only
-    when the call's own `reply_chars` set the budget, since a larger one is clamped back to
-    the connection's value or the ceiling."""
+    non-blank character or a page of the whitespace before it, or, for an answer that is
+    never cut (a person preview, a memory chain), whole. `min_reply_chars` is the least
+    budget that serves it, `bound_by` what set the budget (`call`, `connection` or
+    `transport_ceiling`), `narrow` the input fields that make the reply smaller and
+    `next_step` the action: a retry at `min_reply_chars` only when the call's own
+    `reply_chars` set the budget, since a larger one is clamped back to the connection's
+    value or the ceiling."""
 
     def __init__(
         self,

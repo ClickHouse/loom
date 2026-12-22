@@ -666,7 +666,8 @@ async def test_a_range_cut_names_the_least_reply_with_its_own_continuation() -> 
     """A cut of a text led by a run of whitespace the page can hold keeps it through its
     first non-blank character, and a refusal names the least reply that does, measured
     with the continuation it names, here longer than the skeleton's placeholder: a retry
-    at that budget is served past the whitespace, and a budget below it is refused."""
+    at that budget is served past the whitespace, and a budget below it is served the
+    whitespace alone, up to the first non-blank character."""
     text = " " * 5 + "x" * 1_000
 
     def resume(_args: Any, _result: Any, kept: int) -> NextCall:
@@ -679,8 +680,9 @@ async def test_a_range_cut_names_the_least_reply_with_its_own_continuation() -> 
     served = (await _fit({"content": text}, least, shape, op="context.fetch")).payload
     assert served["content"].strip() and text.startswith(served["content"])
     assert HTTP_MEASURE.whole(served) <= least
-    with pytest.raises(ReplyBudgetTooSmallError):
-        await _fit({"content": text}, least - MIN_MARGIN_CHARS - 1, shape, op="context.fetch")
+    below = least - MIN_MARGIN_CHARS - 1
+    blank = (await _fit({"content": text}, below, shape, op="context.fetch")).payload
+    assert blank["content"] == " " * 5 and HTTP_MEASURE.whole(blank) <= below
 
 
 async def test_a_leading_whitespace_run_longer_than_the_ceiling_is_paged() -> None:

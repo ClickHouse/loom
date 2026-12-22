@@ -488,16 +488,16 @@ reply budget's.
 A reply that does not fit with one item kept, whole or clipped, or its text through its
 first non-blank character, and a `whole` reply over its budget, is refused
 `422 VALIDATION_FAILED` with `detail.reason` `reply_budget_too_small`. Whitespace is never
-fenced, so a text of whitespace alone, a leading run of it longer than the page, and any
-leading run under a connection's budget or the transport ceiling, which no call raises, are
-paged by characters instead. The refusal carries:
+fenced, so a text of whitespace alone, and the whitespace that leads a text when the page
+cannot hold the first character after it, are paged by characters instead, a page of the
+leading whitespace ending where it does. The refusal carries:
 
-| Field             | Meaning                                                                                                                                                            |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `min_reply_chars` | The least budget that serves the reply with its `next`: a retry with it serves at least one item, whole or clipped, or text through its first non-blank character. |
-| `bound_by`        | The bound that set the budget: `call`, `connection` or `transport_ceiling`.                                                                                        |
-| `narrow`          | The input fields that make the reply smaller.                                                                                                                      |
-| `next_step`       | What to do. Only a refusal bound by the call offers a larger `reply_chars`: a connection's value or the transport ceiling caps every call on its own.              |
+| Field             | Meaning                                                                                                                                                                                                               |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `min_reply_chars` | The least budget that serves the reply with its `next`: a retry with it serves at least one item, whole or clipped, or text through its first non-blank character, or a page of the whitespace before that character. |
+| `bound_by`        | The bound that set the budget: `call`, `connection` or `transport_ceiling`.                                                                                                                                           |
+| `narrow`          | The input fields that make the reply smaller.                                                                                                                                                                         |
+| `next_step`       | What to do. Only a refusal bound by the call offers a larger `reply_chars`: a connection's value or the transport ceiling caps every call on its own.                                                                 |
 
 Over MCP the refusal is an `isError` result with this body in `structuredContent`. A cut
 or refused reply records no read receipt for an item it leaves out, and the ledger row of

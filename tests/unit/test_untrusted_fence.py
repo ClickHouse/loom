@@ -17,6 +17,7 @@ import pytest
 
 from server.assistant.app import agent, search_results
 from server.assistant.app.tools import Receipt
+from server.core.read_envelope import BoundBy
 from server.llm import agent as model
 from server.memory.domain import prompt_fence
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE, fence_untrusted, link_text
@@ -1460,11 +1461,15 @@ def test_a_copied_text_cut_by_range_names_a_budget_it_is_served_at(lead: str) ->
     assert sent.whole(served) <= least
 
 
-def test_a_copied_text_led_by_whitespace_pages_under_a_budget_its_caller_cannot_raise() -> None:
+@pytest.mark.parametrize("bound_by", ["call", "connection"])
+def test_a_copied_text_led_by_whitespace_the_page_holds_alone_serves_the_whitespace(
+    bound_by: BoundBy,
+) -> None:
     """A copied text led by a run of whitespace the page holds, but not with its first
-    character past the run fenced and the line on the markers: a call's own budget is
-    refused for that reply, which a retry sends; a connection's, which no call raises, is
-    served a page of the run, so a walk goes on."""
+    character past the run fenced and the line on the markers, is served the run, whoever
+    set the budget: a blank page is never fenced, and the page ends where the run does. A
+    budget too small for one blank character is refused for that floor, and a retry at it
+    is served a page of the run."""
     import asyncio
 
     from server.core.errors import ReplyBudgetTooSmallError
@@ -1476,11 +1481,11 @@ def test_a_copied_text_led_by_whitespace_pages_under_a_budget_its_caller_cannot_
     content = " " * 400 + "c" * 9_000
     answer = {"source_uri": "doc/harbor", "content": content, "source_class": "imported"}
 
-    def fit(chars: int, bound_by: str) -> Any:
+    def fit(chars: int) -> Any:
         return asyncio.run(
             fit_reply(
                 answer,
-                ReplyBudget(chars, bound_by),  # type: ignore[arg-type]
+                ReplyBudget(chars, bound_by),
                 op="knowledge.get",
                 args={},
                 shape=ReplyShape(kind="ranges", paths=("content",)),
@@ -1489,13 +1494,15 @@ def test_a_copied_text_led_by_whitespace_pages_under_a_budget_its_caller_cannot_
         )
 
     with pytest.raises(ReplyBudgetTooSmallError) as refused:
-        fit(50, "call")
+        fit(50)
+    least = refused.value.extra["min_reply_chars"]
+    floor = fit(least).payload
+    assert floor["content"] and not floor["content"].strip() and sent.whole(floor) <= least
     # The reply that holds one blank character, then room for the run and a little more.
-    chars = refused.value.extra["min_reply_chars"] - MIN_MARGIN_CHARS + 399 + 10
-    with pytest.raises(ReplyBudgetTooSmallError):
-        fit(chars, "call")
-    served = fit(chars, "connection").payload
-    assert served["content"] and content.startswith(served["content"])
+    chars = least - MIN_MARGIN_CHARS + 399 + 10
+    served = fit(chars).payload
+    print(f"served {len(floor['content'])} at {least}, {len(served['content'])} at {chars}")
+    assert served["content"] == " " * 400
     assert sent.whole(served) <= chars
 
 
