@@ -349,14 +349,17 @@ class _OntologyRef(BaseModel):
     now: Annotated[str, CONTENT] = ""
     # changed: "signature" when the declaration head changed; else "columns" for a SQL
     # table or view whose columns changed, and "members" for a container or a model whose
-    # members changed. A method-body edit is never a change.
+    # members changed or a Markdown section whose text changed. A method-body edit is
+    # never a change.
     change: Literal["", "signature", "members", "columns"] = ""
     # The commit of the newest change since the entry was accepted or confirmed.
     commit: str = ""
     signature_before: Annotated[str, CONTENT] = ""
     signature_now: Annotated[str, CONTENT] = ""
     # change "members" or "columns" (the signature did not change): the line naming each
-    # direct member or column at the baseline and now, at most 30 each.
+    # direct member or column at the baseline and now, or a Markdown section's lines
+    # around the change (with no baseline to read, none before and its lines now from
+    # their start), at most 30 each.
     members_before: Annotated[list[str], CONTENT] = Field(default_factory=list)
     members_now: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # When the ref took this state.
