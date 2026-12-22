@@ -40,8 +40,9 @@ def test_code_repo_liveness_reads_use_the_null_safe_idiom() -> None:
     # (the idiom in a keyed subquery, `WHERE is_live = 1` outside),
     # `live_callers_of_symbols`, `member_edges_at_locations`, `symbols_named`
     # (the live keys its per-name bound counts), `test_files_calling`,
-    # `call_edges_among` (the review brief's reading order) and `callee_site_counts`
-    # (the definitions a drafted module calls most).
+    # `call_edges_among` (the review brief's reading order), `callee_site_counts`
+    # (the definitions a drafted module calls most), and `use_counts` and
+    # `type_candidates` (the domain types `namespace.tune` drafts entity types from).
     src = "".join(p.read_text(encoding="utf-8") for p in _CODE_REPO)
-    assert src.count("argMax(tombstoned_at IS NULL, version) AS is_live") == 25
-    assert src.count("HAVING is_live = 1") == 24
+    assert src.count("argMax(tombstoned_at IS NULL, version) AS is_live") == 27
+    assert src.count("HAVING is_live = 1") == 26
