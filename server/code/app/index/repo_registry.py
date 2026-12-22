@@ -292,7 +292,8 @@ _reading: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
 
 def _one_read() -> asyncio.Lock:
     """One registry read at a time (per event loop: a lock binds to one), so a read applies
-    only after the one that started before it."""
+    only after the one that started before it, and an older read never replaces what a
+    later one (a strict read under a claim) put in the snapshot."""
     global _reading
     loop = asyncio.get_running_loop()
     if _reading is None or _reading[0] is not loop:
@@ -337,7 +338,8 @@ async def read_registry(ch: Any | None = None, *, strict: bool = False) -> bool:
         else:
             from server.code.store.index import CodeRepo
 
-            set_registry_repos(*_snapshot(await CodeRepo(ch).registry_rows()))
+            async with _one_read():
+                set_registry_repos(*_snapshot(await CodeRepo(ch).registry_rows()))
         _LOADED_AT = time.monotonic()
         return True
     except Exception as e:  # keep the last snapshot, which answers stale

@@ -75,3 +75,43 @@ def test_the_id_the_copy_makes_is_the_id_the_extractor_makes_repeated_chunks_inc
             assert content_stores.chunk_id_in(
                 namespace, chunk.path, chunk.scope, chunk.content_hash, ordinal
             ) == chunk.chunk_id(namespace)
+
+
+async def test_an_older_read_never_replaces_what_a_strict_read_put_in_the_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read that holds the row of before a pin, and applies after the strict refresh that
+    read the pinned row, would route the next write to the store again: reads apply one at a
+    time, in the order they started."""
+    import asyncio
+
+    from server.code.domain.index import repos
+    from server.code.store.index import CodeRepo
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(repo_registry.pg, "enabled", lambda: False)
+    repo_registry.reset_for_tests()
+    before = [_row(content_store="crs-0123")]
+    after = [_row(content_store="", pinned=True)]
+    reading, release, calls = asyncio.Event(), asyncio.Event(), []
+
+    async def registry_rows(self: CodeRepo) -> list[dict[str, object]]:
+        calls.append(1)
+        if len(calls) == 1:  # the older read holds the row it read, applies when released
+            reading.set()
+            rows = before
+            await release.wait()
+            return rows
+        return after
+
+    monkeypatch.setattr(CodeRepo, "registry_rows", registry_rows)
+    older = asyncio.create_task(repo_registry.read_registry())
+    await reading.wait()
+    strict = asyncio.create_task(repo_registry.read_registry(strict=True))
+    await asyncio.sleep(0.05)
+    release.set()
+    await asyncio.gather(older, strict)
+
+    assert repos.content_store_of("o", "n") == "", "the pinned row stays"
+    repo_registry.reset_for_tests()
