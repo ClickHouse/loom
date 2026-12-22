@@ -22,6 +22,7 @@ from server.auth.jwt import mint_token
 from server.memory.store import blacklist
 from server.operations.base import Role
 from server.operations.registry import ALL_OPERATIONS
+from server.operations.reply_shape import ReplyResume
 from server.settings import settings
 from server.transport import http
 
@@ -76,9 +77,13 @@ def transport(monkeypatch: pytest.MonkeyPatch):
     ]
     assert request["type"] == "object"
     request["additionalProperties"] = False
-    # A budget below the synthetic reply refuses it: tests/unit/test_reply_budget_receipts.py
-    # holds that answer.
-    del request["properties"]["reply_chars"]
+    # The generated bodies leave out the reply budget and the resume fields a cut's `next`
+    # sends. A budget below the synthetic reply refuses it, a `reply_offset` past its one row
+    # serves an empty page, and the other resume fields without a `reply_offset` are refused.
+    # tests/unit/test_reply_budget_receipts.py and tests/unit/test_reply_resume.py hold those
+    # answers.
+    for name in ReplyResume.model_fields:
+        del request["properties"][name]
     for field in request["properties"].values():
         if field.get("type") == "string":
             field["maxLength"] = min(field.get("maxLength", 32), 32)
