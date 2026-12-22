@@ -56,6 +56,11 @@ BASELINE = {
     "server/boot.py": 1,
     "server/clients/_http_errors.py": 1,
     "server/clients/github.py": 1,
+    # installation's CredentialRefused: `_send`'s own text of a 403 or a 404, the request's
+    # label and `http_<status>`, none of the answer's body.
+    "server/clients/github_issues.py": 1,
+    # the token endpoint's HTTP status code, an integer: none of the answer's text
+    "server/clients/linear.py": 1,
     "server/code/app/blame.py": 1,
     # normalize_path's ValueError: Loom-written, it quotes none of the path it refuses.
     "server/code/app/draft_doc.py": 1,
@@ -128,6 +133,9 @@ BASELINE = {
     "server/insights/app/ops.py": 1,
     "server/insights/app/provider_validation.py": 3,
     "server/insights/store/deploy_delta.py": 1,
+    # A failed refresh compares an OAuthError's text, a fixed code, with GRANT_REFUSED: a
+    # string check that keeps none of it.
+    "server/knowledge/app/connected_accounts.py": 1,
     # A contract refusal's message (`contract_choice.ChoiceRefused`): Loom-written, quoting
     # the caller's own choice and what the source's contract allows.
     "server/knowledge/app/contract_admin.py": 1,
@@ -146,10 +154,16 @@ BASELINE = {
     "server/knowledge/app/originals.py": 7,
     "server/knowledge/app/query.py": 1,
     "server/knowledge/app/readable.py": 2,
-    "server/knowledge/app/source_probes.py": 11,
+    # one of them in _probe_github: parse_credential's ValueError, whose text is
+    # CREDENTIAL_FORM alone and echoes no value.
+    "server/knowledge/app/source_probes.py": 12,
     # A rule's BAD_CONFIG, Loom-written and quoting the caller's own value, named by its index.
     "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync.py": 5,
+    # PermissionRefused.names: the permissions the source's own installation holds beyond
+    # read, each a key of `[a-z_]{1,64}` with at most 16 characters of its level, or
+    # UNRECOGNISED_PERMISSION for a key of another shape.
+    "server/knowledge/app/source_sync_github.py": 1,
     "server/knowledge/app/source_sync_notion.py": 1,
     "server/knowledge/app/source_sync_recording.py": 3,
     "server/knowledge/app/sources.py": 5,
