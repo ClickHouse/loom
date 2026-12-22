@@ -9,25 +9,27 @@ shown with its characters that are not printable escaped, so text a server store
 drives the terminal.
 
 A printed command is one line a POSIX shell splits into the words of a command the
-parser takes, and it carries each of `--org`, `--server` and `--profile` the printing run
-was given: run as printed, it acts on the server and org that run acted on, or sends no
-request. What the run read from the environment or the stored session is not printed:
-the next command in the same shell reads the same. `loom login` is the exception,
-because it reads no stored session: it signs in at `--server`, else `LOOM_BASE_URL`,
-else localhost, and replaces the session its profile holds. A printed `loom login` of a
-run given no `--server` names the server of the stored session that run asked: the
-session of its `--profile`, or the default profile's for a run given neither option
-and no `LOOM_BASE_URL`, else the client config file's `url` it called (`login_words`).
+parser takes, and it carries each of `--org`, `--server`, `--profile` and `--audience` the
+printing run was given: run as printed, it acts on the server and org that run acted on,
+for the audience it read for, or sends no request. What the run read from the
+environment or the stored session is not printed: the next command in the same shell
+reads the same. `loom login` is the exception, because it reads no stored session: it
+signs in at `--server`, else `LOOM_BASE_URL`, else localhost, and replaces the session
+its profile holds. A printed `loom login` of a run given no `--server` names the server
+of the stored session that run asked: the session of its `--profile`, or the default
+profile's for a run given neither option and no `LOOM_BASE_URL`, else the client config
+file's `url` it called (`login_words`).
 
 A word of a printed command has its characters that are not printable escaped, as the
 text of an answer has. The words a command prints back as its run was given them are
 the exception (`typed_command`): an escape there would reach the next run as other
 text than the person typed.
 
-`--org` is printed where the printed command sends it as the org of its call. A printed
-`loom login`, where `--org` selects the cell to sign in at, and `loom call --list`,
-`loom call <op> --help` and `loom call /path`, which send no org, carry `--server` and
-`--profile` alone (`server_words`, `login_words`).
+`--org` is printed where the printed command sends it as the org of its call.
+`loom call --list`, `loom call <op> --help` and `loom call /path`, which send no org,
+carry `--server`, `--profile` and `--audience` (`server_words`). A printed `loom login`,
+where `--org` selects the cell to sign in at and which reads no answer, carries
+`--server` and `--profile` alone (`login_words`).
 
 The server address is printed without any `user:password@`, query or fragment, by the
 rule every text of the SDK that names a server shows it through
@@ -60,9 +62,14 @@ from loom.session_protection import SessionProtectionUnavailable
 FAILURES = (LoomError, httpx.HTTPError, ValueError, OSError, SessionProtectionUnavailable)
 
 
-# The options that select a server, an org and a stored session, with the name each has
-# on the parsed arguments.
-_SESSION_OPTIONS = (("--org", "org"), ("--server", "server"), ("--profile", "profile"))
+# The options that select a server, an org, a stored session and the audience its answers
+# are read for, with the name each has on the parsed arguments.
+_SESSION_OPTIONS = (
+    ("--org", "org"),
+    ("--server", "server"),
+    ("--profile", "profile"),
+    ("--audience", "audience"),
+)
 
 
 def utc_minute(value: object) -> str:
@@ -82,12 +89,17 @@ def option(flag: str, value: str) -> list[str]:
     return [f"{flag}={value}"] if value.startswith("-") else [flag, value]
 
 
-def session_words(args: argparse.Namespace, *, org: str | None = None) -> list[str]:
-    """The `--org`, `--server` and `--profile` the run was given, as a printed command
-    repeats them; `org`, when given, in place of the run's own."""
+def session_words(
+    args: argparse.Namespace, *, org: str | None = None, audience: str | None = None
+) -> list[str]:
+    """The `--org`, `--server`, `--profile` and `--audience` the run was given, as a
+    printed command repeats them; `org` and `audience`, when given, in place of the run's
+    own, '' leaving it out."""
     given = {name: getattr(args, name, None) for _, name in _SESSION_OPTIONS}
     if org is not None:
         given["org"] = org
+    if audience is not None:
+        given["audience"] = audience
     if given["server"]:
         given["server"] = server_shown(str(given["server"]))
     return [
@@ -99,15 +111,16 @@ def session_words(args: argparse.Namespace, *, org: str | None = None) -> list[s
 
 
 def server_words(args: argparse.Namespace) -> list[str]:
-    """The `--server` and `--profile` the run was given, for a printed command that does
-    not send `--org` as the org of a call: `loom call --list`, `loom call <op> --help`
-    and `loom call /path`, which send none."""
+    """The `--server`, `--profile` and `--audience` the run was given, for a printed
+    command that does not send `--org` as the org of a call: `loom call --list`,
+    `loom call <op> --help` and `loom call /path`, which send none."""
     return session_words(args, org="")
 
 
 def login_words(args: argparse.Namespace) -> list[str]:
     """The `--server` and `--profile` of a printed `loom login`, where `--org` selects a
-    cell and is left out. `loom login` signs in at `--server`, else `LOOM_BASE_URL`, else
+    cell and is left out, as is `--audience`, which `loom login` does not take, since it
+    reads no answer. `loom login` signs in at `--server`, else `LOOM_BASE_URL`, else
     localhost, never at the server of a stored session, and replaces the session its
     profile holds. So for a run given no `--server` that asked the server of a stored
     session, the server is that one: the session of its `--profile`, or, for a run given
@@ -116,6 +129,7 @@ def login_words(args: argparse.Namespace) -> list[str]:
     session or the run read its server from `LOOM_BASE_URL`, as `loom login` does. A run
     given neither option whose default profile holds no session called the client config
     file's `url` (`call_server`), which `loom login` does not read: that url is named."""
+    words = session_words(args, org="", audience="")
     profile = getattr(args, "profile", None)
     asked_a_session = profile or not os.environ.get("LOOM_BASE_URL")
     if asked_a_session and not getattr(args, "server", None):
@@ -123,8 +137,8 @@ def login_words(args: argparse.Namespace) -> list[str]:
         if not stored and not profile:
             stored = config_value("url").rstrip("/")
         if stored:
-            return [*option("--server", server_shown(stored)), *server_words(args)]
-    return server_words(args)
+            return [*option("--server", server_shown(stored)), *words]
+    return words
 
 
 def sign_in(args: argparse.Namespace, *, quoted: bool = True) -> str:

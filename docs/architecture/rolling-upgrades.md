@@ -14687,10 +14687,15 @@ in ClickHouse as before.
      `loom_op` routes writes and a tool called by name is served by the token's role. N
      refuses all three on `context`. The read-only routing holds once every replica runs
      N: an operator who relies on it finishes the upgrade before handing out `context`
-     connections. A `LOOM_MCP_TOOLSET=context` default is set after the upgrade too,
-     since N-1 reads it as unknown and lists `core`. Nothing is written, so a rollback
-     leaves nothing behind. `tests/unit/test_mcp_context_toolset.py` checks N's side;
-     the mixed-version gate does not check this rule.
+     connections. The setups that N's token dialog and `loom token create --toolset`
+     hand out to anyone whose request N serves are not the operator's to hold back: one
+     made during the upgrade lists write tools on each request N-1 serves, where its
+     writes stay within the token's grants as on any URL, and lists the read tools alone
+     once every replica runs N, with the same URL. A `LOOM_MCP_TOOLSET=context` default
+     is set after the upgrade too, since N-1 reads it as unknown and lists `core`.
+     Nothing is written, so a rollback leaves nothing behind.
+     `tests/unit/test_mcp_context_toolset.py` checks N's side; the mixed-version gate
+     does not check this rule.
 
 652. **A document read from its source now** (no migration; wire change). N's
      `knowledge.get` takes `fresh`, and each document it serves then answers `fresh` or
@@ -15153,6 +15158,36 @@ in ClickHouse as before.
      `tests/unit/test_assistant_history.py` and `tests/unit/test_sdk_assistant_client.py`
      check N's side; the mixed-version gate does not check this rule.
 
+666. **A bot that must name an audience is registered once every process refuses its
+     calls that answer content without one** (`349_require_audience_gate.sql`, no statement;
+     `bot_flags.REQUIRE_AUDIENCE_MIGRATION`). N enforces `require_audience`: such a bot's
+     call that answers content and names no audience by its field, the `X-Loom-Audience`
+     header or its token answers 400 `VALIDATION_FAILED` (`reason: audience_required`)
+     before any read, and the watch stream, which serves task content and takes no
+     audience, refuses its token 403 `audience_unsupported`. N-1 refuses a token that
+     carries the flag with 503 `AUTH_UNAVAILABLE` (`reason: bot_flags_pending`,
+     `Retry-After: 30`; rule 598). The flag waits for its own migration, not for rule
+     600's or 660's: a fleet past those still holds N-1 processes that would refuse the
+     bot. So N sets the flag only once
+     `machines.fleet_at` says every live process runs migration 349: until then
+     `bots.create` answers 422 naming the migration and `loom bot create` exits 2. Setting
+     or dropping the flag is a replace, which ends the bot's earlier tokens (rule 600). A
+     rollback to N-1 needs no check, since N-1 refuses the bot's tokens 503; a rollback
+     past N-1 lists the bot with the other flagged bots, as `docs/operations/upgrades.md`
+     says. The Python and TypeScript SDKs and `loom call` send an audience as the header,
+     the Ruby, Rust and Go SDKs as the field, and each takes an answer without its echo
+     as not applied. N-1 reads the audience and echoes it; a build before rule 660's gate
+     answers without the echo, and the mixed-version gate's `audience_across`, run
+     against such a base build, checks that the Python SDK built with an audience raises
+     `NotAppliedError` there.
+     `tests/unit/test_reach_require_audience.py`, `tests/unit/test_bearer_audience.py`,
+     `tests/unit/test_account_admin_replace.py` and `tests/unit/test_bot_cli.py` check N's
+     side; the mixed-version gate checks N-1's 503, N's 422 while N-1 serves, the
+     registration once it stops, N's refusal of the bot's search that names no audience,
+     and that N reads the one sent with `X-Loom-Audience: everyone` for that audience,
+     refusing the gate's namespace, which `everyone` does not read, as one that does not
+     exist.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -15309,9 +15344,17 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the fleet seals under it (`sealed_values_across`, rule 658);
 - a `knowledge.search` sent with `audience` in the field or the `X-Loom-Audience`
   header is served by a base build without the audience gate for the caller alone, with
-  no echo and the field in `ignored_args`, while this build narrows it, refuses the
-  namespace as one that does not exist and reports `audience: pending`
-  (`audience_across`, rule 660; skipped where the base build has the gate);
+  no echo and the field in `ignored_args`, which the Python SDK built with that audience
+  raises as `NotAppliedError`, while this build narrows it, refuses the namespace as one
+  that does not exist and reports `audience: pending` (`audience_across`, rules 660 and
+  666; skipped where the base build has the gate);
+- while a base build without the require-audience gate serves, this build refuses to
+  register a bot that must name an audience with a 422 naming the migration, and the base
+  build refuses such a bot's token 503 `bot_flags_pending` with a 30-second retry; once
+  the base build stops, this build registers the bot, refuses its search that names no
+  audience 400 `audience_required`, and reads one sent with an audience for that
+  audience (`audience_required_bots_wait_for_the_fleet`, rule 666; skipped where the base
+  build has the gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

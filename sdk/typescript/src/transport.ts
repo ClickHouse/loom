@@ -72,7 +72,7 @@ import {
   writesDebug,
 } from "./logging.js";
 import type { TokenProvider } from "./machine.js";
-import { checkApplied } from "./not-applied.js";
+import { AUDIENCE_HEADER, checkApplied } from "./not-applied.js";
 import { protectEventStream } from "./protected-stream.js";
 import {
   backoffDelayMs,
@@ -129,6 +129,15 @@ export interface TransportOptions {
   consumer?: string;
   /** Act on behalf of another subject (X-Loom-On-Behalf-Of); needs the impersonation grant. */
   onBehalfOf?: string;
+  /**
+   * Who will read every answer (`group:<id>`, `everyone`, `public` or `user:<person>`), sent as
+   * `X-Loom-Audience` with every op call and the assistant's chat: a content read serves only what
+   * both the caller and the audience may read and echoes it, which the not-applied check requires;
+   * any other op ignores it. The routes `get` and `postBytes` reach answer no content and refuse the
+   * header, so they are sent none. `LoomClient` and `Agent` default it to `LOOM_AUDIENCE`; blank
+   * sends none.
+   */
+  audience?: string;
   /**
    * Extra headers on every request: an object of header names and values, read by its own
    * properties, or left out (`undefined` or `null`). An array of pairs, a `Headers` object,
@@ -397,6 +406,23 @@ export class Transport {
       if (name.toLowerCase() === "authorization") delete this.#headers[name];
     this.consumer = opts.consumer ?? "";
     if (opts.onBehalfOf) this.#headers["X-Loom-On-Behalf-Of"] = opts.onBehalfOf;
+    const audience = opts.audience?.trim();
+    if (audience) {
+      // Refused when built, so no request is built on it.
+      if (!HEADER_TEXT.test(audience))
+        throw classed(
+          new LoomError(
+            "Transport: audience (or LOOM_AUDIENCE) must be printable ASCII: " +
+              "it holds a line break or another character outside printable ASCII",
+          ),
+          "input",
+          false,
+        );
+      // One value: the server reads the audience header once.
+      for (const name of Object.keys(this.#headers))
+        if (name.toLowerCase() === AUDIENCE_HEADER.toLowerCase()) delete this.#headers[name];
+      this.#headers[AUDIENCE_HEADER] = audience;
+    }
     if (opts.declareSessionProtection) {
       // The declaration promises what only a handle enforces.
       if (!opts.sessionProtection)
@@ -645,6 +671,8 @@ export class Transport {
     // Bytes go as they are; any other body is the op's JSON.
     const raw = body instanceof Uint8Array;
     if (raw) headers["Content-Type"] = "application/octet-stream";
+    // A route outside the op registry (`get`, `postBytes`) answers no content and refuses it.
+    if (isGet || raw) delete headers[AUDIENCE_HEADER];
     const payload = isGet ? undefined : raw ? body : JSON.stringify(this.withConsumer(body));
     const url = `${this.baseUrl}/v1/${op}${query ? `?${query}` : ""}`;
     const policy = resolveRetryPolicy(this.retry, opts.retry, `call ${op}`);

@@ -238,16 +238,26 @@ export class PastTimeNotAnswered extends LoomError {
  * A field the call sent was not applied: the server that answered does not know it, as an
  * older build does during a rolling upgrade. `fields` names them (`field` the first);
  * `stored` says whether a write was made without them. Retryable only when nothing was
- * stored. Code `NOT_APPLIED`.
+ * stored. `answer` is that 2xx answer where the caller needs it because the write stands,
+ * such as a minted token, which no later call shows again; `null` otherwise. Code
+ * `NOT_APPLIED`.
  */
 export class NotAppliedError extends LoomError {
   readonly fields: readonly string[];
   readonly stored: boolean;
+  readonly answer: Readonly<Record<string, unknown>> | null;
 
-  constructor(message: string, fields: readonly string[], stored: boolean, opts: LoomErrorOptions = {}) {
-    super(message, { code: "NOT_APPLIED", ...opts });
+  constructor(
+    message: string,
+    fields: readonly string[],
+    stored: boolean,
+    opts: LoomErrorOptions & { answer?: Readonly<Record<string, unknown>> } = {},
+  ) {
+    const { answer, ...rest } = opts;
+    super(message, { code: "NOT_APPLIED", ...rest });
     this.fields = fields;
     this.stored = stored;
+    this.answer = answer ?? null;
     classed(this, "dependency", !stored);
   }
 
