@@ -819,7 +819,7 @@ exclude it), `scip_excluded_producers` (the tier does not run) or `scip_producer
 excluded tier with no watermark is noted in `quality_warnings` with how to select it. An
 excluded tier gets no note about its worker's switch. A
 tier `scip_producer_none` turns off is not noted. An entry another Loom
-instance indexes runs no tier here, so it has no rules and no such notes. A tier that stops
+instance indexes runs no tier here, so it has no candidates, rules or such notes. A tier that stops
 running, because the entry excludes it or the tree loses its last build file for it,
 keeps its watermark. `compiler_tiers` shows no card for it, and neither
 `commit_coverage` nor a coverage watch waits for it. `run_python_delta.sh` runs a
