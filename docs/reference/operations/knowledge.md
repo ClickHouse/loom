@@ -1472,7 +1472,6 @@ Options this op takes and [`search.query`](search.md#searchquery) does not:
 | `include_hidden` | A person's HTTP-only option, refused to agents and over MCP. |
 | `live_sources` | The connected-source search; search.query asks connected sources with live. |
 | `machine_authored` | search.query ranks passages bots or agents wrote after the rest. |
-| `rerank` | search.query reranks its documents by the deployment's default. |
 | `since_seconds` | The relative form of since; search.query takes the instant. |
 
 | Output field | Type | Meaning |
