@@ -44,9 +44,6 @@ EARLY_HOLD_S = 3_600  # not a setting: the floor of retention_hold_restamp_inter
 # part there turns off the codes-first vector read.
 REWRITE_TABLES = frozenset({"loom.memory_embeddings", "loom.chunks", "loom.chunk_ivf"})
 
-# A submitted mutation can take this long to show in system.mutations.
-FIRST_SEEN_S = 15  # not a setting: how late ClickHouse lists a new mutation
-
 
 def stamped_clauses() -> bool:
     """Whether this deployment's TTL clauses move to the retention stamps: the
@@ -390,7 +387,6 @@ def readings(name: str) -> dict[tuple[tuple[str, str], ...], float]:
 
 __all__ = [
     "EARLY_HOLD_S",
-    "FIRST_SEEN_S",
     "HOLD_ORGS_CAP",
     "HOLD_PAIRS_CAP",
     "RESTAMP_MIGRATION",

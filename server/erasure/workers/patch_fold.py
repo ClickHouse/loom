@@ -31,7 +31,8 @@ from server.workers.status import record_pass
 log = logging.getLogger(__name__)
 
 WORKER: Final = "patch_fold"
-PASS_S: Final = 60  # the registry's interval: the gauges read as current for three passes
+# The gauges read as current for three passes.
+PASS_S: Final = 60  # not a setting: the registry's fixed interval for this worker
 PARTITIONS_PER_PASS: Final = 50  # not a setting: one pass's submissions, oldest first
 
 # Every table this process has seen a patch row of: once folded it reads 0, so its series

@@ -45,11 +45,9 @@ from server.core.paths import MIGRATIONS_DIR
 from server.core.retention_stamps import EPOCH
 from server.core.schema import preflight
 from server.core.schema.journal import live_tables, migration_number, through_target
-from server.erasure.store import mutations
 from server.knowledge.app import connected_restore
 from server.observability import otel_probes
 from server.settings import settings
-from server.storage import retention_state
 from tests.fixtures.governance import (
     Clock,
     MemoryJournalStore,
@@ -149,13 +147,15 @@ class _CH:
 
 class _NoDatabase:
     """The client `preflight.connect` opens on `_CH`'s server, with no database selected:
-    its reads of the system tables answer whether or not the database exists."""
+    its reads of the system tables answer whether or not the database exists, each tagged
+    as the restore's other statements are."""
 
     def __init__(self, ch: _CH) -> None:
         self.ch = ch
         self.closed = False
 
-    def query(self, sql: str, parameters: Any = None) -> SimpleNamespace:
+    def query(self, sql: str, parameters: Any = None, settings: Any = None) -> SimpleNamespace:
+        assert settings == {"log_comment": "backup.restore"}, sql
         self.ch.reads.append(sql)
         if "FROM system.named_collections" in sql or "FROM system.disks" in sql:
             return SimpleNamespace(result_rows=[[int(self.ch.destination)]])
@@ -180,7 +180,7 @@ class _World:
         self.folds: list[tuple[str, str]] = []
         self.pending: list[Mutation] = []  # the unfinished mutations every read lists
         self.folding: list[list[Mutation]] = []  # and per read once a fold was sent, then none
-        self.unlisted = 0  # reads of the mutation log that find no fold yet; then it lists each
+        self.unlisted = 0  # reads of the finished folds that find none yet; then each sent one
         self.updating: list[list[str]] = []  # tables updating per read, then none
         self.written: list[list[tuple[str, str]]] = []  # patch parts per read, then none
         self.clusters: list[str] = []  # the cluster each replica read asked
@@ -200,7 +200,7 @@ class _World:
         monkeypatch.setattr(patch_parts, "probe", self.probe)
         monkeypatch.setattr(patch_parts, "fold", self.fold)
         monkeypatch.setattr(patch_parts, "pending_mutations", self.pending_mutations)
-        monkeypatch.setattr(mutations, "latest_mutation", self.latest_mutation)
+        monkeypatch.setattr(patch_parts, "folds_done", self.folds_done)
         monkeypatch.setattr(patch_parts, "updates_running", self.updates_running)
         monkeypatch.setattr(patch_parts, "flush_part_log", self.flush_part_log)
         monkeypatch.setattr(patch_parts, "patches_written_since", self.patches_written_since)
@@ -247,14 +247,14 @@ class _World:
         listed = self.pending + (self.folding.pop(0) if self.folds and self.folding else [])
         return [m for m in listed if m.table in tables]
 
-    async def latest_mutation(
-        self, table: str, tag: str, *, since: datetime, ch: Any = None
-    ) -> dict[str, Any] | None:
+    async def folds_done(
+        self, tables: Any, since: datetime, *, cluster: str, ch: Any = None
+    ) -> set[tuple[str, str]]:
+        self.clusters.append(cluster)
         if self.unlisted:
             self.unlisted -= 1
-            return None
-        sent = (table, tag) in {(t, patch_parts.fold_tag(p)) for t, p in self.folds}
-        return {"is_done": 1} if sent else None
+            return set()
+        return {(t, p) for t, p in self.folds if t in tables}
 
     async def updates_running(self, tables: Any, *, cluster: str, ch: Any = None) -> list[str]:
         self.clusters.append(cluster)
@@ -500,8 +500,9 @@ def test_a_fold_held_back_failing_or_not_done_in_time_fails_the_run(
 def test_a_fold_the_mutation_log_lists_late_is_waited_for_and_sent_once(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A replicated table lists a new mutation late: the first reads after the fold find it
-    # neither unfinished nor done, and the run waits for it instead of reading it as done.
+    # A replicated table lists a new mutation late: the first polls after the fold find it
+    # neither unfinished nor finished, as does a poll where it is listed unfinished after
+    # the read of the unfinished folds. The run waits for it instead of reading it as done.
     monkeypatch.setattr(backup, "WAIT_S", 60.0)
     world.unfolded = [[Unfolded("loom.memory", "202606", 10, NOW)]]
     world.unlisted = 2
@@ -515,7 +516,7 @@ def test_a_fold_never_listed_reads_as_done_once_the_listing_bound_passed(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(backup, "WAIT_S", 60.0)
-    monkeypatch.setattr(retention_state, "FIRST_SEEN_S", 0)
+    monkeypatch.setattr(backup, "FIRST_SEEN_S", 0)
     world.unfolded = [[Unfolded("loom.memory", "202606", 10, NOW)]]
     world.unlisted = 100
     assert world.run().status == "completed"

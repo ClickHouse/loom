@@ -25,7 +25,7 @@ from typing import Any
 
 from server.core.ch import get_client, statement_timeout
 from server.core.datetimes import naive_utc_now
-from server.core.replicas import REPLICA_SKEW_S
+from server.core.replicas import FIRST_SEEN_S, REPLICA_SKEW_S
 from server.core.retention_stamps import EPOCH, read_time
 from server.erasure.domain.retention_restamp import Entry
 from server.erasure.store import retention_backfill as store
@@ -113,7 +113,7 @@ async def backfill_step(ch: Any, marker: store.Marker) -> str:
         since = marker.issued_at - timedelta(seconds=REPLICA_SKEW_S)
         row = await latest_mutation(marker.table, marker.issued_tag, since=since, ch=ch)
         if row is None:
-            if (naive_utc_now() - marker.issued_at).total_seconds() < retention_state.FIRST_SEEN_S:
+            if (naive_utc_now() - marker.issued_at).total_seconds() < FIRST_SEEN_S:
                 return "running"
             break  # never seen, or evicted before a pass saw it: send the range again
         if not int(row.get("is_done") or 0):

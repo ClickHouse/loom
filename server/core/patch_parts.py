@@ -167,6 +167,28 @@ async def pending_mutations(
     ]
 
 
+# A fold lists a row on each replica that holds it; it is done once every one says so.
+FOLDS_DONE_SQL: Final = """
+SELECT table, extract(any(command), 'PARTITION ID ''([^'']*)''') AS partition_id
+FROM {mutations}
+WHERE database = {{db:String}} AND table IN {{tables:Array(String)}}
+  AND command LIKE '%APPLY PATCHES%' AND create_time >= {{since:DateTime}}
+GROUP BY table, mutation_id
+HAVING min(is_done) = 1
+"""
+
+
+async def folds_done(
+    tables: Iterable[str], since: datetime, *, cluster: str, ch: _CHClient | None = None
+) -> set[tuple[str, str]]:
+    """(table, partition) of each fold of `tables` created at or after `since` that every
+    replica of `cluster` listing it has finished."""
+    ch = ch or _default_client()
+    params = {"db": database(), "tables": _names(tables), "since": since.replace(microsecond=0)}
+    rows = await ch.query_all(*read(cluster, FOLDS_DONE_SQL, params, skip_unavailable=True))
+    return {(f"loom.{r['table']}", str(r["partition_id"])) for r in rows}
+
+
 async def _patched_columns(table: str, ch: _CHClient) -> list[str]:
     """The table's own columns that its active patch parts carry: the patch parts' system
     columns are not the table's."""

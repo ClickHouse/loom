@@ -290,7 +290,7 @@ async def _check_mutations(ch: Any, table: str, entries: list[Entry], now: datet
         since = issued_at - timedelta(seconds=replicas.REPLICA_SKEW_S)
         row = await latest_mutation(table, tag, since=since, ch=ch)
         if row is None:
-            if (now - issued_at).total_seconds() < retention_state.FIRST_SEEN_S:
+            if (now - issued_at).total_seconds() < replicas.FIRST_SEEN_S:
                 running = True
                 continue
             # Never seen, or evicted before a pass saw it: send it again, which writes

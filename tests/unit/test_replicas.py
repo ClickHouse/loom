@@ -103,7 +103,8 @@ def test_the_patch_part_reads_ask_the_replicated_databases_own_cluster(
     replicas. A replica down fails none of them: each read answers for the replicas that
     do, and the flush waits for no replica that is down and at most FLUSH_TIMEOUT_S for one
     that does not answer, where the default output mode would fail it after
-    `distributed_ddl_task_timeout`."""
+    `distributed_ddl_task_timeout`. A fold reads finished only once every replica that
+    lists it has finished it."""
     monkeypatch.setattr(settings, "storage", "clickhouse")
     monkeypatch.setattr(settings, "ch_cluster", "default")
     ch: Any = _Database(replicated=True, n=1)
@@ -112,6 +113,9 @@ def test_the_patch_part_reads_ask_the_replicated_databases_own_cluster(
         on = await replicas.cluster(ch)
         await patch_parts.unfolded(cluster=on, ch=ch)
         await patch_parts.pending_mutations(["loom.memory"], cluster=on, ch=ch)
+        await patch_parts.folds_done(
+            ["loom.memory"], datetime(2026, 6, 1, 12, 0, 0, 500_000), cluster=on, ch=ch
+        )
         await patch_parts.patches_written_since(
             ["loom.memory"], datetime(2026, 6, 1), cluster=on, ch=ch
         )
@@ -122,13 +126,15 @@ def test_the_patch_part_reads_ask_the_replicated_databases_own_cluster(
     (_, resolved), *statements = ch.sent
     assert resolved["c"] == "default"
     for table, (sql, params) in zip(
-        ("parts", "mutations", "part_log", "processes"), statements, strict=True
+        ("parts", "mutations", "mutations", "part_log", "processes"), statements, strict=True
     ):
         assert f"FROM clusterAllReplicas({{c:String}}, system.{table})" in sql
         assert sql.endswith("SETTINGS skip_unavailable_shards = 1")
         assert params["c"] == "loom"
-    unfolded, _, written, _ = (params for _, params in statements)
+    unfolded, _, done, written, _ = (params for _, params in statements)
     assert unfolded["margin"] == written["margin"] == replicas.REPLICA_SKEW_S
+    assert done["since"] == datetime(2026, 6, 1, 12, 0, 0)
+    assert "GROUP BY table, mutation_id HAVING min(is_done) = 1" in statements[2][0]
     assert ch.executed == [
         (
             "SYSTEM FLUSH LOGS ON CLUSTER 'loom' part_log",

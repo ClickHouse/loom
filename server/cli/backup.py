@@ -56,16 +56,16 @@ from server.core.ch import query_tag, set_query_tag
 from server.core.ch_names import database
 from server.core.datetimes import iso_utc_ms
 from server.core.patch_parts import Mutation
-from server.core.replicas import REPLICA_SKEW_S
+from server.core.replicas import FIRST_SEEN_S, REPLICA_SKEW_S
 from server.core.retention_stamps import EPOCH, read_time
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-POLL_S: Final = 5.0
+POLL_S: Final = 5.0  # not a setting: the pace of a wait's reads, which changes no outcome
 # How long a run waits for its folds, for a lightweight update already running, or for
 # another backup or restore where the server runs one at a time.
-WAIT_S: Final = 600.0
+WAIT_S: Final = 600.0  # not a setting: a run that gives up runs again at its next schedule
 FOLD_ROUNDS: Final = 3
 BACKUP_ENDS: Final = frozenset({"BACKUP_CREATED", "BACKUP_FAILED"})
 RESTORE_ENDS: Final = frozenset({"RESTORED", "RESTORE_FAILED"})
@@ -239,14 +239,12 @@ async def _fold_and_probe(tables: Sequence[str], cluster: str, ch: Any) -> list[
 async def _fold(due: list[tuple[str, str]], tables: Sequence[str], cluster: str, ch: Any) -> None:
     """Fold each (table, partition) of `due`, then wait up to WAIT_S until no fold of them
     is unfinished on a replica of `cluster`. A replicated table lists a new mutation up to
-    FIRST_SEEN_S late, so a fold the mutation log holds neither unfinished nor done counts
-    as done only once that long has passed since it was sent. A fold runs on a part only
-    after every older mutation of it, so one that would wait behind another mutation, such
-    as an erasure's, fails the attempt at once and names it, as does a fold ClickHouse
-    reports failing."""
-    from server.erasure.store.mutations import latest_mutation
-    from server.storage.retention_state import FIRST_SEEN_S
-
+    FIRST_SEEN_S late, so a fold the mutation log lists neither unfinished nor done counts
+    as done only once that long has passed since it was sent. The finished folds are read
+    after the unfinished ones, so a fold listed between the two reads is waited for. A fold
+    runs on a part only after every older mutation of it, so one that would wait behind
+    another mutation, such as an erasure's, fails the attempt at once and names it, as does
+    a fold ClickHouse reports failing."""
     _refuse_held_back(due, await patch_parts.pending_mutations(tables, cluster=cluster, ch=ch))
     since = await _server_now(ch) - timedelta(seconds=REPLICA_SKEW_S)
     for table, partition_id in due:
@@ -260,10 +258,8 @@ async def _fold(due: list[tuple[str, str]], tables: Sequence[str], cluster: str,
         unlisted.difference_update((f.table, f.fold) for f in folds)
         if time.monotonic() - sent >= FIRST_SEEN_S:
             unlisted.clear()
-        for table, partition_id in sorted(unlisted):
-            tag = patch_parts.fold_tag(partition_id)
-            if await latest_mutation(table, tag, since=since, ch=ch) is not None:
-                unlisted.discard((table, partition_id))
+        if unlisted:
+            unlisted -= await patch_parts.folds_done(tables, since, cluster=cluster, ch=ch)
         if not folds and not unlisted:
             return
         for f in folds:
@@ -877,19 +873,21 @@ def _target_refusal() -> int:
     migrate creates. A refusal leaves the server as it was."""
     from server.core.schema import preflight
 
+    db = database()
+    sql, params, missing = _destination_check()
+    tag = {"log_comment": "backup.restore"}
     try:
         ch = preflight.connect()
     except preflight.PreflightError as e:
         print(f"loom backup restore: {e}", file=sys.stderr)
         return 1
-    db = database()
-    sql, params, missing = _destination_check()
     try:
-        found = int(ch.query(sql, parameters=params).result_rows[0][0])
+        found = int(ch.query(sql, parameters=params, settings=tag).result_rows[0][0])
         tables = int(
             ch.query(
                 "SELECT count() FROM system.tables WHERE database = {db:String}",
                 parameters={"db": db},
+                settings=tag,
             ).result_rows[0][0]
         )
     finally:

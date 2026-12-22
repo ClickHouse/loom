@@ -25,6 +25,9 @@ from server.settings import settings
 # wider tolerance between the clocks of any two servers that stamp a record time.
 REPLICA_SKEW_S: Final = 5  # not a setting: a bound on clock skew between replicas, not a policy
 
+# A submitted mutation can take this long to show in system.mutations.
+FIRST_SEEN_S: Final = 15  # not a setting: how late ClickHouse lists a new mutation
+
 # Whether the Loom database is Replicated, and how many servers system.clusters lists for
 # LOOM_CH_CLUSTER.
 _CLUSTER_SQL: Final = """
