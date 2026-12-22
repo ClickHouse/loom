@@ -15260,7 +15260,7 @@ in ClickHouse as before.
      `frontend/src/views/admin/Bots.test.tsx` check N's side; the mixed-version gate
      does not check this rule.
 
-668. **Receipt seals, removal markers and signed checkpoints**
+669. **Receipt seals, removal markers and signed checkpoints**
      (`350_audit_chain_receipts.sql`, five columns with defaults on
      `loom.audit_checkpoints` and a new table; `audit_chain.AUDIT_CHAIN_MIGRATION`): N
      writes a removal marker into `loom.audit_removal_markers` before every read receipt
