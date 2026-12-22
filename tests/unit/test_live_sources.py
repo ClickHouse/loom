@@ -284,6 +284,10 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
     async def row_reach(org: str, ns: str, role: Any = None) -> bool | None:
         return True
 
+    async def no_legs(org: str, namespaces: Any) -> list[broker.LiveLegState]:
+        """An admin's list reads the namespace's legs from audit rows: here none ran."""
+        return []
+
     async def retire_registration(
         org: str, ns: str, name: str, *, requester: str
     ) -> cards.Retirement:
@@ -302,6 +306,9 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
 
         async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
             return []
+
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            return None
 
     for name, fake in {
         "head": head,
@@ -324,6 +331,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
     monkeypatch.setattr(remote_clickhouse, "connection", connection)
     monkeypatch.setattr(remote_clickhouse, "query", s.target.query)
     monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(broker, "leg_states", no_legs)
     monkeypatch.setattr(spec_store, "_default_client", NoSpecs)
     monkeypatch.setattr(cards, "schedule_refresh", schedule_refresh)
     monkeypatch.setattr(cards, "retire_registration", retire_registration)

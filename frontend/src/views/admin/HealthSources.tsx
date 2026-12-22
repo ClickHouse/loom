@@ -1,24 +1,34 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
 import {
   listKnowledgeSources,
-  listLiveSources,
   listOrgSources,
-  LIVE_SOURCES_MAX,
-  type LiveSourceEntry,
+  syncKnowledgeSourceNow,
   type OrgSourcePage,
 } from "../../api/knowledgeSources";
+import { listLiveSources, LIVE_SOURCES_MAX, type LiveSourceColumns } from "../../api/live";
 import { ColumnValue } from "../../components/ColumnValue";
 import { TableSkeleton } from "../../components/Skeleton";
+import { toast, toastError } from "../../components/Toast";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
+import { MenuTrigger } from "../../components/ui/Menu";
 import { SectionHeading } from "../../components/ui/SectionHeading";
 import { ApiError, errorRequestId } from "../../lib/errors";
 import { humanizeError } from "../../lib/errorWords";
 import { useVisiblePoll } from "../../lib/hooks";
-import { kindLabel, rateWords, type KnowledgeSourceRate, type KnowledgeSourceSync } from "../../lib/knowledgeSources";
+import {
+  kindLabel,
+  rateWords,
+  type FailedCounts,
+  type FailureClass,
+  type KnowledgeSourceRate,
+  type KnowledgeSourceSync,
+} from "../../lib/knowledgeSources";
+import { breakerLine } from "../../lib/liveSources";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import {
@@ -26,6 +36,7 @@ import {
   breakerCell,
   DETAIL_CUT,
   LIVE_COLUMNS,
+  orgCapLine,
   outcomeSummary,
   stateWords,
   SYNCED_COLUMNS,
@@ -47,6 +58,9 @@ const LIVE_EMPTY = "No live source ran in the last 24 hours or changed its break
 // A namespace's own list holds every live source registered in it, with no window.
 const NS_LIVE_EMPTY = "No live sources in the namespaces you administer.";
 const LIVE_UNREAD = "Live sources could not be read; this table may be missing rows.";
+// The live columns a namespace admin's table draws: the list reads no operation, budget or
+// pending spec for them.
+const LIVE_FIELDS = ["name", "engine", "breaker", "opened_at", "outcomes_24h"] as const;
 const RATE_UNREAD = "Upstream rates could not be read; the Rate column shows none.";
 const LATER_REFRESH = `Rows after the first ${NS_PAGE} namespaces refresh when you open this tab again.`;
 
@@ -60,6 +74,10 @@ interface SyncedRow {
   lastSynced: string | null;
   boundS: number | null;
   rate: KnowledgeSourceRate | null | undefined;
+  /** Its failed items by class; null when the answer has none. */
+  failed: FailedCounts | null;
+  /** Whether the caller administers the row's namespace, so may re-queue its failed items. */
+  canRetry: boolean;
 }
 
 /** A live row as the table draws it, from either path. A cell the answer lacks is null. */
@@ -75,7 +93,7 @@ interface LiveRow {
  * Health → Sources: every source's state, last sync, bound and rate, and each live source's
  * breaker and outcomes. An org or platform admin reads the org's pages
  * (`knowledge.source.list_org`); a namespace admin, or an org admin the server refuses, reads
- * each namespace they administer, whose lists carry no state, bound, breaker or outcomes.
+ * each namespace they administer, whose lists carry no state or bound.
  * Both refresh every 30 s while the tab is shown.
  */
 export function HealthSources() {
@@ -189,17 +207,17 @@ function OrgSources({ org, onRefused }: { org: string; onRefused: () => void }) 
         {unread("rate_unread", synced) && <Warning text={RATE_UNREAD} />}
         <StaleLine page={synced} what="the sources" />
         <SyncedTable
+          org={org}
           rows={synced.answer?.sources.map(fromOrgRow) ?? null}
           error={synced.error}
           onRetry={() => synced.read(false)}
+          onRequeued={() => synced.read(true)}
           empty="No document sources in this org."
         />
         <Pager page={synced} label="synced sources" />
       </TableSection>
       <TableSection title="Live sources" caption={LIVE_WINDOW}>
-        {liveRows.length > 0 && (
-          <p className="m-0 mb-2 text-sm">{`This org may run ${liveRows[0].org_cap} live legs at once across the deployment.`}</p>
-        )}
+        {liveRows.length > 0 && <p className="m-0 mb-2 text-sm">{orgCapLine(liveRows[0].org_cap)}</p>}
         <StaleLine page={live} what="the live sources" />
         <LiveTable
           rows={live.answer ? liveRows.map(fromOrgLive) : null}
@@ -223,6 +241,8 @@ const fromOrgRow = (r: OrgSourcePage["sources"][number]): SyncedRow => ({
   lastSynced: r.last_synced_at,
   boundS: r.lag_bound_s,
   rate: r.rate,
+  failed: r.failed_counts ?? null,
+  canRetry: r.can_retry,
 });
 
 const fromOrgLive = (r: OrgSourcePage["live"][number]): LiveRow => ({
@@ -351,9 +371,11 @@ function NamespaceSources({ org }: { org: string }) {
       <TableSection title="Synced sources">
         {failure}
         <SyncedTable
+          org={org}
           rows={shownOrLoading(sources)}
           error={error}
           onRetry={() => read(visible)}
+          onRequeued={(namespace) => read([namespace])}
           empty="No document sources in the namespaces you administer."
         />
         {sources.length > 0 && reading}
@@ -392,7 +414,7 @@ async function readNamespace(
   try {
     const [listed, live] = await Promise.all([
       listKnowledgeSources(id, { signal }),
-      listLiveSources(id, { signal }).catch((e: unknown) => {
+      listLiveSources(id, { signal, fields: LIVE_FIELDS }).catch((e: unknown) => {
         if (isOpAbsent(e)) return null;
         throw e;
       }),
@@ -405,11 +427,12 @@ async function readNamespace(
 }
 
 /** A namespace's lists as the tables draw them. `knowledge.source.list` judges no state and
- *  holds no bound, and `live.source.list` no breaker or outcomes: those cells read a dash. */
+ *  holds no bound, and `live.source.list` answers a breaker and outcomes to a namespace admin
+ *  alone: a cell with none reads a dash. */
 function fromNamespace(
   namespace: string,
   sources: { name: string; kind: string; sync: KnowledgeSourceSync; rate?: KnowledgeSourceRate | null }[],
-  live: LiveSourceEntry[] | null,
+  live: LiveSourceColumns<(typeof LIVE_FIELDS)[number]>[] | null,
 ): Omit<NamespaceRead, "readAt"> {
   return {
     sources: sources.map((s) => ({
@@ -421,8 +444,18 @@ function fromNamespace(
       lastSynced: s.sync.last_synced_at || null,
       boundS: null,
       rate: s.rate,
+      failed: s.sync.failed_counts ?? null,
+      // This path lists only the namespaces the caller administers.
+      canRetry: true,
     })),
-    live: live?.map((r) => ({ namespace, name: r.name, engine: r.engine, breaker: null, outcomes: null })) ?? null,
+    live:
+      live?.map((r) => ({
+        namespace,
+        name: r.name,
+        engine: r.engine,
+        breaker: breakerLine(r),
+        outcomes: r.outcomes_24h ? outcomeSummary(r.outcomes_24h) : null,
+      })) ?? null,
     liveCut: (live?.length ?? 0) >= LIVE_SOURCES_MAX,
   };
 }
@@ -500,15 +533,79 @@ function LastError({ text }: { text: string }) {
 const ABSENT = "—";
 const mono = (text: string) => <span className="font-mono text-xs">{text}</span>;
 
+const RETRY_ENTRY: Record<FailureClass, string> = {
+  dependency: "Dependency failures",
+  item: "Item failures",
+};
+
+const itemsWord = (n: number) => (n === 1 ? "1 item" : `${n} items`);
+
+/** A namespace admin's Retry failed on a source row: one entry per failure class with items
+ *  given up, each a `sync_now` with `retry` for that class. Nothing where the row has no
+ *  failed items or the caller does not administer its namespace. */
+function RetryFailed({
+  org,
+  row,
+  onRequeued,
+}: {
+  org: string;
+  row: SyncedRow;
+  onRequeued: (namespace: string) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const counts = row.failed;
+  const classes = (["dependency", "item"] as const).filter((c) => (counts?.[c] ?? 0) > 0);
+  if (!row.canRetry || !counts || !classes.length) return null;
+  const label = `Retry failed items of ${row.name}`;
+  const retry = async (c: FailureClass) => {
+    setBusy(true);
+    try {
+      const out = await syncKnowledgeSourceNow({ org, namespace: row.namespace }, row.name, false, false, [c]);
+      if (out.ignored_args?.includes("retry")) {
+        toast(`This server does not retry by failure class yet; a plain sync of ${row.name} was requested.`, "info");
+      } else {
+        toast(`${itemsWord(out.requeued?.[c] ?? 0)} will be tried again in the next full sync of ${row.name}`);
+      }
+      onRequeued(row.namespace);
+    } catch (e) {
+      toastError(`Couldn't retry the failed items of ${row.name}`, e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="mt-1">
+      <Dropdown modal={false}>
+        <MenuTrigger disabled={busy}>
+          <Button type="secondary" htmlType="button" aria-label={label} disabled={busy}>
+            {busy ? "Retrying…" : "Retry failed"}
+          </Button>
+        </MenuTrigger>
+        <Dropdown.Content align="start" aria-label={label} aria-labelledby={undefined}>
+          {classes.map((c) => (
+            <Dropdown.Item key={c} onSelect={() => void retry(c)}>
+              {`${RETRY_ENTRY[c]} (${counts[c]})`}
+            </Dropdown.Item>
+          ))}
+        </Dropdown.Content>
+      </Dropdown>
+    </div>
+  );
+}
+
 function SyncedTable({
+  org,
   rows,
   error,
   onRetry,
+  onRequeued,
   empty,
 }: {
+  org: string;
   rows: SyncedRow[] | null;
   error: unknown;
   onRetry: () => void;
+  onRequeued: (namespace: string) => void;
   empty: string;
 }) {
   if (error) return <ListState kind="error" things="sources" error={error} onRetry={onRetry} />;
@@ -531,6 +628,7 @@ function SyncedTable({
               <div className="text-xs">
                 {r.state === null ? ABSENT : stateWords(r.state)}
                 <LastError text={r.detail} />
+                <RetryFailed org={org} row={r} onRequeued={onRequeued} />
               </div>
             ),
             overflowMode: "wrap",

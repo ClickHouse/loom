@@ -325,8 +325,8 @@ def _indexed():
 
 @pytest.fixture
 def indexed(monkeypatch):
-    """`search.query`'s handler with every indexed section answering empty, so the live
-    section is the one under test."""
+    """`search.query`'s handler with every indexed section answering empty and no live
+    source registered, so the connected sources are the live section under test."""
     from server.auth import fanout as auth_fanout
     from server.knowledge.app import catalog_section, knowledge_search
     from server.knowledge.app.source_access import ReadPlan
@@ -385,6 +385,7 @@ def indexed(monkeypatch):
     monkeypatch.setattr(fanout, "_published_knowledge", published)
     monkeypatch.setattr(fanout, "search_profile", no_rows)
     monkeypatch.setattr(fanout, "_conversation_leg", no_turns)
+    monkeypatch.setattr(fanout.search_ops.registrations, "rows", no_rows)
     return handler
 
 

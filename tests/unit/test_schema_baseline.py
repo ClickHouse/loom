@@ -417,6 +417,7 @@ def test_the_journal_files() -> None:
         "339_branch_inheritance.sql",
         "340_receipt_commit_gate.sql",
         "341_live_catalog_lines_gate.sql",
+        "342_ingestion_failure_class_route_format.sql",
     ]
 
 

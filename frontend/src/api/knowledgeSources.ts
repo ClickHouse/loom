@@ -1,12 +1,14 @@
 // The `knowledge.source.*` client, imported from here rather than through the `api.ts`
 // barrel (as `api/tasks.ts`): a re-export there adds bytes to the boot chunk, and only the
 // repository card's Sources facet and its dialogs call these.
-import { LONG_CALL_MS, post } from "../api";
+import { longSignal, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 import type {
   AccessRule,
   CapabilityKey,
   EffectiveRetention,
+  FailedCounts,
+  FailureClass,
   HeldAnswer,
   KnowledgeSourceAddResult,
   KnowledgeSourceChannel,
@@ -194,6 +196,9 @@ export interface OrgSourceRow {
   rate: KnowledgeSourceRate | null;
   /** Whether the caller administers the row's namespace. */
   can_retry: boolean;
+  /** Its failed items by class; null for a source a worker syncs, a mirrored source, and
+   *  before a turn that read its waits; absent from an older server. */
+  failed_counts?: FailedCounts | null;
 }
 
 /** One live registration with a leg in the last 24 hours or a breaker change in the last 7
@@ -227,20 +232,6 @@ export function listOrgSources(
   opts: RequestOpts = {},
 ): Promise<OrgSourcePage> {
   return post<OrgSourcePage>("/v1/knowledge.source.list_org", body, opts.signal);
-}
-
-/** A namespace's live registration, the fields Health → Sources reads. */
-export interface LiveSourceEntry {
-  name: string;
-  engine: string;
-}
-
-/** The most live registrations one `live.source.list` call answers. */
-export const LIVE_SOURCES_MAX = 1000;
-
-/** A namespace's live registrations, the first `LIVE_SOURCES_MAX`. */
-export function listLiveSources(id: Ns, opts: RequestOpts = {}): Promise<{ sources: LiveSourceEntry[] }> {
-  return post("/v1/live.source.list", { org: id.org, namespace: id.namespace, limit: LIVE_SOURCES_MAX }, opts.signal);
 }
 
 export async function inspectKnowledgeSource(
@@ -325,18 +316,21 @@ export async function removeKnowledgeSource(
 /** Records a sync request. `acceptAbsent`: the request also accepts the loss of the copies
  *  an assigned source's held retirement keeps, which takes a turn that lists every
  *  document, so `full` is sent true whatever it says. A server a release behind names
- *  `accept_absent` in the answer's `ignored_args` and records a plain full request. */
+ *  `accept_absent` in the answer's `ignored_args` and records a plain full request.
+ *  `retry`: the failure classes whose given-up items get one more try, sent without
+ *  `full`, which the server refuses beside it. */
 export async function syncKnowledgeSourceNow(
   id: Ns,
   name: string,
   full: boolean,
   acceptAbsent = false,
+  retry?: FailureClass[],
 ): Promise<KnowledgeSourceSyncNowResult> {
   return post<KnowledgeSourceSyncNowResult>("/v1/knowledge.source.sync_now", {
     org: id.org,
     namespace: id.namespace,
     name,
-    ...(acceptAbsent ? { full: true, accept_absent: true } : { full }),
+    ...(retry?.length ? { retry } : acceptAbsent ? { full: true, accept_absent: true } : { full }),
   });
 }
 
@@ -512,11 +506,10 @@ export function previewWorkerSource(
   setup: WorkerSourceSetupBody,
   opts: RequestOpts = {},
 ): Promise<WorkerSourcePreview> {
-  const bound = AbortSignal.timeout(LONG_CALL_MS);
   return post(
     "/v1/knowledge.source.worker_preview",
     { org: id.org, namespace: id.namespace, ...setup },
-    opts.signal ? AbortSignal.any([opts.signal, bound]) : bound,
+    longSignal(opts.signal),
   );
 }
 

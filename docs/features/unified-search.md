@@ -63,13 +63,13 @@ absent) and is not listed in `coverage`. `live` is asked for by its own argument
 
 `coverage` lists one leg per corpus searched, in that order ([read envelope](../reference/read-envelope.md#legs)):
 
-| State         | When                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `searched`    | The section answered; `hits` counts the hits it serves.                                                                                                                                                                                                                                                                                                                                                                                              |
-| `partial`     | A namespace limit left readable namespaces unread, named in `namespaces`: `fanout_limit` for the fan-out (below), or `scope_ceiling` on the memory leg. The live leg when some of its sources served hits and others did not; each source's own leg says why.                                                                                                                                                                                        |
-| `cut_off`     | `deadline` when the search's deadline cancelled the section, or a live source's leg missed the live deadline; `timeout` when its own bound did, such as the tracker search's.                                                                                                                                                                                                                                                                        |
-| `unavailable` | The section failed, or a live source failed or its hits failed their check before the answer; `reason` is the error code, such as `BACKEND_UNAVAILABLE` or `INTERNAL_ERROR`, or the live source's reason.                                                                                                                                                                                                                                            |
-| `skipped`     | The section cannot answer the request: `filtered_out` under `reviewed_only` or a literal filter the section cannot apply ([literal filters](#literal-filters)), `identity` for conversations and the tracker under a token scoped below the namespace, `no_query` for conversations without words or a `contains`, `not_permitted` for live sources the caller may not search, `not_configured` for live sources when the caller has none connected. |
+| State         | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `searched`    | The section answered; `hits` counts the hits it serves.                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `partial`     | A namespace limit left readable namespaces unread, named in `namespaces`: `fanout_limit` for the fan-out (below), or `scope_ceiling` on the memory leg. The live leg when some of its sources served hits and others did not; each source's own leg says why.                                                                                                                                                                                                                                         |
+| `cut_off`     | `deadline` when the search's deadline cancelled the section, or a live source's leg missed the live deadline; `timeout` when its own bound did, such as the tracker search's.                                                                                                                                                                                                                                                                                                                         |
+| `unavailable` | The section failed, or a live source failed or its hits failed their check before the answer; `reason` is the error code, such as `BACKEND_UNAVAILABLE` or `INTERNAL_ERROR`, or the live source's reason.                                                                                                                                                                                                                                                                                             |
+| `skipped`     | The section cannot answer the request: `filtered_out` under `reviewed_only` or a literal filter the section cannot apply ([literal filters](#literal-filters)), `identity` for conversations and the tracker under a token scoped below the namespace, `no_query` for conversations without words or a `contains`, `not_permitted` for live sources the caller may not search, `not_configured` for live sources when the caller has none connected and reads no live source with a search operation. |
 
 The answer is `complete` when every leg it lists was searched or skipped for a reason the request gave, every
 source it lists is current, no source is named in `connect_to_read` or `source_withheld` and no copy was withheld; a
@@ -131,7 +131,7 @@ that answered, and their matches stay.
 | `bodies`           | `excerpt` (default, 200 characters; a decision or constraint row as stored), `full`, `unit`, `none`.                                                                                                                                                                                                                     |
 | `page`             | The `page` of an earlier response's `cut.next`, `memory.cut.next` or `knowledge.cut.next` ([paging](#paging)). A `cut.next` or `knowledge.cut.next` page keeps the first call's filters. A `memory.cut.next` page takes the first call's tag fields or none: another tag filter leaves the memory section `unavailable`. |
 | `explain`          | A `why:` note per memory hit; nothing withheld.                                                                                                                                                                                                                                                                          |
-| `live`             | Default false. Add ephemeral hits from the asker's connected sources on a first-page search without tags, excluded tags or a date window.                                                                                                                                                                                |
+| `live`             | Default false. Add ephemeral hits from the asker's connected sources and the namespaces' live sources on a first-page search without tags, excluded tags or a date window.                                                                                                                                               |
 | `live_deadline_ms` | Milliseconds the live section may take, 1–600,000; unset uses `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S` ([below](#live-connected-sources)).                                                                                                                                                                                 |
 | `reviewed_only`    | Default false. Keep only the memory rows a person other than their writer verified; the other sections are not searched ([below](#reviewed-rows-only)).                                                                                                                                                                  |
 | `snippet_chars`    | 40–4,000: cut each document hit's text to a window around the match ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                               |
@@ -162,6 +162,11 @@ and hits stand for the rest. A source that fails, misses the deadline or loses i
 in the check cuts only its own hits: the other sources' hits and the indexed sections are
 served unchanged. An attempted private read still marks the whole response for
 protected-client handling.
+
+The same section also runs the search operations of the live sources in the namespaces
+the search reads, one leg per live source after the connected sources' legs, and returns
+their rows in the section's `op_results`
+([search operations](./live-queries.md#search-operations)).
 
 Coverage is bounded: Drive folders contribute direct children, and explicit file
 items do not widen to an account search. Notion checks each page's registered
@@ -424,10 +429,12 @@ answer holds or their order:
   `number` and `url`, a catalogue card's `type` and `name`, a connected source's result's
   `id` and `url`), its `namespace`, `ref`, `next` and `source_class` where it has them.
   A name that no section's hits carry answers 422 `VALIDATION_FAILED` with reason
-  `unknown_field`, before any section runs. Profile hits are not projected.
+  `unknown_field`, before any section runs. Profile hits and the live section's
+  `op_results` are not projected.
 - `format: "table"` sends each section's hits as `columns`, `rows` and `constants` in
   place of `results`; a section with no hit keeps `results: []`. Each section's
-  coverage, cut and reader block stay as they are.
+  coverage, cut and reader block, and the live section's `op_results`, stay as they
+  are.
 
 Over MCP, the text of a hit copied from outside Loom or read live is fenced in a shaped
 answer as in a whole one ([provenance](provenance.md#copied-text-reaching-a-model)).
@@ -715,7 +722,8 @@ kinds; sent together, a source must hold both. `date: "created"` makes `since` a
 time is left out and counted in `coverage.trimmed.no_created_at`
 ([filtering by date](./knowledge.md#filtering-by-date)). The knowledge section applies
 them, the catalogue section `sources` and `kinds` (a date window skips it), and the live
-section asks only the selected sources. Memory, profile, conversations and tracker hold
+section asks only the selected connected sources and runs no live source's search
+operation. Memory, profile, conversations and tracker hold
 no source's documents, so under `sources` or `kinds` they are `skipped` with
 `filtered_out`, which leaves the answer `complete` and its summary with no absence
 sentence. `coverage.sources` then lists the selected sources alone, so a source left out

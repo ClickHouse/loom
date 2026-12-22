@@ -29,6 +29,10 @@ three statements whatever the number of registrations, and an index line of each
 registration and operation, which holds no probe state, once every live replica runs
 `schema_cards.CATALOG_LINES_MIGRATION`.
 
+`write_probe` stores what a golden-parameter probe found on its operation's row, which the
+card shows: the check worker's probe phase calls it, under the namespace's registration
+claim.
+
 The live plane loads no knowledge module at import time: each is imported in the
 function that uses it.
 """
@@ -38,10 +42,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import time
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from clickhouse_connect.datatypes.registry import get_from_name
@@ -57,7 +63,7 @@ from server.core.background import (
 )
 from server.core.ch import set_query_tag
 from server.core.ch_errors import error_code
-from server.core.datetimes import utc_now
+from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import (
     BackendUnavailableError,
     ChecksRequiredError,
@@ -70,13 +76,14 @@ from server.core.ttl_cache import MISS, TtlCache
 from server.live.app import broker, checklist, registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import cards as schema_cards
-from server.live.domain import checks, outcomes, schema_text
+from server.live.domain import checks, outcomes, probes, schema_text
 from server.live.domain.cards import ColumnValues
-from server.live.domain.model import Operation, SourceRow
+from server.live.domain.model import SYSTEM_ACTOR, Operation, SourceRow
 from server.live.store import remote_clickhouse, specs
-from server.live.store.specs import ActiveOp
+from server.live.store.specs import ActiveOp, DueOp
 from server.llm import customer
-from server.memory.app.provenance import acting_as
+from server.memory.app.provenance import acting_as, writer_actor
+from server.observability import audit
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -653,6 +660,74 @@ def schedule_refresh(org: str, ns: str, name: str, *, catalogue: bool = False) -
     register_deferred_task(
         detached_task(_refresh_soon(org, ns, name, catalogue=catalogue), name="live-cards")
     )
+
+
+# ---- the probe write
+
+
+def probe_spacing_s() -> int:
+    """The least whole seconds between two probes of one operation, which the due read and
+    the write both take: a pass that starts a little early still probes, and a second
+    write within it finds the first."""
+    return math.ceil(0.9 * settings.source_probe_interval_seconds)
+
+
+async def write_probe(
+    row: SourceRow, op: DueOp, outcome: probes.ProbeOutcome, *, at: datetime
+) -> bool | None:
+    """Store what a probe of `op` on the registration `row` found at `at`: whether its
+    state or reason changed, which is audited as `live.probe`, or None when nothing was
+    written. Written under the namespace's registration claim, waited for up to
+    `registrations.WRITE_WAIT_S`, through the one write path; nothing is written when,
+    under the claim, the registration is removed, re-added, rotated or serves another
+    spec, the operation's row is not active, or another write probed it within
+    `probe_spacing_s`. Raises ErasureRunningError while an erasure of the namespace runs
+    or has run since the call."""
+    started = int(time.time())
+    org, ns, name = row.key
+    op_id = op.operation.id
+    async with registrations.writing(org, ns, wait_s=registrations.WRITE_WAIT_S):
+        head = await registrations.row(org, ns, name, fresh=True)
+        # A rotation or a re-add keeps the id and the spec, and may name another login
+        # or target: the probe ran under the generation `row` holds.
+        if (
+            head is None
+            or head.deleted
+            or head.source_id != row.source_id
+            or head.generation != row.generation
+            or head.active_spec != op.spec_digest
+        ):
+            return None
+        stored = await specs.op_row(org, ns, name, op.spec_digest, op_id)
+        if (
+            stored is None
+            or stored["state"] != "active"
+            or stored["deleted"]
+            or (as_aware_utc(at) - as_aware_utc(stored["probed_at"])).total_seconds()
+            < probe_spacing_s()
+        ):
+            return None
+        written = specs.probe_row(stored, outcome, actor=writer_actor(SYSTEM_ACTOR), now=at)
+        await registrations.write(org, ns, started, specs=[written])
+    if (stored["probe_state"], stored["probe_reason"]) == (outcome.state, outcome.reason):
+        return False
+    log.info("live probe %s/%s/%s: %s %s", org, row.source_id, op_id, outcome.state, outcome.reason)
+    await audit.emit(
+        "live.probe",
+        org=org,
+        namespace=ns,
+        actor=SYSTEM_ACTOR,
+        subject={
+            "source_id": row.source_id,
+            "source_name": name,
+            "operation": op_id,
+            "spec_digest": op.spec_digest,
+            "state": outcome.state,
+            "reason": outcome.reason,
+            "consecutive_failures": written["consecutive_failures"],
+        },
+    )
+    return True
 
 
 # ---- the catalogue cards

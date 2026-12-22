@@ -9098,7 +9098,6 @@ export interface KnowledgeGetInput {
   lines?: LineRange | null;
   chars?: CharRange | null;
   reply_unit?: "chars" | "passages" | null;
-  fields?: string[] | null;
   include_hidden?: boolean;
   include_turns?: boolean;
   turns_cursor?: string | null;
@@ -9360,6 +9359,19 @@ export interface KnowledgeIngestCancelOutput {
   found: boolean;
   state?: string;
   cancelled?: boolean;
+}
+
+export interface KnowledgeIngestRetryInput {
+  org: string;
+  namespace: string;
+  ingestion_id: string;
+}
+
+export interface KnowledgeIngestRetryOutput {
+  found: boolean;
+  state?: string;
+  retried?: boolean;
+  next_attempt_at?: string | null;
 }
 
 export interface KnowledgeIngestStatusInput {
@@ -10873,9 +10885,6 @@ export interface KnowledgeSearchInput {
   /** Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. Empty runs  */
   live_sources?: LiveSourceRef[];
   coverage?: "summary" | "full";
-  snippet_chars?: number | null;
-  fields?: string[] | null;
-  format?: "objects" | "table";
   lifecycle?: "include" | "down_rank" | "exclude_archived";
   machine_authored?: "demote" | "include" | "exclude";
   include_hidden?: boolean;
@@ -10915,7 +10924,6 @@ export interface SearchHit {
   span_end?: number;
   span_similarity?: number;
   siblings_folded?: number;
-  snippet_truncated?: boolean;
   alternates?: Alternate[];
   agent?: string;
   session_id?: string;
@@ -10988,9 +10996,6 @@ export interface KnowledgeLiveResults {
   results?: KnowledgeLiveHit[];
   sources?: LiveSourceOutcome[];
   reason?: "" | "not_declared" | "not_served";
-  columns?: string[] | null;
-  rows?: unknown[][] | null;
-  constants?: Record<string, unknown> | null;
 }
 
 export interface KnowledgeLiveHit {
@@ -11041,9 +11046,6 @@ export interface KnowledgeSearchOutput {
   applied?: Applied[];
   dedupe_collapsed?: Record<string, number>;
   abstain_code?: string | null;
-  columns?: string[] | null;
-  rows?: unknown[][] | null;
-  constants?: Record<string, unknown> | null;
 }
 
 export interface KnowledgeSourceCrawlOptions {
@@ -11575,6 +11577,10 @@ export interface KnowledgeSourceSync {
   checks_held_total?: number;
   /** How many credential-shaped values the source's documents hold aside (`hold` secret policy), counted to 201: `knowledge.source.held` lists them. `knowledge.sourc */
   held_now?: number | null;
+  /** The dependency the source's sync waits for while it does not answer; null when none is held. */
+  dependency_hold?: DependencyHoldOut | null;
+  /** The source's failed items by class; null before a turn that read its waits, and for a source whose copies are in a mirror. */
+  failed_counts?: FailedCountsOut | null;
   /** Which bound cut the last sync pass short: documents (the worker pass's document limit), time (the worker pass's time limit), rate_limited (the source limited th */
   cut_reason?: string;
   pending_extract?: number;
@@ -11592,6 +11598,26 @@ export interface KnowledgeSourceSyncFields {
   redactions?: Record<string, number>;
   /** Documents not sent: their record does not have the shape the profile needs, so none of it left the worker. */
   refused?: number;
+}
+
+export interface DependencyHoldOut {
+  /** The dependency that did not answer: embedder, extractor, store or upstream. */
+  dependency?: string;
+  /** When the outage was first confirmed, ISO UTC. */
+  since?: string;
+  /** When the hold ends and the next try starts, ISO UTC. */
+  until?: string;
+  /** The hold's length in seconds, doubling on each renewal. */
+  backoff_s?: number;
+}
+
+export interface FailedCountsOut {
+  /** Items given up for their own failure. */
+  item?: number;
+  /** Items given up while a dependency (the embedder, an extractor, the store, the upstream) did not answer. */
+  dependency?: number;
+  /** Items waiting for another try, those a retry or a recovery re-queued included. */
+  queued?: number;
 }
 
 export interface KnowledgeSourceDocument {
@@ -12009,6 +12035,8 @@ export interface OrgSourceRow {
   detail?: string;
   rate?: KnowledgeSourceRate | null;
   can_retry?: boolean;
+  /** The source's failed items by class, as knowledge.source.list shows them; null for a source a worker syncs, a mirrored source, and before a turn that read its wa */
+  failed_counts?: FailedCountsOut | null;
 }
 
 export interface OrgLiveRow {
@@ -12388,6 +12416,8 @@ export interface KnowledgeSourceSyncNowInput {
   full?: boolean;
   /** Ask for a full sync pass that may retire every copy the source's listing no longer names, whatever share of the source they are: the one sync pass that starts w */
   accept_absent?: boolean;
+  /** Give the source's items given up with these failure classes (`dependency`, `item`) one more try in the next full listing. Default null: no re-queue. */
+  retry?: Array<"item" | "dependency"> | null;
   /** Ask the worker's next turn of a source assigned to a worker subject to qualify its spec, its access probe included; namespace admins only, and sent without `ful */
   qualify?: boolean;
   /** With `qualify`: the SHA-256 of a revision of the source's spec, mounted beside the assigned one on a worker that holds both, to qualify before `knowledge.source */
@@ -12401,6 +12431,8 @@ export interface KnowledgeSourceSyncNowOutput {
   starts_after?: string;
   /** What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. */
   copies?: string;
+  /** With `retry`: the items of each class asked for that get one more try, counted when the request was recorded. A class asked for while a retry request for anothe */
+  requeued?: Record<string, number> | null;
 }
 
 export interface RungChoice {
@@ -14191,6 +14223,37 @@ export interface LiveCheckItem {
   subject?: string;
 }
 
+export interface LivePendingSpec {
+  digest: string;
+  diff: LiveSpecDiff;
+  hosts_added?: string[];
+  set_by?: string;
+  set_at?: string | null;
+}
+
+export interface LiveSpecDiff {
+  added?: string[];
+  changed?: string[];
+  removed?: string[];
+  changes?: LiveOpChange[];
+  header?: LiveHeaderChange | null;
+}
+
+export interface LiveOpChange {
+  id: string;
+  change: "added" | "changed" | "removed";
+  fields?: string[];
+  before?: Record<string, unknown> | null;
+  after?: Record<string, unknown> | null;
+  widens_audience?: boolean;
+}
+
+export interface LiveHeaderChange {
+  fields?: string[];
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
+}
+
 export interface LiveSourceRow {
   name: string;
   source_id: string;
@@ -14221,6 +14284,12 @@ export interface LiveSourceRow {
   required_filters?: Record<string, string> | null;
   ad_hoc_sql_stored?: boolean | null;
   ad_hoc_sql_off?: "deployment" | "role" | null;
+  pending?: LivePendingSpec | null;
+  breaker?: "closed" | "open" | "half_open" | null;
+  opened_at?: string | null;
+  outcomes_24h?: Record<string, number> | null;
+  org_cap?: number | null;
+  rate?: KnowledgeSourceRate | null;
 }
 
 export interface LiveSourceApproveInput {
@@ -14295,21 +14364,6 @@ export interface LiveSourceSetSpecInput {
   name: string;
   /** The spec: `operations`, each with its statement or view, typed parameters, declared columns and golden parameters, and the card texts `description` and `cards`; */
   spec: Record<string, unknown>;
-}
-
-export interface LiveOpChange {
-  id: string;
-  change: "added" | "changed" | "removed";
-  fields?: string[];
-  before?: Record<string, unknown> | null;
-  after?: Record<string, unknown> | null;
-  widens_audience?: boolean;
-}
-
-export interface LiveHeaderChange {
-  fields?: string[];
-  before?: Record<string, unknown>;
-  after?: Record<string, unknown>;
 }
 
 export interface LiveSourceSetSpecOutput {
@@ -22606,9 +22660,6 @@ export interface SearchQueryInput {
   include_turns?: boolean;
   sections?: Array<"memory" | "knowledge" | "profile" | "conversations" | "tracker" | "catalog"> | null;
   coverage?: "summary" | "full";
-  snippet_chars?: number | null;
-  fields?: string[] | null;
-  format?: "objects" | "table";
   lifecycle?: "include" | "down_rank" | "exclude_archived";
   exclude?: string[];
   dedupe?: boolean;
@@ -22631,9 +22682,7 @@ export interface SearchQueryInput {
 export interface LiveSearchResults {
   live?: true;
   results?: LiveSearchHit[];
-  columns?: string[] | null;
-  rows?: unknown[][] | null;
-  constants?: Record<string, unknown> | null;
+  rows?: LiveRowHit[];
 }
 
 export interface LiveSearchHit {
@@ -22646,13 +22695,22 @@ export interface LiveSearchHit {
   source_class?: "external";
 }
 
+export interface LiveRowHit {
+  op: string;
+  namespace: string;
+  source: string;
+  id: string;
+  title: string;
+  url: string;
+  content?: string;
+  live?: true;
+  source_class?: "external";
+}
+
 export interface SearchSection {
   results?: SearchSectionHit[];
   error?: string;
   cut?: Cut;
-  columns?: string[];
-  rows?: unknown[][];
-  constants?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
@@ -22681,9 +22739,6 @@ export interface CatalogSearchSection {
   error?: string;
   skipped?: string;
   cut_off?: string;
-  columns?: string[];
-  rows?: unknown[][];
-  constants?: Record<string, unknown>;
 }
 
 export interface CatalogSearchHit {
@@ -24846,6 +24901,7 @@ export type OpName =
   | "knowledge.grep"
   | "knowledge.ingest"
   | "knowledge.ingest_cancel"
+  | "knowledge.ingest_retry"
   | "knowledge.ingest_status"
   | "knowledge.inspect"
   | "knowledge.legal_hold.get"
@@ -25427,6 +25483,7 @@ export interface OpMap {
   "knowledge.grep": { input: KnowledgeGrepInput; output: KnowledgeGrepOutput };
   "knowledge.ingest": { input: KnowledgeIngestInput; output: KnowledgeIngestOutput };
   "knowledge.ingest_cancel": { input: KnowledgeIngestCancelInput; output: KnowledgeIngestCancelOutput };
+  "knowledge.ingest_retry": { input: KnowledgeIngestRetryInput; output: KnowledgeIngestRetryOutput };
   "knowledge.ingest_status": { input: KnowledgeIngestStatusInput; output: KnowledgeIngestStatusOutput };
   "knowledge.inspect": { input: KnowledgeInspectInput; output: KnowledgeInspectOutput };
   "knowledge.legal_hold.get": { input: KnowledgeLegalHoldGetInput; output: KnowledgeLegalHoldGetOutput };
@@ -26008,6 +26065,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.grep", group: "knowledge", method: "grep", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"include_hidden": "", "reply_offset": ""} },
   { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false, appliedFields: {"recheck_hidden": "", "transcription": ""} },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
+  { name: "knowledge.ingest_retry", group: "knowledge", method: "ingestRetry", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 120, audit: true, readOnly: false },
   { name: "knowledge.ingest_status", group: "knowledge", method: "ingestStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"check_texts": "", "decisions_of": "", "document_budget_bytes": "", "finding": "", "sample_cursor": "", "section_budget_bytes": "", "reply_offset": ""} },
   { name: "knowledge.legal_hold.get", group: "knowledge", method: "legalHoldGet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false },

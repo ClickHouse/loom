@@ -1254,6 +1254,10 @@
               "body",
               "options"
             ],
+            "ingest_retry": [
+              "body",
+              "options"
+            ],
             "ingest_status": [
               "body",
               "options"

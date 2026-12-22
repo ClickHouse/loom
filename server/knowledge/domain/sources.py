@@ -26,7 +26,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Literal, NamedTuple
 
 from server.core.errors import BadConfigError, ValidationError
-from server.knowledge.domain import recording_scope
+from server.knowledge.domain import failures, recording_scope
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.refusal_text import shown, unknown_keys
 from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
@@ -1240,8 +1240,9 @@ BUDGET_UNAVAILABLE = "upstream_budget_unavailable"
 # The statuses of a last turn that did not fail, in both modes: `provider_removed` ends
 # only a meet recording source's turn, which the sync does not count as failed, and
 # `upstream_budget_unavailable` a turn that sent nothing while the budget store did not
-# answer, which the next pass tries again.
-PASSED_STATUSES = ("", "ok", "provider_removed", BUDGET_UNAVAILABLE)
+# answer, which the next pass tries again; `dependency_hold` a turn a dependency outage
+# stopped, which charged no item and tries again once the hold ends.
+PASSED_STATUSES = ("", "ok", "provider_removed", BUDGET_UNAVAILABLE, "dependency_hold")
 
 # The files of one source whose write a required regression suite holds are recorded
 # in its sync state up to this many; past it a held file is counted and not recorded.
@@ -1251,11 +1252,12 @@ CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely 
 
 # The parts of a stored sync state a reader sees, with their types. The rest (`full`,
 # `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
-# `request_idle_at`, `push_delivered_at`, `cut_at`, and a page store's `child_pages`) is
-# the worker's own bookkeeping, a removed source's `removal` the governance pass's
-# (`REMOVAL_MARK`), and an assigned source's `rate_budget` its admin's declared rate,
-# which inspect answers to an admin. `checks_held` and `checks_held_total` are derived
-# from the stored record of held files (`sync_of`).
+# `retry_classes`, `retry_for`, `request_idle_at`, `push_delivered_at`, `cut_at`, and a
+# page store's `child_pages`) is the worker's own bookkeeping, a removed source's
+# `removal` the governance pass's (`REMOVAL_MARK`), and an assigned source's
+# `rate_budget` its admin's declared rate, which inspect answers to an admin.
+# `checks_held` and `checks_held_total` are derived from the stored record of held files
+# (`sync_of`).
 SYNC_FIELDS: dict[str, type] = {
     "requested_at": str,
     "last_synced_at": str,
@@ -1293,6 +1295,9 @@ SYNC_FIELDS: dict[str, type] = {
     "secrets_masked": int,
     "secrets_held": int,
     "documents_refused": int,
+    # The dependency a held turn waits for, shown while the status names it
+    # (`dependency_hold_of`). The failed items by class are counted when read (`sync_of`).
+    "dependency_hold": dict,
     # The links the last turn's writes stored, tombstoned, refused for an attribute or an
     # address, cut at the per-item cap, and refused by the relation registry by reason.
     "links_written": int,
@@ -1345,8 +1350,14 @@ def sync_of(detail: str) -> dict[str, Any]:
 
 
 def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
-    """`sync_of` of a stored sync state already decoded."""
+    """`sync_of` of a stored sync state already decoded. The failed items by class are
+    counted from the waits it keeps (`failures.failed_counts`), so a build that rewrites
+    the waits and knows no counts never leaves stale ones beside them."""
     shown = {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
+    if dependency_hold_of(state) is None:
+        shown.pop("dependency_hold", None)
+    if isinstance(waits := state.get("file_waits"), dict):
+        shown["failed_counts"] = failures.failed_counts(waits)
     shown.update(recording_scope.window_shown(state.get("window_cursor")))
     cut_at = state.get("cut_at")
     of_last_turn = isinstance(cut_at, str) and cut_at == state.get("last_synced_at")
@@ -1359,6 +1370,17 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
     if isinstance(blocked, list) and (reasons := [r for r in blocked if isinstance(r, str)]):
         shown["status"], shown["reason"] = "blocked", reasons[0]
     return shown
+
+
+def dependency_hold_of(state: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The dependency hold a sync state records, while its status names it: a build that
+    knows no hold rewrites the status and leaves the key, which then holds nothing, and so
+    does a hold a turn set after a turn-wide status ended it (a rate limit, a refused
+    credential: `TurnResult.set_dependency_hold`)."""
+    held = state.get("dependency_hold")
+    if not isinstance(held, dict) or state.get("status") != "dependency_hold":
+        return None
+    return held
 
 
 def checks_held_shown(state: dict[str, Any]) -> dict[str, Any]:
@@ -1448,8 +1470,9 @@ def full_request_waits(
 
 
 # What a namespace's readers see of a mirrored source's sync: never its counts, its
-# reasons or its error text, which describe what the mirror holds.
-_MIRRORED_SYNC_SHOWN = frozenset({"requested_at", "last_synced_at", "status"})
+# reasons or its error text, which describe what the mirror holds. Its upstream hold, a
+# dependency and its times, describes none of it.
+_MIRRORED_SYNC_SHOWN = frozenset({"requested_at", "last_synced_at", "status", "dependency_hold"})
 # What the extraction leg records about documents that wait. With mining off none
 # waits and the leg leaves the source out, so the stored values describe nothing.
 _WAITING_TO_BE_MINED = frozenset({"pending_extract", "extract_error"})
@@ -1565,6 +1588,7 @@ __all__ = [
     "channel_ids",
     "check_filters",
     "config_from_items",
+    "dependency_hold_of",
     "discovers_org_wide",
     "fits_id_list",
     "full_request_waits",

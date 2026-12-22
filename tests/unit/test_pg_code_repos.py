@@ -644,7 +644,7 @@ async def test_a_table_already_rebuilt_is_copied_with_no_token_and_its_keys_logg
 
     with caplog.at_level(logging.WARNING):
         assert await page.insert(Conn(sent)) == 3
-    assert f"{ORG}/code-a" in caplog.text and "enter its token again" in caplog.text
+    assert f"{ORG}/code-a" in caplog.text and "add it again with its token" in caplog.text
     for namespace in ("code-b", "code-c", "code-d"):
         assert f"{ORG}/{namespace}" not in caplog.text
 

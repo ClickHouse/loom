@@ -34,6 +34,7 @@ from server.core.secrets_at_rest import seal
 from server.knowledge.app import (
     catalog_stats,
     catalog_tags,
+    dependency_holds,
     extractors,
     legal_holds,
     source_gate,
@@ -44,7 +45,7 @@ from server.knowledge.app import (
     writes,
 )
 from server.knowledge.app import sources as source_ops
-from server.knowledge.domain import access_list, convert, section_split
+from server.knowledge.domain import access_list, convert, failures, section_split
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_set_of
 from server.knowledge.domain.removals import listing_digest
@@ -410,7 +411,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def _capabilities(url: str) -> extractors.Capabilities:
         w.capability_calls += 1
         if w.extractor_down:
-            raise extractors.ExtractorUnavailable("the extractor is unreachable")
+            raise extractors.ExtractorUnavailable("the extractor is unreachable", url=url)
         return extractors.Capabilities(name="x", formats=frozenset(w.declared), max_bytes=10**9)
 
     async def _extract(data: bytes, **kw: Any) -> Artifact:
@@ -1565,6 +1566,8 @@ def test_a_write_cut_before_its_chunks_is_done_again(
 
 
 def test_an_extractor_whose_capabilities_cannot_be_read_holds_the_turn(world: _World) -> None:
+    """A service whose capabilities cannot be read and which its check confirms down is
+    held from the first pass: the files routed to it wait, the others are written."""
     world.extractor_down = True
     world.files = [
         _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
@@ -1573,7 +1576,8 @@ def test_an_extractor_whose_capabilities_cannot_be_read_holds_the_turn(world: _W
     for _ in range(4):
         asyncio.run(source_sync.run_sync())
         detail = _detail(world)
-        assert detail["status"] == "failed" and "extractor_unavailable" in detail["error"]
+        assert detail["status"] == "dependency_hold", detail.get("error")
+        assert detail["dependency_hold"]["dependency"] == "extractor"
         # The whole format is down, which is the turn's: no file is given up on.
         assert world.states["decks"]["state_value"] == ""
         assert detail["unconverted"] == 0
@@ -2847,7 +2851,7 @@ def test_a_failing_extraction_is_given_up_after_its_tries_until_rewritten(
     assert (detail["extract_error"], detail["pending_extract"]) == ("not_run", 1)
     asyncio.run(source_sync.run_sync())
     result = asyncio.run(source_sync.run_sync())
-    assert len(world.mined) == source_sync._WAIT_PASSES and result.unextracted == 1
+    assert len(world.mined) == failures.GIVE_UP_PASSES and result.unextracted == 1
     detail = _detail(world)
     assert (detail["mined"], detail["extract_waits"], detail["pending_extract"]) == (
         {DOC1: _at(world, DOC1)},
@@ -2856,12 +2860,12 @@ def test_a_failing_extraction_is_given_up_after_its_tries_until_rewritten(
     )
     # Given up on that revision: a later pass does not try it again.
     asyncio.run(source_sync.run_sync())
-    assert len(world.mined) == source_sync._WAIT_PASSES
+    assert len(world.mined) == failures.GIVE_UP_PASSES
     # Written again, it is tried afresh, and mined.
     world.mine_answer = None
     world.files = [_file("doc1", DOCS, "2026-02-01T00:00:00.000Z")]
     asyncio.run(source_sync.run_sync())
-    assert len(world.mined) == source_sync._WAIT_PASSES + 1
+    assert len(world.mined) == failures.GIVE_UP_PASSES + 1
     assert (_detail(world)["pending_extract"], _detail(world)["extracted"]) == (0, 1)
 
 
@@ -4581,16 +4585,18 @@ def _a_held_pdf_released(world: _World, monkeypatch: pytest.MonkeyPatch) -> None
 def test_a_released_file_keeps_its_record_while_its_extractor_cannot_be_read(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An extractor that cannot be read fails the turn and settles no file: the
-    released file keeps its record, so the turn after lists every file and writes it."""
+    """An extractor that cannot be read holds the turn and settles no file: the
+    released file keeps its record, so the turn after the service answers lists every
+    file and writes it."""
     _a_held_pdf_released(world, monkeypatch)
     world.extractor_down = True
     asyncio.run(source_sync.run_sync())
     detail = _detail(world)
-    assert detail["status"] == "failed" and "extractor_unavailable" in detail["error"]
+    assert detail["status"] == "dependency_hold", detail.get("error")
     assert list(detail["checks_held"]) == ["pdf1"]
     assert _uri("pdf1", "file") not in world.docs
     world.extractor_down = False
+    dependency_holds.service_answered("http://extractor-pdf")
     asyncio.run(source_sync.run_sync())
     assert "modifiedTime >" not in _listings(world)[-1]
     assert _uri("pdf1", "file") in world.docs and "checks_held" not in _detail(world)
@@ -5006,7 +5012,7 @@ def test_a_later_turn_s_write_at_a_noted_address_takes_the_note_away(
 
 def test_grant_retries_moves_only_spent_entries_it_accepts() -> None:
     turn = source_sync.TurnResult()
-    spent = source_sync._WAIT_PASSES
+    spent = failures.GIVE_UP_PASSES
     turn.waits = {"a": ["r", spent, "http_503"], "b": ["r", 1, "http_503"], "c": ["r", spent, "x"]}
     granted = source_sync.grant_retries(turn, lambda file_id, reason: reason == "http_503")
     assert granted == 1

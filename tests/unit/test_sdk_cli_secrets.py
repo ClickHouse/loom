@@ -216,11 +216,20 @@ def test_an_add_that_names_no_credential_sends_none_and_says_how_to_give_one(
     assert all("credential" not in body for body in server.sent(ADD))
 
 
-def test_a_failed_checklist_prints_each_failed_check_and_the_servers_words(
+@pytest.mark.parametrize(
+    ("verb", "left"),
+    [
+        ("add", "refused; nothing was registered"),
+        ("rotate", "refused; the old credential is still in use"),
+    ],
+)
+def test_a_failed_checklist_says_what_it_left_then_each_failed_check_and_the_servers_words(
     wired: Wire,
     capsys: pytest.CaptureFixture[str],
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
+    verb: str,
+    left: str,
 ) -> None:
     detail = {
         "code": "VALIDATION_ERROR",
@@ -230,15 +239,52 @@ def test_a_failed_checklist_prints_each_failed_check_and_the_servers_words(
     }
     wired(_server((422, {"detail": detail})))
     monkeypatch.setenv("LIVE_PW", CANARY)
-    code, out, err = _live(capsys, "add", "host=ch.example.com", "--credential-env", "LIVE_PW")
+    code, out, err = _live(capsys, verb, "--credential-env", "LIVE_PW")
     assert code == 1
     assert out.splitlines() == [
+        f"ev: {left}",
         "  failed: 5: The user can write.",
         "    logs.events",
         "    run: REVOKE INSERT ON logs.* FROM loom_reader",
     ]
     assert "The user can write; nothing was stored." in err
     assert _shown_nowhere(out, err, caplog)
+
+
+def test_credentialless_readd_sends_no_credential(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An add with no credential option reads no input and no variable and sends no
+    credential; the server decides whether one is needed, and only its
+    `credential_required` refusal adds the two options to its words."""
+
+    class Unread(io.StringIO):
+        def read(self, *_: object) -> str:
+            raise AssertionError("standard input was read")
+
+    monkeypatch.setattr("sys.stdin", Unread())
+    monkeypatch.setenv("LIVE_PW", CANARY)
+    moved = {"code": "VALIDATION_ERROR", "message": "send the credential again to change the host"}
+    other = {"code": "VALIDATION_ERROR", "message": "limits: out of range", "reason": "limits"}
+    server = wired(
+        _server(
+            _row(),
+            (422, {"detail": {**moved, "reason": "credential_required"}}),
+            (422, {"detail": other}),
+        )
+    )
+    assert _live(capsys, "add", 'limits:={"max_execution_s": 20}')[0] == 0
+    assert [
+        {k: v for k, v in b.items() if k in {"name", "limits", "credential"}}
+        for b in server.sent(ADD)
+    ] == [{"name": "ev", "limits": {"max_execution_s": 20}}]
+    code, _, err = _live(capsys, "add", "host=db2.example.com")
+    assert code == 1
+    assert moved["message"] in err and cli_secrets.hint("credential") in err
+    code, _, err = _live(capsys, "add", 'limits:={"max_execution_s": 0}')
+    assert code == 1
+    assert other["message"] in err and cli_secrets.hint("credential") not in err
+    assert all("credential" not in body for body in server.sent(ADD))
 
 
 def test_a_leftover_argument_is_refused_unless_it_is_another_fields_token() -> None:

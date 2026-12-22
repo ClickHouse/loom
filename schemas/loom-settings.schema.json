@@ -4286,7 +4286,7 @@
           "default": 100,
           "minimum": 1,
           "type": "integer",
-          "description": "Live hits across all registrations of one search, and the per-provider page bound. An admin limit: raise it only after every replica runs a build without the old bound of 10."
+          "description": "Live hits across all connected registrations of one search, and the per-provider page bound; the rows of the live sources' search operations have a budget of their own of this size. An admin limit: raise it only after every replica runs a build without the old bound of 10."
         },
         "knowledge_live_search_max_items": {
           "default": 4,
@@ -4298,7 +4298,7 @@
           "default": 16,
           "minimum": 1,
           "type": "integer",
-          "description": "Connected registrations one live search runs, each as its own leg in parallel; a further one reads `skipped: source_limit`. An admin limit: raise it only after every replica runs a build without the old bound of 3."
+          "description": "Connected registrations one live search runs, each as its own leg in parallel, and apart from them as many live sources whose search operations it runs; a further one of either reads `skipped: source_limit`. An admin limit: raise it only after every replica runs a build without the old bound of 3."
         },
         "knowledge_live_search_response_max_bytes": {
           "default": 1048576,
@@ -4715,6 +4715,13 @@
           "type": "integer",
           "description": "Seconds after which a source's next pass lists every file, not only those changed since the last one: what finds a file trashed or moved out of a folder."
         },
+        "knowledge_source_sync_held_interval_seconds": {
+          "default": 60,
+          "maximum": 300,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Seconds between passes while an embedder or store outage holds the sync: the next pass asks again soon after the hold's backoff (at most 300 s) ends."
+        },
         "knowledge_source_sync_idle_interval_seconds": {
           "default": 1800,
           "minimum": 60,
@@ -5104,7 +5111,7 @@
         "live_registration_check_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Run the live_registration_check worker, which runs each live source's checklist again. Off, no source is checked again, so each stops serving at its check's maximum age."
+          "description": "Run the live_registration_check worker, which runs each live source's checklist again and probes its approved operations. Off, no source is checked again, so each stops serving at its check's maximum age, and no operation is probed."
         },
         "live_registration_check_max_age_s": {
           "default": 7200,
@@ -8788,6 +8795,13 @@
           "maximum": 30,
           "type": "number",
           "description": "Seconds one email's whole send may take, from when it is queued, at most 30; past it the email is reported not sent (an invitation's link is shown to pass on, a join request waits in the dashboard), inside the dashboard's 60 s request."
+        },
+        "source_probe_interval_seconds": {
+          "default": 300,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between two golden-parameter probes of one approved operation of a ready live source; the live_registration_check worker passes every 60 s and probes the operations this spacing makes due."
         },
         "sql_surface_pg_ca_pem": {
           "default": "",
