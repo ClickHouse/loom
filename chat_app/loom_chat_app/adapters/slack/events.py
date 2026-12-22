@@ -13,7 +13,7 @@ import json
 import random
 from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import websockets
 from websockets.asyncio.client import ClientConnection
@@ -25,6 +25,11 @@ from loom_chat_app.adapters.slack.calls import PlatformError, WebApi
 NAME: Final = "slack"
 FRAME_MAX: Final = 2**20
 RECONNECT_MAX_S: Final = 30.0
+# The message subtypes that are not a new message, by the event kind they map to.
+_SUBTYPE_KINDS: Final[Mapping[str, Literal["edit", "deleted"]]] = {
+    "message_changed": "edit",
+    "message_deleted": "deleted",
+}
 
 
 def to_event(payload: Mapping[str, Any], envelope_id: str) -> PlatformEvent | None:
@@ -35,7 +40,7 @@ def to_event(payload: Mapping[str, Any], envelope_id: str) -> PlatformEvent | No
     if event.get("channel_type") != "im":
         return None
     subtype = str(event.get("subtype") or "")
-    kind = {"message_changed": "edit", "message_deleted": "deleted"}.get(subtype, "direct")
+    kind: Literal["direct", "edit", "deleted"] = _SUBTYPE_KINDS.get(subtype, "direct")
     # An edit carries the message as it now reads, a deletion the message as it was.
     inner = {"edit": "message", "deleted": "previous_message"}.get(kind)
     message = event.get(inner) if inner else event
@@ -49,7 +54,7 @@ def to_event(payload: Mapping[str, Any], envelope_id: str) -> PlatformEvent | No
     bot_id = str(message.get("bot_id") or "")
     thread_ts = str(message.get("thread_ts") or "")
     return PlatformEvent(
-        kind,  # type: ignore[arg-type]
+        kind,
         NAME,
         str(payload.get("team_id") or event.get("team") or ""),
         str(event.get("channel") or ""),

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
 
 import httpx
 import pytest
 from loom_chat_app import inventory
-from loom_chat_app.adapters.base import MessageRef, Posted, Target
+from loom_chat_app.adapters.base import POST_TYPE, MessageRef, Posted, Target
 from loom_chat_app.adapters.slack import SlackAdapter, blocks, calls, events
 from loom_chat_app.adapters.slack.calls import PlatformError, WebApi
 from loom_chat_app.renderer import ir
@@ -78,6 +79,13 @@ async def test_a_post_carries_the_payload_the_thread_and_the_app_s_metadata() ->
     }
     assert "<" not in json.dumps(body)
     assert api.requests[0].headers["Authorization"] == "Bearer bot-token"
+
+
+def test_the_answer_post_the_chat_source_test_reads_carries_the_app_s_mark() -> None:
+    # Loom's own suite checks that its chat source leaves this post out of its copies.
+    posted = Path(__file__).parents[1] / "fixtures" / "posts" / "answer_as_returned.json"
+    post = json.loads(posted.read_text(encoding="utf-8"))
+    assert post["metadata"]["event_type"] == POST_TYPE
 
 
 async def test_a_post_of_anything_but_an_inventory_answer_is_refused() -> None:
@@ -177,6 +185,21 @@ async def test_a_person_is_read_once_and_kept_for_ten_minutes(
     now[0] += 2
     assert (await platform.person("U1")).email_verified is False
     assert [s["user"] for s in api.sent("users.info")] == ["U1", "U1"]
+
+
+async def test_a_person_whose_entry_expired_is_forgotten_at_the_next_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [1000.0]
+    monkeypatch.setattr("loom_chat_app.adapters.slack.adapter.time.monotonic", lambda: now[0])
+    api = Api(**{"users.info": lambda r: ok(user={"id": r.url.params["user"]})})
+    platform = adapter(api)
+    await platform.person("U1")
+    now[0] += 300
+    await platform.person("U2")
+    now[0] += 300
+    await platform.person("U3")
+    assert list(platform._people) == ["U2", "U3"]
 
 
 async def test_message_picks_the_reply_by_its_key_not_its_place() -> None:

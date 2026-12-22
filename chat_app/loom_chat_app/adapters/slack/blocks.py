@@ -1,8 +1,9 @@
 """A neutral document as the platform's message payload: blocks, a plain-text fallback
 and no link or media previews.
 
-Every text the payload carries is escaped (`&`, `<`, `>`), the platform's documented
-escaping, so no answer or name can write a broadcast, group or user mention.
+The markdown and the plain-text fallback are escaped (`&`, `<`, `>`), the platform's
+documented escaping, and text and small print go out as `plain_text`, which the platform
+never parses, so no answer or name can write a broadcast, group or user mention.
 """
 
 from __future__ import annotations

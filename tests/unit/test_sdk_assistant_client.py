@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import traceback
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -755,16 +756,24 @@ def test_a_request_id_is_sent_as_given_and_one_the_server_would_not_keep_is_repl
     assert "sending a generated id" in caplog.text and "not a token!" not in caplog.text
 
 
-def test_on_behalf_of_names_the_person_and_extra_headers_never_replace_the_sdk_s_own() -> None:
+@pytest.mark.parametrize("case", [str, str.lower])
+def test_on_behalf_of_names_the_person_and_extra_headers_never_replace_the_sdk_s_own(
+    case: Callable[[str], str],
+) -> None:
+    spoofed = ("User-Agent", "X-Request-Id", "X-Loom-On-Behalf-Of", "X-Loom-Namespace", "Accept")
     headers = _sent_headers(
         on_behalf_of="person@example.com",
         request_id="rid-1",
-        extra_headers={"X-Trace": "t-1", "User-Agent": "spoof", "X-Request-Id": "spoof"},
+        extra_headers={"X-Trace": "t-1", **{case(name): "spoof" for name in spoofed}},
     )
+    # One line each: a server reads the first of two, so a second would be the caller's.
+    assert all(len(headers.get_list(name)) == 1 for name in spoofed)
     assert headers["X-Loom-On-Behalf-Of"] == "person@example.com"
     assert headers["X-Trace"] == "t-1"
     assert headers["X-Request-Id"] == "rid-1"
-    assert headers["User-Agent"] != "spoof" and headers["User-Agent"].startswith("loom-")
+    assert headers["X-Loom-Namespace"] == "handbook"
+    assert headers["Accept"] == "text/event-stream"
+    assert headers["User-Agent"].startswith("loom-")
     assert headers["Authorization"] == "Bearer k"
     assert "X-Loom-On-Behalf-Of" not in _sent_headers()
 

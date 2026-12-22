@@ -20,9 +20,11 @@ class Refused:
 
 
 def asker_for(person: Person) -> Asker | Refused:
-    """The person as Loom's subject, their verified email casefolded; refused when the
-    platform verified none, or one a request header cannot carry."""
-    email = person.email.strip().casefold()
+    """The person as Loom's subject, their verified email lower-cased; refused when the
+    platform verified none, or one a request header cannot carry. The email is tested as
+    the platform holds it: folding first would turn a non-ASCII address, such as one
+    with a long s or a sharp s, into another person's ASCII one."""
+    email = person.email.strip()
     if not (person.email_verified and email and email.isascii() and email.isprintable()):
         return Refused("unmapped", "no_verified_email")
-    return Asker("person", email)
+    return Asker("person", email.lower())

@@ -411,9 +411,9 @@ may not have been read. `request_id` is sent as `X-Request-Id`, so the answer's 
 row is found by the caller's own id; one the server would not keep is replaced by a
 generated id, with a warning. `on_behalf_of` sends `X-Loom-On-Behalf-Of`, which a
 trusted caller's token uses to ask acting for that person, and `extra_headers` adds
-headers of the caller's own: neither replaces a header the SDK sets, and a header value
-a request cannot carry, or an `Authorization`, raises the `input` `LoomError` before
-anything is sent. A `loom.text_retry` event voids the text streamed so far: the pieces
+headers of the caller's own: one named like a header the SDK sets, in any letter case,
+is left out, so neither replaces one, and a header value a request cannot carry, or an
+`Authorization`, raises the `input` `LoomError` before anything is sent. A `loom.text_retry` event voids the text streamed so far: the pieces
 already yielded stay yielded, and `AssistantAnswer.text` holds only the text written
 after it. With `progress=True` the stream also yields an `AssistantProgress` (`steps`)
 at each `loom.step` and an `AssistantTextRetry` at each `loom.text_retry`, in stream

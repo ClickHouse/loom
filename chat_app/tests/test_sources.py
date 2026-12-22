@@ -1,8 +1,9 @@
-"""An answer's citation markers become numbers by where they first appear, and a marker
-Loom did not verify leaves the answer."""
+"""An answer's citation markers become numbers by where they first appear, a marker Loom
+did not verify leaves the answer, and a statement the answer shows stays as written."""
 
 from __future__ import annotations
 
+import pytest
 from loom.assistant import AssistantCitation
 from loom_chat_app import sources
 
@@ -36,3 +37,14 @@ def test_a_citation_the_answer_never_marks_is_not_listed() -> None:
 def test_a_date_that_does_not_parse_leaves_the_month_out() -> None:
     odd = AssistantCitation("doc", "[doc:x]", True, title="Notes", date="last spring")
     assert sources.number("See [doc:x].", [odd]) == ("See [1].", "[1] Notes")
+
+
+STATEMENT = "```sql\nSELECT count() FROM signups\n```"
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_a_statement_stays_in_the_answer_as_written_and_is_never_listed(verified: bool) -> None:
+    ran = AssistantCitation("sql", STATEMENT, verified)
+    body, listed = sources.number(f"Signups rose 4% [doc:deploys.md]:\n{STATEMENT}", [ran, FREEZE])
+    assert body == f"Signups rose 4% [1]:\n{STATEMENT}"
+    assert listed == "[1] Deploy handbook (Mar 2026)"

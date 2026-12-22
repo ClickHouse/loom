@@ -45,13 +45,10 @@ class PlatformError(base.PlatformError):
     """A call failed. `code` is the platform's error code, such as `channel_not_found`,
     or `unreachable`; never text from the response."""
 
-    def __init__(
-        self, method: str, error: str, *, status: int = 200, retry_after_s: float | None = None
-    ) -> None:
+    def __init__(self, method: str, error: str, *, status: int = 200) -> None:
         super().__init__(error, retryable=error in _TRANSIENT or status >= 500)
         self.method = method
         self.status = status
-        self.retry_after_s = retry_after_s
 
 
 class WebApi:
@@ -77,10 +74,11 @@ class WebApi:
                 raise PlatformError(method, "unreachable") from None
             if resp.status_code != 429:
                 break
-            wait = min(_seconds(resp.headers.get("Retry-After")), self.RATE_WAIT_MAX_S)
             if retry == self.RATE_RETRIES:
-                raise PlatformError(method, "ratelimited", status=429, retry_after_s=wait)
-            await asyncio.sleep(wait)
+                raise PlatformError(method, "ratelimited", status=429)
+            await asyncio.sleep(
+                min(_seconds(resp.headers.get("Retry-After")), self.RATE_WAIT_MAX_S)
+            )
         if resp.status_code >= 500:
             raise PlatformError(method, f"http_{resp.status_code}", status=resp.status_code)
         try:

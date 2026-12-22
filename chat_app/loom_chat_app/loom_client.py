@@ -39,7 +39,7 @@ RENEW_BEFORE_S = 960
 @dataclass(frozen=True)
 class Asker:
     kind: Literal["app", "person", "automation", "unmapped"]  # app: the app asks as itself
-    subject: str = ""  # person: the verified email, casefolded
+    subject: str = ""  # person: the verified email, lower-cased
     platform_user: str = ""
 
 
@@ -61,8 +61,6 @@ class AnswerResult:
     support: str
     outcome: str
     citations: tuple[AssistantCitation, ...]
-    coverage: Mapping[str, Any] | None
-    turn_key_checked: bool | None  # None from a server that reads no turn key
 
 
 @dataclass(frozen=True)
@@ -107,7 +105,6 @@ class LoomFailure(Exception):
         next_step: str = "",
         outcome: str = "",
         request_id: str = "",
-        retry_after_s: float | None = None,
         run_id: str = "",
         retryable: bool = False,
     ) -> None:
@@ -118,7 +115,6 @@ class LoomFailure(Exception):
         self.next_step = next_step
         self.outcome = outcome
         self.request_id = request_id
-        self.retry_after_s = retry_after_s
         self.run_id = run_id
         self.retryable = retryable
 
@@ -129,7 +125,6 @@ class LoomFailure(Exception):
         def text(key: str) -> str:
             return str(detail.get(key) or "")
 
-        retry_after = getattr(e, "retry_after_s", None) or detail.get("retry_after_s")
         return cls(
             e.code,
             status=e.status,
@@ -137,7 +132,6 @@ class LoomFailure(Exception):
             next_step=text("next_step"),
             outcome=text("outcome"),
             request_id=e.request_id or req.request_id,
-            retry_after_s=float(retry_after) if retry_after else None,
             run_id=text("run_id"),
             # A status-0 `dependency` error: no answer came, or the response broke off
             # before its end. The SDK never resends a streamed answer, but the turn key
@@ -342,6 +336,4 @@ def _result(answer: AssistantAnswer, req: AskRequest) -> AnswerResult:
         answer.support,
         done.outcome if done else "",
         answer.citations,
-        answer.coverage,
-        done.turn_key_checked if done else None,
     )

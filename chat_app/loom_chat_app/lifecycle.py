@@ -19,7 +19,14 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from loom_chat_app import identity, inventory, logs, metrics, sources
-from loom_chat_app.adapters.base import Adapter, MessageRef, PlatformError, Posted, Target
+from loom_chat_app.adapters.base import (
+    POST_TYPE,
+    Adapter,
+    MessageRef,
+    PlatformError,
+    Posted,
+    Target,
+)
 from loom_chat_app.admission import Admission, Refuse
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.loom_client import (
@@ -191,10 +198,10 @@ class Runner:
             logs.warning(
                 "loom_failed", turn_id=turn.turn_id, request_id=turn.request_id, error=f.code
             )
-        if act.outcome == "misconfigured":
-            metrics.MISCONFIGURED_TURNS.add(1, {"reason": act.reason})
         await self.post(turn, target, act.entry, act.vars, part="note", run_id=f.run_id)
-        await self.finish(turn, "failed", act.outcome, act.reason, run_id=f.run_id)
+        settled = await self.finish(turn, "failed", act.outcome, act.reason, run_id=f.run_id)
+        if settled and act.outcome == "misconfigured":  # once per turn, as it settles
+            metrics.MISCONFIGURED_TURNS.add(1, {"reason": act.reason})
 
     async def _resume(self, turn: Turn, *, run_id: str = "") -> bool:
         """Settle from the answer an earlier attempt posted; True when the turn settled.
@@ -224,7 +231,7 @@ class Runner:
         if not await self.store.fence(turn.turn_id, self.holder, self.cfg.store.lease_ttl_s):
             raise LeaseLost(turn.turn_id)
         payload = inventory.render(self.adapter, entry_id, vars)
-        metadata = {"type": "loom_answer", "run_id": run_id, "turn_id": turn.turn_id, "part": part}
+        metadata = {"type": POST_TYPE, "run_id": run_id, "turn_id": turn.turn_id, "part": part}
         posted = await self.adapter.post(target, payload, metadata=metadata)
         if part != "progress":
             await self.store.add_posted(turn.turn_id, _item(posted, part))

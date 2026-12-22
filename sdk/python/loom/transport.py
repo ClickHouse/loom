@@ -474,6 +474,14 @@ def _caller_headers(where: str, headers: Mapping[str, str] | None) -> dict[str, 
     return given
 
 
+def merge_caller_headers(caller: Mapping[str, str], own: Mapping[str, str]) -> dict[str, str]:
+    """`own`, the headers the SDK sets, and each header of `caller` whose name none of them
+    has in any letter case. A header name is case-insensitive and a server reads the first
+    of two, so a caller's header that differs only in case would replace the SDK's."""
+    taken = {name.lower() for name in own}
+    return {**{n: v for n, v in caller.items() if n.lower() not in taken}, **own}
+
+
 # The request header that declares session protection; the server reads exactly `v1`.
 SESSION_PROTECTION_HEADER = "X-Loom-Session-Protection"
 
@@ -986,24 +994,21 @@ class Transport:
         the body is read. `read_timeout_s` bounds each read (default: the transport's
         timeout). `request_id` is sent as `X-Request-Id` when it is of the form the server
         keeps, else a new uuid is (`post_with_meta`). A header of `headers` never
-        replaces `X-Request-Id` or an identity header. A `path` that is not a path on
-        this server raises `ValueError`, and a header of `headers` that a request cannot
-        carry, or an `Authorization`, raises the `input` `LoomError` of
-        `_caller_headers`; nothing is sent for either."""
+        replaces or doubles one the SDK sets, `X-Request-Id` and the identity headers
+        among them, in any letter case. A `path` that is not a path on this server
+        raises `ValueError`, and a header of `headers` that a request cannot carry, or an
+        `Authorization`, raises the `input` `LoomError` of `_caller_headers`; nothing is
+        sent for either."""
         require_automatic_allowed(self.session_protection)
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
         self._require_path(path)
         caller = _caller_headers(path, headers)
         request_id = _request_id_to_send(path, request_id)
-        sent = {
-            **caller,
-            **self._ident_headers,
-            "Accept": "text/event-stream",
-            "X-Request-Id": request_id,
-        }
+        own = {**self._ident_headers, "Accept": "text/event-stream", "X-Request-Id": request_id}
         if roots:
-            sent["Accept-Encoding"] = "identity"
+            own["Accept-Encoding"] = "identity"
+        sent = merge_caller_headers(caller, own)
         timeout = httpx.Timeout(self._timeout_s, read=read_timeout_s or self._timeout_s)
         try:
             async with contextlib.AsyncExitStack() as stack:

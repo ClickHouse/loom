@@ -92,16 +92,16 @@ A turn runs in two leased passes:
   the asker, posts the answer and settles the turn `posted`.
 
 Each replica runs up to `limits.inflight_per_replica` turns in each pass at once. After a
-retryable failure the next attempt waits the error's `retry_after_s`, else
-`5 × 2^(attempts − 1)` seconds, at most 60 seconds either way. A Loom failure is
-retryable when the error is marked retryable, when no answer came or the response broke
+retryable failure the next attempt waits `5 × 2^(attempts − 1)` seconds, at most 60;
+after Loom answers that the turn's answer is still running, it waits
+`store.lease_ttl_s`. A Loom failure is retried when no answer came or the response broke
 off before its end (a status-0 `dependency` error, which the SDK does not resend; the
 turn key makes a resend safe), and while the token file has held no usable token
-(`NO_TOKEN`). Any other status-0 error is not retried: a refusal of the app's own
-credential, or of a request the SDK will not send, settles the turn `failed` at once, as
-a 401 does. A token the SDK refuses, such as one with a line break inside, counts as no
-token: the app keeps the token it has and logs `token_refused` once for that version of
-the file.
+(`NO_TOKEN`); [failures](#failures) lists the rest. Any other status-0 error is not
+retried: a refusal of the app's own credential, or of a request the SDK will not send,
+settles the turn `failed` at once, as a 401 does. A token the SDK refuses, such as one
+with a line break inside, counts as no token: the app keeps the token it has and logs
+`token_refused` once for that version of the file.
 
 The first attempt of a turn sets its request id, `chat-` and 24 hex characters, in the
 turn row (`set_request_id`, which keeps an id already set). Every Loom call, note and
@@ -182,16 +182,20 @@ turn; the fence still lets only the lease holder post.
 ## Asking for the person
 
 The app asks Loom as a trusted caller acting for the person who asked
-(`X-Loom-On-Behalf-Of`; see [delegation](delegation.md)), so Loom answers from what that
-person may read, and its ledger row of the answer names the person as the subject and
-the app as the party that asked.
+(`X-Loom-On-Behalf-Of`; see [delegation](delegation.md)), and Loom's ledger row of the
+answer names the person as the subject and the app as the party that asked. The answer
+is bounded by what that person may read only when the app's bot carries the
+`acting_for: strict` flag ([bot flags](../guides/tokens-and-grants.md#bot-flags)):
+without it, acting for a person is attribution, and the answer reads what the bot reads
+for everyone who can message the app.
 
 The person is their email as the platform verified it (`identity.asker_for`): the
-platform's user record must mark the email confirmed, and the email, trimmed and
-casefolded, must be printable ASCII. Without one, the app posts the `unmapped` entry to
-the asker alone, settles the turn `failed` with the outcome `refused` and the reason
-`no_verified_email`, and asks Loom nothing. A failed user lookup is retried like any
-retryable platform error.
+platform's user record must mark the email confirmed, and the email, trimmed, must be
+printable ASCII before any case change, since folding a non-ASCII address can spell
+another person's ASCII one. The app sends it lower-cased. Without one, the app posts
+the `unmapped` entry to the asker alone, settles the turn `failed` with the outcome
+`refused` and the reason `no_verified_email`, and asks Loom nothing. A failed user
+lookup is retried like any retryable platform error.
 
 The app's own token is renewed 960 seconds before it ends. Loom refuses an answer whose
 token ends sooner than an answer may run, so renewing later would leave the token's
@@ -209,8 +213,9 @@ after its text posts Loom's next step and none of the text.
 each verified citation appears, `[1]`, `[2]`, and removes the marker of a citation Loom
 did not verify. The answer entry's small print lists each number with the source's
 title, or else its reference, and its month and year when the citation's date parses:
-`[1] Deploy handbook (Mar 2026)`. An answer with no text posts the `unavailable` entry
-and settles `failed` with the reason `empty_answer`.
+`[1] Deploy handbook (Mar 2026)`. A fenced `sql` block the answer shows is a citation
+but no marker: it stays in the answer as written and is not listed. An answer with no
+text posts the `unavailable` entry and settles `failed` with the reason `empty_answer`.
 
 When the platform cannot take the whole answer, the adapter cuts it and counts what it
 left out (`Payload.omitted`); the post then ends with "The rest of this answer was left
@@ -271,8 +276,9 @@ The first chat platform's adapter, `slack`:
   so marked out of its copies.
 - **Rendering** (`blocks.render`): answer text is a `markdown` block, at most 11,000
   characters in all, cut at a line break; text is a plain section, small print a
-  context block. Every text is escaped (`&`, `<`, `>`), so no answer can write a
-  broadcast, group or user mention.
+  context block. The markdown and the plain-text fallback are escaped (`&`, `<`, `>`),
+  and text and small print go out as `plain_text`, which the platform never parses, so
+  no answer can write a broadcast, group or user mention.
 
 ## Messages
 
@@ -284,7 +290,7 @@ Every message the app posts is an entry of the message inventory,
 | `id`         | the entry's name, `^[a-z][a-z0-9_]{0,47}$`, unique                                                                                    |
 | `trigger`    | when the app posts it                                                                                                                 |
 | `visibility` | who sees it: `thread` (the conversation), `private` (the asker alone), `dm` (the asker's direct conversation with the app) or `owner` |
-| `template`   | one node per item: `text` (plain, escaped by the adapter), `markdown` (answer text) or `context` (small print)                        |
+| `template`   | one node per item: `text` (plain, never parsed as markup), `markdown` (answer text) or `context` (small print)                        |
 | `example`    | a value for each `{var}` the template names, and for no other key                                                                     |
 
 The file is refused when an id repeats, a key, node kind or visibility is unknown, a var

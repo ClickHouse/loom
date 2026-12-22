@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from loom.errors import LoomError, _set_sdk_class, from_response
+from loom.transport import merge_caller_headers
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -362,12 +363,12 @@ class AssistantClient:
         on_behalf_of: str | None = None,
         extra_headers: Mapping[str, str] | None = None,
     ) -> dict[str, str]:
-        headers = dict(extra_headers or {})
+        own: dict[str, str] = {}
         if ns := namespace or self._agent.namespace:
-            headers["X-Loom-Namespace"] = ns
+            own["X-Loom-Namespace"] = ns
         if on_behalf_of:
-            headers["X-Loom-On-Behalf-Of"] = on_behalf_of
-        return headers
+            own["X-Loom-On-Behalf-Of"] = on_behalf_of
+        return merge_caller_headers(extra_headers or {}, own)
 
     async def stream(
         self,
@@ -398,8 +399,9 @@ class AssistantClient:
         `request_id` is sent as `X-Request-Id` when it is 1 to 64 letters, digits, `.`,
         `_` or `-`, else a new uuid is. `on_behalf_of` names the person a trusted caller
         asks for (`X-Loom-On-Behalf-Of`). `extra_headers` are more headers for the
-        request; none replaces the SDK's own, and one that a request cannot carry, or an
-        `Authorization`, is refused before anything is sent.
+        request; one named like a header the SDK sets, in any letter case, is left out,
+        and one that a request cannot carry, or an `Authorization`, is refused before
+        anything is sent.
 
         `progress=True` also yields an `AssistantProgress` at each progress event, and an
         `AssistantTextRetry` when the answer voids its text so far and writes it again.

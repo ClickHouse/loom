@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import time
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Mapping
 from typing import Any, Final
 
 from loom_chat_app import inventory
 from loom_chat_app.adapters.base import (
+    POST_TYPE,
     FoundPost,
     MessageRef,
     Person,
@@ -23,7 +25,6 @@ from loom_chat_app.renderer import ir
 
 PERSON_TTL_S: Final = 600.0
 REPLIES_PAGE: Final = 200
-POST_TYPE: Final = "loom_answer"
 # What `conversations.replies` answers for a message or thread that is gone.
 _GONE: Final = frozenset({"thread_not_found", "message_not_found"})
 
@@ -51,7 +52,8 @@ class SlackAdapter:
     def __init__(self, web: WebApi) -> None:
         self._web = web
         self._events = SocketEvents(web)
-        self._people: dict[str, tuple[float, Person]] = {}
+        # (read at, person) by user id, oldest read first.
+        self._people: OrderedDict[str, tuple[float, Person]] = OrderedDict()
         self._own_bot_id = ""
 
     @property
@@ -68,16 +70,25 @@ class SlackAdapter:
         await self._events.ack(event.delivery_tag)
 
     async def person(self, user_id: str) -> Person:
-        now = time.monotonic()
         cached = self._people.get(user_id)
-        if cached is not None and now - cached[0] < PERSON_TTL_S:
+        if cached is not None and time.monotonic() - cached[0] < PERSON_TTL_S:
             return cached[1]
         user = (await self._web.call("users.info", user=user_id)).get("user")
         if not isinstance(user, Mapping):
             raise PlatformError("users.info", "invalid_response")
         found = _person(user_id, user)
-        self._people[user_id] = (now, found)
+        self._remember(user_id, found)
         return found
+
+    def _remember(self, user_id: str, person: Person) -> None:
+        """Keep `person` for `PERSON_TTL_S`, dropping every entry that expired: the
+        oldest reads come first, so the expired ones are at the front."""
+        now = time.monotonic()
+        people = self._people
+        people.pop(user_id, None)
+        while people and now - next(iter(people.values()))[0] >= PERSON_TTL_S:
+            people.popitem(last=False)
+        people[user_id] = (now, person)
 
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         # The thread's root always comes first, so the message is picked by its key.

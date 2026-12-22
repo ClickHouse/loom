@@ -3,7 +3,8 @@
 Loom checks every citation the answer writes and marks each verified or not. A verified
 citation's marker becomes `[n]`, numbered by where the marker first appears; an
 unverified one's marker is removed, so the answer never points at a source Loom could
-not confirm.
+not confirm. A fenced `sql` block is a citation too, but no marker: the statement stays
+in the answer as written, its own evidence.
 """
 
 from __future__ import annotations
@@ -48,12 +49,13 @@ def _line(n: int, c: AssistantCitation) -> str:
 def number(text: str, citations: Sequence[AssistantCitation]) -> tuple[str, str]:
     """`text` with its citation markers numbered or removed, and the numbered sources,
     one line each: `[n] <title or ref>`, then ` (<Mon YYYY>)` when the date parses."""
+    markers = [c for c in citations if c.kind != "sql" and c.text]
     verified: dict[str, AssistantCitation] = {}
-    for c in citations:
-        if c.verified and c.text and c.text in text:
+    for c in markers:
+        if c.verified and c.text in text:
             verified.setdefault(c.text, c)
-    for c in citations:
-        if c.text and c.text not in verified:
+    for c in markers:
+        if c.text not in verified:
             text = re.sub(" ?" + re.escape(c.text), "", text)
     ordered = sorted(verified.values(), key=lambda c: text.index(c.text))
     for n, c in enumerate(ordered, 1):

@@ -44,10 +44,12 @@ value from the file. The codes are `unreadable`, `not_a_mapping`, `duplicate_key
 The credential is exactly one of `loom.client_id` with `loom.key_file`, or
 `loom.token_file`, and it is the only one the app sends: no `LOOM_API_KEY`, `loom login`
 session or other credential of the host is read. Files the config names must exist when
-it loads, and are read when used, so a rotated secret is picked up. While the token file
-is empty, not UTF-8, missing, or holds a token the SDK refuses (such as one with a line
-break inside, logged as `token_refused`), the app keeps the token it last read, and asks
-nothing before the first usable one. A `ui.help_pointer` that holds a line break or
+it loads. `loom.key_file` and `loom.token_file` are read when used, so a rotated Loom
+credential is picked up; the platform's credential files are read once at start, so a
+rotated platform token takes a restart. While the token file is empty, not UTF-8,
+missing, or holds a token the SDK refuses (such as one with a line break inside, logged
+as `token_refused`), the app keeps the token it last read, and asks nothing before the
+first usable one. A `ui.help_pointer` that holds a line break or
 ends in `.`, `?` or `!` is refused with `help_pointer_form`: the app ends a note with
 "For help: <pointer>.".
 

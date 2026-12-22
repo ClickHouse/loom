@@ -105,6 +105,37 @@ async def test_an_error_posts_loom_s_next_step_and_nothing_else_of_it(
     assert misconfigured == want
 
 
+async def test_a_misconfigured_turn_counts_once_however_many_attempts_its_note_takes(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    misconfigured: Counter[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = next(r for r in ROWS if r["outcome"] == "misconfigured" and not r["in_stream"])
+    fake_loom.errors[QUESTION] = (row["status"], detail(row))
+    post = platform.post
+    failures = [PlatformError("internal_error", retryable=True)]
+
+    async def flaky(*args: Any, **kwargs: Any) -> Any:
+        if failures:
+            raise failures.pop()
+        return await post(*args, **kwargs)
+
+    monkeypatch.setattr(platform, "post", flaky)
+    runner = make_runner()
+    tid = await put(store, platform)
+    await both_passes(store, runner)
+    assert (await turn(store, tid)).state == "stored" and misconfigured == {}
+    await backend.make_due()
+    await both_passes(store, runner)
+    failed = await turn(store, tid)
+    assert (failed.state, failed.outcome) == ("failed", "misconfigured")
+    assert len(platform.posts) == 1 and misconfigured == {failed.reason: 1}
+
+
 async def test_a_completed_turn_key_with_no_answer_post_says_the_answer_was_lost(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:

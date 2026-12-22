@@ -50,6 +50,10 @@ async def test_a_direct_message_gets_one_answer_post_in_its_thread(
         {"email": ""},
         {"email": "  "},
         {"email": "ädä@example.com"},
+        # Each folds to another person's ASCII address.
+        {"email": "\u017fam@example.com"},
+        {"email": "stra\u00dfe@example.com"},
+        {"email": "\u212aate@example.com"},
         {"email": "ada\n@example.com"},
     ],
 )

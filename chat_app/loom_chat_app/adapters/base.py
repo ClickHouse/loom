@@ -5,9 +5,13 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, Protocol
+from typing import Final, Literal, Protocol
 
 from loom_chat_app.renderer import ir
+
+# The metadata type every post of the app carries. A chat source in Loom leaves a post so
+# marked out of its copies, so this is the value Loom's chat source reads.
+POST_TYPE: Final = "loom_answer"
 
 
 @dataclass(frozen=True)

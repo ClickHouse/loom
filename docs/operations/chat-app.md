@@ -10,11 +10,24 @@ person who asked. How it works is in the
 ## Loom
 
 The chat app asks as its own subject, a bot (`loom.client_id` with `loom.key_file`) or a
-token file, acting for each person by their verified email. Loom honours that only from
-a subject listed in `LOOM_TRUSTED_CALLERS`
-([configuration](../reference/configuration.md)), so add the chat app's subject there.
-Loom then answers each question from what that person may read, and its ledger row of
-the answer names the person as the subject and the chat app as the party that asked.
+token file, acting for each person by their verified email. Two steps on the Loom side
+make each answer read only what that person may read:
+
+1. List the chat app's subject in `LOOM_TRUSTED_CALLERS`
+   ([configuration](../reference/configuration.md)). Loom honours
+   `X-Loom-On-Behalf-Of` only from a subject listed there.
+2. Register the chat app's bot with the `acting_for: strict` flag:
+   `loom bot create --acting-for strict`, or `acting_for: strict` on
+   `/v1/admin/bots.create` ([bot flags](../guides/tokens-and-grants.md#bot-flags)). A
+   bot registered without it takes the flag through a replace (`--replace`), which
+   ends its earlier tokens.
+
+Without the flag, acting for a person is attribution: the ledger names the person, but
+the answer reads what the bot reads, for everyone who can message the app, a guest or
+an external member with a verified email included. `/v1/whoami` sent with the app's
+token and `X-Loom-On-Behalf-Of` reports `acting_for_mode: strict` once both steps are
+done. Either way, Loom's ledger row of an answer names the person as the subject and the
+chat app as the party that asked.
 
 ## The platform app
 
@@ -35,7 +48,8 @@ manifest asks for a scope the code does not use, or lacks one it does.
 
 Each token is a file of its own, which the config names; the config itself holds no
 secret. Both files must exist when the config loads, and a missing one refuses the
-config with `missing_key` at `platform.credential_files.<name>`.
+config with `missing_key` at `platform.credential_files.<name>`. The chat app reads them
+once at start, so a rotated platform token takes a restart.
 
 ```yaml
 platform:
