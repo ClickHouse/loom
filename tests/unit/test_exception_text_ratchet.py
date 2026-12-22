@@ -159,10 +159,10 @@ BASELINE = {
     "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync.py": 5,
     # PermissionRefused.names, a part of the upstream's answer about the source's own
-    # installation, kept by shape: each permission it holds beyond read as a key of
-    # `[a-z_]{1,64}` with the first 16 characters of its level, or UNRECOGNISED_PERMISSION
-    # for a key of another shape. It is the source's sync error, which the namespace's
-    # readers see.
+    # installation: each permission it holds beyond read, as a key of `[a-z_]{1,64}` with
+    # the first 16 characters of its level, or UNRECOGNISED_PERMISSION for a key of another
+    # shape. The joined names have no cut. They are the source's sync error, which the
+    # namespace's readers see.
     "server/knowledge/app/source_sync_github.py": 1,
     "server/knowledge/app/source_sync_notion.py": 1,
     "server/knowledge/app/source_sync_recording.py": 3,

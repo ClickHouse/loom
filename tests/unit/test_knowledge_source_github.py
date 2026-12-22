@@ -24,7 +24,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceUpdateInput,
 )
-from server.knowledge.app import source_probes
+from server.knowledge.app import source_probes, source_sync_github
 from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.kinds import github
@@ -378,9 +378,22 @@ def test_a_credential_that_is_not_an_app_s_is_refused_before_any_request(
 ) -> None:
     refused = _refusal(app.handle_knowledge_source_add(_add(key, credential="ghp_not-an-app")))
     assert (refused["code"], refused["reason"]) == ("CREDENTIAL_REFUSED", "credential_form")
-    # The fixed sentence, not the text of whatever the parser raised.
     assert refused["message"].endswith(github.CREDENTIAL_FORM)
     assert "ghp_not-an-app" not in str(refused)
+    assert hub.requests == [] and world.store.rows == {}
+
+
+def test_a_refused_credential_form_is_the_fixed_sentence_whatever_the_parser_raised(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(credential: str) -> Any:
+        raise ValueError("no key in 0xC0FFEE")
+
+    monkeypatch.setattr(source_sync_github, "application", refuse)
+    refused = _refusal(app.handle_knowledge_source_add(_add(key)))
+    assert (refused["code"], refused["reason"]) == ("CREDENTIAL_REFUSED", "credential_form")
+    assert refused["message"].endswith(github.CREDENTIAL_FORM)
+    assert "0xC0FFEE" not in str(refused)
     assert hub.requests == [] and world.store.rows == {}
 
 
