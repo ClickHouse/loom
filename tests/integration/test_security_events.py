@@ -15,9 +15,9 @@ import httpx
 import pytest
 
 from tests.event_transmitter import EventTransmitter, fake_event_transmitter
+from tests.integration._delegation import World
+from tests.integration._delegation import world as world  # the fixture
 from tests.integration._resources import register_rows, unique_org
-from tests.integration.test_delegation_consent import World
-from tests.integration.test_delegation_consent import world as world  # the fixture
 from tests.integration.test_sender_constrained import served as served  # the fixture
 
 pytestmark = pytest.mark.asyncio

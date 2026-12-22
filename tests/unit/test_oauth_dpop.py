@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
 from jwt.algorithms import ECAlgorithm
 
-from server.auth import consent, dpop, machines, oauth
+from server.auth import dpop, machines, oauth
 from server.settings import settings
 from tests.unit.oauth_store_fake import oauth_app
 from tests.unit.test_consent_exchange import RETURN, VERIFIER, Bed
@@ -156,9 +156,9 @@ def test_a_delegation_code_and_its_refresh_grant_are_bound(bed: Bed, monkeypatch
         "grant_type": machines.TOKEN_EXCHANGE,
         "client_id": "helpdesk",
         "subject_token": r.json()["refresh_token"],
-        "subject_token_type": consent.REFRESH_TOKEN_TYPE,
+        "subject_token_type": machines.REFRESH_TOKEN_TYPE,
         "actor_token": _bed_assertion(bed.key),
-        "actor_token_type": consent.JWT_TOKEN_TYPE,
+        "actor_token_type": machines.JWT_TOKEN_TYPE,
     }
     r = _post(exchange, _proof())
     assert _claims(r)["cnf"] == {"jkt": dpop.thumbprint(JWK)}

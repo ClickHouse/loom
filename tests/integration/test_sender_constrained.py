@@ -20,13 +20,12 @@ from jwt.algorithms import ECAlgorithm
 
 from server.core.ch import set_query_tag
 from tests.integration import _in_process
+from tests.integration._delegation import ORIGIN, World, call_op
+from tests.integration._delegation import world as world  # the fixture
 from tests.integration._resources import unique_org
-from tests.integration.test_delegation_consent import World, _op
-from tests.integration.test_delegation_consent import world as world  # the fixture
 
 pytestmark = pytest.mark.asyncio
 
-ISSUER = "https://loom.example.com"
 PROOF_KEY = ec.generate_private_key(ec.SECP256R1())
 PROOF_JWK = ECAlgorithm.to_jwk(PROOF_KEY.public_key(), as_dict=True)
 
@@ -48,7 +47,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "oauth_login_provider", "password")
-    monkeypatch.setattr(settings, "oauth_issuer", ISSUER)
+    monkeypatch.setattr(settings, "oauth_issuer", ORIGIN)
     monkeypatch.setattr(settings, "mcp_auth_mode", "required")
     monkeypatch.setattr(settings, "auth_sender_constrained_tokens", "on")
     set_query_tag("test.sender_constrained")
@@ -63,7 +62,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
         security_events.attach(app)
         app.add_middleware(ProofContextMiddleware)
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url=ISSUER, timeout=60.0) as client:
+        async with httpx.AsyncClient(transport=transport, base_url=ORIGIN, timeout=60.0) as client:
             yield ch, client
     set_current_auth(None)
 
@@ -74,7 +73,7 @@ def _proof(method: str, path: str, token: str | None = None) -> str:
     claims: dict[str, Any] = {
         "jti": uuid.uuid4().hex,
         "htm": method,
-        "htu": f"{ISSUER}{path}",
+        "htu": f"{ORIGIN}{path}",
         "iat": int(time.time()),
     }
     if token is not None:
@@ -112,7 +111,7 @@ async def _bound_token(w: World) -> str:
     assertion = {
         "iss": bot,
         "sub": bot,
-        "aud": f"{ISSUER}/oauth/token",
+        "aud": f"{ORIGIN}/oauth/token",
         "iat": now,
         "exp": now + 60,
         "jti": uuid.uuid4().hex,
@@ -155,7 +154,7 @@ async def test_a_bound_token_reads_only_with_a_proof_of_its_key(world: World) ->
     assert who.json()["sender_constrained"] is True, who.text[:300]
 
     # As a bearer token, the same token is refused and told the scheme it needs.
-    bearer = await _op(
+    bearer = await call_op(
         w, token, "memory.search", {"org": w.org, "namespace": w.ordinary, "query": "x"}
     )
     assert bearer.status_code == 401, bearer.text[:300]
