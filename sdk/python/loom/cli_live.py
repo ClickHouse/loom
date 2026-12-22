@@ -60,8 +60,34 @@ STATE_FIELD, SERVING_FIELD, CHECKS_FIELD, SENTENCE_FIELD = (
     "sentence",
 )
 HOST_FIELD, LOGIN_FIELD, HOSTS_FIELD, MAX_AGE_FIELD = "host", "login", "hosts_added", "max_age_s"
-# The `reason` of a refusal that asks for the credential.
+EXPIRES_FIELD, CHECK_OK_FIELD, PENDING_FIELD = "check_expires_at", "check_ok_at", "pending"
+# The `reason` of a refusal that asks for the credential, and of a failed checklist.
 CREDENTIAL_REQUIRED: Final = "credential_required"
+CHECKLIST_REASON: Final = "checklist"
+# What a refused checklist left as it was: the tab's sentences.
+REFUSED_LINES: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "add": "refused; nothing was registered",
+        "rotate": "refused; the old credential is still in use",
+    }
+)
+# Who an operation's audience admits, in the words of the dashboard's Live tab
+# (`audienceLabel`, frontend/src/lib/liveSources.ts): a "subject:<id>" entry reads
+# "Subject <id>", and entries are joined with "; ".
+EVERY_READER: Final = "Every reader of this namespace"
+AUDIENCE_LABELS: Final[Mapping[str, str]] = MappingProxyType(
+    {"role:writer": "Writers and admins", "role:admin": "Admins"}
+)
+HOSTS_LINE: Final = "Approving lets this live source reach these hosts: {hosts}"
+# The tab's sentence for a source a re-add or rotate moved, whose approved spec waits again.
+REAPPROVE_LINE: Final = (
+    "The connection changed; approve spec {digest} again to run its check on the new target"
+)
+# The fields a change prints first, the statement as its own lines; a value printed as
+# compact JSON is cut at `_VALUE_CHARS`, as the tab cuts it.
+_FIRST_FIELDS: Final = ("audience", "sql", "view", "endpoint", "params", "columns")
+_STATEMENTS: Final = frozenset({"sql", "view"})
+_VALUE_CHARS: Final = 200
 # An operation's address, as a catalogue hit shows it.
 ADDRESS: Final = re.compile(r"[^/\s]+/(?:composite/[^/\s]+|[^/\s]+/[^/\s]+)")
 _ADDRESS_FORM: Final = (
@@ -105,9 +131,10 @@ is no option and no field, also exits 2.
 """
 _SET_SPEC_HELP: Final = f"""\
 Store a live source's spec, its named operations, for approval
-(live.source.set_spec). It prints the spec's digest, what approving it adds, changes and
-removes, the hosts approving it lets the live broker reach, and the command that approves
-it. Nothing serves until a namespace admin approves that digest. Needs a namespace admin.
+(live.source.set_spec). It prints the spec's digest, what approving it changes operation by
+operation (who may run it and what it runs first, each before and after), the hosts
+approving it lets this live source reach, and the command that approves it. Nothing serves
+until a namespace admin approves that digest. Needs a namespace admin.
 
   loom live source set-spec --namespace analytics --name events --spec-file spec.json
 
@@ -128,8 +155,10 @@ failed check with the statement that fixes it. Needs a namespace admin.
 """
 _LIST_HELP: Final = f"""\
 List the namespace's live sources (live.source.list): each with its engine, whether it
-serves and when it was last checked, its host and login to a namespace admin, and each
-operation you may call with its probe state.
+serves and when its checks last passed, its host and login to a namespace admin, and each
+operation you may call with its probe state. A namespace admin also reads the spec a
+source waits to approve: who set it, what approving it changes and the command that
+approves it.
 
 {_EXITS}
 """
@@ -390,18 +419,27 @@ def _query_request(args: argparse.Namespace) -> tuple[list[dict[str, Any]], dict
 # ---------------------------------------------------------------- words
 
 
+def state_line(row: Mapping[str, Any]) -> str:
+    """`<name>: <serving>`, the state the broker serves the source by, with when its last
+    passing check expired for a stale one; `-` for a state an older server does not send."""
+    state = row.get(SERVING_FIELD) or row.get(STATE_FIELD)
+    line = f"{_line(row.get(NAME_FIELD, ''))}: {_line(state or '-')}"
+    if state == "stale":
+        line += f"; check expired at {utc_minute(row.get(EXPIRES_FIELD))}"
+    return line
+
+
 def check_lines(answer: Mapping[str, Any]) -> list[str]:
-    """Whether the source serves, then each failed check: its number and sentence, what
-    failed, and the statement that fixes it. A checklist refusal carries no state, and an
-    answer to a caller below namespace admin no checks."""
-    name = _line(answer.get(NAME_FIELD, ""))
+    """Whether the source serves (`state_line`), then each failed check
+    (`failed_lines`). An answer to a caller below namespace admin carries no checks."""
+    return [state_line(answer), *failed_lines(answer.get(CHECKS_FIELD))]
+
+
+def failed_lines(checks: object) -> list[str]:
+    """Each failed check: its number and sentence, what failed, and the statement that
+    fixes it."""
     lines = []
-    if state := answer.get(SERVING_FIELD) or answer.get(STATE_FIELD):
-        line = f"{name}: {_line(state)}"
-        if state == "stale":
-            line += f"; check expired at {utc_minute(answer.get('check_expires_at'))}"
-        lines.append(line)
-    for item in answer.get(CHECKS_FIELD) or []:
+    for item in checks if isinstance(checks, list) else []:
         if not isinstance(item, Mapping) or item.get("ok"):
             continue
         lines.append(f"  failed: {_line(item.get('item', ''))}: {_line(item.get(SENTENCE_FIELD))}")
@@ -419,54 +457,159 @@ def check_failed(answer: Mapping[str, Any]) -> bool:
     return failed or answer.get(STATE_FIELD) == "refused"
 
 
-def set_spec_lines(
-    args: argparse.Namespace, namespace: str, answer: Mapping[str, Any]
-) -> list[str]:
-    """The stored spec's digest, what approving it changes, the hosts it lets the live
-    broker reach, and the command that approves it."""
-    name, digest = _line(answer.get(NAME_FIELD) or args.name), str(answer.get(DIGEST_FIELD, ""))
-    pending = answer.get("state") != "unchanged"
-    if pending:
-        lines = [f"spec stored for {name}, waiting for approval; digest {_line(digest)}"]
-    else:
-        lines = [f"{name}: this spec is already active; digest {_line(digest)}"]
-    widens = {
-        c.get("id")
-        for c in answer.get("changes") or []
-        if isinstance(c, Mapping) and c.get("widens_audience")
-    }
-    for key in ("added", "changed", "removed"):
-        if ids := answer.get(key):
-            shown = [_line(i) + (" (widens its audience)" if i in widens else "") for i in ids]
-            lines.append(f"  {key}: {', '.join(shown)}")
-    if hosts := answer.get(HOSTS_FIELD):
-        reached = ", ".join(map(_line, hosts))
-        lines.append(f"Approving this spec lets the live broker reach: {reached}")
-    if pending:
-        words = ["loom", "live", "source", "approve", "--namespace", namespace, "--name", args.name]
-        approve = cli_output.printed_command(
-            [*words, "--digest", digest], cli_output.session_words(args)
-        )
-        lines.append(f"approve it with `{approve}`")
+def audience_text(audience: object) -> str:
+    """Who an audience admits, in the Live tab's words: every reader for an empty one."""
+    if not isinstance(audience, list | tuple):
+        return _cell(audience)
+    if not audience:
+        return EVERY_READER
+    named = []
+    for entry in map(str, audience):
+        if entry in AUDIENCE_LABELS:
+            named.append(AUDIENCE_LABELS[entry])
+        elif entry.startswith("subject:"):
+            named.append(f"Subject {_line(entry.removeprefix('subject:'))}")
+        else:
+            named.append(_line(entry))
+    return "; ".join(named)
+
+
+def _value(field: str, value: object) -> str:
+    # A key the operation holds on one side only: the tab shows a dash there too.
+    if value is None:
+        return "-"
+    if field == "audience":
+        return audience_text(value)
+    text = _cell(value)
+    return text if len(text) <= _VALUE_CHARS else text[: _VALUE_CHARS - 1] + "…"
+
+
+def _field_lines(field: str, before: object, after: object, change: str) -> list[str]:
+    if field in _STATEMENTS:
+        lines = []
+        for when, value in (("before", before), ("after", after)):
+            if value is None:
+                continue
+            lines.append(f"    {field} {when}:")
+            lines += [f"      {_line(part)}" for part in str(value).splitlines() or [""]]
+        return lines
+    if change == "added":
+        return [f"    {field}: {_value(field, after)}"]
+    if change == "removed":
+        return [f"    {field}: {_value(field, before)}"]
+    return [f"    {field}: {_value(field, before)} -> {_value(field, after)}"]
+
+
+def diff_lines(diff: Mapping[str, Any]) -> list[str]:
+    """What approving a spec changes, as the Live tab shows it: each operation added,
+    changed (marked when it widens its audience) or removed, then its fields, the audience
+    and the statement first, each value before and after; then a changed card text."""
+    lines: list[str] = []
+    for change in diff.get("changes") or []:
+        if not isinstance(change, Mapping):
+            continue
+        kind = change.get("change")
+        what = {"added": "new operation", "removed": "removed"}.get(str(kind), "changed")
+        if kind == "changed" and change.get("widens_audience"):
+            what += ", widens audience"
+        lines.append(f"  {_line(change.get('id', ''))}: {what}")
+        was, now = change.get("before"), change.get("after")
+        before: Mapping[str, Any] = was if isinstance(was, Mapping) else {}
+        after: Mapping[str, Any] = now if isinstance(now, Mapping) else {}
+        names = [str(f) for f in change.get("fields") or [] if f != "id"]
+        ordered = [f for f in _FIRST_FIELDS if f in names] + [
+            f for f in names if f not in _FIRST_FIELDS
+        ]
+        for field in ordered:
+            lines += _field_lines(field, before.get(field), after.get(field), str(kind))
+    header = diff.get("header")
+    if isinstance(header, Mapping) and header.get("fields"):
+        fields = [str(f) for f in header["fields"]]
+        lines.append(f"  header: {', '.join(map(_line, fields))}")
+        old, new = header.get("before") or {}, header.get("after") or {}
+        for field in fields:
+            lines.append(
+                f"    {field}: {_value(field, old.get(field))} -> {_value(field, new.get(field))}"
+            )
     return lines
 
 
-def list_lines(answer: Mapping[str, Any]) -> list[str]:
-    """One line per live source, then its host and login when the answer shows them, and
-    one line per operation with its probe state."""
+def _hosts_line(hosts: object) -> list[str]:
+    if not isinstance(hosts, list) or not hosts:
+        return []
+    return [HOSTS_LINE.format(hosts=", ".join(map(_line, hosts)))]
+
+
+def _approve_command(args: argparse.Namespace, namespace: str, name: str, digest: str) -> str:
+    words = ["loom", "live", "source", "approve", "--namespace", namespace, "--name", name]
+    return cli_output.printed_command([*words, "--digest", digest], cli_output.session_words(args))
+
+
+def set_spec_lines(
+    args: argparse.Namespace, namespace: str, answer: Mapping[str, Any]
+) -> list[str]:
+    """The stored spec's digest, what approving it changes (`diff_lines`), the hosts it
+    lets this live source reach, and the command that approves it."""
+    name, digest = _line(answer.get(NAME_FIELD) or args.name), str(answer.get(DIGEST_FIELD, ""))
+    if answer.get("state") == "unchanged":
+        return [
+            f"{name}: this spec is already active; digest {_line(digest)}",
+            *_hosts_line(answer.get(HOSTS_FIELD)),
+        ]
+    return [
+        f"spec stored for {name}, waiting for approval; digest {_line(digest)}",
+        *diff_lines(answer),
+        *_hosts_line(answer.get(HOSTS_FIELD)),
+        f"approve it with `{_approve_command(args, namespace, args.name, digest)}`",
+    ]
+
+
+def _pending_lines(
+    args: argparse.Namespace, namespace: str, row: Mapping[str, Any], pending: Mapping[str, Any]
+) -> list[str]:
+    """A namespace admin's pending spec: who set it and when, what approving it changes
+    (or, for a source a move left waiting on its approved spec, that it needs approving
+    again), the hosts it lets the source reach, and the command that approves it."""
+    digest = str(pending.get(DIGEST_FIELD, ""))
+    set_at = pending.get("set_at")
+    by = _line(pending.get("set_by") or "-")
+    at = utc_minute(set_at) if set_at else "-"
+    lines = [f"  pending spec {_line(digest[:12])}, set by {by} at {at}:"]
+    if digest and digest == row.get("active_spec"):
+        lines.append(f"    {REAPPROVE_LINE.format(digest=_line(digest[:12]))}")
+    else:
+        diff = pending.get("diff")
+        lines += [f"  {line}" for line in diff_lines(diff if isinstance(diff, Mapping) else {})]
+    lines += [f"    {line}" for line in _hosts_line(pending.get(HOSTS_FIELD))]
+    name = str(row.get(NAME_FIELD, ""))
+    lines.append(f"    approve it with `{_approve_command(args, namespace, name, digest)}`")
+    return lines
+
+
+def list_lines(args: argparse.Namespace, namespace: str, answer: Mapping[str, Any]) -> list[str]:
+    """One line per live source: its engine, whether it serves and when its checks last
+    passed (when they expired, for a stale one); then its host and login when the answer
+    shows them, one line per operation with its probe state, and a namespace admin's
+    pending spec."""
     lines = []
     for row in answer.get(ROWS_FIELD) or []:
-        state = row.get(SERVING_FIELD) or row.get(STATE_FIELD)
-        checked = row.get("checked_at")
-        when = f"checked {_age(checked)} ago" if checked else "never checked"
-        lines.append(
-            f"{_line(row.get(NAME_FIELD))}  {_line(row.get('engine'))}  {_line(state)}  {when}"
-        )
+        state = row.get(SERVING_FIELD) or row.get(STATE_FIELD) or "-"
+        if state == "stale":
+            when = f"check expired at {utc_minute(row.get(EXPIRES_FIELD))}"
+        else:
+            passed = row.get(CHECK_OK_FIELD)
+            # `_age` reads `-` for text that is no time.
+            age = _age(passed) if passed else "-"
+            when = "last passing check " + ("-" if age == "-" else f"{age} ago")
+        name, engine = _line(row.get(NAME_FIELD)), _line(row.get("engine") or "-")
+        lines.append(f"{name}  {engine}  {_line(state)}  {when}")
         if row.get(HOST_FIELD) or row.get(LOGIN_FIELD):
             where = (_line(row.get(field) or "-") for field in (HOST_FIELD, LOGIN_FIELD))
             lines.append(f"  {'  '.join(where)}")
         for op in row.get("operations") or []:
             lines.append(f"  {_line(op.get('address'))}  probe {_line(op.get('probe_state'))}")
+        if isinstance(pending := row.get(PENDING_FIELD), Mapping):
+            lines += _pending_lines(args, namespace, row, pending)
     return lines or ["No live sources."]
 
 
@@ -477,17 +620,16 @@ def remove_lines(
     that confirms a dry run. A name no source holds may still have schema cards left
     under it: exit 1 when there is no source and no card under the name would be, or was,
     retired, such as when a legal hold keeps each one."""
-    name, summary = _line(args.name), _line(answer.get(SUMMARY_FIELD) or "")
+    summary = _line(answer.get(SUMMARY_FIELD) or "-")
     if not (answer.get(REMOVED_FIELD) or answer.get(CARDS_RETIRED_FIELD)):
-        return [summary or f"{name}: not found, nothing removed"], EXIT_REFUSED
+        return [summary], EXIT_REFUSED
     if answer.get(DRY_RUN_FIELD) is False:
-        return [summary or f"{name}: removed"], EXIT_OK
+        return [summary], EXIT_OK
     words = ["loom", "live", "source", "remove", "--namespace", namespace, "--name", args.name]
     confirm = cli_output.printed_command(
         [*words, "--confirm", args.name], cli_output.session_words(args)
     )
-    would = summary or f"{name}: would be removed, with its stored credential"
-    return [would, f"confirm with `{confirm}`"], EXIT_OK
+    return [summary, f"confirm with `{confirm}`"], EXIT_OK
 
 
 def estimate_line(call: Mapping[str, Any]) -> str:
@@ -600,8 +742,14 @@ def _refused(args: argparse.Namespace, op: str, body: Mapping[str, Any], e: Loom
     when the refusal carries them (a failed checklist, or an approval's failed check), and
     the credential options when the server asks for a credential the command did not send."""
     checks = e.detail.get(CHECKS_FIELD)
-    failed = {NAME_FIELD: getattr(args, "name", ""), CHECKS_FIELD: checks}
-    lines = check_lines(failed) if isinstance(checks, list) else []
+    # A refused checklist says first what it left as it was, as the Live tab does.
+    left = REFUSED_LINES.get(getattr(args, "source_cmd", None) or "")
+    head = (
+        [f"{_line(args.name)}: {left}"]
+        if left and e.detail.get("reason") == CHECKLIST_REASON
+        else []
+    )
+    lines = [*head, *failed_lines(checks)] if isinstance(checks, list) else []
     what = "read" if op in (QUERY_OP, OPS["list"]) else "changed"
     code = cli_output.refused_call(args.command, op, e, what=what, json_out=args.json, lines=lines)
     if e.detail.get("reason") == CREDENTIAL_REQUIRED and CREDENTIAL_FIELD not in body:
@@ -623,7 +771,7 @@ async def _source(args: argparse.Namespace, base_url: str | None, body: dict[str
     if verb == "set-spec":
         lines = set_spec_lines(args, namespace, answer)
     elif verb == "list":
-        lines = list_lines(answer)
+        lines = list_lines(args, namespace, answer)
     elif verb == "remove":
         lines, code = remove_lines(args, namespace, answer)
     else:

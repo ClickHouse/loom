@@ -89,10 +89,17 @@ on the org's host, or `oauth_login_provider: oidc`, it starts a round trip of it
 `delegation`, that names the link's org; otherwise its password form signs in to that org
 alone. Either way the sign-in passes the checks every sign-in does (the org host's org, the
 SCIM refusal, an account whose login handle no token carries), keeps no identity provider
-token and mints no Loom token. The page then refuses a person revoked outright or by a
-cutoff after the sign-in, and refuses while the revocation list is not loaded. Its Approve
-records nothing through an org connection that no longer serves at the version the sign-in
-started at, as a connect approval mints nothing then.
+token and mints no Loom token. Each of its routes, and the identity provider's callback,
+checks that this cell holds the link's org and that the org is active before it reads an
+account or records anything (`tenancy.ensure_held` with no principal, so nothing is
+placed), as the op gate checks it for `delegation.grant`. A link names the org of a bot
+this cell holds, but the token endpoint signs links too (a `delegation_required` answer's
+link, a renewal link) with no cell check, so for a bot of a suspended org this is the
+check that refuses. A link of an org that is suspended, has no registry row or is held
+elsewhere signs no one in and records nothing. The page then refuses a person revoked
+outright or by a cutoff after the sign-in, and refuses while the revocation list is not
+loaded. Its Approve records nothing through an org connection that no longer serves at the
+version the sign-in started at, as a connect approval mints nothing then.
 
 **Mirrored reader identity.** `server/auth/reader_identity.py` selects the person a
 credential may read document permission lists as. A primary sign-in token with `sid`
@@ -100,6 +107,11 @@ and no `creator` reads as its own subject. A delegated token reads as its creato
 with the signed Boolean `reads_as_creator` claim. Missing means false; a non-Boolean
 claim refuses the token. An on-behalf request, an end-user identity and auth-off mode
 name nobody. A subject spelling proves neither a verified email nor a hosted domain.
+A registered bot's own token reads as no person, but through the `reads_as` mappings of
+the labels its row declares (`bot_name`); of the tokens made from another, only an
+assistant answer token whose creator is its own subject and that carries the signed
+Boolean `reads_as_bot` claim does, which the assistant sets only when it answers the
+bot's own token.
 
 `POST /v1/me/personal_tokens.create` sets this claim only from a person's primary
 first-party sign-in session. It rejects service accounts, delegated tokens,
@@ -992,11 +1004,19 @@ op's role or a lower one. A repeat of the key is served the answer only once
 admitted in (`gates.idempotency_check`); a check that cannot be verified and a role name
 the build does not know do not serve it. A call that would record more than 32 checks,
 or a check of another org, stores no answer. The restricted-namespace predicates, the
-org-wide and platform roles a handler reads from the token, and a collection a handler
-reads through the sharing reads (`sharing.readable`, `sharing.roles`) record nothing. A
-stored answer whose handler admitted the caller by an org-wide or platform role is
-served to any token of the same org, subject and pinned end user that passes the role
-gate and the checks the answer records.
+org-wide and platform roles a handler reads from the token, the role map and the write
+claim a handler reads from the token itself (the membership ops, the new name of
+`collection.create`, and a new name of `namespace.register` or `namespace.restore` under
+a token with no role map), the join rule of `namespace.join`, the right of the owner a
+first write named to complete a registration, a collection a handler reads through the
+sharing reads (`sharing.readable`, `sharing.roles`) and a collection's `owner` record
+nothing. A stored answer whose handler admitted the caller by one of
+these is served to any token of the same org, subject and pinned end user that passes
+the role gate and the checks the answer records: a token whose role map does not reach
+the namespace reads the answer the first call was given, and so does a repeat of a join
+once its grant is revoked or the namespace closed; nothing is written for either.
+`grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
+stored answer (`replays=False`): its handler answers every repeat.
 `tracker.source.remove` and `tracker.source.set_mapping` decide a restricted namespace
 by their own rule and record it at admin; the repeat's check also asks that the token
 names the namespace, so a caller whose token does not name it has the call run. A keyed
@@ -2206,6 +2226,9 @@ device approval and refresh grants. `verified_email` is optional session metadat
 Keeper record and `loom.oauth_state` (`String DEFAULT ''`). A build without the field can
 read the record and drop it on rewrite; the receiving build treats omission as empty and
 checks the actual subject and accounts, never a guessed email or a verification exemption.
+With single sign-on off, a refresh of a grant that came through no org connection and
+carries a verified email is refused, as one that holds an identity provider token is: the
+session signed in through single sign-on, and nothing vouches for it.
 The held compare-and-set value remains the exact raw value read. A local provisioning
 outage uses the existing refresh put-back path, preserving the same token, family and
 current sealed upstream credential. Account activity and roles are still rechecked, so
@@ -3762,17 +3785,25 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   attempt spent, as for any held model call; a reranker keeps its input order, a
   classifier the caller's type and the duplicate check's judge the fit's verdict (naming
   `dupcheck_judge_skipped` in `degraded`); a knowledge search serves its hits
-  unnarrowed, naming `spans_unnarrowed` in `degraded`, and these optional legs are left
-  out as for any failure of their call, named in `degraded` too: a profile section's
-  vector, the vector leg of `tracker.similar` and `tracker.duplicate_check` and its
-  catch-up, and the report's vector rank in `code.bisect_candidates`. The other legs
-  answer. A held query embedding names the vector leg `tracker_unavailable` in a tracker
-  answer's `legs`, which makes a duplicate check's `epistemic` `degraded`; a held
-  catch-up keeps the table's answer and is named `vector_fresh_dropped`. A namespace's
-  own classifier off the gateway sends no key, so a restricted namespace's text reaches
-  it only at a loopback or allowed host. A hold is logged once a minute per host and
-  scope, with the host, org and namespace, never the URL's path or the text, and not at
-  all under [private work](live-broker.md#private-work) or later in a
+  unnarrowed, naming `spans_unnarrowed` in `degraded`. `code.ask` answers from lexical
+  evidence without its question's vector, naming `question_vector_dropped` in
+  `degraded`, and without its synthesis names `synthesis_skipped` in `degraded` and
+  serves the cited evidence as an abstain with reason `synthesis_unavailable`. Optional
+  legs are left out as for any failure of their call, named in `degraded` too: a profile
+  section's vector, the vector leg of a code search, which then answers from its lexical
+  leg (`vector_leg_dropped`), the vector leg of `tracker.similar` and
+  `tracker.duplicate_check` and its catch-up, and the report's vector rank in
+  `code.bisect_candidates`. The other legs answer. A `memory.search` or
+  `knowledge.search` whose query embedding is held answers the 503, as it answers a
+  failed query embedding; in `search.query` that section is left out
+  (`memory_leg_dropped`, `knowledge_leg_dropped`). A held query embedding names the
+  vector leg `tracker_unavailable` in a tracker answer's `legs`, which makes a duplicate
+  check's `epistemic` `degraded`; a held catch-up keeps the table's answer and is named
+  `vector_fresh_dropped`. A namespace's own classifier off the gateway sends no key, so
+  a restricted namespace's text reaches it only at a loopback or allowed host. A hold is
+  logged once a minute per host and scope, with the host, org and namespace, never the
+  URL's path or the text, and not at all under
+  [private work](live-broker.md#private-work) or later in a
   [marked request](live-broker.md#marked-requests).
 - **Health.** The `model_endpoint_insecure` problem
   ([monitoring](../operations/monitoring.md#v1health)) names each configured endpoint
@@ -4201,15 +4232,25 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   credentials (`loom.knowledge_sources.credential_enc` and `secret_enc`) and provider
   keys are encrypted at rest with a key derived from `LOOM_JWT_SECRET` and a
   per-purpose salt (`seal` and `unseal` in `server/core/secrets_at_rest.py`), as are
-  the signing keys in `loom.signing_keys`. Changing the secret makes them
-  undecryptable; re-enter the credentials and re-mint tokens. A removed repository's
+  the signing keys in `loom.signing_keys`. A rotation keeps them usable when the old
+  secret is set as `LOOM_JWT_SECRET_PREVIOUS` and `loom secrets reseal` is run; a changed
+  secret without that makes them undecryptable: re-enter each credential where an
+  operation takes one (a repository entry is removed and added again) and re-mint
+  tokens. A removed repository's
   `loom.code_repos` row keeps no token: `code.repo.remove` writes it empty. A removed
   tracker source's `loom.qa_sources` row keeps no password: `tracker.source.remove`
   writes it empty. A mapping or an audience change (`tracker.source.set_mapping`,
-  `tracker.source.set_audience`) writes the sealed password its row held: sealed again
-  under the root secret when only `LOOM_JWT_SECRET_PREVIOUS` opens it, and as it is
-  otherwise. One that neither secret opens stays in the row, and opens again under the
-  secret that sealed it.
+  `tracker.source.set_audience`) writes the sealed password its row held, sealed again
+  under the root secret when only `LOOM_JWT_SECRET_PREVIOUS` opens it. One that neither
+  secret opens stays in the row as it is, through an audience change too, and opens again
+  under the secret that sealed it. While it does not open, Loom builds no client for the
+  source: a process that holds none answers its namespaces as unavailable, and
+  `tracker.source.inspect` by name, `tracker.source.check` and
+  `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED` before the source is asked.
+  `tracker.source.rotate` enters the credential again. A sign-in session's refresh
+  token from the identity provider is sealed the same way. When it does not open, the
+  session is refused at its next refresh and its owner signs in again, whether single
+  sign-on is on or off, and a sign-in in flight starts again.
 - **Ledger arguments.** `loom.agent_events` stores free-text arguments as
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.
@@ -4236,6 +4277,35 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   [transport property tests](../development/testing.md#sdk-transport-properties). The headers
   of `TransportOptions.headers` live in a private field beside the key, and `redactHeaders`
   is called only for a line that is written.
+
+### Credential inventory
+
+Every column holding a sealed value is one entry of `server/core/sealed_columns.py`:
+`STORED` for ClickHouse and `STORED_PG` for Postgres under its authority. `loom secrets
+reseal` walks the registry, and a removed repository's or tracker source's row
+(`clear_retired`) is written empty there. Each entry that holds a credential names its
+kind and its owning scope: a namespace, the org, or the deployment. An entry's `in_force`
+filter (a signing key not retired, the committed model configuration) names the rows
+whose value serves now: the inventory and its hourly count read those alone, and the
+reseal reads every row.
+
+`credentials.list` ([Credential inventory](../features/credentials.md)) reads each entry
+keyset-paged by its key, beside the sources synced through a sync-worker profile, the
+read-service connections, the bot keys, the delegations (read through
+`server.auth.consent` with the caller's view, as `delegation.list` reads them) and the
+tracker sources. A row is listed to the admins of its owning scope and of each namespace
+one of its uses names, cut to the reader's view (`server/identity/domain/credentials.py`):
+the deployment's to platform admins, the org's to its admins and platform admins, a
+namespace's to the admins whose view holds it. A bot key never reaches a namespace admin,
+and its rows are not read for one; a delegation reaches only an admin whose view holds one
+of its namespaces. A call that names `holders` reads only those holders' rows, by each
+entry's namespace and name columns, and no row source whose rows name no holder. A row the
+view leaves out is not counted, does not shorten a page and never names a cursor, and a
+view that cannot be told lists no namespace-owned row or delegation and shows no use. The
+store selects a value's first 12 characters, whose creation time dates it, and the value
+itself only to tell which root verifies it (`sealed_root`, which decrypts nothing, once
+the row is shown); neither leaves the handler. Each kind's removal is in the feature
+page's table, and the line on uses is the same bytes in every view.
 
 ## Invariants
 

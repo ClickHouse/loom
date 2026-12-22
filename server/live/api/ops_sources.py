@@ -33,8 +33,8 @@ from server.operations.base import Operation, Role
 
 # The HTTP role refusal of an approval names the command the MCP refusal names.
 APPROVE_INSTEAD: Final = (
-    "A namespace admin approves the spec by its digest over HTTP or an SDK, or through "
-    f"{APPROVE_COMMAND}."
+    "A namespace admin approves the spec by its digest on the dashboard's Live tab under "
+    f"Library → Sources, or through {APPROVE_COMMAND}."
 )
 
 live_source_add = Operation(

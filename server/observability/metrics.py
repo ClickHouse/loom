@@ -1241,7 +1241,8 @@ def _init_live_instruments(meter: Any) -> None:
     )
     _live_owner_notices = meter.create_counter(
         name="loom.live.owner_notices",
-        description="Notices to a live source's owners, by kind: a source its checklist refused",
+        description="Notices to a live source's owners, by kind: a source its checklist refused "
+        "(refused), or operations whose golden-parameter probe turned failing (probe_failing)",
         unit="1",
     )
     # Every `fresh.verify` outside private work. A rising share of `unavailable` or

@@ -23,7 +23,7 @@ from server.memory.api.models_search import (
     MemorySearchOutput,
     _MemorySearchHit,
 )
-from server.memory.app.ask.reader_render import render_reader_block
+from server.memory.app.ask.reader_render import reader_block, reader_instructions
 from server.memory.app.search.scoring import per_key_fetch
 from server.memory.app.search.telemetry import credit_merged_hits
 from server.memory.app.search_tag_filter import stamp_row_tags
@@ -1043,14 +1043,33 @@ async def test_an_excerpt_quoting_another_rows_head_cannot_carry_that_row(monkey
     served row whose excerpt quotes a withheld row's exact paragraph start
     does not bring the withheld row back, and keeps its own text whole."""
     withheld = _hit("decision:evict", 0.5, TRUNK, "decision")
-    quoted = render_reader_block([withheld], BASE.query, label_namespace=TRUNK)
+    quoted = reader_block([withheld], BASE.query, label_namespace=TRUNK)[0]
     lead = _hit("home_fact", 0.8, "me")
     lead.content_excerpt = f"see below\n\n{quoted}"
     payload = await _assemble(monkeypatch, _output([lead, withheld]))
     assert [h["memory_key"] for h in payload["memory"]["results"]] == ["home_fact"]
-    assert payload["memory"]["reader_block"] == render_reader_block(
-        [lead], BASE.query, label_namespace=TRUNK
+    assert (
+        payload["memory"]["reader_block"]
+        == reader_block([lead], BASE.query, label_namespace=TRUNK)[0]
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("copied", ["withheld", "lead"])
+async def test_the_reading_rule_is_said_of_the_block_rendered_from_the_served_rows(
+    monkeypatch, copied: str
+) -> None:
+    """The memory section's reading rule ends with the line on the markers only when the
+    block rendered from the served rows fences a copy: not when the only copied row is
+    one the leg's block held and the section withholds."""
+    withheld = _hit("decision:evict", 0.5, TRUNK, "decision")
+    lead = _hit("home_fact", 0.8, "me")
+    (withheld if copied == "withheld" else lead).source_class = "external"
+    out = _output([lead, withheld])
+    out.reader_instructions = reader_instructions(fenced=True)  # the leg's block fenced it
+    memory = (await _assemble(monkeypatch, out))["memory"]
+    assert [h["memory_key"] for h in memory["results"]] == ["home_fact"]
+    assert memory["reader_instructions"] == reader_instructions(fenced=copied == "lead")
 
 
 @pytest.mark.asyncio

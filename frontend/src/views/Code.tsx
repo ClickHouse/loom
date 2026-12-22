@@ -52,6 +52,7 @@ import { parseChTime } from "../lib/chTime";
 import { refreshDetail } from "../lib/refreshDetail";
 import { humanizeError, errorLine } from "../lib/errorWords";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
+import { CredentialRows } from "../components/CredentialRows";
 import { EmptyState } from "../components/EmptyState";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { SubjectHelp } from "../components/SubjectHelp";
@@ -4102,6 +4103,15 @@ export function AccessTab({
             />
           )}
         </section>
+      )}
+
+      {/* The repository's stored token, as Users → Credentials lists it, for its maintainers. */}
+      {canManage && repoRow && (
+        <CredentialRows
+          org={id.org}
+          holders={[{ kind: "repository", namespace: id.namespace, name: repoRow.repo }]}
+          label="Stored credential"
+        />
       )}
 
       {/* 4. Retire — the one irreversible verb, last, red, and

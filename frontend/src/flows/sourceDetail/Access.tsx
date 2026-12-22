@@ -3,6 +3,7 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import type { LegalHold } from "../../api/legalHolds";
+import { CredentialRows } from "../../components/CredentialRows";
 import { LegalHoldBadge } from "../../components/LegalHoldBadge";
 import {
   BLOCKED_LINE,
@@ -262,6 +263,15 @@ export function Access({
       )}
       {/* Answered to a namespace admin alone (a platform admin for a mirrored source). */}
       {detail.retirements && <Retirements retirements={detail.retirements} kind={detail.kind} />}
+      {/* The source's stored credential, or the sync-worker profile it is read through, as
+          Users → Credentials lists it: for the namespace's admins. */}
+      {caller.admin && (
+        <CredentialRows
+          org={org}
+          holders={[{ kind: "source", namespace, name: detail.name }]}
+          label="Stored credential"
+        />
+      )}
     </div>
   );
 }

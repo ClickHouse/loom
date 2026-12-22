@@ -1409,6 +1409,21 @@ type CoveringAnchor = wire.CoveringAnchor
 // CoveringRow is a model used by Loom operations.
 type CoveringRow = wire.CoveringRow
 
+// CredentialEntry is a model used by Loom operations.
+type CredentialEntry = wire.CredentialEntry
+
+// CredentialHolder is a model used by Loom operations.
+type CredentialHolder = wire.CredentialHolder
+
+// CredentialUse is a model used by Loom operations.
+type CredentialUse = wire.CredentialUse
+
+// CredentialsListInput is the request to credentials.list.
+type CredentialsListInput = wire.CredentialsListInput
+
+// CredentialsListOutput is the response from credentials.list.
+type CredentialsListOutput = wire.CredentialsListOutput
+
 // CrossRepoBlock is a model used by Loom operations.
 type CrossRepoBlock = wire.CrossRepoBlock
 
@@ -1933,6 +1948,9 @@ type FactsTraverseOutput = wire.FactsTraverseOutput
 
 // FailedCountsOut is a model used by Loom operations.
 type FailedCountsOut = wire.FailedCountsOut
+
+// FeedReference is a model used by Loom operations.
+type FeedReference = wire.FeedReference
 
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence = wire.FindingEvidence
@@ -2750,6 +2768,9 @@ type KnowledgeSourceCrawlProof = wire.KnowledgeSourceCrawlProof
 // KnowledgeSourceCrawlSubject is a model used by Loom operations.
 type KnowledgeSourceCrawlSubject = wire.KnowledgeSourceCrawlSubject
 
+// KnowledgeSourceDisabled is a model used by Loom operations.
+type KnowledgeSourceDisabled = wire.KnowledgeSourceDisabled
+
 // KnowledgeSourceDocument is a model used by Loom operations.
 type KnowledgeSourceDocument = wire.KnowledgeSourceDocument
 
@@ -3227,6 +3248,9 @@ type LiveParamIn = wire.LiveParamIn
 // LiveParamView is a model used by Loom operations.
 type LiveParamView = wire.LiveParamView
 
+// LivePendingSpec is a model used by Loom operations.
+type LivePendingSpec = wire.LivePendingSpec
+
 // LiveQueryInput is the request to live.query.
 type LiveQueryInput = wire.LiveQueryInput
 
@@ -3235,6 +3259,9 @@ type LiveQueryOutput = wire.LiveQueryOutput
 
 // LiveReceipt is a model used by Loom operations.
 type LiveReceipt = wire.LiveReceipt
+
+// LiveRowHit is a model used by Loom operations.
+type LiveRowHit = wire.LiveRowHit
 
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit = wire.LiveSearchHit
@@ -3295,6 +3322,9 @@ type LiveSourceSetSpecInput = wire.LiveSourceSetSpecInput
 
 // LiveSourceSetSpecOutput is the response from live.source.set_spec.
 type LiveSourceSetSpecOutput = wire.LiveSourceSetSpecOutput
+
+// LiveSpecDiff is a model used by Loom operations.
+type LiveSpecDiff = wire.LiveSpecDiff
 
 // LostName is a model used by Loom operations.
 type LostName = wire.LostName
@@ -4756,6 +4786,9 @@ type PrecisionBucket = wire.PrecisionBucket
 
 // Principal is a model used by Loom operations.
 type Principal = wire.Principal
+
+// ProbeOut is a model used by Loom operations.
+type ProbeOut = wire.ProbeOut
 
 // ProbeView is a model used by Loom operations.
 type ProbeView = wire.ProbeView
@@ -6419,6 +6452,9 @@ type WorkerProfilesInput = wire.WorkerProfilesInput
 // WorkerProfilesOutput is a model used by Loom operations.
 type WorkerProfilesOutput = wire.WorkerProfilesOutput
 
+// WorkerReference is a model used by Loom operations.
+type WorkerReference = wire.WorkerReference
+
 // WorkerRegisterInput is a model used by Loom operations.
 type WorkerRegisterInput = wire.WorkerRegisterInput
 
@@ -6520,6 +6556,7 @@ type Client struct {
 	Context          ContextService
 	Conversation     ConversationService
 	Cost             CostService
+	Credentials      CredentialsService
 	Curator          CuratorService
 	Decision         DecisionService
 	Delegation       DelegationService
@@ -6581,6 +6618,7 @@ func (c *Client) initServices() {
 	c.Context = ContextService{client: c.clientTransport}
 	c.Conversation = ConversationService{client: c.clientTransport}
 	c.Cost = CostService{client: c.clientTransport}
+	c.Credentials = CredentialsService{client: c.clientTransport}
 	c.Curator = CuratorService{client: c.clientTransport}
 	c.Decision = DecisionService{client: c.clientTransport}
 	c.Delegation = DelegationService{client: c.clientTransport}
@@ -6666,6 +6704,9 @@ type ConversationService struct{ client *clientTransport }
 
 // CostService provides the operations on Client.Cost.
 type CostService struct{ client *clientTransport }
+
+// CredentialsService provides the operations on Client.Credentials.
+type CredentialsService struct{ client *clientTransport }
 
 // CuratorService provides the operations on Client.Curator.
 type CuratorService struct{ client *clientTransport }
@@ -8592,6 +8633,16 @@ func (s CostService) Summary(ctx context.Context, in CostSummaryInput) (*CostSum
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CostSummaryOutput](s.client, ctx, "cost.summary", in)
+}
+
+// List calls credentials.list.
+// Use WithInput to supply additional request fields.
+func (s CredentialsService) List(ctx context.Context, opts ...Option[CredentialsListInput]) (*CredentialsListOutput, error) {
+	in := applyOptions(opts)
+	if len(in.Org) == 0 && s.client.identity.Org != "" {
+		in.Org = Some(s.client.identity.Org)
+	}
+	return callOperation[CredentialsListOutput](s.client, ctx, "credentials.list", in)
 }
 
 // OpinionsRequest calls curator.opinions_request.
@@ -14689,6 +14740,7 @@ var operationPolicies = map[string]operationPolicy{
 	"cost.budget_status":                     {idempotent: true, readOnly: true, replays: true},
 	"cost.record_turns":                      {idempotent: true, readOnly: false, replays: true},
 	"cost.summary":                           {idempotent: true, readOnly: true, replays: true},
+	"credentials.list":                       {idempotent: true, readOnly: false, replays: true},
 	"curator.opinions_request":               {idempotent: true, readOnly: false, replays: true},
 	"curator.status":                         {idempotent: true, readOnly: false, replays: true},
 	"decision.outcome":                       {idempotent: false, readOnly: false, replays: true},
@@ -14719,7 +14771,7 @@ var operationPolicies = map[string]operationPolicy{
 	"facts.path":                             {idempotent: true, readOnly: true, replays: true},
 	"facts.related":                          {idempotent: true, readOnly: true, replays: true},
 	"facts.traverse":                         {idempotent: true, readOnly: true, replays: true},
-	"grants.accept_invite":                   {idempotent: false, readOnly: false, replays: true},
+	"grants.accept_invite":                   {idempotent: false, readOnly: false, replays: false},
 	"grants.approve":                         {idempotent: true, readOnly: false, replays: true},
 	"grants.cancel_invite":                   {idempotent: true, readOnly: false, replays: true},
 	"grants.create":                          {idempotent: true, readOnly: false, replays: true},
@@ -15243,7 +15295,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.tune":                         {{"code_repos", ""}, {"max_code_proposals", ""}, {"sources", ""}},
 	"knowledge.source.add":                   {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}},
 	"knowledge.source.sync_now":              {{"qualify", ""}, {"profile_digest", ""}},
-	"knowledge.source.update":                {{"repo", ""}, {"config", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}},
+	"knowledge.source.update":                {{"repo", ""}, {"config", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}, {"reads_as", "reads_as"}},
 	"knowledge.add":                          {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
 	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}},
 	"knowledge.delete":                       {{"expected_revision", "outcome"}},
@@ -15339,6 +15391,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"cost.budget_status":                     {{"reply_offset", ""}},
 	"decision.pr_block":                      {{"reply_offset", ""}},
 	"decision.review_queue":                  {{"reply_offset", ""}},
+	"delegation.list":                        {{"reply_offset", ""}},
 	"entity.history":                         {{"reply_offset", ""}},
 	"erasure.status":                         {{"reply_offset", ""}},
 	"extraction_policy.get":                  {{"reply_offset", ""}},

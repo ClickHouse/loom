@@ -333,9 +333,10 @@ back.
   `default`) stop verifying: mint new ones. The keyring keys and stored credentials
   (repository tokens, tracker-source and query-history passwords, document-source
   credentials, provider keys) sealed under it keep opening only while the old value is
-  set as `LOOM_JWT_SECRET_PREVIOUS`, which never verifies a token. The order: put the new root
-  in `LOOM_JWT_SECRET` and the old one in `LOOM_JWT_SECRET_PREVIOUS` in `.env`; in a
-  container with that env run
+  set as `LOOM_JWT_SECRET_PREVIOUS`, which never verifies a token. Rotate with the previous
+  secret set, or each session that signed in through single sign-on signs in again at its
+  next refresh. The order: put the new root in `LOOM_JWT_SECRET` and the old one in
+  `LOOM_JWT_SECRET_PREVIOUS` in `.env`; in a container with that env run
   `loom secrets reseal --dry-run && loom signing-key record-root && loom deployment publish --yes`
   (the dry run checks the previous root while the old one is still recorded); recreate
   the containers; run `loom secrets reseal`; and remove `LOOM_JWT_SECRET_PREVIOUS` once

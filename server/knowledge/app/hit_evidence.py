@@ -2,7 +2,9 @@
 its document rows and its lifecycle read give: what ordered each hit, its source's grade,
 where its text sits in the document's default text, and the read that opens its
 document. When its item was created and who wrote it come with the document's other
-fields (`hit_documents.fill`).
+fields (`hit_documents.fill`). Last, a snippet cuts each hit's text to the part a request
+asks (`snip`, of the part `place_snippets` set before the hit's discussion was read), the
+range and the read following it.
 
 Computed from what the page already read (`hit_documents.fill`, `lifecycle.read`): no
 statement of its own, and nothing is refused. A value the reads do not give is null, and
@@ -19,7 +21,7 @@ from server.core.evidence import Authority
 from server.core.read_envelope import NextCall
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app.hit_documents import stored_at
-from server.knowledge.domain import hit_range
+from server.knowledge.domain import hit_range, snippet
 from server.knowledge.domain.lifecycle import LifecycleMap
 from server.knowledge.store.documents import PageDocument
 
@@ -91,4 +93,67 @@ def fill(
         hit.next = default_next(hit)
 
 
-__all__ = ["authority_of", "default_next", "fill", "is_default_next", "label_ranking"]
+def place_snippets(
+    hits: Sequence[_SearchHit],
+    *,
+    chars: int | None,
+    contains: str | None,
+    whole: bool,
+    terms: Sequence[str],
+) -> None:
+    """Set on each of `hits` the part of its passage a snippet of at most `chars`
+    characters serves (`snippet.window`): around the literal `contains` (a whole
+    identifier when `whole`), else the part holding the most of `terms`, the query's words
+    as the search matched them, else its head; None for a hit that fits. Nothing when
+    `chars` is None. Run on the whole passage, before the hits' discussion is read, which
+    then describes that part; `snip` cuts it."""
+    if chars is None:
+        return
+    needles = (contains,) if contains else ()
+    for hit in hits:
+        text = hit.content
+        start, end = snippet.window(text, chars=chars, needles=needles, whole=whole, terms=terms)
+        hit._snippet = None if (start, end) == (0, len(text)) else (start, end)
+
+
+def snip(hits: Sequence[_SearchHit]) -> None:
+    """Cut each of `hits` to the part of its passage `place_snippets` set. A cut hit is
+    marked `snippet_truncated` and keeps its whole passage (`_SearchHit.passage_text`),
+    and a hit placed in its document (`text_range`) has its range moved to the cut text
+    and a `next` that reads the whole passage; one with no place keeps the read of its
+    whole document. Run after `fill`, on the whole passage."""
+    for hit in hits:
+        if hit._snippet is None:
+            continue
+        start, end = hit._snippet
+        text = hit._passage = hit.content
+        hit.content, hit.snippet_truncated = text[start:end], True
+        passage = hit.text_range
+        if passage is None:
+            continue
+        first = passage.line_start
+        hit.text_range = hit_range.text_range(
+            passage.char_start + start,
+            hit.content,
+            None if first is None else first + text.count("\n", 0, start),
+            None,
+        )
+        hit.next = NextCall(
+            op="knowledge.get",
+            arguments={
+                "source_uri": hit.source_uri,
+                "namespace": hit.namespace,
+                "chars": {"start": passage.char_start, "end": passage.char_end},
+            },
+        )
+
+
+__all__ = [
+    "authority_of",
+    "default_next",
+    "fill",
+    "is_default_next",
+    "label_ranking",
+    "place_snippets",
+    "snip",
+]

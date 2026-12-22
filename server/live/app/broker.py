@@ -65,7 +65,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 import httpx
 
 from server.auth.context import principal_of
-from server.auth.reader_identity import reader_subject
+from server.auth.reader_identity import bot_name, reader_subject
 from server.clients import _vendor, github, linear, upstream_draw
 from server.core import (
     admission,
@@ -463,6 +463,7 @@ def request_reach(auth: AuthInfo | None) -> LiveReach:
         principal=principal,
         headless=bool(auth.is_service_account and not auth.reads_as_creator),
         reader=reader_subject(auth),
+        bot=bot_name(auth),
     )
 
 
@@ -479,7 +480,7 @@ async def run(legs: Sequence[Leg], deadline: float, reach: LiveReach) -> list[Le
 async def run_service_legs(legs: Sequence[Leg], deadline: float) -> list[LegResult]:
     """`run` for Loom's own legs, under no caller's reach: audited as `live.service_run`,
     and kept out of the request's record, since their results never reach a caller
-    unfiltered."""
+    unfiltered, and out of `loom.live.legs`, which counts callers' legs."""
     with result_lease():
         return await _run(legs, deadline, _SERVICE_REACH, event="live.service_run")
 
@@ -603,14 +604,15 @@ async def _run(
             r = task.result() if task in done else _ended(legs[i], started, "cut_off", "deadline")
         finished.append(r)
     if not service:
+        # Loom's own legs (a probe) stay out of the callers' shares the leg alerts read.
         request_work.note_live_legs(finished)
-    for leg, r in zip(legs, finished, strict=True):
-        metrics.record_live_leg(
-            kind=_metric_kind(leg),
-            state=r.state,
-            reason=outcomes.metric_reason(r.reason),
-            seconds=(r.stats.elapsed_ms if r.stats else 0) / 1000,
-        )
+        for leg, r in zip(legs, finished, strict=True):
+            metrics.record_live_leg(
+                kind=_metric_kind(leg),
+                state=r.state,
+                reason=outcomes.metric_reason(r.reason),
+                seconds=(r.stats.elapsed_ms if r.stats else 0) / 1000,
+            )
     await asyncio.shield(_TASKS.spawn(audit_rows(finished), name=f"{event}.audit"))
     return finished
 
@@ -1223,6 +1225,8 @@ class LiveLegState:
     """A registration's live legs across the deployment, from their audit rows."""
 
     namespace: str
+    # The registration's id: a source removed and added again under its name has another.
+    source_id: str
     source_name: str
     engine: Engine
     # Open when any live process's last transition opened it, half open when any is
@@ -1267,6 +1271,7 @@ async def leg_states(org: str, namespaces: Sequence[str] | None) -> list[LiveLeg
     return [
         LiveLegState(
             namespace=namespace,
+            source_id=source_id,
             source_name=e["name"],
             engine=e["engine"],
             breaker=_replica_breaker([state for state, _ in e["heads"]]),
@@ -1275,7 +1280,9 @@ async def leg_states(org: str, namespaces: Sequence[str] | None) -> list[LiveLeg
             in_flight=None,
             org_cap=cap,
         )
-        for (namespace, _), e in sorted(found.items(), key=lambda kv: (kv[0][0], kv[1]["name"]))
+        for (namespace, source_id), e in sorted(
+            found.items(), key=lambda kv: (kv[0][0], kv[1]["name"])
+        )
     ]
 
 
