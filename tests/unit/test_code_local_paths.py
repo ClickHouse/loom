@@ -2019,6 +2019,9 @@ def test_every_read_of_a_remote_in_the_server_says_whether_its_entry_was_added_b
         ("gitrepo._git(d, 'ls-remote', remote=r)", {"1 _git": False}, []),
         ("await _git(d, 'fetch', remote=r, by_path=p)", {"1 _git": True}, []),
         ("gitrepo._git(d, 'gc')", {}, []),
+        ("gitrepo._git_bytes(d, 'ls-remote', remote=r)", {"1 _git_bytes": False}, []),
+        ("await _git_bytes(d, 'fetch', remote=r, by_path=p)", {"1 _git_bytes": True}, []),
+        ("gitrepo._git_bytes(d, 'cat-file', '--batch')", {}, []),
         (f"import {_GITREPO} as git", {}, [f"1 import {_GITREPO} as git"]),
         (
             "from server.code.app.index import gitrepo as git",
@@ -2029,6 +2032,7 @@ def test_every_read_of_a_remote_in_the_server_says_whether_its_entry_was_added_b
         (f"from {_GITREPO} import fetch_shas", {}, [f"1 from {_GITREPO} import fetch_shas"]),
         (f"from {_GITREPO} import fetch as get", {}, [f"1 from {_GITREPO} import fetch"]),
         (f"from {_GITREPO} import _git", {}, [f"1 from {_GITREPO} import _git"]),
+        (f"from {_GITREPO} import _git_bytes", {}, [f"1 from {_GITREPO} import _git_bytes"]),
         ("from .gitrepo import remote_branches", {}, ["1 from gitrepo import remote_branches"]),
         (
             f"from {_GITREPO} import job_access as access",

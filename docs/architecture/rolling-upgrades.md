@@ -13929,6 +13929,7 @@ in ClickHouse as before.
      until the table's TTL, up to 365 days past their expiry. `tests/unit/test_consent.py`,
      `tests/unit/test_account_admin.py` and `tests/unit/test_delegation_page.py` check N's
      side; the mixed-version gate does not check this rule.
+
 622. **Named namespaces, the knowledge options and documents at a record time on
      `search.query`** (no migration; wire change). N's `search.query` takes
      `namespaces`, answers `namespaces_unread_count` beside it, and takes
