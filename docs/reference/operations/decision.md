@@ -103,13 +103,14 @@ BEFORE deciding, ask what was decided in similar situations: semantic search ove
 | `top_k` | `int` | `5` | At most this many precedents, 1-25. |
 | `with_outcome_only` | `bool` | `False` | Only decisions whose realized outcome is known (decision.outcome called). |
 | `namespaces` | `list[str]` | *(computed)* | Other namespaces to search besides `namespace`, each one you can read; up to 10. |
+| `page` | `str` | `''` | A page an earlier answer's `cut.next` names: the precedents a reply budget left out of it, each read again by key under the caller's access now, with no search. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `precedents` | `list[DecisionRow]` | Active past decisions of every namespace searched, the most similar decision statement first, `top_k` in all. |
-| `embedding_model` | `str` | The embedder the underlying memory search used. |
+| `embedding_model` | `str` | The embedder the underlying memory search used; '' on a page. |
 
 ## `decision.record`
 
