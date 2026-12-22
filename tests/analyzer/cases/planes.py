@@ -135,6 +135,9 @@ _BY_NAME: dict[str, Any] = {
     "memory_sha256": "0" * 64,
     "peer_sha256": "0" * 64,
     "cursor": "",
+    # A page handle serves a parked page and runs no search: the search's statements
+    # render with none.
+    "page": "",
     # `audit.list` refuses a call that sends a document check's fields beside each other,
     # and the check needs a namespace admin: its statements render in `_document_check`.
     "document": None,

@@ -53,6 +53,7 @@ import {
   branchState,
   closedHint,
   CREATOR_HINT,
+  inheritanceLine,
   leavable,
   maintainsOutOfScope,
   OUT_OF_SCOPE_MAINTAINER,
@@ -1174,6 +1175,10 @@ function RepoAccessPanel({
   const accessDirty = cls !== currentClass || policy !== currentPolicy;
   const openingRestricted = currentClass === "restricted" && cls === "standard";
   const restrictedOpen = cls === "restricted" && policy === "open";
+  const inheriting = facet.branches.flatMap((b) => {
+    const line = b.readable === false ? null : inheritanceLine(b);
+    return line ? [{ branch: b.branch, namespace: b.namespace, line }] : [];
+  });
   return (
     <section aria-label={`Access to ${card.repo}`} className="space-y-3">
       {actions.onSetAccess && (
@@ -1234,6 +1239,16 @@ function RepoAccessPanel({
             </span>
           )}
         </div>
+      )}
+      {inheriting.length > 0 && (
+        <ul className="space-y-1 text-sm" aria-label="Trunk readers">
+          {inheriting.map((b) => (
+            <li key={b.namespace}>
+              <span className="font-medium">{b.branch}</span>
+              <span className="text-text-muted"> · {b.line}</span>
+            </li>
+          ))}
+        </ul>
       )}
     </section>
   );

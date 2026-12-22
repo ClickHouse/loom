@@ -240,6 +240,28 @@ async def test_the_knowledge_scope_is_prepared_after_consent_for_a_section_that_
     assert asked.knowledge == []
 
 
+async def test_a_source_filter_may_select_the_catalogue_alone(
+    asked: _Asked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `sources` with the catalogue as its one section is refused as a filter
+    no section applies, or the catalogue does not get the scope the plan resolved, the
+    namespaces and sources it reads with no second resolution."""
+    from server.knowledge.app import knowledge_search
+    from server.knowledge.app.knowledge_search import SearchScope
+    from server.knowledge.app.source_filter import SourceSelection
+
+    selection = SourceSelection.of(())
+    scope = SearchScope((HOME,), (), selection)
+
+    async def resolve(_input: Any, **_kw: Any) -> SearchScope:
+        return scope
+
+    monkeypatch.setattr(knowledge_search, "resolve_scope", resolve)
+    plan = await loom_plan.build_plan(_input(sections=["catalog"], sources=["wiki"]))
+    assert plan.sections == {"catalog"} and plan.source_scope is scope
+    assert plan.selection is selection
+
+
 T = datetime(2026, 1, 5, tzinfo=UTC)
 
 

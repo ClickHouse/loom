@@ -673,7 +673,9 @@ function SourceRegistration({
               type="primary"
               htmlType="button"
               loading={busy === "add"}
-              disabled={busy !== null || !passed || !attested}
+              // run() refuses while the form has a problem; the check's fingerprint reads the
+              // body sent, which can stay the same while a field shows one.
+              disabled={busy !== null || problems.length > 0 || !passed || !attested}
               onClick={() => void run(false)}
             >
               Add source

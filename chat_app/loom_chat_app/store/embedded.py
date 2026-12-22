@@ -1,0 +1,543 @@
+"""The turn store in one SQLite file, for exactly one replica.
+
+Every method is one `BEGIN IMMEDIATE` transaction running the Postgres store's
+statements, with the time passed in from `clock`. The transaction holds the file's write
+lock, so a pick needs no `SKIP LOCKED`. One connection serves every call, on one worker
+thread: calls run one at a time, and a caller that is cancelled never leaves a call
+running beside the next one.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, Literal, TypeVar, cast
+
+from loom_chat_app.store import migration_files
+from loom_chat_app.store.base import (
+    POSTED_MAX,
+    REPLAYED,
+    TURN_COLUMNS,
+    NewTurn,
+    State,
+    StoreCounts,
+    StoreUnavailable,
+    Turn,
+)
+
+T = TypeVar("T")
+
+# Fixed width, so comparing two of them as strings compares the times.
+_TIME_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
+_TIME_COLUMNS = frozenset(
+    {"posted_at", "next_attempt_at", "queued_since", "lease_until", "created_at", "updated_at"}
+)
+# STRICT tables need 3.37 (RETURNING, 3.35).
+_SQLITE_MIN = (3, 37)
+# The file cannot be reached or written. Any other error, such as a statement SQLite
+# refuses, is a fault of this build and is raised as it is.
+_UNAVAILABLE_CODES = frozenset(
+    {
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_LOCKED,
+        sqlite3.SQLITE_READONLY,
+        sqlite3.SQLITE_IOERR,
+        sqlite3.SQLITE_FULL,
+        sqlite3.SQLITE_CANTOPEN,
+    }
+)
+
+_PUT = """
+INSERT INTO chat_turns (turn_id, platform, workspace, conversation, thread_key, message_key,
+                        requester, event_kind, state, posted_at, next_attempt_at,
+                        queued_since, created_at, updated_at)
+VALUES (:turn_id, :platform, :workspace, :conversation, :thread_key, :message_key,
+        :requester, :event_kind, 'stored', :posted_at, :now, :now, :now, :now)
+ON CONFLICT (turn_id) DO NOTHING
+RETURNING turn_id
+"""
+
+_STORED_DUE = """
+SELECT turn_id FROM chat_turns
+WHERE state = 'stored' AND next_attempt_at <= :now
+ORDER BY posted_at, turn_id
+LIMIT 1
+"""
+
+_ADMITTED_DUE = """
+SELECT t.turn_id FROM chat_turns t
+WHERE t.state = 'admitted'
+  AND t.next_attempt_at <= :now
+  AND NOT EXISTS (
+      SELECT 1 FROM chat_turns e
+      WHERE e.platform = t.platform AND e.workspace = t.workspace
+        AND e.conversation = t.conversation AND e.thread_key = t.thread_key
+        AND e.requester = t.requester
+        AND e.state IN ('stored', 'admitted', 'running')
+        AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))
+ORDER BY t.posted_at, t.turn_id
+LIMIT 1
+"""
+
+_LEASE = """
+UPDATE chat_turns SET state = 'running', lease_holder = :holder, lease_until = :until,
+    attempts = attempts + 1, updated_at = :now
+WHERE turn_id = :turn_id
+RETURNING *
+"""
+
+_MARK_ADMITTED = """
+UPDATE chat_turns SET state = 'admitted', lease_holder = '', lease_until = NULL,
+    attempts = max(attempts - 1, 0), next_attempt_at = :now, updated_at = :now
+WHERE turn_id = :turn_id AND lease_holder = :holder AND state = 'running'
+RETURNING turn_id
+"""
+
+_EARLIER_OPEN = """
+SELECT 1 FROM chat_turns
+WHERE platform = :platform AND workspace = :workspace AND conversation = :conversation
+  AND thread_key = :thread_key AND requester = :requester
+  AND state IN ('stored', 'admitted', 'running')
+  AND (posted_at, turn_id) < (:posted_at, :turn_id)
+LIMIT 1
+"""
+
+_RESTART_FOLLOWERS = """
+UPDATE chat_turns SET queued_since = :now, updated_at = :now
+WHERE platform = :platform AND workspace = :workspace AND conversation = :conversation
+  AND thread_key = :thread_key AND requester = :requester AND state IN ('stored', 'admitted')
+  AND (posted_at, turn_id) > (:posted_at, :turn_id)
+"""
+
+_ORDER_KEY = "platform, workspace, conversation, thread_key, requester, posted_at, turn_id"
+
+_RENEW = """
+UPDATE chat_turns SET lease_until = :until, updated_at = :now
+WHERE turn_id IN (SELECT value FROM json_each(:turn_ids))
+  AND lease_holder = :holder AND state = 'running'
+RETURNING turn_id
+"""
+
+_FENCE = """
+UPDATE chat_turns SET state = 'running', lease_holder = :holder, lease_until = :until,
+    updated_at = :now
+WHERE turn_id = :turn_id AND state IN ('stored', 'admitted', 'running')
+  AND (lease_holder = :holder OR lease_holder = '' OR lease_until IS NULL OR lease_until < :now)
+RETURNING turn_id
+"""
+
+_SETTLE = f"""
+UPDATE chat_turns SET state = :state, outcome = :outcome, reason = :reason, run_id = :run_id,
+    request_id = :request_id, marks = :marks, queued_since = NULL, lease_holder = '',
+    lease_until = NULL, updated_at = :now
+WHERE turn_id = :turn_id AND lease_holder = :holder AND state = 'running'
+RETURNING {_ORDER_KEY}
+"""
+
+_REQUEUE = f"""
+UPDATE chat_turns SET
+    state = CASE WHEN :counted AND attempts >= :max_attempts THEN 'dead' ELSE :to END,
+    attempts = CASE WHEN :counted THEN attempts ELSE max(attempts - 1, 0) END,
+    reason = CASE WHEN :counted AND attempts >= :max_attempts THEN 'max_attempts' ELSE :reason END,
+    next_attempt_at = :due, queued_since = :due,
+    lease_holder = '', lease_until = NULL, updated_at = :now
+WHERE turn_id = :turn_id AND lease_holder = :holder AND state = 'running'
+RETURNING state, {_ORDER_KEY}
+"""
+
+_REAP = f"""
+UPDATE chat_turns SET
+    state = CASE WHEN attempts >= :max_attempts THEN 'dead' ELSE 'stored' END,
+    reason = CASE WHEN attempts >= :max_attempts THEN 'max_attempts' ELSE 'lease_lapsed' END,
+    lease_holder = '', lease_until = NULL, next_attempt_at = :now, queued_since = :now,
+    updated_at = :now
+WHERE turn_id IN (SELECT turn_id FROM chat_turns
+                  WHERE state = 'running' AND lease_until < :now
+                  ORDER BY lease_until LIMIT :limit)
+RETURNING state, {_ORDER_KEY}
+"""
+
+_REPLAY = """
+UPDATE chat_turns SET state = 'stored', attempts = 0, reason = :reason, outcome = '',
+    next_attempt_at = :now, queued_since = :now, lease_holder = '', lease_until = NULL,
+    updated_at = :now
+WHERE turn_id = :turn_id AND state = 'dead'
+RETURNING turn_id
+"""
+
+_CLAIM_DAILY = """
+INSERT INTO chat_app_meta (key, value, updated_at) VALUES (:name, :holder, :now)
+ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+WHERE chat_app_meta.updated_at < :cutoff
+RETURNING key
+"""
+
+_SWEEP_TURNS = """
+DELETE FROM chat_turns WHERE turn_id IN (
+    SELECT turn_id FROM chat_turns WHERE created_at < :cutoff LIMIT :batch)
+"""
+
+_SWEEP_FEEDBACK = """
+DELETE FROM chat_feedback_fallback WHERE (run_id, voter) IN (
+    SELECT run_id, voter FROM chat_feedback_fallback WHERE created_at < :cutoff LIMIT :batch)
+"""
+
+
+def iso(t: datetime) -> str:
+    """A time as the store keeps it."""
+    return t.astimezone(UTC).strftime(_TIME_FORMAT)
+
+
+def _time(text: str | None) -> datetime | None:
+    return None if text is None else datetime.strptime(text, _TIME_FORMAT).replace(tzinfo=UTC)
+
+
+def _turn(row: sqlite3.Row, was: State | None = None) -> Turn:
+    values: dict[str, Any] = {}
+    for name in TURN_COLUMNS:
+        value = row[name]
+        if name in _TIME_COLUMNS:
+            value = _time(value)
+        elif name == "marks":
+            value = json.loads(value)
+        values[name] = value
+    return Turn(**values, was=was)
+
+
+def _statements(script: str) -> list[str]:
+    """A migration file's statements, split where SQLite reads one as complete."""
+    found, pending = [], ""
+    for line in script.splitlines(keepends=True):
+        pending += line
+        if sqlite3.complete_statement(pending):
+            found.append(pending)
+            pending = ""
+    return found
+
+
+def _restart_followers(conn: sqlite3.Connection, ended: sqlite3.Row, now: str) -> None:
+    """The requester's later open turns in the thread waited for the ended turn, not for
+    a slot: their wait for a slot starts now."""
+    conn.execute(_RESTART_FOLLOWERS, {**dict(ended), "now": now})
+
+
+def _system_clock() -> datetime:
+    return datetime.now(UTC)
+
+
+class EmbeddedStore:
+    def __init__(self, path: Path, *, clock: Callable[[], datetime] = _system_clock) -> None:
+        self._path = path
+        self._clock = clock
+        self._db: sqlite3.Connection | None = None
+        self._thread: ThreadPoolExecutor | None = None
+
+    async def open(self) -> None:
+        if sqlite3.sqlite_version_info < _SQLITE_MIN:
+            raise StoreUnavailable("embedded_sqlite_too_old")
+        self._thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="chat-store")
+        await self._call(self._connect)
+        await self._run(self._migrate)
+
+    async def close(self) -> None:
+        if self._thread is None:
+            return
+        await self._call(self._disconnect)
+        self._thread.shutdown()
+        self._thread = None
+
+    def _connect(self) -> None:
+        db = sqlite3.connect(self._path, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        for pragma in (
+            "journal_mode=WAL",
+            "synchronous=FULL",
+            "busy_timeout=5000",
+            "foreign_keys=ON",
+        ):
+            db.execute(f"PRAGMA {pragma}")
+        self._db = db
+
+    def _disconnect(self) -> None:
+        if self._db is not None:
+            self._db.close()
+            self._db = None
+
+    def _migrate(self, db: sqlite3.Connection, now: datetime) -> None:
+        version = 0
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'chat_app_meta'").fetchone():
+            row = db.execute("SELECT value FROM chat_app_meta WHERE key = 'schema_version'")
+            stored = row.fetchone()
+            version = int(stored[0]) if stored else 0
+        pending = [(number, sql) for number, sql in migration_files("embedded") if number > version]
+        for _number, sql in pending:
+            for statement in _statements(sql):
+                db.execute(statement)
+        if pending:
+            db.execute(
+                "INSERT INTO chat_app_meta (key, value, updated_at) "
+                "VALUES ('schema_version', :version, :now) ON CONFLICT (key) "
+                "DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                {"version": str(pending[-1][0]), "now": iso(now)},
+            )
+
+    async def _call(self, fn: Callable[[], T]) -> T:
+        if self._thread is None:
+            raise StoreUnavailable("not_open")
+        try:
+            return await asyncio.get_running_loop().run_in_executor(self._thread, fn)
+        except sqlite3.OperationalError as e:
+            # The primary result code is the low byte of an extended one.
+            if e.sqlite_errorcode & 0xFF in _UNAVAILABLE_CODES:
+                raise StoreUnavailable(e.sqlite_errorname) from e
+            raise
+
+    async def _run(self, fn: Callable[[sqlite3.Connection, datetime], T]) -> T:
+        """`fn(db, now)` in one write transaction."""
+
+        def transaction() -> T:
+            db = self._db
+            if db is None:
+                raise StoreUnavailable("not_open")
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                result = fn(db, self._clock())
+                db.execute("COMMIT")
+            except BaseException:
+                # A failed COMMIT can leave the transaction open, and the next BEGIN
+                # would then fail.
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+            return result
+
+        return await self._call(transaction)
+
+    async def _rows(
+        self, sql: str, args: Mapping[str, Any], *, ttl_s: float = 0
+    ) -> list[sqlite3.Row]:
+        """One statement in its own transaction, with `:now` and a lease's `:until` bound."""
+
+        def run(db: sqlite3.Connection, now: datetime) -> list[sqlite3.Row]:
+            times = {"now": iso(now), "until": iso(now + timedelta(seconds=ttl_s))}
+            return db.execute(sql, {**args, **times}).fetchall()
+
+        return await self._run(run)
+
+    async def put(self, new: NewTurn) -> bool:
+        return bool(await self._rows(_PUT, {**asdict(new), "posted_at": iso(new.posted_at)}))
+
+    async def _lease(self, due: str, was: State, holder: str, ttl_s: int) -> Turn | None:
+        def lease(db: sqlite3.Connection, now: datetime) -> Turn | None:
+            found = db.execute(due, {"now": iso(now)}).fetchone()
+            if found is None:
+                return None
+            args = {
+                "turn_id": found[0],
+                "holder": holder,
+                "until": iso(now + timedelta(seconds=ttl_s)),
+                "now": iso(now),
+            }
+            return _turn(db.execute(_LEASE, args).fetchone(), was)
+
+        return await self._run(lease)
+
+    async def pick_stored(self, holder: str, ttl_s: int) -> Turn | None:
+        return await self._lease(_STORED_DUE, "stored", holder, ttl_s)
+
+    async def pick(self, holder: str, ttl_s: int) -> Turn | None:
+        return await self._lease(_ADMITTED_DUE, "admitted", holder, ttl_s)
+
+    async def mark_admitted(self, turn_id: str, holder: str) -> bool:
+        return bool(await self._rows(_MARK_ADMITTED, {"turn_id": turn_id, "holder": holder}))
+
+    async def earlier_open(self, turn: Turn) -> bool:
+        key = {name: getattr(turn, name) for name in _ORDER_KEY.split(", ")}
+        return bool(await self._rows(_EARLIER_OPEN, {**key, "posted_at": iso(turn.posted_at)}))
+
+    async def add_posted(self, turn_id: str, item: Mapping[str, str]) -> None:
+        def add(db: sqlite3.Connection, now: datetime) -> None:
+            found = db.execute("SELECT marks FROM chat_turns WHERE turn_id = ?", (turn_id,))
+            row = found.fetchone()
+            if row is None:
+                return
+            marks = json.loads(row[0])
+            posted = marks.get("posted", [])
+            if len(posted) >= POSTED_MAX or any(p.get("key") == item["key"] for p in posted):
+                return
+            marks["posted"] = [*posted, dict(item)]
+            db.execute(
+                "UPDATE chat_turns SET marks = ?, updated_at = ? WHERE turn_id = ?",
+                (json.dumps(marks), iso(now), turn_id),
+            )
+
+        await self._run(add)
+
+    async def turn(self, turn_id: str) -> Turn | None:
+        rows = await self._rows("SELECT * FROM chat_turns WHERE turn_id = :id", {"id": turn_id})
+        return _turn(rows[0]) if rows else None
+
+    async def renew(self, turn_ids: Sequence[str], holder: str, ttl_s: int) -> set[str]:
+        if not turn_ids:
+            return set()
+        args = {"turn_ids": json.dumps(list(turn_ids)), "holder": holder}
+        return {row[0] for row in await self._rows(_RENEW, args, ttl_s=ttl_s)}
+
+    async def fence(self, turn_id: str, holder: str, ttl_s: int) -> bool:
+        args = {"turn_id": turn_id, "holder": holder}
+        return bool(await self._rows(_FENCE, args, ttl_s=ttl_s))
+
+    async def settle(
+        self,
+        turn_id: str,
+        holder: str,
+        *,
+        state: Literal["posted", "failed"],
+        outcome: str,
+        reason: str,
+        run_id: str,
+        request_id: str,
+        marks: Mapping[str, Any],
+    ) -> bool:
+        def settle(db: sqlite3.Connection, now: datetime) -> bool:
+            held = db.execute(
+                "SELECT marks FROM chat_turns "
+                "WHERE turn_id = ? AND lease_holder = ? AND state = 'running'",
+                (turn_id, holder),
+            ).fetchone()
+            if held is None:
+                return False
+            args = {
+                "turn_id": turn_id,
+                "holder": holder,
+                "state": state,
+                "outcome": outcome,
+                "reason": reason,
+                "run_id": run_id,
+                "request_id": request_id,
+                # Top-level keys merged, as Postgres' `jsonb || jsonb` merges them.
+                "marks": json.dumps({**json.loads(held[0]), **marks}),
+                "now": iso(now),
+            }
+            _restart_followers(db, db.execute(_SETTLE, args).fetchone(), iso(now))
+            return True
+
+        return await self._run(settle)
+
+    async def requeue(
+        self,
+        turn_id: str,
+        holder: str,
+        *,
+        to: Literal["stored", "admitted"],
+        counted: bool,
+        delay_s: float,
+        reason: str,
+        max_attempts: int,
+    ) -> State | None:
+        def requeue(db: sqlite3.Connection, now: datetime) -> State | None:
+            args = {
+                "turn_id": turn_id,
+                "holder": holder,
+                "to": to,
+                "counted": counted,
+                "max_attempts": max_attempts,
+                "reason": reason,
+                "due": iso(now + timedelta(seconds=delay_s)),
+                "now": iso(now),
+            }
+            row = db.execute(_REQUEUE, args).fetchone()
+            if row is None:
+                return None
+            if row["state"] == "dead":
+                _restart_followers(db, row, iso(now))
+            return cast(State, row["state"])
+
+        return await self._run(requeue)
+
+    async def reap(self, max_attempts: int, limit: int = 500) -> list[tuple[str, State]]:
+        def reap(db: sqlite3.Connection, now: datetime) -> list[tuple[str, State]]:
+            args = {"max_attempts": max_attempts, "limit": limit, "now": iso(now)}
+            rows = db.execute(_REAP, args).fetchall()
+            for row in rows:
+                if row["state"] == "dead":
+                    _restart_followers(db, row, iso(now))
+            return [(row["turn_id"], cast(State, row["state"])) for row in rows]
+
+        return await self._run(reap)
+
+    async def replay(self, turn_id: str) -> bool:
+        return bool(await self._rows(_REPLAY, {"turn_id": turn_id, "reason": REPLAYED}))
+
+    async def dead(self, limit: int) -> list[Turn]:
+        rows = await self._rows(
+            "SELECT * FROM chat_turns WHERE state = 'dead' ORDER BY updated_at DESC LIMIT :n",
+            {"n": limit},
+        )
+        return [_turn(row) for row in rows]
+
+    async def forget(self, platform: str, person: str, workspace: str | None) -> tuple[int, int]:
+        def forget(db: sqlite3.Connection, now: datetime) -> tuple[int, int]:
+            args = {"platform": platform, "person": person, "workspace": workspace}
+            turns = db.execute(
+                "DELETE FROM chat_turns WHERE platform = :platform AND requester = :person "
+                "AND (:workspace IS NULL OR workspace = :workspace)",
+                args,
+            ).rowcount
+            feedback = db.execute(
+                "DELETE FROM chat_feedback_fallback WHERE platform = :platform "
+                "AND voter = :person AND (:workspace IS NULL OR workspace = :workspace)",
+                args,
+            ).rowcount
+            return turns, feedback
+
+        return await self._run(forget)
+
+    async def claim_daily(self, name: str, holder: str) -> bool:
+        def claim(db: sqlite3.Connection, now: datetime) -> bool:
+            args = {
+                "name": name,
+                "holder": holder,
+                "now": iso(now),
+                "cutoff": iso(now - timedelta(hours=23)),
+            }
+            return bool(db.execute(_CLAIM_DAILY, args).fetchall())
+
+        return await self._run(claim)
+
+    async def sweep(self, retention_days: int, batch: int = 1000) -> tuple[int, int]:
+        turns = await self._delete_old(_SWEEP_TURNS, retention_days, batch)
+        feedback = await self._delete_old(_SWEEP_FEEDBACK, retention_days, batch)
+        return turns, feedback
+
+    async def _delete_old(self, statement: str, retention_days: int, batch: int) -> int:
+        """Batches, each its own transaction, so the sweep never holds the file long."""
+
+        def delete(db: sqlite3.Connection, now: datetime) -> int:
+            cutoff = iso(now - timedelta(days=retention_days))
+            return db.execute(statement, {"cutoff": cutoff, "batch": batch}).rowcount
+
+        total = 0
+        while (deleted := await self._run(delete)) == batch:
+            total += deleted
+        return total + deleted
+
+    async def counts(self) -> StoreCounts:
+        def counts(db: sqlite3.Connection, now: datetime) -> StoreCounts:
+            rows = db.execute("SELECT state, count(*) FROM chat_turns GROUP BY state").fetchall()
+            oldest = db.execute(
+                "SELECT min(next_attempt_at) FROM chat_turns "
+                "WHERE state IN ('stored', 'admitted') AND next_attempt_at <= ?",
+                (iso(now),),
+            ).fetchone()[0]
+            due = _time(oldest)
+            lag = 0.0 if due is None else (now - due).total_seconds()
+            return StoreCounts({row[0]: row[1] for row in rows}, lag)
+
+        return await self._run(counts)

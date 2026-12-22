@@ -440,30 +440,57 @@ async def store(
             handler_checks,
         )
         return
-    now = naive_utc_now()
     try:
-        await get_client().insert(
-            "loom.idempotency",
-            [
-                {
-                    "idempotency_key": idempotency_key,
-                    "org": org,
-                    "subject": subject,
-                    "body_hash": body_hash,
-                    "operation": operation,
-                    "status_code": status_code,
-                    "response_body": json.dumps(response_body, sort_keys=True, default=str),
-                    "response_headers": json.dumps(response_headers or {}, sort_keys=True),
-                    "row_namespace": row_namespace,
-                    "handler_checks": handler_checks,
-                    "created_at": now,
-                    "expires_at": now + TTL,
-                }
-            ],
+        row = _ch_row(
+            idempotency_key,
+            org=org,
+            subject=subject,
+            body_hash=body_hash,
+            operation=operation,
+            status_code=status_code,
+            body=response_body,
+            headers=response_headers,
+            row_namespace=row_namespace,
+            handler_checks=handler_checks,
+            ttl=TTL,
         )
+        await get_client().insert("loom.idempotency", [row])
     except Exception:  # the write has applied: a failed store lets a retry run it again
         log.exception("idempotency.store failed for key=%s op=%s", idempotency_key, operation)
         note(operation, "store_failed")
+
+
+def _ch_row(
+    key: str,
+    *,
+    org: str,
+    subject: str,
+    body_hash: str,
+    operation: str,
+    status_code: int,
+    body: Any,
+    headers: dict[str, str] | None,
+    row_namespace: str,
+    handler_checks: dict[str, str],
+    ttl: timedelta,
+) -> dict[str, Any]:
+    """One `loom.idempotency` row as ClickHouse stores it, stamped now and living `ttl`.
+    `store` and `record_marker` both build theirs here, so a column is added once."""
+    now = naive_utc_now()
+    return {
+        "idempotency_key": key,
+        "org": org,
+        "subject": subject,
+        "body_hash": body_hash,
+        "operation": operation,
+        "status_code": status_code,
+        "response_body": json.dumps(body, sort_keys=True, default=str),
+        "response_headers": json.dumps(headers or {}, sort_keys=True),
+        "row_namespace": row_namespace,
+        "handler_checks": handler_checks,
+        "created_at": now,
+        "expires_at": now + ttl,
+    }
 
 
 # ---- the Postgres authority ----------------------------------------------------
@@ -651,19 +678,25 @@ async def _pg_renew(org: str, key: str, token: int) -> None:
             return
 
 
-async def _done_hit(conn: Any, owner: Scope, row: Any) -> CacheHit | None:
-    """The stored answer, opened with its claim's answer key, read in a statement of its
-    own: the row lock may have waited on the store that made the key. None for an answer
-    that key does not open, or with no key: an erasure's fence deleted the key it was sealed
+async def _opened(conn: Any, claim: Claim, stored: Any) -> tuple[bool, Any]:
+    """The body `stored` seals, opened with `claim`'s answer key. False for one that key
+    does not open, or with no key: an erasure's fence deleted the key it was sealed
     under."""
-    sealed = ciphertext(row["response_body"])
-    claim = (owner.org, owner.key)
+    sealed = ciphertext(stored)
     key = (await _answer_keys(conn, [claim])).get(claim)
     if key is None:
-        return None
+        return False, None
     try:
-        body = unseal_content(sealed, key)
+        return True, unseal_content(sealed, key)
     except InvalidTag:
+        return False, None
+
+
+async def _done_hit(conn: Any, owner: Scope, row: Any) -> CacheHit | None:
+    """The stored answer (`_opened`), its key read after the row lock, which may have waited
+    on the store that made the key. None for an answer that cannot be opened."""
+    opened, body = await _opened(conn, (owner.org, owner.key), row["response_body"])
+    if not opened:
         return None
     return CacheHit(
         status_code=int(row["status_code"] or 200),
@@ -788,6 +821,102 @@ async def _pg_store(
         # Its type and code only: the error may quote the answer.
         log.warning("idempotency.store failed for key=%s: %s", key, error_summary(e))
         note(operation, "store_failed")
+
+
+# ---- completed-answer markers ---------------------------------------------------
+
+# A marker is a row under a scoped key whose operation is never replayed (the generic
+# gate never reads its key): it records that the request's answer completed, as a run id
+# and a state, never question or answer text. It is filed under the org and subject as
+# every row is, so an erasure of either deletes it, and it lives `ttl_s`, at most `TTL`.
+_PG_MARKER_READ = (
+    "SELECT response_body, expires_at < now() AS expired FROM loom.idempotency "
+    "WHERE org = $1 AND key_hash = $2 AND state = 'done'"
+)
+# Written with no body, then sealed under the answer key of the day its row was stamped,
+# as a stored answer is (`_pg_store`); the row and its seal commit together.
+_PG_MARKER_UPSERT = (
+    "INSERT INTO loom.idempotency (org, key_hash, subject, operation, request_digest, state, "
+    "status_code, response_headers, created_at, expires_at) "
+    "VALUES ($1, $2, $3, $4, '', 'done', $5, '{}'::jsonb, clock_timestamp(), "
+    "now() + make_interval(secs => $6)) "
+    "ON CONFLICT (org, key_hash) DO UPDATE SET subject = EXCLUDED.subject, "
+    "operation = EXCLUDED.operation, request_digest = '', state = 'done', "
+    "status_code = EXCLUDED.status_code, response_body = NULL, response_headers = '{}'::jsonb, "
+    "row_namespace = NULL, handler_checks = NULL, lease_until = NULL, "
+    "created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at"
+)
+_PG_MARKER_SEAL = "UPDATE loom.idempotency SET response_body = $3 WHERE org = $1 AND key_hash = $2"
+
+
+async def read_marker(owner: Scope) -> dict[str, Any] | None:
+    """The marker under `owner`'s key: its body, None when there is none, it expired, or
+    an erasure took the key it was sealed under. Raises when the store cannot answer: the
+    caller decides what that means."""
+    if pg.enabled():
+        claim = (owner.org, owner.key)
+        async with pg.connection() as conn:
+            row = await conn.fetchrow(_PG_MARKER_READ, *claim)
+            if row is None or row["expired"]:
+                return None
+            opened, body = await _opened(conn, claim, row["response_body"])
+        return body if opened and isinstance(body, dict) else None
+    # A marker another replica wrote a moment ago; `_stored` is a decision read.
+    with own_write_reads():
+        row = await _stored(owner.key)
+    if row is None:
+        return None
+    expires_at = row["expires_at"]
+    if isinstance(expires_at, datetime) and expires_at < naive_utc_now():
+        return None
+    body = json.loads(_to_str(row["response_body"]) or "null")
+    return body if isinstance(body, dict) else None
+
+
+async def record_marker(
+    owner: Scope, body: dict[str, Any], *, operation: str, status_code: int, ttl_s: int
+) -> None:
+    """Write `body` as the marker under `owner`'s key for `ttl_s` seconds (at most `TTL`),
+    acknowledged before it returns, so `read_marker` on any replica sees it. Raises when
+    it is not written: while an erasure fences the org's keys, or when the store fails."""
+    ttl = min(timedelta(seconds=ttl_s), TTL)
+    if pg.enabled():
+        claim = (owner.org, owner.key)
+        async with pg.transaction() as conn:
+            # An erasure's fence holds the lock alone: a marker written past it would
+            # outlive the erasure.
+            if not await pg.try_claim_lock(conn, owner.org):
+                raise BackendUnavailableError("an erasure holds the org's idempotency keys")
+            await conn.execute(
+                _PG_MARKER_UPSERT,
+                *claim,
+                owner.subject,
+                operation,
+                status_code,
+                ttl.total_seconds(),
+            )
+            answer_key = (await answer_keys_for(conn, [claim]))[claim]
+            await conn.execute(_PG_MARKER_SEAL, *claim, _seal_answer(body, answer_key))
+        return
+    row = _ch_row(
+        owner.key,
+        org=owner.org,
+        subject=owner.subject,
+        body_hash="",
+        operation=operation,
+        status_code=status_code,
+        body=body,
+        headers=None,
+        row_namespace="",
+        handler_checks={},
+        ttl=ttl,
+    )
+    await get_client().insert(
+        "loom.idempotency",
+        [row],
+        # Acknowledged once stored, not once buffered: a replica's read must find it.
+        settings={"async_insert": 0, "wait_for_async_insert": 1},
+    )
 
 
 async def sweep_expired(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:

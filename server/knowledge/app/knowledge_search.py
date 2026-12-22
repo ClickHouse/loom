@@ -117,7 +117,7 @@ log = logging.getLogger(__name__)
 _READ_TO_THE_END = PageEdge()
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping, Sequence
 
     from server.embedding import Embedder
     from server.knowledge.app.search import ChunkHit, HybridSearchQuery
@@ -1407,10 +1407,35 @@ def _missed(
 
 
 def answered(hits: Sequence[_SearchHit]) -> bool:
-    """Whether a hit answers its query: one as close as the noise filter's threshold, an
-    exact-key match or a literal match."""
+    """Whether a hit answers its query (`_answers`)."""
     close = _close()
-    return any(h.similarity >= close or h.keys_matched or "literal" in h.matched_by for h in hits)
+    return any(_answers(h.similarity, h.keys_matched, h.matched_by, close) for h in hits)
+
+
+def answering(hits: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The hits of a search's answer, as its JSON holds them, that answer their query
+    (`_answers`). A hit listed by date (`UNSCORED_SOURCE`) matched the query's words and
+    has no closeness to judge, so it stands."""
+    close = _close()
+    return [
+        h
+        for h in hits
+        if h.get("source") == UNSCORED_SOURCE
+        or _answers(
+            h.get("similarity") or 0.0,
+            h.get("keys_matched") or (),
+            h.get("matched_by") or (),
+            close,
+        )
+    ]
+
+
+def _answers(
+    similarity: float, keys_matched: Collection[str], matched_by: Collection[str], close: float
+) -> bool:
+    """Whether a hit answers its query: it is as close as the noise filter's threshold
+    (`close`), an exact-key match or a literal match."""
+    return similarity >= close or bool(keys_matched) or "literal" in matched_by
 
 
 def noise_last(hits: list[_SearchHit]) -> list[_SearchHit]:

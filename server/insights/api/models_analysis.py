@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 from server.core.read_envelope import Coverage
 from server.knowledge.api.models_docset import DocSetSpec
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.settings.catalog import DOC_SETS_CEILING
 
 # A document set's name: its statement reads it as the table `docs_<name>`. Checked by a
@@ -119,7 +119,7 @@ class InsightsQueryOutput(BaseModel):
     coverage: Coverage | None = None
 
 
-class InsightsCatalogInput(ReplyChars):
+class InsightsCatalogInput(ReplyResume):
     org: str
     namespace: str
 
