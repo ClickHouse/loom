@@ -1356,7 +1356,7 @@ DOCUMENT_STEPS: frozenset[str] = frozenset(
         "chunks.supersede",
         "chunk_terms.erase",
         "chunk_vectors.drop",
-        "documents.tombstone",
+        DOCUMENTS_TOMBSTONE_STEP,
         DOCUMENT_PEOPLE_STEP,
         "pg_document_catalog.delete",
         "living_documents.delete",
@@ -1714,7 +1714,7 @@ CH_AUTHORITY_STEPS = frozenset({"authority_copy.forget"})
 # delete the jobs it counts. Run after one of those, the count reads none: a saga resumed
 # past one (started by a build without the count) records no count, not a false 0.
 MEDIA_JOBS_CUT = "media_jobs.cut"
-JOB_DELETE_STEPS = frozenset({"pg_knowledge.delete", "documents.tombstone"})
+JOB_DELETE_STEPS = frozenset({"pg_knowledge.delete", DOCUMENTS_TOMBSTONE_STEP})
 
 
 def authority_steps[StepT: tuple[str, Any]](steps: tuple[StepT, ...]) -> list[StepT]:
@@ -1820,7 +1820,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("decision_sources.scrub", _step_scrub_decision_sources_by_user),
     # The proposals quoting the user's documents, found as the edges are.
     ("decision_proposals.delete_by_user", _step_delete_decision_proposals_by_user),
-    ("documents.tombstone", _step_delete_documents_by_user),
+    (DOCUMENTS_TOMBSTONE_STEP, _step_delete_documents_by_user),
     # The upload records Postgres holds, once `documents.tombstone` has read them to erase
     # the user's originals.
     ("pg_document_catalog.delete", _step_delete_pg_document_catalog_by_user),
@@ -1996,7 +1996,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # After the drop, as on ClickHouse: the index's state under the Postgres authority.
     ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
-    ("documents.tombstone", _step_delete_documents_by_ns),
+    (DOCUMENTS_TOMBSTONE_STEP, _step_delete_documents_by_ns),
     ("pg_document_catalog.delete", _step_delete_pg_document_catalog_by_ns),
     ("document_drafts.delete", _step_delete_document_drafts_by_ns),
     ("living_documents.delete", _step_delete_living_documents_by_ns),

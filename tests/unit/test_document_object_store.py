@@ -2173,10 +2173,11 @@ class _Restored(EraseCH):
 class _Postgres:
     """Postgres, which no ClickHouse restore puts back, as `pg.fetch` and `pg.execute`
     reach it: the user's upload records name `uploads`, each with a catalog row naming
-    an object under the root, and no other writer owes an original."""
+    an object under the root, and another writer's unpublished commit owes the
+    originals `owed`."""
 
-    def __init__(self, uploads: list[tuple[str, str]]) -> None:
-        self.uploads = uploads
+    def __init__(self, uploads: list[tuple[str, str]], owed: tuple[tuple[str, str], ...]) -> None:
+        self.uploads, self.owed = uploads, owed
         self.read: list[str] = []
         self.written: list[str] = []
 
@@ -2186,6 +2187,9 @@ class _Postgres:
             return [{"namespace": ns, "sha256": sha} for ns, sha in self.uploads]
         if "FILTER" in sql:  # the scope's catalog rows that name an object
             return [{"stored": len(self.uploads), "elsewhere": 0}]
+        if "loom.knowledge_deliveries" in sql:  # of the pairs bound, those other writers owe
+            bound = set(zip(args[1], args[2], strict=True))
+            return [{"namespace": ns, "sha": sha} for ns, sha in self.owed if (ns, sha) in bound]
         return []
 
     async def execute(self, sql: str, *args: Any) -> str:
@@ -2193,8 +2197,12 @@ class _Postgres:
         return "DELETE 1"
 
 
-def _postgres(monkeypatch: pytest.MonkeyPatch, uploads: list[tuple[str, str]]) -> _Postgres:
-    world = _Postgres(uploads)
+def _postgres(
+    monkeypatch: pytest.MonkeyPatch,
+    uploads: list[tuple[str, str]],
+    owed: tuple[tuple[str, str], ...] = (),
+) -> _Postgres:
+    world = _Postgres(uploads, owed)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", world.fetch)
     monkeypatch.setattr(pg, "execute", world.execute)
@@ -2229,18 +2237,21 @@ def test_a_user_erasure_on_the_restored_rows_alone_keeps_what_the_user_uploaded_
     original the user uploaded since, other bytes or the restored original's own bytes,
     keeps its object. The restored ClickHouse rows of the original are deleted with no
     write kept, other writers' owed originals are still read, and the stamp and the
-    upload records ClickHouse holds are still counted. Without the keyword the step
-    reads the records and erases both originals whole."""
-    restored, since = "a" * 64, "b" * 64
+    upload records ClickHouse holds are still counted. A second restored original,
+    which another writer's unpublished commit owes, keeps its restored rows: no delete
+    binds it. Without the keyword the step reads the records and erases both of the
+    user's originals whole."""
+    restored, since, owed = "a" * 64, "b" * 64, "c" * 64
     again, new = _key(restored, "again"), _key(since, "new")
     for key in (again, new):
         _store(s3, key)
-    world = _postgres(monkeypatch, [("ns", restored), ("ns", since)])
+    world = _postgres(monkeypatch, [("ns", restored), ("ns", since)], owed=(("ns", owed),))
     _no_wait(monkeypatch)
     calls = _bucket_calls(s3, monkeypatch)
-    ch = _Restored(0, [{"namespace": "ns", "sha": restored}])
+    ch = _Restored(0, [{"namespace": "ns", "sha": sha} for sha in (restored, owed)])
     asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", rows_only=rows_only, ch=ch))
     records_read = [sql for sql in world.read if "loom.document_uploaders" in sql]
+    assert not any(("ns", owed) in p["pairs"] for _, p in _blob_deletes(ch))
     if not rows_only:
         assert s3.keys() == [] and records_read
         assert any(sql.startswith("DELETE FROM loom.document_catalog") for sql in world.written)
