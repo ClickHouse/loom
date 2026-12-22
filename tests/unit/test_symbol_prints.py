@@ -5,8 +5,10 @@ changed moves it, and a child renamed or given another head moves the members pr
 
 A defect these fail on: a comment marker inside a string read as a comment, a rename read
 as a change of any print but the text's own, a space beside punctuation read as a change
-where the language's lexer ignores it (or dropped inside a string, between two operators,
-or in a language where it separates arguments or operators), a string read past its
+where the language's lexer ignores it, an operator before a sign included (or dropped
+inside a string, between two operators that can join, or in a language where it
+separates arguments or operators), a whitespace run that costs more than linear time to
+print, a string read past its
 line, a head read from an attribute or from a name or a bracket quoted in one, cut inside
 a wrapped parameter list or run into an expression body, a SQL function's head cut before
 its parameters, a child's body counted in its container's own print, a child of a child
@@ -106,6 +108,9 @@ _HEREDOC = (
     "    }\n}\n"
 )
 _COUNTER = "public class Counter {\n    public int Next() => i++ + j;\n}\n"
+# an operator before a sign, which no lexer here joins into one operator
+_LIMITS = 'syntax = "proto2";\n\nmessage Limits {\n  optional int32 floor = 1 [default = -1];\n}\n'
+_OPEN = "CREATE VIEW open_orders AS\nSELECT id FROM orders WHERE total > -1;\n"
 
 # path -> (the definition's qualified name, its file)
 _FILES = {
@@ -133,6 +138,8 @@ _FILES = {
     "db/v.sql": ("db.v::notes", _VIEW),
     "n.php": ("root.n::Notice", _HEREDOC),
     "N.cs": ("root.N::Counter", _COUNTER),
+    "l.proto": ("l::Limits", _LIMITS),
+    "db/o.sql": ("db.o::open_orders", _OPEN),
 }
 _TEXT = {"body"}  # a comment or a reindent: the text as written only
 _BODY = {"body", "doc_blind"}  # a child's body
@@ -195,6 +202,8 @@ _EDITS = [
     ("n.php", "array( 1, 2 )", "array(1, 2)", _TEXT),
     ("n.php", "f( $a )", "f($a)", _TEXT),
     ("N.cs", "i++ + j", "i++ +j", _TEXT),
+    ("l.proto", "[default = -1]", "[default=-1]", _TEXT),
+    ("db/o.sql", "total > -1", "total>-1", _TEXT),
     # a comment marker inside a string is text
     ("s.prisma", "http://example.com", "http://example.org", _OWN),
     ("s.graphql", "use # cents", "use # pennies", _OWN),
@@ -294,11 +303,13 @@ def test_a_rename_moves_only_the_text_as_written(
 
 
 def _backtracking_layout(language: str) -> re.Pattern[str]:
-    """`_LAYOUT[language]` with its whitespace runs free to start anywhere: the slow form
-    whose output the layout pass is held to."""
-    operator = r"[-+*/%=<>!&|^~?.]"
+    """The layout pass as one pattern whose whitespace runs are free to start anywhere:
+    the slow form its output is held to. A space between two operator characters is kept
+    where the first can take a sign after it, or the second is no sign."""
+    operator, takes_sign, no_sign = r"[-+*/%=<>!&|^~?.]", r"[-+%!&|^~?.]", r"[*/%=<>!&|^~?.]"
+    joined = f"(?<={takes_sign})\\s+(?={operator})|(?<={operator})\\s+(?={no_sign})"
     return re.compile(
-        f"(?P<kept>{_strings(COMMENT_SYNTAX[language])}|(?<={operator})\\s+(?={operator}))"
+        f"(?P<kept>{_strings(COMMENT_SYNTAX[language])}|{joined})"
         r"|(?<![\w\s])\s+|\s+(?![\w\s])"
     )
 
@@ -430,7 +441,9 @@ _PINNED = {
     "a.proto": "dc2eddea6a31007b",
     "a.rb": "c72158cce2216885",
     "a.scala": "cc7f9d1eb1d64b14",
+    "l.proto": "bde0ad7af7ec9729",
     "db/ch.sql": "1b285e100c726f7d",
+    "db/o.sql": "8b6e3f7b95c15146",
     "db/schema.sql": "af26d32b4e09f4ea",
     "db/tax.sql": "6d03b8f7bf8c27c2",
     "db/v.sql": "6b03f9b78cc82672",
@@ -452,7 +465,7 @@ def test_the_prints_change_only_with_prints_version(path: str) -> None:
     src = _FILES[path][1]
     texts = [src, *(src.replace(old, new) for p, old, new, _ in _EDITS if p == path)]
     pinned = fingerprint([v for text in texts for v in _prints(path, text)])[:16]
-    assert (PRINTS_VERSION, pinned) == (2, _PINNED.get(path)), (
+    assert (PRINTS_VERSION, pinned) == (3, _PINNED.get(path)), (
         "symbol prints changed: bump PRINTS_VERSION in server/code/domain/symbol_prints.py"
         " and re-pin"
     )

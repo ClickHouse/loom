@@ -2244,7 +2244,10 @@ those children alone. Every print but the text writes the definition's own name 
 definition renamed with no other edit keeps them. Where whitespace beside punctuation is
 layout (SQL, proto, Thrift, Prisma, FlatBuffers, GraphQL, C#, Kotlin, PHP, Jsonnet, HCL)
 every print but the text drops it outside strings, so `id : ID!` prints as `id:ID!`, and
-keeps a space between two operator characters (`i++ + j` is not `i + ++j`). A string ends
+keeps a space between two operator characters that can join one operator (`i++ + j` is not
+`i + ++j`): not one after `=`, `<`, `>`, `*` or `/` before a sign, so `x = -1` prints as
+`x=-1`. PostgreSQL alone joins `!=-` into one operator, which it has not got, so a
+statement edited between `!= -1` and `!=-1` reads unchanged. A string ends
 at its line, so the text of a heredoc (PHP, HCL), a Jsonnet `|||` block, a SQL `$$` body
 and the lines of a multi-line string after its first lose the spaces too. Ruby, the
 shell, Swift, Scala, YAML and markup keep them, as a space there can separate arguments
