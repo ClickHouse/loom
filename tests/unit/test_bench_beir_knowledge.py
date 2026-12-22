@@ -294,8 +294,14 @@ def test_a_search_query_arm_is_held_to_its_named_reranker() -> None:
     with pytest.raises(SystemExit, match="the rerank arm did not run"):
         bk.search(lambda p, b: answer, "o", "beir-x", queries, qrels, params, "search.query")
     answer["knowledge"]["reranked_by"] = "builtin:openai"
-    report = bk.search(lambda p, b: answer, "o", "beir-x", queries, qrels, params, "search.query")
-    assert report["reranked"] == 1
+    sent: list[dict] = []
+
+    def post(path: str, body: dict) -> dict:
+        sent.append(body)
+        return answer
+
+    report = bk.search(post, "o", "beir-x", queries, qrels, params, "search.query")
+    assert sent[0]["rerank"] == "builtin:openai" and report["reranked"] == 1
     with pytest.raises(SystemExit, match="names none"):
         bk.search(
             lambda p, b: answer, "o", "beir-x", queries, qrels, {"rerank": "none"}, "search.query"

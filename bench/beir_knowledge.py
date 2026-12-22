@@ -38,6 +38,7 @@ run records the server's embedding model and build and the corpus, queries and
 judgements it scored, and refuses a fake embedder; a hybrid or lexical arm whose lexical
 leg never fired fails, and so does an arm whose reranker did not run as it says
 (`check_reranked`).
+
 `--op search.query` scores the knowledge section of `search.query` instead, as
 `knowledge_retrieval.py --op search.query` does: under the similarity floor, with that
 op's own defaults and its knobs only. An arm that leaves `rerank` out is reranked by
@@ -259,8 +260,8 @@ def search(
     rows = []
     reranked = lexical_fired = literal_ran = 0
     sent = sent_params(op, params)
-    # Each document is scored once already. `search.query` keeps its own default: that op
-    # is judged as an agent gets the section.
+    # Each document is scored once already. `search.query` keeps its default (module
+    # docstring).
     fixed = {"collapse_sections": False} if op == "knowledge.search" else {}
     for qid, text in queries.items():
         body = {
@@ -301,9 +302,8 @@ def search(
 
 
 def arm_params(pairs: list[str], op: Op = "knowledge.search") -> dict:
-    """`parse_params`, refusing `collapse_sections` too: the harness holds it, false on
-    `knowledge.search`, and at `search.query`'s default on that op, which is judged as an
-    agent gets the section."""
+    """`parse_params`, refusing `collapse_sections` too, which the harness holds (module
+    docstring)."""
     params = parse_params(pairs, op)
     if "collapse_sections" in params:
         held = "false" if op == "knowledge.search" else f"{op}'s default"
