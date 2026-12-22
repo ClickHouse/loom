@@ -1219,7 +1219,9 @@ the square of the input.
   head, without the dates a search appends to a query that names some. So does a search
   with HyDE on (`hyde: true`, the `quality` recipe, some searches of a `deep` budget),
   which embeds its query, a hypothetical answer of up to 128 tokens and then those
-  dates. `local:arctic-m-v2` cuts such a query at its 512-token input limit instead.
+  dates, and a `knowledge.search` with `rewrite: "on"`, which embeds its query and the
+  model's answer: the answer keeps what the query leaves of the lane. `local:arctic-m-v2`
+  cuts such a query at its 512-token input limit instead.
 - **Searches at once.** With `local:qwen3-0.6b`, at 1 thread a query takes most of the
   2.5 s and queries take turns on their thread, so a second query at the same moment, a
   slower host, or cores the other processes hold may need a higher
@@ -1251,8 +1253,8 @@ the square of the input.
   `LOOM_MEMORY_SEARCH_EMBED_BOUND_S`.
 - **Legs that cut a search's query.** With `local:qwen3-0.6b`, every leg that embeds a
   search's query cuts it to the query lane, inside that bound or not: `memory.search` and
-  `knowledge.search`, the memory, knowledge, conversations and profile sections of
-  `loom_search`, `context.pack` and `memory.stack`, `conversation.search`, `memory.ask`,
+  `knowledge.search`, the memory, knowledge, catalogue, conversations and profile sections
+  of `loom_search`, `context.pack` and `memory.stack`, `conversation.search`, `memory.ask`,
   `procedure.match`'s goal and `namespace.search_categories`; `local:arctic-m-v2` has no
   lane, so they send its query whole, up to the input limit. They share one vector where
   `memory.search` embeds the bare query: across the org's requests, or, under private work

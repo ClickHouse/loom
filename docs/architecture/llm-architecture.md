@@ -171,8 +171,8 @@ CPU, longer than a search allows its query embed (`LOOM_MEMORY_SEARCH_EMBED_BOUN
 
 A search cuts its query to the lane first (`fit_search_query`, through the embedder's
 `fit_search`), so a long one searches by its head. `bounded_embed` cuts it for
-`memory.search` and `knowledge.search`. Each other leg that embeds a search's query cuts
-it before `embed`:
+`memory.search`, `knowledge.search` and the catalogue section of `loom_search`. Each
+other leg that embeds a search's query cuts it before `embed`:
 
 - the conversation leg of `conversation.search` and `loom_search`;
 - the profile leg of `loom_search`;
@@ -329,23 +329,23 @@ the files, which only a count reads.
   keeps none of the provider's words, so for `bedrock` the check before the call is the
   only refusal. Each refusal counts `loom.embed.inputs_refused{model}`.
 - **Cut.** A query, a memory, a code chunk, a tracker item, a conversation excerpt, a
-  catalogue index line and a knowledge-gap head are cut to the limit before they are
-  sent: the longest head that holds the mark `…[truncated for embedding]` within the
-  limit by the embedder's own count (`server/core/token_counter.py`, `fit_text`). A search cuts its query to a local
-  pin's `query_lane_tokens` where the pin sets one ([selection](#selection)), and a
-  rebuild cuts the query text a search stored (`query_nodes`) the same way; any other
-  query, a cached `code.ask` question included, is cut to the limit. A node stores only
-  the query as typed, not the dates, HyDE passage or respelling its search may have
-  embedded with it, so the rebuild gives such a node the bare query's vector. The sentence
-  window a search narrows a hit to, cut from a stored chunk that another embedder or
-  window setting sized, takes the same cut. A document window is sized in the embedder's
-  tokens, its context included, so it fits and is never cut ([chunking](chunking.md)). A
-  rebuild for another embedder cuts each stored text as its write path does, a document
-  chunk on the `span` path, since the window was sized for the old one. A cut counts its
-  text many times, so a batch is cut on a worker thread, off the event loop
-  (`documents.fit_inputs`). Only what is embedded is cut; the stored text keeps its whole
-  content. Each cut counts `loom.embed.inputs_cut{path}`, `path` naming who sent it
-  (`query`, `memory`, `code`, `tracker`, `conversation`, `span`, `catalog`).
+  catalogue index line and a knowledge-gap head are cut to the limit before they are sent:
+  the longest head that holds the mark `…[truncated for embedding]` within the limit by
+  the embedder's own count (`server/core/token_counter.py`, `fit_text`). A search cuts its
+  query to a local pin's `query_lane_tokens` where the pin sets one
+  ([selection](#selection)), and a rebuild cuts the query text a search stored
+  (`query_nodes`) the same way; any other query, a cached `code.ask` question included, is
+  cut to the limit. A node stores only the query as typed, not the dates, HyDE passage or
+  respelling its search may have embedded with it, so the rebuild gives such a node the
+  bare query's vector. The sentence window a search narrows a hit to, cut from a stored
+  chunk that another embedder or window setting sized, takes the same cut. A document
+  window is sized in the embedder's tokens, its context included, so it fits and is never
+  cut ([chunking](chunking.md)). A rebuild for another embedder cuts each stored text as
+  its write path does, a document chunk on the `span` path, since the window was sized for
+  the old one. A cut counts its text many times, so a batch is cut on a worker thread, off
+  the event loop (`documents.fit_inputs`). Only what is embedded is cut; the stored text
+  keeps its whole content. Each cut counts `loom.embed.inputs_cut{path}`, `path` naming
+  who sent it (`query`, `memory`, `code`, `tracker`, `conversation`, `span`, `catalog`).
 
 ### Provider calls
 
