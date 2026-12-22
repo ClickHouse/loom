@@ -8,15 +8,17 @@ a mirrored document, read it from here. Pure: no I/O.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel
 
 from server.code.domain.index.repo_documents import repo_document_of
 from server.core.content_tag import CONTENT
+from server.core.ifc import UNTRUSTED_CLASSES
 from server.knowledge.domain.code_doc_meta import redraft_command
 from server.knowledge.domain.mcp_identity import resource_address
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.memory.domain import prompt_fence
 
 TextOwnerKind = Literal["loom", "repository", "source", "file"]
 
@@ -45,11 +47,39 @@ class TextOwner(BaseModel):
 
 
 LOOM_OWNER = TextOwner(kind="loom")
+# How a note on a document copied from outside Loom names the file a repository owns its
+# text in, in a reply that fences copied text: by the field that holds the path, which the
+# reply fences (`prompt_fence.UNTRUSTED_TEXT_FIELDS`), never by the path itself.
+FIELD_NAMED_PATH: Final = "the file `text_owner.repo_path` names"
 
 
 def _text(metadata: Mapping[str, Any], key: str) -> str:
     value = metadata.get(key)
     return value if isinstance(value, str) else ""
+
+
+def as_noted(owner: TextOwner, source_class: str, *, fenced: bool) -> TextOwner:
+    """`owner` as a note on its document words it. In a reply that fences copied text
+    (`fenced`: MCP, `ReplyBudget.fences_copied_text`), for a document copied from outside
+    Loom (`UNTRUSTED_CLASSES`) whose text a repository owns, as every mirrored repository
+    document is, its path is `FIELD_NAMED_PATH`, so the note repeats no text the document's
+    upstream chose outside a fence. Elsewhere (HTTP, the SDKs, the dashboard, the CLI) the
+    note names the path, which the answer serves as it is beside it. The answer serves
+    `owner`."""
+    if not fenced or owner.kind != "repository" or source_class not in UNTRUSTED_CLASSES:
+        return owner
+    return owner.model_copy(update={"repo_path": FIELD_NAMED_PATH})
+
+
+def named_path(note: str, repo_path: str) -> str:
+    """What follows a note that names a copied file by its field (`FIELD_NAMED_PATH`) where
+    the reader is served no `text_owner`: that field and `repo_path`, fenced on one line,
+    as the field is, exactly as written (`prompt_fence.UNTRUSTED_EXACT_FIELDS`); '' when
+    the note names no field or there is no path."""
+    if not repo_path or FIELD_NAMED_PATH not in note:
+        return ""
+    fenced = prompt_fence.fence_block("data", "repo_path", repo_path, prompt_fence.new_nonce())
+    return " (text_owner.repo_path: " + fenced.replace("\n", " ") + ")"
 
 
 def owned_outside_loom(source_uri: str, tags: Sequence[str], actor: str) -> bool:

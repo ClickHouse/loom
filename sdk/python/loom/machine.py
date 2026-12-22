@@ -67,7 +67,8 @@ def machine_login(server: str) -> MachineLogin | None:
 
 class MachineLogin(httpx.Auth):
     """httpx auth that sends the bot's token (an hour, or the bot's shorter maximum),
-    getting a new one before it expires and once more when the server answers 401.
+    getting a new one `renew_before_s` seconds before it expires (at most halfway
+    through its life) and once more when the server answers 401.
     `dpop`: prove a key of this process's own, so a server that binds tokens binds this
     one to it (the module docstring). Refused when built, with an `input` `LoomError`, for
     a `server` no request goes to (`loom._address.sendable`): its token request and
@@ -82,6 +83,7 @@ class MachineLogin(httpx.Auth):
         key_source: tuple[str, str] | None = None,
         audience: str = "",
         dpop: bool = False,
+        renew_before_s: int = _RENEW_BEFORE_S,
     ) -> None:
         self.server: str = server.rstrip("/")
         if not sendable(self.server):
@@ -92,6 +94,7 @@ class MachineLogin(httpx.Auth):
         # (env var, value): where the key comes from; key_file is the file one.
         self._key_source = key_source or (("LOOM_CLIENT_KEY_FILE", key_file) if key_file else None)
         self._audience = audience
+        self._renew_before_s = renew_before_s
         self._token, self._expires_at, self._renew_at, self._token_endpoint = "", 0.0, 0.0, ""
         # The proof key, the origin the server's metadata names, and whether the token in
         # hand, and the one it replaced (a request may still be sending it), are bound to the
@@ -113,10 +116,10 @@ class MachineLogin(httpx.Auth):
                     token, self._expires_at, bound = self._fetch()
                     self._bound = {self._token: self._bound.get(self._token, False), token: bound}
                     self._token = token
-                    # Five minutes before it runs out, or halfway for a token
+                    # `renew_before_s` before it runs out, or halfway for a token
                     # a short-lived CI proof capped.
                     life = self._expires_at - time.time()
-                    self._renew_at = self._expires_at - min(_RENEW_BEFORE_S, life / 2)
+                    self._renew_at = self._expires_at - min(self._renew_before_s, life / 2)
                 except (LoomError, httpx.HTTPError, OSError, ValueError, KeyError, TypeError):
                     # The CI token ran out, Loom is unreachable or busy, a key
                     # file is mid-rotation, an answer is malformed: the token in

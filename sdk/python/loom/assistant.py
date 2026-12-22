@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from loom.errors import LoomError, _set_sdk_class, from_response
+from loom.transport import merge_caller_headers
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -142,6 +143,20 @@ class AssistantText:
     """The next piece of the answer's text."""
 
     text: str
+
+
+@dataclass(frozen=True)
+class AssistantProgress:
+    """The steps the answer took so far, at each of its progress events; yielded by
+    `stream(progress=True)` only."""
+
+    steps: tuple[AssistantStep, ...]
+
+
+@dataclass(frozen=True)
+class AssistantTextRetry:
+    """The text yielded so far is void: the answer writes it again, and the answer's
+    text holds only what follows. Yielded by `stream(progress=True)` only."""
 
 
 @dataclass(frozen=True)
@@ -342,9 +357,18 @@ class AssistantClient:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
-    def _headers(self, namespace: str | None) -> dict[str, str]:
-        ns = namespace or self._agent.namespace
-        return {"X-Loom-Namespace": ns} if ns else {}
+    def _headers(
+        self,
+        namespace: str | None,
+        on_behalf_of: str | None = None,
+        extra_headers: Mapping[str, str] | None = None,
+    ) -> dict[str, str]:
+        own: dict[str, str] = {}
+        if ns := namespace or self._agent.namespace:
+            own["X-Loom-Namespace"] = ns
+        if on_behalf_of:
+            own["X-Loom-On-Behalf-Of"] = on_behalf_of
+        return merge_caller_headers(extra_headers or {}, own)
 
     async def stream(
         self,
@@ -355,7 +379,11 @@ class AssistantClient:
         answer_chars: int | None = None,
         turn_key: str | None = None,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
-    ) -> AsyncIterator[AssistantText | AssistantAnswer]:
+        request_id: str | None = None,
+        on_behalf_of: str | None = None,
+        extra_headers: Mapping[str, str] | None = None,
+        progress: bool = False,
+    ) -> AsyncIterator[AssistantText | AssistantProgress | AssistantTextRetry | AssistantAnswer]:
         """The answer to `question` about `namespace` (default: this agent's), with
         the earlier turns in `history` (`{"role": "user" | "assistant", "content"}`):
         an `AssistantText` for each piece as it is written, then one `AssistantAnswer`.
@@ -366,7 +394,20 @@ class AssistantClient:
         `AnswerAlreadyStarted` with that answer's `run_id`. A refusal before the answer
         starts raises its typed error; a failure once it has started (The native
         assistant failing, the answer limit) raises the same way, after the text written
-        so far."""
+        so far.
+
+        `request_id` is sent as `X-Request-Id` when it is 1 to 64 letters, digits, `.`,
+        `_` or `-`, else a new uuid is. `on_behalf_of` names the person a trusted caller
+        asks for (`X-Loom-On-Behalf-Of`). `extra_headers` are more headers for the
+        request; one named like a header the SDK sets, the transport's defaults and
+        `X-Loom-Session-Protection` among them, in any letter case, is left out, and one
+        that a request cannot carry, or an `Authorization`, is refused before anything is
+        sent.
+
+        `progress=True` also yields an `AssistantProgress` at each progress event, and an
+        `AssistantTextRetry` when the answer voids its text so far and writes it again.
+        The pieces yielded before a retry still came as `AssistantText`; the answer's
+        `text` holds only the text written after the last retry."""
         body: dict[str, Any] = {"stream": True, "messages": _messages(question, history)}
         options: dict[str, Any] = {}
         if answer_chars is not None:
@@ -378,9 +419,14 @@ class AssistantClient:
         reading = _Reading()
         complete = False
         async with self._agent.transport.stream(
-            ROUTE, json=body, headers=self._headers(namespace), read_timeout_s=read_timeout_s
+            ROUTE,
+            json=body,
+            headers=self._headers(namespace, on_behalf_of, extra_headers),
+            read_timeout_s=read_timeout_s,
+            request_id=request_id,
         ) as resp:
-            request_id = resp.headers.get("X-Request-Id", "")
+            # The id the server echoed, else the one sent: every error below carries it.
+            rid = resp.headers.get("X-Request-Id") or resp.request.headers["X-Request-Id"]
             async for line in resp.aiter_lines():
                 if line == "data: [DONE]":
                     complete = True
@@ -397,15 +443,17 @@ class AssistantClient:
                     error = event["error"]
                     # A build that sent no status: the answer failed upstream, as a 503.
                     raise from_response(
-                        {"detail": error}, _int(error.get("status")) or 503, request_id=request_id
+                        {"detail": error}, _int(error.get("status")) or 503, request_id=rid
                     )
                 text = _read(event, reading)
                 if text:
                     yield AssistantText(text)
+                elif progress and (shown := _progress(event)) is not None:
+                    yield shown
         if not reading.run_id:
-            raise _cut_off("the stream ended before the answer began", request_id)
+            raise _cut_off("the stream ended before the answer began", rid)
         if not complete:
-            raise _cut_off("the stream ended before completion", request_id)
+            raise _cut_off("the stream ended before completion", rid)
         yield reading.answer()
 
     async def ask(
@@ -417,6 +465,9 @@ class AssistantClient:
         answer_chars: int | None = None,
         turn_key: str | None = None,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
+        request_id: str | None = None,
+        on_behalf_of: str | None = None,
+        extra_headers: Mapping[str, str] | None = None,
     ) -> AssistantAnswer:
         """`stream`, whole: the `AssistantAnswer` once the answer ends."""
         async for event in self.stream(
@@ -426,6 +477,9 @@ class AssistantClient:
             answer_chars=answer_chars,
             turn_key=turn_key,
             read_timeout_s=read_timeout_s,
+            request_id=request_id,
+            on_behalf_of=on_behalf_of,
+            extra_headers=extra_headers,
         ):
             if isinstance(event, AssistantAnswer):
                 return event
@@ -448,6 +502,10 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
             tuple(s for s in searched if isinstance(s, str)) if isinstance(searched, list) else ()
         )
         reading.coverage = coverage if isinstance(coverage, dict) else None
+        return ""
+    if kind == "loom.text_retry":
+        # The corrected text follows: no earlier piece is part of the answer.
+        reading.text.clear()
         return ""
     if kind == "loom.done":
         # How the answer ran, which the answer carries: no event of its own.
@@ -474,6 +532,16 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
     return text
 
 
+def _progress(event: dict[str, Any]) -> AssistantProgress | AssistantTextRetry | None:
+    """What `stream(progress=True)` yields for an event that adds no text, if anything."""
+    kind = event.get("object")
+    if kind == "loom.step":
+        return AssistantProgress(_steps(event.get("steps")))
+    if kind == "loom.text_retry":
+        return AssistantTextRetry()
+    return None
+
+
 _SUPPORTS = ("supported", "unsupported", "unchecked", "none")
 
 
@@ -496,7 +564,9 @@ __all__ = [
     "AssistantCitation",
     "AssistantClient",
     "AssistantCompletion",
+    "AssistantProgress",
     "AssistantStep",
     "AssistantText",
+    "AssistantTextRetry",
     "AssistantUsage",
 ]

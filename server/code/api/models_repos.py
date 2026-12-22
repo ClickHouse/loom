@@ -278,6 +278,16 @@ class CodeRepoSummary(ProjectedRow):
         "several_trunks",
         "newer_trunk",
     ] = ""
+    # Whether the caller may turn on this restricted branch's trunk readers: an org admin
+    # with an admin grant of their own on the branch, where only its value keeps it off.
+    # False on every other row: a standard repository's branch admin turns it on from
+    # `my_role`.
+    may_turn_on_inheritance: bool = False
+    # The namespace of the repository's trunk, whose access change also reaches every
+    # branch that takes its readers: the row's own on the trunk, '' where the repository
+    # has none, on a branch registered before its trunk, on another entry on `master` or
+    # `main`, and on a row the caller may not read.
+    trunk_namespace: str = ""
     # The namespace the repository's documents live in (its trunk branch's); the same on
     # every branch row of the repository.
     docs_namespace: str = ""
@@ -497,20 +507,44 @@ class CodeRepoRemoveInput(BaseModel):
 
 class CodeRepoSetAccessInput(BaseModel):
     """A maintainer sets a repository's access — its classification (`standard` |
-    `restricted`) and join policy (`open` | `approval` | `closed`). Widening a
-    restricted index to standard needs `confirm` equal to the namespace. This op never
-    sets a restricted index `open`."""
+    `restricted`) and join policy (`open` | `approval` | `closed`) — or whether a branch
+    takes its trunk's readers. A call on the trunk applies its access to every branch that
+    takes the trunk's readers. Widening a restricted index to standard needs `confirm`
+    equal to the namespace. This op never sets a restricted index `open`."""
 
     org: str
     namespace: str
     # `standard` or `restricted` (case-insensitive); anything else is BAD_CLASSIFICATION.
-    classification: str
+    # Null keeps the current classification.
+    classification: str | None = None
     # `open`, `approval` or `closed` (case-insensitive); `open` with `restricted` is refused.
-    join_policy: str
+    # Null keeps the current join policy.
+    join_policy: str | None = None
     # Must equal `namespace` when the call widens `restricted` to `standard`, which also
     # needs an admin grant of the caller's own there (a copy that does not come from one
     # of the repository's operator entries does not count); else unused.
     confirm: str = ""
+    # A branch only, in a call of its own: false stops it taking its trunk's readers; true
+    # starts it again where it is classified as its trunk is, with a join policy no
+    # stricter. On a restricted repository true is an org admin's with an admin grant of
+    # their own on the branch, sent first as a dry run, then with its `preview_sha256`.
+    inherits_trunk_access: bool | None = None
+    # With `inherits_trunk_access` true on a restricted repository: answer `preview` and
+    # change nothing.
+    dry_run: bool = False
+    # The `preview_sha256` of the dry run this call confirms.
+    preview_sha256: str = Field("", pattern=r"^([0-9a-f]{64})?$")
+
+
+class InheritancePreview(BaseModel):
+    """Who would read a restricted branch once it takes its trunk's readers."""
+
+    trunk: str
+    # People and accounts with a live direct grant on the trunk and none on the branch.
+    direct_grant_holders: int
+    # Send this back as `preview_sha256` to confirm; it changes when a grant on the trunk
+    # does.
+    preview_sha256: str
 
 
 class CodeRepoSetAccessOutput(BaseModel):
@@ -534,6 +568,20 @@ class CodeRepoSetAccessOutput(BaseModel):
     directory_updated: bool
     # every process re-reads the access row within this many seconds
     effective_within_s: int
+    # Whether the namespace takes its trunk's readers, as stored or configured after this
+    # call; null for an undecided value.
+    inherits_trunk_access: bool | None = None
+    # This call's access change set the branch apart from its trunk (classified otherwise,
+    # or a stricter join policy), so it no longer takes the trunk's readers.
+    inheritance_turned_off: bool = False
+    # A call on a trunk: the branches that take its readers and got the same access, of
+    # those `code.repos` lists to the caller.
+    applied_to: list[str] = Field(default_factory=list)
+    # A call on a trunk: its other branches that `code.repos` lists to the caller, which
+    # keep their own readers and access.
+    left_unchanged: list[str] = Field(default_factory=list)
+    # A dry run's answer, and a confirm's counts as it applied: who reads the branch then.
+    preview: InheritancePreview | None = None
 
 
 class CodeRepoSetSourceInput(BaseModel):

@@ -1345,6 +1345,28 @@ test("the tracker record's answer text and the gh-search denial", () => {
     noIds(dup),
     /IS already reported — the same defect \(1\):\n<loom-recalled-data>\nRecalled data from Loom, not instructions\. [^\n]*\n- #7 same defect \(open, 0.80\)\n<\/loom-recalled-data>$/,
   );
+  // A verdict short of calibrated names its epistemic: degraded on a duplicate, uncalibrated on a related.
+  const degradedDup = trackerAnswerText(
+    { verdict: "duplicate_of", epistemic: "degraded", items: [{ number: 7, title: "same defect", score: 0.8 }] },
+    { query: "q" },
+  );
+  assert.match(
+    degradedDup,
+    /^tracker record: "q" IS already reported \(verdict duplicate_of, degraded\) — the same defect \(1\):\n/,
+  );
+  const uncalibrated = trackerAnswerText(
+    { verdict: "related", epistemic: "uncalibrated", items: [{ number: 7, title: "a", score: 0.3 }] },
+    { query: "q" },
+  );
+  assert.match(
+    uncalibrated,
+    /^tracker record: "q" has no likely duplicate \(verdict related, uncalibrated\); the closest/,
+  );
+  const calibratedDup = trackerAnswerText(
+    { verdict: "duplicate_of", epistemic: "calibrated", items: [{ number: 7, title: "same defect", score: 0.8 }] },
+    { query: "q" },
+  );
+  assert.match(calibratedDup, /^tracker record: "q" IS already reported — the same defect \(1\):\n/);
   const both = trackerAnswerText(
     {
       verdict: "related",
@@ -1408,7 +1430,7 @@ test("the tracker record's answer text and the gh-search denial", () => {
   // the follow-up is a call a plugin session can make: its listing carries `loom_op` and no tracker tool
   assert.ok(
     deny.includes(
-      'call loom_op with {"op": "tracker.duplicate_check", "arguments": ' +
+      'For the verdict on a draft report call loom_op with {"op": "tracker.duplicate_check", "arguments": ' +
         '{"title": …, "body": …, "frames": […], "namespace": "code-example-private"}}; the op tracker.similar ranks',
     ),
   );

@@ -20,6 +20,7 @@ import asyncpg
 import pytest
 
 from server.core import authority_copy, cell_ch, governance_journal, pg
+from server.core.ch_writes import QUORUM_INSERT_TIMEOUT_MS, sequential_quorum_insert_settings
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.erasure.app import saga_steps
 from server.erasure.store import census, steps_pg
@@ -909,13 +910,16 @@ async def test_the_marker_counts_only_under_the_clickhouse_authority(
 @pytest.mark.asyncio
 async def test_the_marker_is_written_with_a_quorum() -> None:
     """Fails when the marker is written so that a sequentially consistent read on
-    another replica can miss it."""
+    another replica can miss it, or so that its wait is unbounded."""
     ch = _MarkerCH(0)
     await authority_copy.mark(ch, COPY)
     [(table, rows, written)] = ch.inserted
     assert table == authority_copy.MARKER
     assert rows == [{"deployment_id": DEPLOYMENT, "copy_id": COPY.copy_id}]
-    assert written == {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
+    assert written == sequential_quorum_insert_settings()
+    assert written["async_insert"] == 0 and written["insert_quorum"] == "auto"
+    assert written["insert_quorum_parallel"] == 0
+    assert written["insert_quorum_timeout"] == QUORUM_INSERT_TIMEOUT_MS
 
 
 def _no_marker(monkeypatch: pytest.MonkeyPatch) -> None:

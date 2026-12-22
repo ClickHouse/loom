@@ -29,7 +29,8 @@ def request(key: str) -> AskRequest:
 
 
 async def answer(client: LoomClient, key: str) -> Final:
-    [final] = [event async for event in client.answer(request(key))]
+    """The answer's last event, which is its `Final`, after the progress steps."""
+    *_, final = [event async for event in client.answer(request(key))]
     assert isinstance(final, Final)
     return final
 

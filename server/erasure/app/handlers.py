@@ -23,7 +23,7 @@ from server.auth import context as auth_context
 from server.auth.directory import ClassificationUnavailable, repositories_read_once
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
-from server.code.app.groups import listed_members
+from server.code.app.audit_names import listed_namespaces
 from server.core import ch, mode_steps, pg
 from server.core.ch_params import has_one_of, one_of
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
@@ -572,16 +572,17 @@ async def _as_the_caller_reads(
     """The ledger and audit sections as the caller reads them: an erasure failure an
     older build wrote with the driver's text is cut, a copy's source is named only to a
     caller who reads it, with one check per source of both sections, and a repository
-    group's members only to one `code.repos` lists them to."""
+    group edit's members, or a trunk access change's branches, only to one `code.repos`
+    lists them to."""
     events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
     readable = await readable_sources(org, events, op="erasure.export", ledger_rows=evt_rows)
-    listed = await listed_members(org, events)
+    listed = await listed_namespaces(org, events)
     ledger = [scoped_ledger_row(r, readable) for r in evt_rows]
     audited = [
         {
             **r,
             "subject": caller_audit_subject(
-                event, subject, readable_sources=readable, listed_members=listed
+                event, subject, readable_sources=readable, listed_namespaces=listed
             ),
         }
         for r, (event, subject) in zip(aud_rows, events, strict=True)

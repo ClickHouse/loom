@@ -117,6 +117,12 @@ WHERE platform = :platform AND workspace = :workspace AND conversation = :conver
 
 _ORDER_KEY = "platform, workspace, conversation, thread_key, requester, posted_at, turn_id"
 
+_SET_REQUEST_ID = """
+UPDATE chat_turns SET request_id = :request_id, updated_at = :now
+WHERE turn_id = :turn_id AND request_id = ''
+RETURNING request_id
+"""
+
 _RENEW = """
 UPDATE chat_turns SET lease_until = :until, updated_at = :now
 WHERE turn_id IN (SELECT value FROM json_each(:turn_ids))
@@ -382,6 +388,19 @@ class EmbeddedStore:
     async def turn(self, turn_id: str) -> Turn | None:
         rows = await self._rows("SELECT * FROM chat_turns WHERE turn_id = :id", {"id": turn_id})
         return _turn(rows[0]) if rows else None
+
+    async def set_request_id(self, turn_id: str, request_id: str) -> str:
+        def set_id(db: sqlite3.Connection, now: datetime) -> str:
+            args = {"turn_id": turn_id, "request_id": request_id, "now": iso(now)}
+            stored = (
+                db.execute(_SET_REQUEST_ID, args).fetchone()
+                or db.execute(
+                    "SELECT request_id FROM chat_turns WHERE turn_id = ?", (turn_id,)
+                ).fetchone()
+            )
+            return str(stored[0] if stored else request_id)
+
+        return await self._run(set_id)
 
     async def renew(self, turn_ids: Sequence[str], holder: str, ttl_s: int) -> set[str]:
         if not turn_ids:

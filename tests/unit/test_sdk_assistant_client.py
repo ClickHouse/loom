@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import traceback
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -17,8 +18,10 @@ from loom import (
     AssistantAnswer,
     AssistantCitation,
     AssistantCompletion,
+    AssistantProgress,
     AssistantStep,
     AssistantText,
+    AssistantTextRetry,
     AssistantUsage,
 )
 from loom.agent import Agent
@@ -726,3 +729,177 @@ def test_the_completion_says_whether_the_turn_key_was_checked() -> None:
     _read(DONE, reading)  # an older server's, or a request with no key
     completion = reading.answer().completion
     assert completion is not None and completion.turn_key_checked is None
+
+
+def _sent_headers(**kw: Any) -> httpx.Headers:
+    """The headers of the one request a stream with `kw` sends."""
+    sent: list[httpx.Request] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, content=ANSWER)
+
+    _collect(_agent(handler), **kw)
+    [request] = sent
+    return request.headers
+
+
+def test_a_request_id_is_sent_as_given_and_one_the_server_would_not_keep_is_replaced(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    assert _sent_headers(request_id="chat-0123456789abcdef01234567")["X-Request-Id"] == (
+        "chat-0123456789abcdef01234567"
+    )
+    with caplog.at_level(logging.WARNING, logger="loom"):
+        made = _sent_headers(request_id="not a token!")["X-Request-Id"]
+    assert made != "not a token!" and len(made) == 36
+    assert "sending a generated id" in caplog.text and "not a token!" not in caplog.text
+
+
+@pytest.mark.parametrize("case", [str, str.lower])
+def test_on_behalf_of_names_the_person_and_extra_headers_never_replace_the_sdk_s_own(
+    case: Callable[[str], str],
+) -> None:
+    spoofed = ("User-Agent", "X-Request-Id", "X-Loom-On-Behalf-Of", "X-Loom-Namespace", "Accept")
+    headers = _sent_headers(
+        on_behalf_of="person@example.com",
+        request_id="rid-1",
+        extra_headers={"X-Trace": "t-1", **{case(name): "spoof" for name in spoofed}},
+    )
+    # One line each: a server reads the first of two, so a second would be the caller's.
+    assert all(len(headers.get_list(name)) == 1 for name in spoofed)
+    assert headers["X-Loom-On-Behalf-Of"] == "person@example.com"
+    assert headers["X-Trace"] == "t-1"
+    assert headers["X-Request-Id"] == "rid-1"
+    assert headers["X-Loom-Namespace"] == "handbook"
+    assert headers["Accept"] == "text/event-stream"
+    assert headers["User-Agent"].startswith("loom-")
+    assert headers["Authorization"] == "Bearer k"
+    assert "X-Loom-On-Behalf-Of" not in _sent_headers()
+
+
+@pytest.mark.parametrize("declared", [True, False])
+def test_extra_headers_never_replace_a_client_default_or_declare_session_protection(
+    declared: bool,
+) -> None:
+    """httpx lets a request's header replace a client default: the session protection
+    declaration stays the constructor's, made or not."""
+    sent: list[httpx.Request] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, content=ANSWER)
+
+    agent = _agent(handler)
+    if declared:
+        agent.transport._client.headers["X-Loom-Session-Protection"] = "v1"
+    agent.transport._client.headers["X-Client-Default"] = "kept"
+    spoofed = {"x-loom-session-protection": "spoof", "x-client-default": "spoof"}
+    _collect(agent, extra_headers=spoofed)
+    [request] = sent
+    declaration = request.headers.get_list("X-Loom-Session-Protection")
+    assert declaration == (["v1"] if declared else [])
+    assert request.headers.get_list("X-Client-Default") == ["kept"]
+
+
+def test_a_stream_error_carries_the_request_id_sent_when_the_server_echoes_none() -> None:
+    with pytest.raises(LoomError, match="before the answer began") as ended:
+        _collect(
+            _agent(lambda r: httpx.Response(200, content=b"data: [DONE]\n\n")), request_id="rid-3"
+        )
+    assert ended.value.request_id == "rid-3"
+
+
+@pytest.mark.parametrize(
+    ("extra", "named"),
+    [
+        ({"X-Trace": "caf\u00e9"}, "printable ASCII"),
+        ({"authorization": "Bearer other"}, "cannot carry a credential"),
+        ({"Authorization": "Bearer other"}, "cannot carry a credential"),
+    ],
+)
+def test_extra_headers_a_request_cannot_carry_or_a_credential_are_refused_before_sending(
+    extra: dict[str, str], named: str
+) -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, content=ANSWER)
+
+    with pytest.raises(LoomError) as refused:
+        _collect(_agent(handler), extra_headers=extra)
+    assert named in str(refused.value) and "other" not in str(refused.value)
+    assert refused.value.category == "input" and refused.value.retryable is False
+    assert sent == []
+
+
+def test_ask_forwards_the_request_id_and_the_person() -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, content=ANSWER)
+
+    answer = asyncio.run(
+        _agent(handler).assistant.ask(
+            "When are deploys frozen?", request_id="rid-2", on_behalf_of="person@example.com"
+        )
+    )
+    assert answer.text == "Deploys freeze on Fridays."
+    [request] = sent
+    assert request.headers["X-Request-Id"] == "rid-2"
+    assert request.headers["X-Loom-On-Behalf-Of"] == "person@example.com"
+
+
+_STEP = {
+    "op": "knowledge.search",
+    "ok": True,
+    "origin": "host_context",
+    "duration_ms": 12,
+    "phase": "searching",
+    "label": "Searching documents",
+}
+RETRIED = _sse(
+    {"object": "loom.step", "id": "chatcmpl-1", "choices": [], "steps": [_STEP]},
+    _chunk("Deploys freeze on Mondays [doc:x]."),
+    {"object": "loom.text_retry", "id": "chatcmpl-1", "choices": []},
+    _chunk("Deploys freeze on Fridays."),
+    {"object": "loom.text_done", "id": "chatcmpl-1", "choices": []},
+    {"object": "loom.citations", "id": "chatcmpl-1", "citations": [], "support": "unchecked"},
+)
+
+
+def _retried(r: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, content=RETRIED)
+
+
+def test_a_text_retry_leaves_the_answer_with_the_corrected_text_only() -> None:
+    events = _collect(_agent(_retried))
+    # Without progress the stream yields text pieces and the answer, as it always did.
+    assert events[:2] == [
+        AssistantText("Deploys freeze on Mondays [doc:x]."),
+        AssistantText("Deploys freeze on Fridays."),
+    ]
+    assert len(events) == 3
+    answer = events[-1]
+    assert isinstance(answer, AssistantAnswer) and answer.text == "Deploys freeze on Fridays."
+
+
+def test_progress_yields_each_step_event_and_the_retry_in_stream_order() -> None:
+    events = _collect(_agent(_retried), progress=True)
+    assert events[:4] == [
+        AssistantProgress(
+            (
+                AssistantStep(
+                    "knowledge.search", True, "host_context", 12, "searching", "Searching documents"
+                ),
+            )
+        ),
+        AssistantText("Deploys freeze on Mondays [doc:x]."),
+        AssistantTextRetry(),
+        AssistantText("Deploys freeze on Fridays."),
+    ]
+    assert len(events) == 5
+    answer = events[-1]
+    assert isinstance(answer, AssistantAnswer) and answer.text == "Deploys freeze on Fridays."

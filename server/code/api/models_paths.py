@@ -93,6 +93,9 @@ class CodePathsStatusOutput(BaseModel):
     applied_at: str = ""
     # The namespace's indexed commit now; '' before its first applied shipment.
     git_head: str = ""
+    # The batch id of the shipment the namespace applied last; '' before its first. A
+    # sender that sent that batch may follow it with a delta of what changed since.
+    index_shipment: str = ""
     # The shipment format version this deployment reads.
     format_version: int = 0
     # The entry a shipment must be built for (a header's `shape`), each value as canonical

@@ -26,6 +26,7 @@ from server.core import election_fence, org_registry, pg
 from server.core.datetimes import to_naive_utc
 from server.core.leases import Lease
 from server.core.naming import NOT_RESERVED_PG
+from server.knowledge.domain.job_routes import NONE_HELD, HeldRoutes
 from server.knowledge.domain.owed_originals import ENDED_JOB, OPEN_JOB
 from server.knowledge.store import ingestions
 from server.knowledge.store.ingestions import TIME_COLUMNS, Lane
@@ -59,6 +60,23 @@ _TAKE = (
     " AND lease_until < now() FOR UPDATE SKIP LOCKED) t"
     " WHERE (j.org, j.namespace, j.ingestion_id) = (t.org, t.namespace, t.ingestion_id)"
     " RETURNING j.lease_token, j.row"
+)
+# A failed job queued again (`knowledge.ingest_retry`): only while it reads failed, and
+# with a new token, so a run that still holds an old one saves nothing over it.
+_REOPEN = (
+    "UPDATE loom.knowledge_jobs SET state = $4, next_attempt_at = $5, updated_at = $6,"
+    f" version = $7, lease_token = lease_token + 1, row = $8::jsonb WHERE {_KEY}"
+    " AND state = 'failed' RETURNING lease_token"
+)
+# The route format of an open job an earlier build queued with none, written once no run
+# holds it, and nothing else of the row (`fill_route_format`). A job another transaction
+# holds is skipped, not waited for, as a take skips it.
+_FILL_ROUTE = (
+    "UPDATE loom.knowledge_jobs j SET row = jsonb_set(j.row, '{route_format}', to_jsonb($4::text))"
+    f" FROM (SELECT org, namespace, ingestion_id FROM loom.knowledge_jobs WHERE {_KEY}"
+    f" AND {OPEN_JOB} AND lease_until < now() AND coalesce(row->>'route_format', '') = ''"
+    " FOR UPDATE SKIP LOCKED) t"
+    " WHERE (j.org, j.namespace, j.ingestion_id) = (t.org, t.namespace, t.ingestion_id)"
 )
 _RENEW = (
     "UPDATE loom.knowledge_jobs SET lease_until = now() + make_interval(secs => $5)"
@@ -105,9 +123,10 @@ def _offered(lane: Lane) -> str:
     """A job `lane` offers: its source's oldest open job of either lane, not leased, and
     pending and due, or left processing by a run that has not saved it for $1 seconds (a
     pass cut off at its deadline releases the lease, and its job waits that long, as under
-    ClickHouse); not of an org `work_refused` lists ($3) or a deleted one."""
+    ClickHouse); not of an org `work_refused` lists ($3) or a deleted one, and not one
+    routed to a held service ($5 to $8, `_up`)."""
     return (
-        f"{_lane_open(lane)} AND {_LIVE} AND lease_until < now()"
+        f"{_lane_open(lane)} AND {_LIVE} AND lease_until < now() AND {_up(lane)}"
         " AND ((state = 'pending' AND next_attempt_at <= now())"
         " OR (state = 'processing' AND updated_at <= now() - make_interval(secs => $1)))"
         # The earlier job is probed for each job the terms above let through: as NOT EXISTS
@@ -118,6 +137,25 @@ def _offered(lane: Lane) -> str:
         f" AND {_LIVE} AND (created_at, ingestion_id) < (j.created_at, j.ingestion_id)"
         " LIMIT 1) IS NULL"
         f" AND {org_registry.pg_refused_sql('j.org', 3)}"
+    )
+
+
+def _up(lane: Lane) -> str:
+    """Not a job of `lane` routed to a held service, as `ingestions.held_sql` reads it:
+    its route's format (`ingestions.route_column`) not among the held routes' own ($5),
+    nor among the formats sent to a held default ($6) unless the route of its media type
+    takes it ($8), and its "format media-type" pair not a held media type route's ($7)."""
+    fmt = f"coalesce(j.row->>'{ingestions.route_column(lane)}', '')"
+    # The media type as `routing_media_type` reads it: no parameters, spaces and tabs
+    # trimmed, ASCII letters lowercased whatever the database's locale.
+    media = (
+        "translate(btrim(split_part(coalesce(j.row->>'content_type', ''), ';', 1), ' ' || chr(9)),"
+        " 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')"
+    )
+    pair = f"({fmt} || ' ' || {media})"
+    return (
+        f"NOT ({fmt} = ANY($5::text[]) OR {pair} = ANY($7::text[])"
+        f" OR ({fmt} = ANY($6::text[]) AND {pair} <> ALL($8::text[])))"
     )
 
 
@@ -339,6 +377,32 @@ async def save(row: dict[str, Any], token: int) -> Literal["saved", "taken", "go
     return "saved"
 
 
+async def reopen(row: dict[str, Any]) -> bool:
+    """The failed job as `row` (pending, its attempts and error cleared), then its
+    projection; False, writing nothing, when the job no longer reads failed."""
+    key = (row["org"], row["namespace"], row["ingestion_id"])
+    reopened = await _write(
+        _REOPEN,
+        *key,
+        row["state"],
+        _at(row, "next_attempt_at"),
+        _at(row, "updated_at"),
+        int(row["version"]),
+        _encode(row),
+    )
+    if reopened is None:
+        return False
+    await project(row)
+    return True
+
+
+async def fill_route_format(org: str, namespace: str, ingestion_id: str, route_format: str) -> None:
+    """`route_format` written on the open job an earlier build queued with none, unless a
+    run holds it. Nothing else of the row changes, its version and save time included:
+    the projection, which no queue reads, keeps the one it had."""
+    await _write(_FILL_ROUTE, org, namespace, ingestion_id, route_format)
+
+
 async def earlier_open(row: dict[str, Any]) -> bool:
     """Whether an open job of `row`'s source held here was created before it. A key
     Postgres cannot store holds no job here."""
@@ -445,19 +509,31 @@ async def due(
     refused: Sequence[str],
     after: str = "",
     lane: Lane = Lane.INGEST,
+    held: HeldRoutes = NONE_HELD,
 ) -> list[dict[str, Any]]:
     """The `lane`'s queue of one org: the first org past `after` with a job to offer,
-    wrapping to the first, and up to `limit` of its jobs as `ingestions.due` orders them; a
-    leased job is not offered. The `refused` orgs and deleted ones are left out
-    (`org_registry.work_refused`). The read covers the lane's open jobs of the orgs from
-    `after` to the org it picks (the transcribe lane's through
-    `knowledge_jobs_transcribe_open`), and probes each due one for an earlier open job of
-    its source, and the picked org's due jobs again: when one org or none has a job to
-    offer, it reads every open job of the lane, and each probe of a due job waiting behind
-    its source's oldest (leased or waiting out a retry) reads that oldest job's row too.
-    Each due namespace's last service reads its jobs saved within a day past pending, and
-    in the transcribe lane its open jobs too (`_served_sql`)."""
-    rows = await pg.fetch(_DUE_SQL[lane], float(stale_after_s), int(limit), list(refused), after)
+    wrapping to the first, and up to `limit` of its jobs as `ingestions.due` orders
+    them. A leased job is not offered, nor one routed to a `held` service, which is left
+    out after its source's pick as there; neither are the `refused` orgs' jobs or a
+    deleted org's (`org_registry.work_refused`). The read covers the lane's open jobs of
+    the orgs from `after` to the org it picks (the transcribe lane's through
+    `knowledge_jobs_transcribe_open`), and probes each due one for an earlier open job
+    of its source, and the picked org's due jobs again: when one org or none has a job
+    to offer, it reads every open job of the lane, and each probe of a due job waiting
+    behind its source's oldest (leased or waiting out a retry) reads that oldest job's
+    row too. Each due namespace's last service reads its jobs saved within a day past
+    pending, and in the transcribe lane its open jobs too (`_served_sql`)."""
+    rows = await pg.fetch(
+        _DUE_SQL[lane],
+        float(stale_after_s),
+        int(limit),
+        list(refused),
+        after,
+        list(held.own),
+        list(held.by_default),
+        list(held.by_media),
+        list(held.kept),
+    )
     return [_decode(r["row"]) for r in rows]
 
 

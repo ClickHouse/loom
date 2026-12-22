@@ -254,6 +254,14 @@ its state and reason alone.
   edit docs/billing.md in code-billing and commit; if you are not working in that repository, tell the user
   ```
 
+  Over MCP the file of a repository's document, which Loom mirrors as copied text, is
+  named by its field instead, and the reply serves the path fenced in
+  `text_owner.repo_path` ([copied text](./provenance.md#copied-text-reaching-a-model)):
+
+  ```text
+  edit the file `text_owner.repo_path` names in code-billing and commit; if you are not working in that repository, tell the user
+  ```
+
 - `stale_sections`, every open mark of the document, the document level first, then in
   section order. Each names its `section` and `section_path`, its `state`, whether it
   ranks the section lower (`demotes`), its `parts` (each as in `stale_anchors`), the
@@ -697,7 +705,9 @@ Decision superseded: this document rests on "Retry delay for failed upload parts
 
 The fix follows where the text is changed ([where the text is fixed](#where-the-text-is-fixed)):
 `fix docs/upload.md in acme/shop: in decisions:, replace ... and commit` for a
-repository's document, `fix it in <source>: in decisions:, replace ...` for a synced one.
+repository's document (over MCP ``fix the file `text_owner.repo_path` names in acme/shop: ...``,
+the path served fenced in that field), `fix it in <source>: in decisions:, replace ...` for
+a synced one.
 An outcome is quoted up to 100 characters, and a decision Loom holds no text for is named
 by its key alone. With several changed decisions the note leads with two, counts the rest
 (`+2 more decisions changed`) and ends with one fix listing every swap and deletion.
@@ -829,12 +839,12 @@ replaces: [docs/billing-v1.md, knowledge:support/billing-faq.md]
 
 Sending the field replaces the list the field declared; omitting it keeps it; `[]` ends
 every link it declared. A link declared in both places is kept while either declares it.
-An entry that names a missing document, one in a namespace you cannot write, a malformed
-address, the document itself or the same address twice is refused with one 422, reason
-`replaces_unknown`, whose text names only the entry (`replaces[1]`,
-`entries[2].replaces[0]`). A frontmatter entry never refuses the write: the document is
-stored and the answer's `link_warnings` says why the entry is not linked, each with its
-`message`:
+An entry that names a missing document, a live source's schema card, one in a namespace
+you cannot write, a malformed address, the document itself or the same address twice is
+refused with one 422, reason `replaces_unknown`, whose text names only the entry
+(`replaces[1]`, `entries[2].replaces[0]`). A frontmatter entry never refuses the write:
+the document is stored and the answer's `link_warnings` says why the entry is not linked,
+each with its `message`:
 
 ```text
 Stored; supersedes: docs/old.md is not linked: it names no document you can write.
@@ -1099,7 +1109,7 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   as its scenario and change (`· superseded by <scenario>`, `· revised`,
   `· outcome recorded: it worked`, `· withdrawn`, `· expired`), cut at 40 characters with
   the whole line as its tooltip and its screen-reader text, and **Open decision:
-  <scenario>**, which opens the decision in the Memories drawer. It shows two and **Show
+  `<scenario>`**, which opens the decision in the Memories drawer. It shows two and **Show
   all** for the rest, and counts the decisions the caller cannot read
   (`1 decision you can't read changed.`) with the mark's `cannot_check_note`, naming none
   of them or how they changed.
