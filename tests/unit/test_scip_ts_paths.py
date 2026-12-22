@@ -466,3 +466,26 @@ def test_a_pattern_export_of_a_build_directory_expands_over_the_package_s_own_en
     assert sources == {"@x/lib/a": lib / "a.ts", "@x/lib/lib": lib / "lib.ts"}
     assert sources == rewrite.package_sources("@x/lib", lib, data)
     assert [path for path in read.asked if path != lib and lib not in path.parents] == []
+
+
+def test_the_owner_of_a_config_is_the_innermost_package_pathlib_holds_it_in(
+    tmp_path: Path,
+) -> None:
+    """A package holds a config where its directory is the config's or one of its parents
+    (`Path.parents`), relative or absolute: `.` holds `src`, and `packages/lib` holds
+    `packages/lib/src` but not `packages/lib-x`. The rewrite gives a config the aliases of
+    each package but that one (`received`)."""
+    rewrite = _load("scip_ts_paths")
+    for top in (Path("."), tmp_path):
+        dirs = [top, top / "packages" / "lib", top / "packages" / "lib-x"]
+        packages = [(name, d, {}) for name, d in zip(("root", "lib", "lib-x"), dirs, strict=True)]
+        for config, holder in (
+            (top / "src", top),
+            (top, top),
+            (top / "packages" / "lib" / "src", dirs[1]),
+            (top / "packages" / "lib-x", dirs[2]),
+        ):
+            assert holder in (config, *config.parents)
+            assert rewrite.owner(config, packages) == holder
+        assert [p[0] for p in rewrite.received(top / "src", packages)] == ["lib", "lib-x"]
+    assert rewrite.owner(Path("src"), [("lib", tmp_path, {})]) is None

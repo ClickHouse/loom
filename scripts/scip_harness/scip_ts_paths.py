@@ -564,11 +564,11 @@ def _matched(spec: str, keys: Iterable[str]) -> bool:
 
 
 def owner(cfg_dir: Path, packages: list[tuple[str, Path, dict[str, Any]]]) -> Path | None:
-    """The directory of the innermost workspace package holding a config: compared as
-    text, which reads the directories as `pathlib` does, without building each one's
-    parents."""
-    text = str(cfg_dir)
-    holders = [d for _n, d, _ in packages if text == str(d) or text.startswith(f"{d}{os.sep}")]
+    """The directory of the innermost workspace package holding a config: the config's
+    directory or one of its parents (`Path.parents`, which end at `.` for a relative
+    one), built once for all the packages."""
+    holding = {cfg_dir, *cfg_dir.parents}
+    holders = [d for _n, d, _ in packages if d in holding]
     return max(holders, key=lambda d: len(d.parts), default=None)
 
 
