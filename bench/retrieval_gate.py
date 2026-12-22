@@ -49,7 +49,7 @@ MIN_QUERIES: Final = 300
 METRIC: Final = "ndcg@10"
 # The setting that names the reranker a `search.query` request that leaves `rerank` out
 # runs at.
-DEFAULT_RERANKER_SETTING: Final = "knowledge_search_rerank_default"
+QUERY_RERANK_SETTING: Final = "knowledge_search_rerank_default"
 # The reranker timeout, which an operator endpoint's own `timeout_s`
 # (`rerank_endpoint_options_json`) overrides; a builtin reranker has none of its own.
 RERANKER_TIMEOUT_SETTING: Final = "knowledge_search_rerank_timeout_s"
@@ -137,17 +137,18 @@ def _unnamed(value: Any) -> bool:
 
 
 def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
-    """Why two of the harness's reports with `report`'s params cannot measure the runtime
-    setting `setting`, and what would measure it, if anything; None when the gate knows
-    no reason. A `knowledge.search` report always sends `rerank` (`none` for an arm that
-    leaves it out), and a `search.query` report records the default reranker its
-    requests that leave `rerank` out ran at. A run whose `rewrite: "on"` is served off
-    fails in the harness, so no pair of its reports that reads the rewrite switch holds
-    two values of it, and no report holds a rewrite model call its timeout cut off."""
+    """Why two of the harness's reports with `report`'s params and recorded settings cannot
+    measure the runtime setting `setting`, and what would measure it, if anything; None
+    when the gate knows no reason. A `knowledge.search` report always sends `rerank`
+    (`none` for an arm that leaves it out), and a `search.query` report records the
+    default reranker its requests that leave `rerank` out ran at. A run whose `rewrite:
+    "on"` is served off fails in the harness, so no pair of its reports that reads the
+    rewrite switch holds two values of it, and no report holds a rewrite model call its
+    timeout cut off."""
     params = report.get("params", {})
-    named = params.get("rerank", report.get("settings", {}).get(DEFAULT_RERANKER_SETTING))
+    named = params.get("rerank", report.get("settings", {}).get(QUERY_RERANK_SETTING))
     reranker = _as_served(named)
-    if setting == DEFAULT_RERANKER_SETTING and "rerank" in params:
+    if setting == QUERY_RERANK_SETTING and "rerank" in params:
         return (
             "they send rerank, which overrides it: run each arm on --op search.query without"
             " --param rerank"

@@ -425,7 +425,7 @@ def check_reranked(rerank: str, reranked: int, named_by: str = "the arm") -> Non
 
 
 def check_arm_reranked(sent: dict, reranked: int, default: str | None) -> None:
-    """Hold an arm to the reranker it ran with: the `rerank` it sent, or, for a
+    """Hold an arm to the reranker it names: the `rerank` it sent, or, for a
     `search.query` arm that leaves it out, the default its report records
     (`QUERY_RERANK_SETTING`) when there is one, stripped as the server strips it, an empty
     one naming none."""

@@ -226,6 +226,13 @@ def test_a_setting_pair_runs_under_equal_params_and_records_two_values() -> None
         )
 
 
+# Each refusal's reason and the runs it names, matched to the end of the message.
+RERANK_NOTHING = "they rerank nothing.*: run each arm with --param rerank=NAME$"
+OPERATOR_ENDPOINT = (
+    "'partner-rerank' is an operator endpoint.*: run each arm with a builtin reranker$"
+)
+
+
 @pytest.mark.parametrize(
     ("setting", "values", "params", "settings", "why"),
     [
@@ -234,16 +241,16 @@ def test_a_setting_pair_runs_under_equal_params_and_records_two_values() -> None
             ("", "builtin:openai"),
             {"rerank": "none"},
             {},
-            "they send rerank, which overrides it",
+            "overrides it: run each arm on --op search.query without --param rerank$",
         ),
         ("knowledge_search_rerank_default", ("", "builtin:openai"), {}, {}, None),
-        ("knowledge_search_rerank_top", (30, 60), {"rerank": "none"}, {}, "rerank nothing"),
+        ("knowledge_search_rerank_top", (30, 60), {"rerank": "none"}, {}, RERANK_NOTHING),
         (
             "knowledge_search_rerank_top",
             (30, 60),
             {},
             {"knowledge_search_rerank_default": " "},
-            "rerank nothing",
+            RERANK_NOTHING,
         ),
         ("knowledge_search_rerank_top", (30, 60), {"rerank": "builtin:openai"}, {}, None),
         (
@@ -258,14 +265,14 @@ def test_a_setting_pair_runs_under_equal_params_and_records_two_values() -> None
             (8.0, 2.0),
             {"rerank": "partner-rerank"},
             {},
-            "'partner-rerank' is an operator endpoint",
+            OPERATOR_ENDPOINT,
         ),
         (
             "knowledge_search_rerank_timeout_s",
             (8.0, 2.0),
             {},
             {"knowledge_search_rerank_default": "partner-rerank"},
-            "'partner-rerank' is an operator endpoint",
+            OPERATOR_ENDPOINT,
         ),
         ("knowledge_search_rerank_timeout_s", (8.0, 2.0), {"rerank": "builtin:cohere"}, {}, None),
         ("search_rewrite_enabled", (False, True), {"rerank": "none"}, {}, "field arm"),
