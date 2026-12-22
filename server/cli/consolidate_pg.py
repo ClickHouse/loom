@@ -82,6 +82,7 @@ CARRIED: frozenset[str] = frozenset(
         "knowledge_uploads",
         "learning_candidates",
         "learning_supporters",
+        "legal_holds",
         "machine_identities",
         "memory_current",
         "memory_journal",
@@ -598,14 +599,13 @@ async def _copy_resealed(
 async def _rebuild(dst: Any, orgs: list[str]) -> None:
     """`REBUILT`'s rows of the orgs, in the copy's transaction on `dst`: each org whose
     repositories landed is marked changed under this deployment's sequence, so every process
-    reads them at its next read of the registry (`pg_code_repos.mark`). `task_counts` is
-    the triggers'."""
+    reads them at its next read of the registry (`pg_code_repos.mark_orgs`). `task_counts`
+    is the triggers'."""
     from server.core import pg_code_repos
 
-    for r in await dst.fetch(
-        "SELECT DISTINCT org FROM loom.code_repos WHERE org = ANY($1) ORDER BY org", orgs
-    ):
-        await pg_code_repos.mark(dst, str(r["org"]))
+    rows = await dst.fetch("SELECT DISTINCT org FROM loom.code_repos WHERE org = ANY($1)", orgs)
+    if landed := [str(r["org"]) for r in rows]:
+        await pg_code_repos.mark_orgs(dst, landed)
 
 
 async def _raise_sequences(src: Any, dst: Any) -> int:

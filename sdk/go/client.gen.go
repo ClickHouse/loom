@@ -1910,6 +1910,12 @@ type EvidenceEdge = wire.EvidenceEdge
 // ExampleResult is a model used by Loom operations.
 type ExampleResult = wire.ExampleResult
 
+// ExpectedCall is a model used by Loom operations.
+type ExpectedCall = wire.ExpectedCall
+
+// ExpectedProperty is a model used by Loom operations.
+type ExpectedProperty = wire.ExpectedProperty
+
 // ExperimentRecordInput is the request to experiment.record.
 type ExperimentRecordInput = wire.ExperimentRecordInput
 
@@ -8873,6 +8879,27 @@ func (s DelegationService) Grant(ctx context.Context, state string, opts ...Opti
 	return callOperation[DelegationGrantOutput](s.client, ctx, "delegation.grant", in)
 }
 
+// List calls delegation.list.
+// Use WithInput to supply additional request fields.
+func (s DelegationService) List(ctx context.Context, opts ...Option[DelegationListInput]) (*DelegationListOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DelegationListOutput](s.client, ctx, "delegation.list", in)
+}
+
+// Revoke calls delegation.revoke.
+// Use WithInput to supply additional request fields.
+func (s DelegationService) Revoke(ctx context.Context, consentID string, opts ...Option[DelegationRevokeInput]) (*DelegationRevokeOutput, error) {
+	in := applyOptions(opts)
+	in.ConsentID = consentID
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DelegationRevokeOutput](s.client, ctx, "delegation.revoke", in)
+}
+
 // Status calls deployment.status.
 // Use WithInput to supply additional request fields.
 func (s DeploymentService) Status(ctx context.Context, opts ...Option[DeploymentStatusInput]) (*DeploymentStatusOutput, error) {
@@ -14852,6 +14879,8 @@ var operationPolicies = map[string]operationPolicy{
 	"delegation.revoke":                      {idempotent: true, readOnly: false, replays: true},
 	"delegation.consent_link":                {idempotent: true, readOnly: false, replays: false},
 	"delegation.grant":                       {idempotent: false, readOnly: false, replays: false},
+	"delegation.list":                        {idempotent: true, readOnly: true, replays: true},
+	"delegation.revoke":                      {idempotent: true, readOnly: false, replays: true},
 	"deployment.status":                      {idempotent: true, readOnly: false, replays: true},
 	"entity.decide":                          {idempotent: true, readOnly: false, replays: true},
 	"entity.history":                         {idempotent: true, readOnly: true, replays: true},

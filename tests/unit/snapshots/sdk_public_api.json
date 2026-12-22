@@ -946,6 +946,14 @@
             "grant": [
               "body",
               "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ],
+            "revoke": [
+              "body",
+              "options"
             ]
           }
         },
@@ -970,14 +978,6 @@
             ],
             "grant": [
             "status": [
-              "body",
-              "options"
-            ],
-            "list": [
-              "body",
-              "options"
-            ],
-            "revoke": [
               "body",
               "options"
             ]

@@ -199,6 +199,8 @@ OpName = Literal[
     "delegation.revoke",
     "delegation.consent_link",
     "delegation.grant",
+    "delegation.list",
+    "delegation.revoke",
     "deployment.status",
     "entity.decide",
     "entity.history",
@@ -788,6 +790,8 @@ OP_NAMES: tuple[str, ...] = (
     "delegation.revoke",
     "delegation.consent_link",
     "delegation.grant",
+    "delegation.list",
+    "delegation.revoke",
     "deployment.status",
     "entity.decide",
     "entity.history",
@@ -2877,6 +2881,30 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
         replays=False,
+    ),
+    "delegation.list": OpSpec(
+        "delegation.list",
+        "DelegationListInput",
+        "DelegationListBody",
+        "DelegationListOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        True,
+    ),
+    "delegation.revoke": OpSpec(
+        "delegation.revoke",
+        "DelegationRevokeInput",
+        "DelegationRevokeBody",
+        "DelegationRevokeOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        True,
+        False,
     ),
     "deployment.status": OpSpec(
         "deployment.status",
@@ -13378,6 +13406,7 @@ class CodeRepoAddBranchInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     branch: Required[str]
+    inherits_trunk_access: NotRequired[bool]
 
 
 class CodeRepoAddBranchBody(TypedDict, total=False):
@@ -13386,6 +13415,7 @@ class CodeRepoAddBranchBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     branch: Required[str]
+    inherits_trunk_access: NotRequired[bool]
 
 
 class CodeRepoRemoteBranchesInput(TypedDict, total=False):
@@ -13497,8 +13527,8 @@ class CodeRepoSetAccessInput(TypedDict, total=False):
 
     org: Required[str]
     namespace: Required[str]
-    classification: Required[str]
-    join_policy: Required[str]
+    classification: NotRequired[Optional[str]]
+    join_policy: NotRequired[Optional[str]]
     confirm: NotRequired[str]
     inherits_trunk_access: NotRequired[Optional[bool]]
     audience_grants: NotRequired[Optional[list[str]]]
@@ -13511,8 +13541,8 @@ class CodeRepoSetAccessBody(TypedDict, total=False):
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    classification: Required[str]
-    join_policy: Required[str]
+    classification: NotRequired[Optional[str]]
+    join_policy: NotRequired[Optional[str]]
     confirm: NotRequired[str]
     inherits_trunk_access: NotRequired[Optional[bool]]
     audience_grants: NotRequired[Optional[list[str]]]
@@ -13664,6 +13694,19 @@ class CardExample(TypedDict, total=False):
     query: Required[str]
     tags: NotRequired[list[str]]
     fields: NotRequired[list[str]]
+    expected_call: NotRequired[Optional["ExpectedCall"]]
+    expected_property: NotRequired[Optional["ExpectedProperty"]]
+
+
+class ExpectedCall(TypedDict, total=False):
+    op: Required[Literal["search.query", "knowledge.search", "knowledge.get", "knowledge.list"]]
+    arguments: NotRequired[dict[str, Any]]
+
+
+class ExpectedProperty(TypedDict, total=False):
+    min_hits: NotRequired[int]
+    from_source: NotRequired[bool]
+    contains: NotRequired[Optional[str]]
 
 
 class CardLifecycle(TypedDict, total=False):
@@ -17950,6 +17993,67 @@ class DelegationGrantOutput(TypedDict, total=False):
     ns_roles: Required[list[tuple[str, str]]]
 
 
+class DelegationListInput(TypedDict, total=False):
+    "List the live consents that let bots read as people, each cut to the caller's view"
+
+    org: Required[str]
+    scope: NotRequired[Literal["own", "org"]]
+    bot: NotRequired[str]
+    person: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class DelegationListBody(TypedDict, total=False):
+    "List the live consents that let bots read as people, each cut to the caller's view"
+
+    org: NotRequired[str]
+    scope: NotRequired[Literal["own", "org"]]
+    bot: NotRequired[str]
+    person: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class DelegationListOutput(TypedDict, total=False):
+    org: Required[str]
+    scope: Required[Literal["own", "org"]]
+    delegations: Required[list["DelegationRow"]]
+    next_cursor: NotRequired[str]
+    last_use_unread: NotRequired[bool]
+
+
+class DelegationRow(TypedDict, total=False):
+    consent_id: Required[str]
+    bot: Required[str]
+    person: Required[str]
+    namespaces: Required[list[str]]
+    granted_at: Required[str]  # date-time as ISO-8601 text
+    expires_at: Required[str]  # date-time as ISO-8601 text
+    last_used_at: Required[Optional[str]]
+    renewable: Required[bool]
+
+
+class DelegationRevokeInput(TypedDict, total=False):
+    "End a consent: the bot no longer reads as the person under it."
+
+    org: Required[str]
+    consent_id: Required[str]
+
+
+class DelegationRevokeBody(TypedDict, total=False):
+    "End a consent: the bot no longer reads as the person under it."
+
+    org: NotRequired[str]
+    consent_id: Required[str]
+
+
+class DelegationRevokeOutput(TypedDict, total=False):
+    consent_id: Required[str]
+    revoked: Required[bool]
+    effective_within_s: Required[int]
+
+
 class DeploymentStatusInput(TypedDict, total=False):
     "This deployment's shape, stores, memory authority and moves (platform admin)."
 
@@ -20870,12 +20974,14 @@ class ProbeView(TypedDict, total=False):
     ran_at: Required[str]  # date-time as ISO-8601 text
     failing: Required[bool]
     examples: NotRequired[list["ExampleResult"]]
+    hit_at_1: NotRequired[Optional[float]]
 
 
 class ExampleResult(TypedDict, total=False):
     example: Required[int]
     outcome: Required[Literal["ok", "no_hit", "unknown"]]
     reason: NotRequired[str]
+    card_rank: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceRate(TypedDict, total=False):
@@ -37770,7 +37876,9 @@ class OpsIncidentsOutput(TypedDict, total=False):
 
 class OpsIncident(TypedDict, total=False):
     kind: Required[
-        Literal["readiness", "provider", "worker", "requests", "quota", "source_contract"]
+        Literal[
+            "readiness", "provider", "worker", "requests", "quota", "source_contract", "admission"
+        ]
     ]
     subject: Required[str]
     severity: Required[Literal["warn", "error"]]

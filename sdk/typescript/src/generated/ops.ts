@@ -480,6 +480,8 @@ export interface AssistantCompletion {
   model: string;
   /** The request's id, as its response header echoes it. */
   request_id: string;
+  /** Whether the request's turn key was checked against the answers running and completed under it: false when the check could not run and the answer ran anyway; nul */
+  turn_key_checked?: boolean | null;
   /** What a client does with the answer: ok, ok_partial, ok_unsupported, no_answer or needs_choice, in the vocabulary of an error's detail.outcome. */
   outcome: "ok" | "ok_partial" | "ok_unsupported" | "no_answer" | "needs_choice";
 }
@@ -2799,6 +2801,7 @@ export interface CodePathsStatusOutput {
   commit_sha?: string;
   applied_at?: string;
   git_head?: string;
+  index_shipment?: string;
   format_version?: number;
   shape?: Record<string, string>;
   extractor_stamp?: string;
@@ -3116,6 +3119,7 @@ export interface CodeRepoAddBranchInput {
   org: string;
   namespace: string;
   branch: string;
+  inherits_trunk_access?: boolean;
 }
 
 export interface CodeRepoRemoteBranchesInput {
@@ -3196,8 +3200,8 @@ export interface CodeRepoRemoveAllOutput {
 export interface CodeRepoSetAccessInput {
   org: string;
   namespace: string;
-  classification: string;
-  join_policy: string;
+  classification?: string | null;
+  join_policy?: string | null;
   confirm?: string;
   inherits_trunk_access?: boolean | null;
   audience_grants?: string[] | null;
@@ -3294,6 +3298,26 @@ export interface CardExample {
   tags?: string[];
   /** Fields the question relies on, at most 8, each a facet tag's prefix such as label or state. */
   fields?: string[];
+  /** The read that answers the question; null runs a search of the source's copies for it, kept to its tags. */
+  expected_call?: ExpectedCall | null;
+  /** What the answer must show; null asks for one hit from the source. */
+  expected_property?: ExpectedProperty | null;
+}
+
+export interface ExpectedCall {
+  /** The read an agent makes to answer the question. */
+  op: "search.query" | "knowledge.search" | "knowledge.get" | "knowledge.list";
+  /** The op's arguments, at most 16 and 4,096 bytes as JSON, with no org, namespace, scope or identity field; query defaults to the example's question. */
+  arguments?: Record<string, unknown>;
+}
+
+export interface ExpectedProperty {
+  /** Hits the answer must hold, 1 to 50. */
+  min_hits?: number;
+  /** Count only hits from this source, which carry its tag. */
+  from_source?: boolean;
+  /** Text one counted hit must hold, compared in any case. */
+  contains?: string | null;
 }
 
 export interface CardLifecycle {
@@ -6270,6 +6294,65 @@ export interface DelegationGrantOutput {
   ns_roles: Array<[string, string]>;
 }
 
+export interface DelegationListInput {
+  /** The org; the token's. */
+  org: string;
+  /** `own`: the consents you gave. `org`: every person's, for an org admin. Default `own`. */
+  scope?: "own" | "org";
+  /** With scope `org`: one bot's only. */
+  bot?: string;
+  /** With scope `org`: one person's only, by any address or handle of theirs. */
+  person?: string;
+  /** Consents per page; 50 by default, at most 200. */
+  limit?: number;
+  /** The `next_cursor` of the previous page. */
+  cursor?: string;
+}
+
+export interface DelegationRow {
+  /** The consent's id, which `delegation.revoke` takes. */
+  consent_id: string;
+  /** The bot that reads as the person. */
+  bot: string;
+  /** The person it reads as. */
+  person: string;
+  /** What it may read as the person, of what your view of the org reaches. */
+  namespaces: string[];
+  /** When it was approved (UTC). */
+  granted_at: string; // date-time
+  /** When it ends unless renewed (UTC). */
+  expires_at: string; // date-time
+  /** When a token was last issued under it (UTC); null for none in 30 days, for a consent cut to your view, or when the last use could not be read. */
+  last_used_at: string | null;
+  /** It ends within the renewal notice: the bot asks the person again first. */
+  renewable: boolean;
+}
+
+export interface DelegationListOutput {
+  org: string;
+  scope: "own" | "org";
+  delegations: DelegationRow[];
+  /** Pass as `cursor` for the next page. */
+  next_cursor?: string;
+  /** The last uses could not be read in time; every row answers `last_used_at` null. */
+  last_use_unread?: boolean;
+}
+
+export interface DelegationRevokeInput {
+  /** The org; the token's. */
+  org: string;
+  /** The consent's id, as `delegation.list` answers. */
+  consent_id: string;
+}
+
+export interface DelegationRevokeOutput {
+  consent_id: string;
+  /** False: it was revoked already, and nothing changed. */
+  revoked: boolean;
+  /** Seconds within which every server refuses the bot's next request with it. */
+  effective_within_s: number;
+}
+
 export interface DeploymentStatusInput {
   /** The latest moves listed, at most; 1 to 200. */
   moves_limit?: number;
@@ -8255,6 +8338,7 @@ export interface CatalogCard {
   missing_fields?: string[];
   rate?: KnowledgeSourceRate | null;
   cost_30d?: CostView | null;
+  live?: LiveCardView | null;
   continued?: boolean;
 }
 
@@ -8379,12 +8463,14 @@ export interface ProbeView {
   ran_at: string; // date-time
   failing: boolean;
   examples?: ExampleResult[];
+  hit_at_1?: number | null;
 }
 
 export interface ExampleResult {
   example: number;
   outcome: "ok" | "no_hit" | "unknown";
   reason?: string;
+  card_rank?: number | null;
 }
 
 export interface KnowledgeSourceRate {
@@ -8401,6 +8487,39 @@ export interface CostView {
   extraction_usd: number;
   includes_mirrors: boolean;
   window_days?: number;
+}
+
+export interface LiveCardView {
+  source_name: string;
+  engine: string;
+  active_spec: string;
+  operations?: LiveOperationView[];
+  schema_cards?: string[];
+  ad_hoc_sql?: boolean;
+}
+
+export interface LiveOperationView {
+  id: string;
+  address: string;
+  kind: string;
+  title: string;
+  description?: string;
+  params?: LiveParamView[];
+  columns?: Array<[string, string]>;
+  probe_state?: "ok" | "failing" | "unknown";
+  probed_at?: string | null;
+  probe_reason?: string;
+  example: NextCall;
+}
+
+export interface LiveParamView {
+  name: string;
+  type: string;
+  required?: boolean;
+  values?: string[];
+  max_range_s?: number | null;
+  pair?: string | null;
+  description?: string;
 }
 
 export interface PushedSet {
@@ -14545,6 +14664,8 @@ export interface LiveOperationCard {
   params?: LiveParamIn[];
   columns?: LiveColumnIn[];
   probe_state?: "ok" | "failing" | "unknown";
+  probed_at?: string | null;
+  probe_reason?: string;
 }
 
 export interface LiveParamIn {
@@ -14649,7 +14770,7 @@ export interface LiveSourceRemoveInput {
   namespace: string;
   /** The source's name in the namespace. */
   name: string;
-  /** Remove it; default false, which only says what would be removed. */
+  /** Remove it and delete every document under `live-card:<name>:` but one a legal hold keeps; default false, which only says what would be removed. */
   apply?: boolean;
 }
 
@@ -14658,6 +14779,8 @@ export interface LiveSourceRemoveOutput {
   dry_run: boolean;
   name: string;
   operations?: number;
+  cards_retired?: number;
+  cards_kept?: number;
   summary: string;
 }
 
@@ -20922,7 +21045,7 @@ export interface OpsIncidentsInput {
 }
 
 export interface OpsIncident {
-  kind: "readiness" | "provider" | "worker" | "requests" | "quota" | "source_contract";
+  kind: "readiness" | "provider" | "worker" | "requests" | "quota" | "source_contract" | "admission";
   subject: string;
   severity: "warn" | "error";
   detail: string;
@@ -23067,7 +23190,7 @@ export interface CatalogSearchSection {
 }
 
 export interface CatalogSearchHit {
-  type: "source" | "item";
+  type: "source" | "item" | "registration" | "operation";
   name: string;
   namespace: string;
   kind: string;
@@ -23077,6 +23200,7 @@ export interface CatalogSearchHit {
   source_uri?: string;
   ref?: string;
   matched_by?: Array<"literal" | "words" | "meaning" | "key" | "title">;
+  probe_state?: "ok" | "failing" | "unknown" | null;
   evidence?: "discovery";
   next?: NextCall | null;
 }
@@ -25156,6 +25280,8 @@ export type OpName =
   | "delegation.revoke"
   | "delegation.consent_link"
   | "delegation.grant"
+  | "delegation.list"
+  | "delegation.revoke"
   | "deployment.status"
   | "entity.decide"
   | "entity.history"
@@ -25744,6 +25870,8 @@ export interface OpMap {
   "delegation.revoke": { input: DelegationRevokeInput; output: DelegationRevokeOutput };
   "delegation.consent_link": { input: DelegationConsentLinkInput; output: DelegationConsentLinkOutput };
   "delegation.grant": { input: DelegationGrantInput; output: DelegationGrantOutput };
+  "delegation.list": { input: DelegationListInput; output: DelegationListOutput };
+  "delegation.revoke": { input: DelegationRevokeInput; output: DelegationRevokeOutput };
   "deployment.status": { input: DeploymentStatusInput; output: DeploymentStatusOutput };
   "entity.decide": { input: EntityDecideInput; output: EntityDecideOutput };
   "entity.history": { input: EntityHistoryInput; output: EntityHistoryOutput };
@@ -26338,6 +26466,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.review_queue", group: "decision", method: "reviewQueue", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "delegation.consent_link", group: "delegation", method: "consentLink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
   { name: "delegation.grant", group: "delegation", method: "grant", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
+  { name: "delegation.list", group: "delegation", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "delegation.revoke", group: "delegation", method: "revoke", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "deployment.status", group: "deployment", method: "status", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "entity.decide", group: "entity", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "entity.history", group: "entity", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
@@ -26514,7 +26644,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "live.source.approve", group: "live", method: "sourceApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 65000, audit: true, readOnly: false, clientTimeoutMs: 90000 },
   { name: "live.source.check", group: "live", method: "sourceCheck", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
   { name: "live.source.list", group: "live", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "live.source.remove", group: "live", method: "sourceRemove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
+  { name: "live.source.remove", group: "live", method: "sourceRemove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 170000, audit: true, readOnly: false, clientTimeoutMs: 180000 },
   { name: "live.source.rotate", group: "live", method: "sourceRotate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
   { name: "live.source.set_spec", group: "live", method: "sourceSetSpec", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "memory.agents_list", group: "memory", method: "agentsList", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },

@@ -222,7 +222,7 @@ async def test_each_org_whose_repositories_landed_is_marked_changed_here() -> No
     await cp._rebuild(here, ["a", "b"])
     lock, mark = here.sent
     assert "pg_advisory_xact_lock" in lock[0]
-    assert "nextval('loom.code_repos_change_seq')" in mark[0] and mark[1] == ("a",)
+    assert "nextval('loom.code_repos_change_seq')" in mark[0] and mark[1] == (["a"],)
 
 
 async def test_the_security_mirror_owed_counts_every_org_and_the_rest_the_absorbed() -> None:

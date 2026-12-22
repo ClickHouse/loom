@@ -26472,6 +26472,12 @@ pub struct CodeRepoAddBranchInput {
     )]
     pub namespace: Option<String>,
     pub branch: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub inherits_trunk_access: Option<bool>,
 }
 impl CodeRepoAddBranchInput {
     pub fn new(branch: impl Into<String>) -> Self {
@@ -26479,6 +26485,7 @@ impl CodeRepoAddBranchInput {
             org: None,
             namespace: None,
             branch: branch.into(),
+            inherits_trunk_access: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -26487,6 +26494,10 @@ impl CodeRepoAddBranchInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn inherits_trunk_access(mut self, inherits_trunk_access: bool) -> Self {
+        self.inherits_trunk_access = Some(inherits_trunk_access);
         self
     }
     pub async fn send(
@@ -27068,6 +27079,38 @@ pub enum SourceCardSummaryAuthority {
     Unrated,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ExpectedCallOp {
+    #[serde(rename = "search.query")]
+    SearchQuery,
+    #[serde(rename = "knowledge.search")]
+    KnowledgeSearch,
+    #[serde(rename = "knowledge.get")]
+    KnowledgeGet,
+    #[serde(rename = "knowledge.list")]
+    KnowledgeList,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ExpectedCall {
+    pub op: ExpectedCallOp,
+    #[serde(default = "default_expected_call_arguments")]
+    pub arguments: std::collections::HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ExpectedProperty {
+    #[serde(default = "default_expected_property_min_hits")]
+    pub min_hits: Integer,
+    #[serde(default = "default_expected_property_from_source")]
+    pub from_source: bool,
+    #[serde(default = "default_expected_property_contains")]
+    pub contains: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CardExample {
@@ -27076,6 +27119,10 @@ pub struct CardExample {
     pub tags: Vec<String>,
     #[serde(default = "default_card_example_fields")]
     pub fields: Vec<String>,
+    #[serde(default = "default_card_example_expected_call")]
+    pub expected_call: Option<ExpectedCall>,
+    #[serde(default = "default_card_example_expected_property")]
+    pub expected_property: Option<ExpectedProperty>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28232,6 +28279,24 @@ pub struct CodeRepoSummary {
         deserialize_with = "present_value"
     )]
     pub unreadable_reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub inherits_trunk_access: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub inheritance: Option<CodeRepoSummaryInheritance>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub inheritance_blocked_by: Option<CodeRepoSummaryInheritanceBlockedBy>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -41692,6 +41757,147 @@ pub struct DelegationListOutput {
     pub next_cursor: String,
     #[serde(default = "default_delegation_list_output_last_use_unread")]
     pub last_use_unread: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DelegationListInputScope {
+    #[serde(rename = "own")]
+    Own,
+    #[serde(rename = "org")]
+    Org,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DelegationListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub scope: Option<DelegationListInputScope>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub bot: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub person: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cursor: Option<String>,
+}
+impl Default for DelegationListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl DelegationListInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            scope: None,
+            bot: None,
+            person: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn scope(mut self, scope: DelegationListInputScope) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+    pub fn bot(mut self, bot: impl Into<String>) -> Self {
+        self.bot = Some(bot.into());
+        self
+    }
+    pub fn person(mut self, person: impl Into<String>) -> Self {
+        self.person = Some(person.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<DelegationListOutput>, crate::CallFailure> {
+        client.call("delegation.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DelegationRevokeOutput {
+    pub consent_id: String,
+    pub revoked: bool,
+    pub effective_within_s: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DelegationRevokeInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub consent_id: String,
+}
+impl DelegationRevokeInput {
+    pub fn new(consent_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            consent_id: consent_id.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<DelegationRevokeOutput>, crate::CallFailure> {
+        client.call("delegation.revoke", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum DeploymentStatusOutputShape {
     #[serde(rename = "lite")]
     Lite,
@@ -50412,6 +50618,8 @@ pub struct ExampleResult {
     pub outcome: ExampleResultOutcome,
     #[serde(default = "default_example_result_reason")]
     pub reason: String,
+    #[serde(default = "default_example_result_card_rank")]
+    pub card_rank: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50421,6 +50629,8 @@ pub struct ProbeView {
     pub failing: bool,
     #[serde(default = "default_probe_view_examples")]
     pub examples: Vec<ExampleResult>,
+    #[serde(default = "default_probe_view_hit_at_1")]
+    pub hit_at_1: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65870,6 +66080,96 @@ pub enum KnowledgeSourceUpdateInputAuthority {
     Unrated,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceUpdateInputExpectedCallOp {
+    #[serde(rename = "search.query")]
+    SearchQuery,
+    #[serde(rename = "knowledge.search")]
+    KnowledgeSearch,
+    #[serde(rename = "knowledge.get")]
+    KnowledgeGet,
+    #[serde(rename = "knowledge.list")]
+    KnowledgeList,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceUpdateInputExpectedCall {
+    pub op: KnowledgeSourceUpdateInputExpectedCallOp,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub arguments: Option<std::collections::HashMap<String, Value>>,
+}
+impl KnowledgeSourceUpdateInputExpectedCall {
+    pub fn new(op: KnowledgeSourceUpdateInputExpectedCallOp) -> Self {
+        Self {
+            op,
+            arguments: None,
+        }
+    }
+    pub fn arguments(mut self, arguments: std::collections::HashMap<String, Value>) -> Self {
+        self.arguments = Some(arguments);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceUpdateInputExpectedProperty {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub min_hits: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub from_source: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub contains: Option<Option<String>>,
+}
+impl Default for KnowledgeSourceUpdateInputExpectedProperty {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl KnowledgeSourceUpdateInputExpectedProperty {
+    pub fn new() -> Self {
+        Self {
+            min_hits: None,
+            from_source: None,
+            contains: None,
+        }
+    }
+    pub fn min_hits(mut self, min_hits: impl Into<Integer>) -> Self {
+        self.min_hits = Some(min_hits.into());
+        self
+    }
+    pub fn from_source(mut self, from_source: bool) -> Self {
+        self.from_source = Some(from_source);
+        self
+    }
+    pub fn contains(mut self, contains: impl Into<String>) -> Self {
+        self.contains = Some(Some(contains.into()));
+        self
+    }
+    pub fn contains_null(mut self) -> Self {
+        self.contains = Some(None);
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceUpdateInputCardExample {
@@ -65886,6 +66186,18 @@ pub struct KnowledgeSourceUpdateInputCardExample {
         deserialize_with = "present_value"
     )]
     pub fields: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expected_call: Option<Option<KnowledgeSourceUpdateInputExpectedCall>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expected_property: Option<Option<KnowledgeSourceUpdateInputExpectedProperty>>,
 }
 impl KnowledgeSourceUpdateInputCardExample {
     pub fn new(query: impl Into<String>) -> Self {
@@ -65893,6 +66205,8 @@ impl KnowledgeSourceUpdateInputCardExample {
             query: query.into(),
             tags: None,
             fields: None,
+            expected_call: None,
+            expected_property: None,
         }
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -65901,6 +66215,25 @@ impl KnowledgeSourceUpdateInputCardExample {
     }
     pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.fields = Some(fields.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn expected_call(mut self, expected_call: KnowledgeSourceUpdateInputExpectedCall) -> Self {
+        self.expected_call = Some(Some(expected_call));
+        self
+    }
+    pub fn expected_call_null(mut self) -> Self {
+        self.expected_call = Some(None);
+        self
+    }
+    pub fn expected_property(
+        mut self,
+        expected_property: KnowledgeSourceUpdateInputExpectedProperty,
+    ) -> Self {
+        self.expected_property = Some(Some(expected_property));
+        self
+    }
+    pub fn expected_property_null(mut self) -> Self {
+        self.expected_property = Some(None);
         self
     }
 }
@@ -109830,6 +110163,8 @@ pub enum OpsIncidentKind {
     Quota,
     #[serde(rename = "source_contract")]
     SourceContract,
+    #[serde(rename = "admission")]
+    Admission,
     #[serde(other)]
     Unknown,
 }
@@ -137911,6 +138246,24 @@ fn default_card_example_tags() -> Vec<String> {
 fn default_card_example_fields() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_expected_call_arguments() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_card_example_expected_call() -> Option<ExpectedCall> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_expected_property_min_hits() -> Integer {
+    serde_json::from_str("1").expect("schema default")
+}
+fn default_expected_property_from_source() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_expected_property_contains() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_card_example_expected_property() -> Option<ExpectedProperty> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_source_card_summary_examples() -> Vec<CardExample> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -141051,8 +141404,14 @@ fn default_catalog_card_examples() -> Vec<CardExample> {
 fn default_example_result_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_example_result_card_rank() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_probe_view_examples() -> Vec<ExampleResult> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_probe_view_hit_at_1() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_catalog_card_probe() -> Option<ProbeView> {
     serde_json::from_str("null").expect("schema default")

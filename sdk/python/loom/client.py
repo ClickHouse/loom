@@ -1326,6 +1326,23 @@ class DelegationOps:
             await self._agent.call("delegation.grant", body, **options),
         )
 
+    async def list(
+        self, body: _ops.DelegationListBody | None = None, /, **options: Any
+    ) -> _ops.DelegationListOutput:
+        """`delegation.list`."""
+        return cast(
+            "_ops.DelegationListOutput", await self._agent.call("delegation.list", body, **options)
+        )
+
+    async def revoke(
+        self, body: _ops.DelegationRevokeBody | None = None, /, **options: Any
+    ) -> _ops.DelegationRevokeOutput:
+        """`delegation.revoke`."""
+        return cast(
+            "_ops.DelegationRevokeOutput",
+            await self._agent.call("delegation.revoke", body, **options),
+        )
+
 
 class DeploymentOps:
     """The `deployment.*` operations."""
@@ -1374,23 +1391,6 @@ class DeploymentOps:
         return cast(
             "_ops.DeploymentStatusOutput",
             await self._agent.call("deployment.status", body, **options),
-        )
-
-    async def list(
-        self, body: _ops.DelegationListBody | None = None, /, **options: Any
-    ) -> _ops.DelegationListOutput:
-        """`delegation.list`."""
-        return cast(
-            "_ops.DelegationListOutput", await self._agent.call("delegation.list", body, **options)
-        )
-
-    async def revoke(
-        self, body: _ops.DelegationRevokeBody | None = None, /, **options: Any
-    ) -> _ops.DelegationRevokeOutput:
-        """`delegation.revoke`."""
-        return cast(
-            "_ops.DelegationRevokeOutput",
-            await self._agent.call("delegation.revoke", body, **options),
         )
 
 
