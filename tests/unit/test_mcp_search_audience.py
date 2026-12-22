@@ -234,10 +234,15 @@ def _fetch(items: list[dict[str, str]], **sent: Any) -> Any:
 
 
 def _addressed(
-    input: Any, audience: str | None, *, named: bool = False, assistant: bool = False
+    input: Any,
+    audience: str | None,
+    *,
+    named: bool = False,
+    assistant: bool = False,
+    auth: AuthInfo | None = None,
 ) -> tuple[Any, dict[str, Any]]:
-    """`input` as MCP addresses it under `audience`, on an assistant connection when
-    `assistant`, and the ledger's arguments."""
+    """`input` as MCP addresses it for `auth` (the caller by default) under `audience`, on
+    an assistant connection when `assistant`, and the ledger's arguments."""
     import server.transport.mcp_call as mcp_call
     from server.observability.assistant_call import set_assistant_call
 
@@ -248,7 +253,7 @@ def _addressed(
         set_assistant_call(assistant)
         with reach.bound(bound):
             return await mcp_call._address_for_audience(
-                1, input, arguments, None, "r", addressed=named
+                1, input, arguments, auth or _caller(), "r", addressed=named
             )
 
     return asyncio.run(run()), arguments
@@ -257,23 +262,21 @@ def _addressed(
 @pytest.mark.parametrize(
     ("items", "expected"),
     [
-        # The first item's namespace the audience reads, past one it does not.
+        # The first item's namespace both read, past one the audience does not read.
         ([(CALLERS_ONLY, "a.md"), (SHARED, "b.md")], SHARED),
-        # None the audience reads: the first item's, which the gate refuses as missing.
+        # And past one the audience reads and the caller does not.
+        ([(ROLE_ONLY, "a.md"), (SHARED, "b.md")], SHARED),
+        # None both read: the first item's, which the gate refuses as missing.
         ([(CALLERS_ONLY, "a.md"), ("col-other", "b.md")], CALLERS_ONLY),
     ],
 )
 def test_an_unaddressed_fetch_of_items_is_addressed_to_an_items_namespace(
-    monkeypatch: pytest.MonkeyPatch, items: list[tuple[str, str]], expected: str
+    reads: dict[str, Any], items: list[tuple[str, str]], expected: str
 ) -> None:
     """Fails when a `loom_fetch` of items that named no namespace keeps the filled-in
     home under a group audience, which never reads it: the gate would refuse the whole
-    call though its items name namespaces the audience reads."""
-
-    async def audience_reads(org: str, audience: reach.Audience) -> frozenset[str]:
-        return AUDIENCE_READS[audience.wire()]
-
-    monkeypatch.setattr(reach, "_namespaces", audience_reads)
+    call though its items name namespaces the audience reads; or when it is addressed to
+    one the audience reads and the caller does not, which the gate refuses."""
     asked = _fetch([{"namespace": ns, "source_uri": uri} for ns, uri in items])
     out, arguments = _addressed(asked, "group:q")
     assert out.namespace == arguments["namespace"] == expected
@@ -281,20 +284,45 @@ def test_an_unaddressed_fetch_of_items_is_addressed_to_an_items_namespace(
 
 
 def test_a_fetch_of_items_keeps_its_namespace_where_an_item_reads_in_it(
-    monkeypatch: pytest.MonkeyPatch,
+    reads: dict[str, Any],
 ) -> None:
     """An item that names no namespace reads in the filled-in one, so the call keeps it,
     and so does a call that named one, and one with no audience."""
-
-    async def audience_reads(org: str, audience: reach.Audience) -> frozenset[str]:
-        return AUDIENCE_READS[audience.wire()]
-
-    monkeypatch.setattr(reach, "_namespaces", audience_reads)
     mixed = _fetch([{"source_uri": "a.md"}, {"namespace": SHARED, "source_uri": "b.md"}])
     assert _addressed(mixed, "group:q") == (mixed, {})
     named = _fetch([{"namespace": SHARED, "source_uri": "b.md"}])
     assert _addressed(named, "group:q", named=True) == (named, {})
     assert _addressed(named, None) == (named, {})
+
+
+def test_a_refused_fetch_of_items_does_not_tell_what_the_audience_reads(
+    reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a `loom_fetch` of items is addressed by what the audience reads alone:
+    an item's namespace the caller does not read is then chosen when the audience reads
+    it, so the refusal names it, and names the first item's when the audience does not,
+    which tells the caller what the audience reads where the caller cannot."""
+    from server.transport import mcp_call
+
+    items = [
+        {"namespace": CALLERS_ONLY, "source_uri": "a.md"},
+        {"namespace": "col-other", "source_uri": "b.md"},
+    ]
+
+    def refusal(audience_reads: frozenset[str]) -> dict[str, Any]:
+        async def _reads(org: str, audience: reach.Audience) -> frozenset[str]:
+            return audience_reads
+
+        monkeypatch.setattr(reach, "_namespaces", _reads)
+        params = {"name": "loom_fetch", "arguments": {"items": items, "audience": "group:r"}}
+        result: dict[str, Any] = asyncio.run(mcp_call._call_tool(1, params, auth=_caller()))[
+            "result"
+        ]
+        assert result["isError"] is True, result
+        return {k: v for k, v in result["structuredContent"].items() if k != "request_id"}
+
+    # `group:r` reads `col-other`, which the caller does not, and then reads nothing.
+    assert refusal(frozenset({"col-other"})) == refusal(frozenset())
 
 
 def test_an_assistant_connections_search_keeps_the_namespace_the_connection_set(

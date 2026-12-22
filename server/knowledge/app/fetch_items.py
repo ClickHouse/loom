@@ -27,6 +27,7 @@ from collections.abc import Awaitable, Callable, Iterable, Sequence
 from functools import partial
 from typing import Any, Final, NamedTuple
 
+from server.auth import reach
 from server.code.domain import units
 from server.core import request_tail
 from server.core.errors import ReplyBudgetTooSmallError
@@ -325,10 +326,9 @@ def _answer(
 def carried_arguments(input: KnowledgeGetInput) -> dict[str, Any]:
     """The arguments every continuation of `input` sends again, each only when set: those
     that select which text of a document is read, `fields`, the call's own `reply_chars`
-    and the `audience` it reads for, so the next call is cut to the same audience."""
-    arguments: dict[str, Any] = {}
-    if input.audience:
-        arguments["audience"] = input.audience
+    and the `audience` the request reads for, named by its argument, header or token
+    (`reach.sent_argument`), so the next call is cut to the same audience."""
+    arguments: dict[str, Any] = reach.sent_argument()
     if input.include_superseded:
         arguments["include_superseded"] = True
     if input.include_hidden:

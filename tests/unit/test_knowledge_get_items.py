@@ -423,11 +423,12 @@ async def test_the_continuations_of_items_read_for_the_same_audience(
     world: dict[str, Any], audience_reads: set[str]
 ) -> None:
     """Fails when the call that reads the deferred items, or the page of a long first item,
-    drops the audience the call named: the next call would read for the caller alone. The
-    answer still fits its budget with the audience in its `cut.next`."""
+    drops the audience the request named, here by its header or token claim rather than
+    its argument: the next call would read for the caller alone. The answer still fits
+    its budget with the audience in its `cut.next`."""
     names = [f"docs/{n}.md" for n in range(12)]
     with auth_reach.bound(_reach("group:g")):
-        out = await _get(_items(*names, reply_chars=BUDGET, audience="group:g"), BUDGET)
+        out = await _get(_items(*names, reply_chars=BUDGET), BUDGET)
         assert out.cut is not None and out.cut.next is not None
         arguments = out.cut.next.arguments
         assert arguments["audience"] == "group:g"
@@ -435,9 +436,7 @@ async def test_the_continuations_of_items_read_for_the_same_audience(
         rest = await _get(KnowledgeGetInput(org=ORG, **arguments), BUDGET)
         assert rest.cut is not None and rest.cut.next is not None
         assert rest.cut.next.arguments["audience"] == "group:g"
-        paged = await _get(
-            _items(LONG, "docs/1.md", reply_chars=BUDGET, audience="group:g"), BUDGET
-        )
+        paged = await _get(_items(LONG, "docs/1.md", reply_chars=BUDGET), BUDGET)
     first = (paged.items or [])[0]
     assert first.cut is not None and first.cut.next is not None
     assert first.cut.next.arguments["audience"] == "group:g"

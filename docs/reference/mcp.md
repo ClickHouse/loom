@@ -427,8 +427,8 @@ What a client gets with and without a plugin is in
   When it reaches none there, it is refused with `VALIDATION_FAILED`: it has nothing to
   search there. Under an `audience` that narrows the call, a `loom_fetch` of `items`
   that names no `namespace`, each item naming its own, is addressed to the first item's
-  namespace the audience reads, else the first item's; an item that names no namespace
-  reads in the default one.
+  namespace both the caller and the audience read, else the first item's; an item that
+  names no namespace reads in the default one.
 - **Code scope.** A client may send `X-Loom-Code-Scope: <org>/<namespace>` (the
   Claude Code plugin sends the repository its checkout resolved to). It applies
   to every `code.*` call that names no namespace, and authorization then runs on

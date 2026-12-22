@@ -448,9 +448,10 @@ def _cut_search(op: str, **sent: Any) -> tuple[Any, Any]:
 async def test_a_page_cut_under_an_audience_reads_on_under_the_same_audience(
     parked_blobs: list[dict[str, Any]], op: str
 ) -> None:
-    """Fails when the call that reads a page drops the audience the cut call named: the
-    page is stored under who asked for whom (`principal_of`), so a call without it would
-    find the page expired. A call that named none names none."""
+    """Fails when the call that reads a page drops the audience the cut request named,
+    here by its header or token claim rather than its argument: the page is stored under
+    who asked for whom (`principal_of`), so a call without it would find the page
+    expired. A call that named none names none."""
 
     dropped = {"search.query": 5, "knowledge.search": 1, "conversation.search": 2}[op]
 
@@ -463,7 +464,7 @@ async def test_a_page_cut_under_an_audience_reads_on_under_the_same_audience(
             )
 
     with reach.bound(reach.Reach(org=ORG, audience=reach.parse_audience("group:g"))):
-        call = await cut(audience="group:g")
+        call = await cut()
         owner = principal_of(_auth())
     assert call is not None and call.arguments["audience"] == "group:g"
     assert parked_blobs[0]["blob"]["principal"] == owner != principal_of(_auth())

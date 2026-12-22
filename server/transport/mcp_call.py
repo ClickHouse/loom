@@ -47,7 +47,7 @@ from server.core.errors import (
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.listed_names import quoted_name, shown_name
 from server.core.logging_config import log_value
-from server.core.naming import named, present
+from server.core.naming import is_reserved_name, named, present
 from server.core.nesting import MAX_NESTING, nests_past
 from server.core.read_envelope import Applied
 from server.core.request_ids import bind_request
@@ -68,7 +68,7 @@ from server.observability.consumer import (
 )
 from server.observability.ledger import acting_party, required_call_exit, run_id_of
 from server.observability.run_context import claimed_run
-from server.operations.base import Operation
+from server.operations.base import Operation, Role
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
@@ -1408,12 +1408,13 @@ async def _address_for_audience(
     only what both read, else the first of them the caller reads by its own claims and
     grants (`first_home`). With none of them, it is refused as having nothing to search.
     A `loom_fetch` of `items` that named no namespace, each item naming its own, is
-    addressed to the first item's namespace the audience reads, else the first item's,
-    which the gate then decides as it decides every namespace: the filled-in one names no
-    document the call reads. A named namespace is never rewritten, nor is the namespace
-    of an assistant connection, which the connection sets: an audience that does not read
-    it is refused by the gate. Returns the input, or the refusal as a tool result; a store
-    that cannot answer is ledgered and raised, as the gate's."""
+    addressed to the first item's namespace both the caller and the audience read, else
+    the first item's, which the gate then decides as it decides every namespace: the
+    filled-in one names no document the call reads. A named namespace is never rewritten,
+    nor is the namespace of an assistant connection, which the connection sets: an
+    audience that does not read it is refused by the gate. Returns the input, or the
+    refusal as a tool result; a store that cannot answer is ledgered and raised, as the
+    gate's."""
     from server.auth.fanout import resolve_fanout
     from server.settings import settings
 
@@ -1422,7 +1423,7 @@ async def _address_for_audience(
         return input_obj
     if isinstance(input_obj, KnowledgeGetInput):
         try:
-            return await _items_addressed(input_obj, arguments, bound.audience)
+            return await _items_addressed(input_obj, arguments, auth)
         except LoomServerError as e:
             _emit_refused(
                 "knowledge.get", arguments, error_code=e.code, request_id=request_id, error=e
@@ -1456,19 +1457,42 @@ async def _address_for_audience(
 
 
 async def _items_addressed(
-    input_obj: KnowledgeGetInput, arguments: dict[str, Any], audience: reach.Audience
+    input_obj: KnowledgeGetInput, arguments: dict[str, Any], auth: Any
 ) -> KnowledgeGetInput:
-    """`input_obj`, a `loom_fetch` of `items` under `audience`, addressed to the first of
-    its items' namespaces the audience reads, else the first item's, when every item names
-    its own namespace; as it is otherwise, an item with none read in the filled-in one."""
+    """`input_obj`, a `loom_fetch` of `items` under the bound audience, addressed to the
+    first of its items' namespaces the gate lets `auth` read (`_gate_reads`), else to the
+    first item's, when every item names its own namespace; as it is otherwise, an item
+    with none read in the filled-in one. Each is asked in the gate's order, the caller's
+    own check before the audience's, so a call that reads none of them is refused on the
+    first item's namespace whether or not the audience reads one the caller does not."""
     items = input_obj.items or []
     named = [item.namespace for item in items if item.namespace]
     if not items or len(named) < len(items):
         return input_obj
-    readable = await reach.audience_allows(input_obj.org, named, audience)
-    namespace = next((ns for ns in named if ns in readable), named[0])
+    namespace = named[0]
+    for candidate in dict.fromkeys(named):
+        if await _gate_reads(auth, input_obj.org, candidate):
+            namespace = candidate
+            break
     arguments["namespace"] = namespace  # the ledger rows name the namespace admitted
     return input_obj.model_copy(update={"namespace": namespace})
+
+
+async def _gate_reads(auth: Any, org: str, namespace: str) -> bool:
+    """Whether the gate admits `auth` to read `namespace` under the bound reach: not a
+    mirror's name (`gates.authorize`), the caller's own check, then the audience's
+    (`authz.check_authorized`). A refusal, verified or not, is False; a store that cannot
+    answer raises."""
+    from server.auth import authz
+    from server.core.errors import IdentityIncompleteError
+
+    if is_reserved_name(namespace):
+        return False
+    try:
+        await authz.check_authorized(auth, Role.VIEWER, org, namespace)
+    except (PermissionError, IdentityIncompleteError):
+        return False
+    return True
 
 
 async def _authorize_call(
