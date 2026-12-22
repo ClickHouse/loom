@@ -25,11 +25,10 @@ that org, as `customer.require` judges the switch.
 
 A refused call raises `ModelEndpointInsecure`, a `ModelCallRefused`: a request answers
 503 MODEL_ENDPOINT_INSECURE, a background job leaves the scope's work for `HOLD_S` with
-no attempt spent, a reranker or classifier keeps its input order or the caller's type,
-and an optional leg (a tracker's vector leg, the bisect fusion's vector rank) is left
-out and named in `degraded`. Each host called over plain HTTP or with no key in the last
-hour is kept for the `model_endpoint_insecure` Health problem and the batch rule
-(`observed`).
+no attempt spent, and a call the answer can do without, such as a reranker, a
+classifier or a tracker's vector leg, falls back as for any failure of that call, named
+in `degraded`. Each host called over plain HTTP or with no key in the last hour is kept
+for the `model_endpoint_insecure` Health problem and the batch rule (`observed`).
 """
 
 from __future__ import annotations

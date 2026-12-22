@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -224,11 +225,11 @@ async def test_a_window_read_that_raised_is_named_and_fuses_nothing(window: str)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("held", ["refused", "deferred", "endpoint"])
 async def test_only_an_embed_held_for_its_endpoint_drops_the_vector_rank(
-    monkeypatch, held: str
+    monkeypatch, caplog, held: str
 ) -> None:
     """A report embedding the gateway refused (403) or deferred (503) for its identity is
     the request's answer; one held for its endpoint sent nothing, and the other signals
-    rank without it."""
+    rank without it, with no log line of its own."""
     from server.core.errors import ModelCallDeferred, ModelCallRefused, ModelEndpointInsecure
     from server.observability import degradations
 
@@ -245,10 +246,12 @@ async def test_only_an_embed_held_for_its_endpoint_drops_the_vector_rank(
     monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: _Refusing())
     with degradations.unit():
         if held == "endpoint":
-            assert await cbf._embed("crash in the join") == []
+            with caplog.at_level(logging.INFO, logger=cbf.logger.name):
+                assert await cbf._embed("crash in the join") == []
             assert [n.split(" (")[0] for n in degradations.current()] == [
                 "embedder: fusion_vector_leg_dropped"
             ]
+            assert [r for r in caplog.records if r.name == cbf.logger.name] == []
         else:
             with pytest.raises(type(error)):
                 await cbf._embed("crash in the join")
