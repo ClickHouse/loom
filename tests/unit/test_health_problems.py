@@ -224,9 +224,9 @@ def test_keyed_embedder_without_key(monkeypatch: pytest.MonkeyPatch) -> None:
         (
             False,
             False,
-            "the configuration saved in Settings → Models & keys serves instead, which no "
-            "root this environment holds (LOOM_JWT_SECRET, LOOM_JWT_SECRET_PREVIOUS, a sealing "
-            "root) opens, so whether its embedder embeds is not checked",
+            "the configuration saved in Settings → Models & keys serves instead, which does "
+            "not open with LOOM_SEALING_SECRET or LOOM_SEALING_SECRET_PREVIOUS, so whether its "
+            "embedder embeds is not checked",
         ),
         (
             None,

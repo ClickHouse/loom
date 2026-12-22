@@ -1124,7 +1124,7 @@ keep the fake LLM.
   and in the workers, the refusal comes once the saved configuration loads.
   `loom doctor` reports `embedder_key_missing`: an error when the embedder that serves
   lacks its key, the environment's or the saved configuration's, which the doctor opens
-  with its `LOOM_JWT_SECRET`; a warn when only the environment's embedder lacks one
+  with its sealing root; a warn when only the environment's embedder lacks one
   while a saved configuration serves, when the doctor cannot open that
   configuration or read which serves, or while the gateway check refuses the saved
   configuration. An LLM without its key falls back to the fake client and reports

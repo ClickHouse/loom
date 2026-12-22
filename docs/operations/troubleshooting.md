@@ -234,15 +234,14 @@ lists the checks that prove a call reached the intended provider.
 - **Cause:** the embedder the process serves, from the environment or from the
   configuration saved in Settings → Models & keys, needs a key the process has in
   neither. No other embedder stands in for it.
-- **Check:** `loom doctor` with the deployment's settings, its roots included
-  (`LOOM_JWT_SECRET`, and the sealing root where one is set), shows
-  `problem:embedder_key_missing`. It is a FAIL for the environment's embedder when
+- **Check:** `loom doctor` with the deployment's settings, its sealing root included,
+  shows `problem:embedder_key_missing`. It is a FAIL for the environment's embedder when
   no configuration saved in Settings → Models & keys is active (none saved, a reset to
   the environment's settings, or a deployment no server has booted yet), and a FAIL
   naming the saved configuration when one is active and neither it nor the environment
   holds the key its embedder needs, or it saves that key empty. It is a WARN when the
-  saved embedder has its key and only the environment's lacks one, when none of those
-  roots opens the saved configuration, when the doctor cannot read the saved
+  saved embedder has its key and only the environment's lacks one, when its sealing
+  roots do not open the saved configuration, when the doctor cannot read the saved
   configurations, naming what stopped the read, or while the gateway check refuses the
   saved configuration, which `problem:model_configuration_refused` then names; the
   `session_search` line names that hold too, with its fix. With a saved configuration,

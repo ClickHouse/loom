@@ -38,8 +38,8 @@ def _clickhouse_records_none(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg_profile, "recorded_authority", none)
 
 
-# A save seals the configuration's envelope under LOOM_JWT_SECRET, which opens it again.
-_SIGNING_SECRET = "test-signing-secret-at-least-32-chars"
+# A save seals the configuration's envelope under LOOM_SEALING_SECRET, which opens it again.
+_SEALING_SECRET = "test-sealing-root-at-least-32-chars-long"
 
 
 @pytest.fixture(autouse=True)
@@ -50,8 +50,8 @@ def _no_keys(monkeypatch: pytest.MonkeyPatch, apply_saved_configuration: Callabl
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(embedder.gateway, "keyless", lambda: False)
     monkeypatch.setattr(settings, "embedding_provider", "")
-    monkeypatch.setattr(settings, "jwt_secret", _SIGNING_SECRET)
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret", _SEALING_SECRET)
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     yield
     install_provider_keys({})
     embedder.reset()
@@ -441,7 +441,7 @@ def _sealed(
     version: int = 2,
 ) -> dict[str, Any]:
     """A committed saved configuration, its envelope sealed under this test's
-    LOOM_JWT_SECRET as a dashboard save seals it: `embedding` (OpenAI's
+    LOOM_SEALING_SECRET as a dashboard save seals it: `embedding` (OpenAI's
     text-embedding-3-large unless it names another) and the `keys` saved with it, with an
     LLM unless `llm` is False."""
     from server.insights.api.models_provider_setup import ProviderSetupInput
@@ -552,7 +552,7 @@ async def test_a_saved_configuration_that_holds_the_key_lets_the_boot_go_on(
     monkeypatch: pytest.MonkeyPatch, llm: bool, pending: bool
 ) -> None:
     """The environment's embedder lacks its key; the committed saved configuration, opened
-    with LOOM_JWT_SECRET as its load opens it, holds it, so the boot goes on, and
+    with LOOM_SEALING_SECRET as its load opens it, holds it, so the boot goes on, and
     `require_embedder` passes once the load applies it."""
     monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
     rows = [_QUEUED] * pending + [_sealed(_SAVED_KEY, llm=llm)]
@@ -629,14 +629,14 @@ async def test_a_saved_configuration_the_gateway_refuses_lets_the_boot_go_on(
 async def test_a_saved_configuration_the_secret_does_not_open_refuses_as_its_load_does(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A server refuses to start on a committed configuration that LOOM_JWT_SECRET (or
-    LOOM_JWT_SECRET_PREVIOUS) does not open, so the check before enrolling refuses with the
-    load's message rather than enroll a boot that cannot start."""
+    """A server refuses to start on a committed configuration that LOOM_SEALING_SECRET (or
+    LOOM_SEALING_SECRET_PREVIOUS) does not open, so the check before enrolling refuses with
+    the load's message rather than enroll a boot that cannot start."""
     monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
     rows = [_sealed(_SAVED_KEY)]
-    monkeypatch.setattr(settings, "jwt_secret", "another-signing-secret-of-32-chars")
+    monkeypatch.setattr(settings, "sealing_secret", "another-sealing-root-of-32-chars-long")
     _saved(monkeypatch, rows)
-    with pytest.raises(RuntimeError, match="cannot be decrypted") as early:
+    with pytest.raises(RuntimeError, match="Saved model settings do not open") as early:
         await boot.require_embedder_before_enrolling(object())
     later = await _after_enrolling(monkeypatch, rows)
     assert type(later) is RuntimeError and str(later) == str(early.value)

@@ -342,10 +342,12 @@ def _saved_serves(state: HealthState) -> str:
     saved embedder embeds is graded on its own line (`_saved_embedder_problem`)."""
     if state.models_served is False:
         if state.saved_embedder is None:
+            from server.core.secrets_at_rest import root_names
+
             return (
                 "the configuration saved in Settings → Models & keys serves instead, which "
-                "no root this environment holds (LOOM_JWT_SECRET, LOOM_JWT_SECRET_PREVIOUS, "
-                "a sealing root) opens, so whether its embedder embeds is not checked"
+                f"does not open with {root_names()}, so whether its embedder embeds is not "
+                "checked"
             )
         return (
             "the configuration saved in Settings → Models & keys serves "

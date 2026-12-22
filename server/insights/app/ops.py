@@ -475,16 +475,17 @@ SESSION_BUILD_COMMANDS = (
 )
 
 
-# Where the saved configuration serves and no root opens it: what the session line says.
-# The configuration may be sealed under a signing root or a sealing root, current or
-# previous, so the line names them all.
-UNOPENED_GAP = (
-    "not checked: session search by meaning — the configuration saved in Settings → Models "
-    "& keys serves, and no root this environment holds (LOOM_JWT_SECRET, "
-    "LOOM_JWT_SECRET_PREVIOUS, a sealing root) opens it",
-    "run loom doctor with the root that configuration was sealed under, which a server "
-    "needs to start too",
-)
+def unopened_gap() -> tuple[str, str]:
+    """Where the saved configuration serves and does not open: what the session line says,
+    naming the roots tried (`secrets_at_rest.root_names`)."""
+    from server.core.secrets_at_rest import root_names
+
+    return (
+        "not checked: session search by meaning — the configuration saved in Settings → "
+        f"Models & keys serves, and it does not open with {root_names()}",
+        "run loom doctor with the sealing root that configuration was sealed under, which a "
+        "server needs to start too, or run `loom secrets reseal` on the release that saved it",
+    )
 
 
 # Where which configuration serves could not be read and the settings read here embed:
@@ -515,7 +516,7 @@ def _meaning_gap(
         _, cause, fix = gap
         return f"unavailable: session search by meaning — {cause}", fix
     if models_served is False:
-        return UNOPENED_GAP
+        return unopened_gap()
     found = _no_meaning()
     if models_served is None:
         why = f": {unread}" if unread else ""

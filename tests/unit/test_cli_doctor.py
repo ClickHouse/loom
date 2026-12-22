@@ -193,7 +193,7 @@ def test_the_doctor_fails_a_missing_embedder_key_where_the_embedder_that_serves_
     named = "The configuration saved in Settings → Models & keys serves text-embedding-3-large"
     assert detail.startswith(named) == (kind == "saved-cannot-embed")
     if kind == "saved-unopened":
-        assert "a sealing root) opens, so whether" in detail
+        assert "does not open with LOOM_SEALING_SECRET or LOOM_SEALING_SECRET_PREVIOUS" in detail
         assert "not checked" in detail
     assert (f"could not be read ({_UNREAD})" in detail) == (kind == "unread")
 
@@ -309,7 +309,7 @@ class _ConfigurationCH:
 
 
 _POSTGRES_RECORD = {"authority": "postgres", "epoch": 1, "deployment_id": "d1"}
-_SIGNING_SECRET = "test-signing-secret-at-least-32-chars"
+_SEALING_SECRET = "test-sealing-root-at-least-32-chars-long"
 
 
 def _saved_row(
@@ -319,16 +319,16 @@ def _saved_row(
     embedding: dict[str, Any] | None = None,
     keys: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """A configuration row whose envelope is sealed under this test's LOOM_JWT_SECRET, as a
-    dashboard save seals it: the embedder (`text-embedding-3-large` unless `embedding`
+    """A configuration row whose envelope is sealed under this test's LOOM_SEALING_SECRET, as
+    a dashboard save seals it: the embedder (`text-embedding-3-large` unless `embedding`
     names another) and the keys given with it, an OpenAI key unless `keys` says
     otherwise."""
     from server.insights.api.models_provider_setup import ProviderSetupInput
     from server.insights.app.provider_credentials import seal_configuration
     from server.settings import settings
 
-    monkeypatch.setattr(settings, "jwt_secret", _SIGNING_SECRET)
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret", _SEALING_SECRET)
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     setup = ProviderSetupInput.model_validate(
         {
             "llm": {"provider": "anthropic", "model": "claude-test"},
@@ -452,17 +452,17 @@ def test_the_doctor_opens_the_saved_configuration_for_the_key_its_embedder_needs
 def test_the_doctor_does_not_check_a_saved_configuration_its_secret_does_not_open(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A server opens the envelope with LOOM_JWT_SECRET (or LOOM_JWT_SECRET_PREVIOUS) and
-    refuses to start where neither opens it; the doctor run with another secret cannot
+    """A server opens the envelope with LOOM_SEALING_SECRET (or LOOM_SEALING_SECRET_PREVIOUS)
+    and refuses to start where neither opens it; the doctor run with another root cannot
     tell whether it holds the key, so the line warns that it is not checked, and the
     session line says so, with how to check it. No log line: the line says it."""
     from server.cli import doctor
-    from server.insights.app.ops import UNOPENED_GAP
+    from server.insights.app.ops import unopened_gap
     from server.settings import settings
 
     client = _ConfigurationCH([_saved_row(monkeypatch, keys={})])
     _keyless_environment(monkeypatch, client)
-    monkeypatch.setattr(settings, "jwt_secret", "another-signing-secret-of-32-chars")
+    monkeypatch.setattr(settings, "sealing_secret", "another-sealing-root-of-32-chars-long")
     monkeypatch.setattr(doctor, "_doctor_egress", lambda: ((), False))
 
     assert doctor._doctor_models_served() == doctor._Served(False)
@@ -470,13 +470,13 @@ def test_the_doctor_does_not_check_a_saved_configuration_its_secret_does_not_ope
     grade, detail = lines["problem:embedder_key_missing"]
     assert grade == doctor.WARN
     assert (
-        "which no root this environment holds (LOOM_JWT_SECRET, LOOM_JWT_SECRET_PREVIOUS, a "
-        "sealing root) opens, so whether its embedder embeds is not checked"
+        "does not open with LOOM_SEALING_SECRET or LOOM_SEALING_SECRET_PREVIOUS, so whether its "
+        "embedder embeds is not checked"
     ) in detail
     assert not [r for r in caplog.records if "no longer decrypts" in r.getMessage()]
     _session_search_reads(monkeypatch, _SessionPartsCH())
     assert doctor._doctor_session_search_checks() == [
-        ("session_search", doctor.WARN, f"{UNOPENED_GAP[0]} Fix: {UNOPENED_GAP[1]}")
+        ("session_search", doctor.WARN, "{} Fix: {}".format(*unopened_gap()))
     ]
 
 
@@ -1270,7 +1270,7 @@ _BY_MEANING = "session search reads recorded and kept turns by words and by mean
 def _configurations(monkeypatch: pytest.MonkeyPatch, kind: str) -> list[dict[str, Any]] | str:
     """What the doctor's read of the saved configurations answers for `kind`: none saved;
     a saved OpenAI embedder with its key, or without it; one sealed under another
-    LOOM_JWT_SECRET than this environment's; or not read."""
+    LOOM_SEALING_SECRET than this environment's; or not read."""
     from server.settings import settings
 
     if kind == "unread":
@@ -1279,7 +1279,7 @@ def _configurations(monkeypatch: pytest.MonkeyPatch, kind: str) -> list[dict[str
         return []
     rows = [_saved_row(monkeypatch, keys={} if kind == "lacks-the-key" else None)]
     if kind == "unopened":
-        monkeypatch.setattr(settings, "jwt_secret", "another-signing-secret-of-32-chars")
+        monkeypatch.setattr(settings, "sealing_secret", "another-sealing-root-of-32-chars-long")
     return rows
 
 
@@ -1326,7 +1326,7 @@ def test_the_doctors_session_line_for_the_embedder_follows_which_configuration_s
     read of the saved configurations answers."""
     from server.cli import doctor
     from server.embedding import embedder
-    from server.insights.app.ops import UNOPENED_GAP
+    from server.insights.app.ops import unopened_gap
     from server.settings import settings
 
     is_fake = embedder.embedder_is_fake  # the real one, which the reads replace
@@ -1363,7 +1363,7 @@ def test_the_doctors_session_line_for_the_embedder_follows_which_configuration_s
             "not checked: session search by meaning — which model configuration serves "
             f"could not be read: {_UNREAD} Fix: see the problem:{problem} line",
         ),
-        "unopened": (doctor.WARN, f"{UNOPENED_GAP[0]} Fix: {UNOPENED_GAP[1]}"),
+        "unopened": (doctor.WARN, "{} Fix: {}".format(*unopened_gap())),
     }
     if session in ("gap", "saved-gap"):
         [(name, line_grade, line)] = lines
