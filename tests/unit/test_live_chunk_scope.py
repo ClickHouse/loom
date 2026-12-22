@@ -16,7 +16,6 @@ import re
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 import pytest
@@ -29,6 +28,7 @@ from server.knowledge.app.search import (
     keys_search,
     lexical_search,
 )
+from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.live_chunks import (
     LIVE_CHUNK_SQL_ALL,
     live_chunk_at_sql,
@@ -177,12 +177,7 @@ async def _drive(ch: RecordingCH, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
     key = ("a", "doc", 0, 1, 1)
     # A read plan whose one source mirrors namespace `a`; the fake answers no candidate,
     # so the plan checks none.
-    plan: Any = SimpleNamespace(
-        discovery_sources={("mirror", "s1"): "a"},
-        discovery_reader=None,
-        failed=False,
-        unread=False,
-    )
+    plan = ReadPlan(org="o", _bindings=(("mirror", "s1", "a"),))
     paths: dict[str, Any] = {
         "search vector leg": lambda: hybrid_search(query, ch=ch),
         "search lexical leg": lambda: lexical_search(query, ch=ch),
