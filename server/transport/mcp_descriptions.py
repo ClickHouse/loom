@@ -91,7 +91,19 @@ HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
     "memory.get": ("version",),
     "memory.history": ("since", "until", "cursor"),
     "memory.list": ("known_as_of", "cursor"),
-    "search.query": ("min_similarity",),
+    "search.query": (
+        "min_similarity",
+        "namespaces",
+        "search_mode",
+        "lexical_weight",
+        "narrow_spans",
+        "collapse_sections",
+        "session_ids",
+        "source_classes",
+        "formats",
+        "block_types",
+        "brute_force",
+    ),
 }
 
 
@@ -1673,8 +1685,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "wants to audit what's being filtered out."
     ),
     "blacklist.add": (
-        "WHAT: Every later memory write in the pattern's `scope` (this "
-        "namespace by default) whose value matches `pattern` is refused. Refused to a token "
+        "WHAT: Every later memory write in this namespace whose value matches `pattern` "
+        "is refused. Refused to a token "
         "bounded to one user: a pattern refuses every user's writes.\n"
         "WHEN: An explicit 'never remember X' or 'don't store anything about "
         "Y'. Pass `sweep=true` only when the user also asks to forget what is "
@@ -1685,9 +1697,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "memory.apply with action=delete. To keep a name out of the entity graph, a "
         "namespace admin marks it not an entity in the dashboard (Graph view); blacklist.add "
         "refuses every memory write that contains the pattern.\n"
-        "ARGS: pattern; optional pattern_type (substring | regex); scope: "
-        "namespace (default), org (needs org admin) or global (needs platform "
-        "admin); reason; sweep."
+        "ARGS: pattern; optional pattern_type (substring | regex); reason; sweep. A "
+        "pattern for the whole org or deployment is an admin's, added outside the chat."
     ),
     "blacklist.remove": ("Remove a previously-added blacklist pattern."),
     # ---- Erasure / Cost / Audit ----

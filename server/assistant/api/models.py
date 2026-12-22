@@ -7,7 +7,12 @@ from typing import Annotated, Any, Final, Literal, Self
 from pydantic import BaseModel, Field, model_validator
 
 from server.assistant.domain.citation_fields import CITATION_TAGS_MAX, SNIPPET_CHARS, DateKind
-from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
+from server.assistant.domain.limits import (
+    MAX_HISTORY,
+    MAX_MESSAGE_CHARS,
+    TURN_KEY_MAX,
+    TURN_KEY_PATTERN,
+)
 from server.assistant.domain.outcomes import AnswerOutcome
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import Coverage
@@ -41,6 +46,22 @@ class AskOptions(BaseModel):
             "About how many characters (not bytes) the answer should be, a hint the model is "
             "told and never a cut; none by default."
         ),
+    )
+    # Declared to clients and checked when the answer opens, not here: every string out of
+    # shape is refused with one reason (`turn_key_invalid`), which a model error lacks. A
+    # value that is not a string is the model's own refusal, as any option's wrong type is.
+    turn_key: str | None = Field(
+        default=None,
+        description=(
+            "A client key (1-128 of A-Z, a-z, 0-9, '.', '_', ':', '-') under which a repeat "
+            "while this answer runs, or within the turn-key window after it completes, is "
+            "refused with its run id; none by default."
+        ),
+        json_schema_extra={
+            "pattern": f"^{TURN_KEY_PATTERN}$",
+            "maxLength": TURN_KEY_MAX,
+            "minLength": 1,
+        },
     )
 
 
@@ -255,6 +276,14 @@ class AssistantCompletion(BaseModel):
     run_id: str = Field(description="The answer's id: its tool calls' run_id on the ledger.")
     model: str = Field(description="The model that answered.")
     request_id: str = Field(description="The request's id, as its response header echoes it.")
+    turn_key_checked: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the request's turn key was checked against the answers running and "
+            "completed under it: false when the check could not run and the answer ran "
+            "anyway; null when the request sent no key."
+        ),
+    )
     outcome: AnswerOutcome = Field(
         description=(
             "What a client does with the answer: ok, ok_partial, ok_unsupported, no_answer or "

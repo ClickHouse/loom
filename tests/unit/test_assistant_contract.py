@@ -24,10 +24,11 @@ import pytest
 from loom.assistant import _read, _Reading
 from starlette.responses import JSONResponse, Response
 
-from server.assistant.app import routes, runtime
+from server.assistant.app import routes, runtime, turn_keys
 from server.assistant.domain import outcomes
 from server.auth.jwt import AuthInfo
-from server.core.errors import AuthInsufficientError
+from server.core import idempotency, leases
+from server.core.errors import AnswerAlreadyStartedError, AuthInsufficientError
 from server.core.read_envelope import LegCoverage, SourceCoverage, present_coverage
 from server.llm import agent as model
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -202,6 +203,29 @@ def _misconfigured() -> dict[str, Any]:
     return {"status": answered.status_code, "headers": answered.headers, "detail": answered.detail}
 
 
+def _duplicate() -> dict[str, Any]:
+    """The chat route's refusal of a request whose turn key's answer is running, before
+    any event: the claim meets the running answer's lease and names its run."""
+    with pytest.MonkeyPatch.context() as mp:
+
+        async def busy(name: str, **_: Any) -> None:
+            raise leases.LeaseBusy(name, "host:1:ab#assistant-" + "0" * 32)
+
+        async def none(_owner: Any) -> None:
+            return None
+
+        mp.setattr(leases, "take", busy)
+        mp.setattr(idempotency, "read_marker", none)
+        with pytest.raises(AnswerAlreadyStartedError) as refused:
+            asyncio.run(turn_keys.claim(_caller(), "acme", turn_key="turn-1", run_id=""))
+    answered = routes._answered(refused.value, "<request_id>")
+    return {
+        "status": answered.status_code,
+        "headers": answered.headers,
+        "detail": _masked(answered.detail),
+    }
+
+
 def _whole() -> tuple[list[str], list[str]]:
     """The keys of a whole chat answer and the headers it answers with."""
     with pytest.MonkeyPatch.context() as mp:
@@ -258,6 +282,7 @@ def _contract() -> dict[str, Any]:
         "streams": {
             **{name: _stream(name) for name in OUTCOMES},
             "misconfigured": _misconfigured(),
+            "duplicate": _duplicate(),
         },
     }
 

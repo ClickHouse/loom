@@ -1,0 +1,19 @@
+# Every message the app posts. Runner.post renders an entry through the platform
+# adapter, and adapters post nothing that does not come from here. Each entry:
+#   id          ^[a-z][a-z0-9_]{0,47}$, unique
+#   trigger     when the app posts it
+#   visibility  thread | private | dm | owner
+#   template    one node per item: text (escaped), markdown or context (small print)
+#   example     a value for each {var} the template names, and no other key
+- id: answer
+  trigger: Loom's answer, once the stream completed
+  visibility: thread
+  template:
+    - markdown: "{answer}"
+  example: { answer: "Deploys freeze on Fridays." }
+- id: lost_answer
+  trigger: Loom answered 409 completed for a turn with no answer post, so the replica that ran the answer stopped before it posted
+  visibility: thread
+  template:
+    - text: "I lost this answer while posting it; please ask again. Request {request_id}."
+  example: { request_id: "req-0123456789abcdef" }

@@ -94,15 +94,23 @@ async def _rerank(mp: pytest.MonkeyPatch) -> Any:
     from server.knowledge.app import knowledge_search as ks
     from server.memory.app import rerank
 
-    async def _slow(**_k: Any) -> Any:
+    async def _slow(*_a: Any, **_k: Any) -> Any:
         await asyncio.sleep(5)
 
-    mp.setattr(rerank, "rerank", _slow)
-    mp.setattr(ks.settings, "knowledge_search_rerank_timeout_s", 0.01)
+    # an endpoint past its own timeout
+    mp.setattr(rerank, "_post", _slow)
+    mp.setattr(ks.settings, "rerank_endpoints_json", '{"acme": "https://rerank.example"}')
+    mp.setattr(ks.settings, "rerank_endpoint_options_json", '{"acme": {"timeout_s": 0.05}}')
     hit = SimpleNamespace(
-        _context="", _stored_at=None, namespace="", source_uri="u", content="text", similarity=0.5
+        _context="",
+        _stored_at=None,
+        namespace="",
+        source_uri="u",
+        content="text",
+        similarity=0.5,
+        matched_by=[],
     )
-    return await ks._rerank("http://rerank", "q", [hit, hit], 2, org="o")  # type: ignore[list-item]
+    return await ks._rerank("acme", "q", [hit, hit], 2, org="o")  # type: ignore[list-item]
 
 
 async def _spans(mp: pytest.MonkeyPatch) -> Any:

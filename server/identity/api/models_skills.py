@@ -12,7 +12,7 @@ from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import Coverage
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyChars, ReplyResume
 
 # The states of a revision, as `server.identity.domain.skill_state` names them; empty
 # where the answer names no revision.
@@ -172,7 +172,7 @@ class SkillCheckOutput(BaseModel):
     evidence: list[SkillDraftEvidence] = Field(default_factory=list)
 
 
-class SkillListInput(ReplyChars, PerItemInput):
+class SkillListInput(ReplyResume, PerItemInput):
     """List skills: the ones the caller's namespaces hold, then the ones built into the
     server image.
 
@@ -272,7 +272,7 @@ class SkillListOutput(BaseModel):
     namespaces_not_listed: list[str] = Field(default_factory=list)
 
 
-class SkillGetInput(ReplyChars, PerItemInput):
+class SkillGetInput(ReplyResume, PerItemInput):
     """Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 
     A skill that does not exist answers `found=false` with every other field empty: an
@@ -747,7 +747,7 @@ class SkillDecideOutput(BaseModel):
     dry_run: bool = False
 
 
-class SkillUsageInput(ReplyChars):
+class SkillUsageInput(ReplyResume):
     """Report which revisions of a namespace's skills were fetched, and which skills
     are stale.
 

@@ -614,21 +614,34 @@ async def test_search_trace_refuses_time_fields(client, me, field: str) -> None:
     assert r.json()["detail"]["code"] == "PAST_TIME_UNSUPPORTED"
 
 
-async def test_unified_search_runs_memory_only_and_names_the_rest(client, me, ch_client) -> None:
-    """search.query with a time field returns memory hits and shared copies alone and
-    names every other kind it returns today at level `none`."""
+@pytest.mark.parametrize("field", ["known_as_of", "as_of"])
+async def test_unified_search_reads_memory_and_documents_then_and_names_the_rest(
+    client, me, ch_client, field: str
+) -> None:
+    """search.query with a time field returns memory hits and shared copies, and at a
+    record time the namespace's documents then; it names every other kind it returns
+    today at level `none`, and documents too under `as_of`, which they hold no time
+    for."""
     now = _now()
     _put(ch_client, me, "k", "the Osaka office opens at nine", now - _h(3))
-    r = await _call(client, me, "search.query", "Osaka office", known_as_of=now - _h(2))
+    r = await _call(client, me, "search.query", "Osaka office", **{field: now - _h(2)})
     assert r.status_code == 200, r.text
     out = r.json()
     assert [h["memory_key"] for h in out["memory"]["results"]] == ["k"]
-    assert "coverage" not in out["memory"]
+    assert "coverage" not in out["memory"] and "coverage" not in out["knowledge"]
     kinds = {k["kind"]: (k["level"], k["reason"]) for k in out["coverage"]["kinds"]}
-    assert kinds.pop("memory") == ("exact", None)
-    assert kinds.pop("shared") == ("exact", None)
-    left_out = ("documents", "conversations", "tracker")
+    memory, shared = kinds.pop("memory"), kinds.pop("shared")
+    left_out = ["conversations", "tracker"]
+    if field == "known_as_of":
+        assert memory == shared == ("exact", None)
+        assert kinds.pop("documents")[0] != "none"
+    else:
+        left_out.append("documents")
     assert kinds == {kind: ("none", NOT_SEARCHED) for kind in left_out}
+    legs = {leg["leg"]: leg for leg in out["coverage"]["legs"]}
+    assert legs["knowledge"]["state"] == ("searched" if field == "known_as_of" else "skipped")
+    for name in ("profile", "conversations"):
+        assert (legs[name]["state"], legs[name]["reason"]) == ("skipped", "not_at_record_time")
     for section in ("knowledge", "conversations", "tracker"):
         assert out.get(section, {}).get("results", []) == [], section
 

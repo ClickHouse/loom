@@ -1499,8 +1499,12 @@ ahead of the durable sections, so an agent sees its own state first.
 Loom deletes only what its writer asked for. No memory table has a default TTL and no
 sweep retires rows by age. A row leaves the served set when its writer deletes or
 supersedes it, when its writer gave it an expiry (`ttl_seconds`, `valid_to`), or when the
-namespace owner or operator configured a retention window. `memory.restore` reverses an automatic
-tombstone within 14 days when no permanent refusal exists.
+namespace owner or operator configured a retention window. One exception: a row declared
+derived from a mined decision and written since it was mined is purged with that decision
+when a provider's terms remove the decision's source
+([terms causes](../architecture/decision-lineage.md#terms-causes)).
+`memory.restore` reverses an automatic tombstone within 14 days when no permanent refusal
+exists.
 [Retention and erasure](../features/memory/retention-and-erasure.md) covers the settings
 and the erasure saga.
 

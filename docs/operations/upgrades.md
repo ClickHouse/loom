@@ -490,6 +490,27 @@ No migration runs. During the rollout a replica of the previous build serves the
 mirrored passages as before and names `include_per_item` in `ignored_args`. A rollback
 leaves nothing behind.
 
+## Rows derived from a decision a provider's terms remove
+
+From this release, when a document is removed because a provider's terms ended its text
+(`rolling_expired`), the decision cascade purges the rows derived from each decision mined
+from it before the decision itself: the rows of any writer at a key declared
+`derived_from` the decision since it was mined, written since then, the promoted row at
+the key included ([terms causes](../architecture/decision-lineage.md#terms-causes)). Each
+leaves every read first, is then purged with every version and copy, and cannot be
+restored. Each writes a `decision.cascade` audit subject with reason
+`derived_from:rolling_expired` and counts as `derived_deleted` in
+`loom.decision.cascade`. Every other removal cause purges the extractor's decisions only,
+as before.
+
+No migration runs and no setting gates the step: a replica of the release runs it from
+its first pass. During the rollout a replica of the previous build purges such a decision
+alone, and no later pass looks for the rows derived from a decision purged that way. A
+rollback leaves the purged rows deleted; a decision a pass left waiting for its derived
+rows is then purged alone by the previous build. A derived row a pass took out of reads
+but had not purged yet stays out of reads, and its history stays until an erasure or the
+retention window removes it.
+
 ## Outbound host enforcement
 
 Migration 274 marks the first release whose every outbound client checks the
@@ -540,6 +561,23 @@ stored `enforce` out, because its own listing and allowlist do not admit it, rai
 ([a stored mode a process leaves out](../architecture/security.md#a-stored-mode-a-process-leaves-out);
 [rolling upgrades](../architecture/rolling-upgrades.md), rule 600).
 
+## Rerank endpoint credentials
+
+A URL in `LOOM_RERANK_ENDPOINTS_JSON` that carries userinfo, a query string or a fragment
+stops the server at startup, naming the entry and never the URL. Move the credential into
+`LOOM_RERANK_ENDPOINT_TOKENS_JSON` (`{URL: token}`, the endpoint's URL without the
+credential, sent as `Authorization: Bearer <token>`) and strip it from the URL in the
+rollout that deploys this release; an endpoint that reads its key only from the query
+string sits behind a proxy that takes a bearer token. An older replica keeps its
+environment, the credential in the URL included, until it is replaced. The URL map is no
+longer a secret: listings, the dashboard and the setting audit show it. The check refuses
+userinfo, a query string and a fragment, but a key in the URL's path passes it: move such
+a key into `LOOM_RERANK_ENDPOINT_TOKENS_JSON` too, behind a proxy that takes a bearer
+token when the endpoint reads it only from the path. Add an endpoint live
+(`loom settings set rerank_endpoints_json`) only once every replica runs this release: an
+older one does not adopt the override and refuses the name
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 624).
+
 ## Tracker audiences
 
 A restricted tracker namespace reads only the private rows its declared audience reaches,
@@ -554,6 +592,43 @@ newer one serves only declared audiences. For a registered source, a namespace a
 declares the audience (`tracker.source.set_audience`) once every replica runs the new
 release: an older replica that rewrites the source's row (a rotate or a mapping change)
 drops the audience, and the namespace then serves nothing until it is declared again.
+
+## Branches take their trunk's readers
+
+A repository branch is read by whoever reads its trunk unless it is classified differently,
+its join rule is stricter, or its `inherits_trunk_access` is false
+([branch inheritance](../architecture/branch-inheritance.md)). Migration
+`339_branch_inheritance.sql` adds the column, and under the Postgres memory authority
+`145_code_repos_inheritance.sql` adds it to the head, with `146_namespaces_code.sql`
+indexing the code namespaces the authorization gate's snapshot reads. Every branch
+registered before the upgrade reads as undecided, which keeps its own readers. The
+code-repos refresher then decides each one once: false for a restricted branch and for one
+whose join rule is stricter than its trunk's, true for the rest.
+
+No process applies inheritance until every live process runs migration 339
+(`machines.fleet_at`): during the rollout a branch reads as before, and `code.repos` shows
+`inheritance: from_upgrade` for each branch that will take its trunk's readers once the
+rollout completes. The refresher decides at most 32 branches a pass, so before the last
+old replica stops, wait until `code.repos` lists no branch with
+`inheritance_blocked_by: undecided`: a branch still undecided then takes its trunk's
+readers as soon as it is decided, without being listed `from_upgrade` first. Then review
+the `from_upgrade` list. For a branch that must keep its own readers:
+
+- added from the Repositories page, give it a join rule stricter than its trunk's, or
+  another classification, with `code.repo.set_access`; it keeps its index and lists
+  `inheritance_blocked_by: join_policy` or `classification`. Removing the branch and
+  adding it again with `code.repo.add_branch` and `inherits_trunk_access: false` also
+  works, but `code.repo.remove` retires the namespace and erases its links, sources and
+  memories, and `code.repo.add_branch` needs a platform admin;
+- configured in `LOOM_CODE_REPOS_JSON`, set `"inherits_trunk_access": false` on its
+  entry before the upgrade. An entry on a branch other than `master` or `main` that is its
+  repository's trunk takes `"trunk": true`, and so does one of a repository's entries on
+  `master` and `main` when it has both: with two candidates it has no trunk.
+
+A value other than true or false for either key skips the entry, logged and counted in
+`loom.code.repos_config_errors`. A rollback to a build without migration 339 stops
+inheritance at each process's next registry read; the column and the decided values stay
+for the next upgrade.
 
 ## Tracker bindings per org
 
@@ -2013,10 +2088,13 @@ build has exited, the send bound (80 s by default) has passed since the last one
 and the check above finds no insert into either table: that build's erasure has no step
 for either table
 ([knowledge gaps](../architecture/knowledge-gaps.md#rolling-upgrades), rule 48).
-Before rolling back to a build without read receipts, turn `read_receipts_enabled` off
-for the deployment (`loom settings set read_receipts_enabled false`, which every replica
-applies within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and which wins over a replica's
-environment) and run
+Before rolling back to a build without read receipts, turn `read_receipts_enabled` and
+`audit_reads_required` off for the deployment (`loom settings set read_receipts_enabled
+false` and `loom settings set audit_reads_required off`, which every replica applies
+within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and which win over a replica's
+environment: a read `audit_reads_required` covers commits its receipts whatever
+`read_receipts_enabled` says, and is refused once a replica of the older build is live)
+and run
 `TRUNCATE TABLE <LOOM_CH_DATABASE>.read_receipts SETTINGS max_table_size_to_drop = 0`
 (`loom.read_receipts` by default; without the setting ClickHouse refuses to truncate a
 table above its `max_table_size_to_drop`, 50 GB by default) and the same for
@@ -2027,7 +2105,8 @@ older build's erasure has no step for the tables, or none for the private one an
 person and audience columns
 ([read receipts](../architecture/read-receipts.md#rolling-upgrades), rules 75 and 478).
 Once the newer build serves alone again, `loom settings reset read_receipts_enabled` turns
-receipts back on.
+receipts back on, and `audit_reads_required` is set back to the value it had
+(`loom settings history audit_reads_required`).
 Before rolling back to a build without knowledge reports, delete the rows of
 `loom.knowledge_reports`
 (`TRUNCATE TABLE <LOOM_CH_DATABASE>.knowledge_reports SETTINGS max_table_size_to_drop = 0`),
@@ -2212,6 +2291,23 @@ check: it refuses these bots' tokens with a 503 or refuses a grants-only bot's c
 and a newer replica still serving reads every role of a read-only bot's token that build
 issues at viewer ([rolling upgrades](../architecture/rolling-upgrades.md), rules 598 and
 600).
+
+Before rolling back to a build older than the release that issues delegation tokens, set
+`auth_delegation_enabled` to false and wait 15 minutes, the longest a delegation token
+lives whatever `auth_delegation_token_ttl_s` was when it was minted. With the setting off,
+the newer build refuses every delegation token on each request and mints none, so once the
+last one has expired no older build sees one: it would serve such a token as the person's
+own, without the bot's checks ([rolling upgrades](../architecture/rolling-upgrades.md),
+rule 627). The consents and the bots' refresh grants keep: turn the setting on again once
+the newer build serves alone.
+
+Before rolling back to a build older than the release that binds bot tokens to a proof key,
+set `auth_sender_constrained_tokens` to `off` and wait until the bound tokens have expired:
+the longest `max_access_token_s` of a bot that sends DPoP proofs (at most a day), and
+`auth_delegation_token_ttl_s`. With the setting off, the newer build binds no new token,
+and the older build would serve a bound token as a bearer token, without its proof
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 629). Bots keep working
+across the rollback: they get bearer tokens again.
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).

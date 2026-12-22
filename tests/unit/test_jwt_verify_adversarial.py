@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import json
 import time
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -143,22 +144,24 @@ def test_a_wrong_key_or_a_tampered_payload_is_refused() -> None:
     _refused(f"{head}.{forged_body}.{sig}")
 
 
+# Each case builds its claims when it runs: in a run that lasts over an hour, a token
+# dated an hour after collection is no longer in the future when its case runs.
 @pytest.mark.parametrize(
     "claims",
     [
-        _claims(iss="elsewhere"),
-        _claims(aud="another-service"),
-        _claims(exp=int(time.time()) - 3600),
-        _claims(iat=int(time.time()) + 3600),
-        _claims(nbf=int(time.time()) + 3600),
-        _claims(iat=None),
-        _claims(sub=None),
+        lambda: _claims(iss="elsewhere"),
+        lambda: _claims(aud="another-service"),
+        lambda: _claims(exp=int(time.time()) - 3600),
+        lambda: _claims(iat=int(time.time()) + 3600),
+        lambda: _claims(nbf=int(time.time()) + 3600),
+        lambda: _claims(iat=None),
+        lambda: _claims(sub=None),
         # PyJWT validates a numeric string; Loom read it as "no expiry" and let it
         # delegate a 90-day child from a parent with minutes left
-        _claims(exp=str(int(time.time()) + 600)),
-        _claims(iat=str(int(time.time()))),
-        _claims(exp=True),
-        _claims(sub=7),
+        lambda: _claims(exp=str(int(time.time()) + 600)),
+        lambda: _claims(iat=str(int(time.time()))),
+        lambda: _claims(exp=True),
+        lambda: _claims(sub=7),
     ],
     ids=[
         "iss",
@@ -174,8 +177,8 @@ def test_a_wrong_key_or_a_tampered_payload_is_refused() -> None:
         "sub-int",
     ],
 )
-def test_the_registered_claims_are_enforced(claims: dict[str, Any]) -> None:
-    _refused(_hs(claims))
+def test_the_registered_claims_are_enforced(claims: Callable[[], dict[str, Any]]) -> None:
+    _refused(_hs(claims()))
 
 
 @pytest.mark.parametrize(

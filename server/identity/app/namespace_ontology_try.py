@@ -156,15 +156,13 @@ async def _preview(input: NamespaceTryOntologyInput, sent: TryEntry) -> Namespac
     """The line of `sent` merged over the stored entry, rendered from the request and the
     stored rows, never the cache, so it shows the edit; checked as a register checks it,
     and nothing written. The entry cap is checked only against a build this process holds."""
+    # Each field of the entry is the register's field of the same name. The status and the
+    # description go apart: the register replaces both, and a preview keeps the stored ones
+    # where the entry leaves them out.
     register = NamespaceRegisterOntologyInput(
         org=input.org,
         namespace=input.namespace,
-        kind=sent.kind,
-        name=sent.name,
-        usage_notes=sent.usage_notes,
-        code_refs=sent.code_refs,
-        transitive=sent.transitive,
-        aliases=sent.aliases,
+        **sent.model_dump(exclude={"status", "description"}),
     )
     row, view, live = await preview_entry(
         register, status=sent.status, description=sent.description

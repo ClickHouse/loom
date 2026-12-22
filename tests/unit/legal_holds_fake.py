@@ -62,6 +62,7 @@ class HoldsWorld:
     sources: dict[tuple[str, str], list[SimpleNamespace]] = field(default_factory=dict)
     retention: dict[tuple[str, str], int] = field(default_factory=dict)
     writes: list[dict[str, Any]] = field(default_factory=list)
+    recorded: list[dict[str, Any]] = field(default_factory=list)  # rows handed to the record
     leases_taken: list[str] = field(default_factory=list)
     directory_rows: list[tuple[str, str]] = field(default_factory=list)
     lease_busy: bool = False
@@ -264,6 +265,9 @@ class HoldsWorld:
     async def write(self, row: dict[str, Any]) -> None:
         self.rows.append(dict(row))
         self.writes.append(dict(row))
+
+    async def record(self, rows: Sequence[dict[str, Any]]) -> None:
+        self.recorded.extend(dict(r) for r in rows)
 
     async def marked_candidates(self, org: str, ns: str, cut: datetime) -> list[dict[str, Any]]:
         return [
@@ -587,6 +591,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> HoldsWorld:
         "document_addresses_in",
         _counted(w, "document_addresses_in", w.document_addresses_in),
     )
+    monkeypatch.setattr(store, "record", w.record)  # not a statement of its own count
     monkeypatch.setattr(leases, "cluster_lease", w.cluster_lease)
     monkeypatch.setattr(legal_holds, "account_change", w.account_change)
     monkeypatch.setattr(machines, "fleet_at", w.fleet_at)

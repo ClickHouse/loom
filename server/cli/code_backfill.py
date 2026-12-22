@@ -21,8 +21,17 @@ from server.cli import code_backfill_workers
 from server.cli._ch import connect_code_plane
 from server.cli._client import typed_command
 from server.cli.code_maintenance import _compact_after_bulk
-from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg, code_command
+from server.cli.code_run import (
+    _held_refresh_lease,
+    _identity,
+    _local_entry,
+    _note,
+    _refresh_lease_lost,
+    _repo_cfg,
+    code_command,
+)
 from server.code.store.index.repair_evidence import capture_repair
+from server.core import leases
 from server.core.background import gather_or_cancel
 from server.llm import customer
 
@@ -432,10 +441,14 @@ async def _index_phase(
 
 
 async def _backfill(args: argparse.Namespace) -> int:
-    # The run's `--workers` processes close on this stack once the run returns, its
-    # records written, as one process retires after its command returns.
-    async with contextlib.AsyncExitStack() as stack:
-        return await _backfill_run(args, stack)
+    # The run's `--workers` processes close on this stack once the run returns, its records
+    # written, as one process retires after its command returns; the refresh lease the run
+    # takes is released after them.
+    try:
+        async with contextlib.AsyncExitStack() as stack:
+            return await _backfill_run(args, stack)
+    except leases.LeaseLost as e:
+        return _refresh_lease_lost(e)
 
 
 async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitStack) -> int:
@@ -466,22 +479,11 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         print(f"git dir {git_dir} missing — {init_hint(args)}", file=sys.stderr)
         return 2
 
-    head = await _backfill_head(git_dir, cfg, args)
-    prefixes = cfg.path_prefixes
-    repair = _is_repair(args)
-    paths, tree = await _backfill_paths(cfg, args, head)
-    print(
-        f"backfill: {cfg.org}/{cfg.namespace} branch={cfg.git_branch} "
-        f"{len(paths)} files at {head[:12]} (prefixes {prefixes}"
-        + (f", vectors reused from {cfg.embed_reuse_from}" if cfg.embed_reuse_from else "")
-        + ")"
-    )
-
     from server.embedding.embedder import get_embedder
 
-    embedder = None
-    if args.embed:
-        embedder = get_embedder()
+    # Before the lease: a run refused for its embedder does not wait for a refresh first.
+    embedder = get_embedder() if args.embed else None
+    if embedder is not None:
         if "fake" in embedder.model_name and not getattr(args, "allow_fake_embedder", False):
             print(
                 f"refusing to backfill with the fallback embedder {embedder.model_name!r}: "
@@ -498,6 +500,21 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
                 file=sys.stderr,
             )
             return 2
+    # Before the head is resolved: the run indexes the head it finds once it holds the entry.
+    if not await _held_refresh_lease(stack, org, ns):
+        return 1
+
+    head = await _backfill_head(git_dir, cfg, args)
+    prefixes = cfg.path_prefixes
+    repair = _is_repair(args)
+    paths, tree = await _backfill_paths(cfg, args, head)
+    print(
+        f"backfill: {cfg.org}/{cfg.namespace} branch={cfg.git_branch} "
+        f"{len(paths)} files at {head[:12]} (prefixes {prefixes}"
+        + (f", vectors reused from {cfg.embed_reuse_from}" if cfg.embed_reuse_from else "")
+        + ")"
+    )
+    if embedder is not None:
         print(f"embedding inline with {embedder.model_name}")
     else:
         model = get_embedder().model_name
@@ -722,10 +739,10 @@ async def _retire_orphan_contracts(run: _Run, counters: dict[str, int]) -> None:
     paths the index no longer holds, 100 paths at a time, each path counted in
     `contracts_retired`. Those are the rows of files deleted or renamed while a build
     that did not retire them served, which the re-read of the tip cannot see. A path's
-    rows younger than two ingest passes are kept (`orphan_contract_paths`): the sweep
-    holds no ingest lease, and a file being ingested writes them before its file row.
-    A failed read or write is named on stderr and counted in `errors`, and the run
-    still closes its index phase; the next run retires what is left."""
+    rows younger than two ingest passes are kept (`orphan_contract_paths`): under ClickHouse
+    alone an ingest pass may run beside the sweep, and a file being ingested writes them
+    before its file row. A failed read or write is named on stderr and counted in `errors`,
+    and the run still closes its index phase; the next run retires what is left."""
     from server.code.store.index import CodeRepo
     from server.settings import settings
 

@@ -207,13 +207,19 @@ WHERE status != 'completed' ORDER BY requested_at DESC LIMIT 20;
 `loom erasure-re-verify --org ORG` prints each failed saga's last reason and a fresh
 census of its scope, read-only (`--id` for one saga). `--resume` re-runs failed sagas
 from their checkpoint, past the recovery worker's attempts budget; a step that owns a
-table the last census found rows in runs again even if the checkpoint lists it as done.
+table the last census found rows in runs again even if the checkpoint lists it as done,
+and so do a user erasure's rewrite of the user's name on other writers' documents
+(`document_people.scrub`) and the record of the documents the steps skipped under a
+legal hold (`erasure_hold_waits.record`).
 `--skip-external` (with `--resume`, failed `namespace_list` sagas only; refused with
 `--completed-since` and `--purge`) finishes the Loom tables when an external backend
 keeps failing. `--completed-since <ISO timestamp>` takes the completed sagas whose
 census ran at or after that time instead of the failed ones (UTC unless the timestamp
 names an offset): after a rollout, the erasures the previous build ran, and any erasure
-whose census a read receipt landed after. For those it counts, and with `--resume`
+whose census a read receipt landed after. The command selects an erasure by the time of
+its census, which precedes its completion. To reach the erasures completed since a
+moment, pass a time well before it: an earlier time only re-verifies more erasures,
+oldest first. For those it counts, and with `--resume`
 deletes, three things in the saga's scope: the orphan row links (rows of
 `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` whose memory has no live
 row and no row written since the saga's census), the read receipts that landed after the
@@ -226,19 +232,30 @@ namespace's rows, or the rows of the copies promoted from a user's memories. The
 receipts leave through the saga's `read_receipts.delete` step and the history rows
 through its `shared_versions.delete` step, each bounded to that time; no other step
 runs again, so data written after the erasure stays, even once `memory.delete` has
-tombstoned it. A user saga's receipt count reads every receipt of
-the org under the DDL deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with
-`--resume`, when it finds rows, the step's delete and a recount read them again:
-`--org` and `--id` narrow a run. A user saga whose directory cannot be read is reported
-and skipped, and the run exits 1. With `--completed-since`, a count that exceeds its
-deadline, or a delete still running after `LOOM_ERASURE_MUTATION_WAIT_S`
-(`MutationStillRunning`), ends the run with that error at that saga: sagas are taken
-oldest request first, and those after it are not checked. Run the command again: it
-finds a receipt delete that is still running and waits for it. When a user saga's
-receipt count timed out, set a higher `LOOM_CH_TIMEOUT_DDL_S` for the command. `--org`
-and `--id`, with ids read from `loom.erasure_requests`, reach the other sagas. If a saga
-cannot be recovered, issue the same `erasure.request` again; the operation is
-idempotent.
+tombstoned it. For a user saga it also counts the documents of other writers that name
+the user as their publisher, protector or hidden-passage reviewer with a name set before
+the census: ClickHouse's versions, but those of the held documents its rewrite with
+`--resume` leaves out, and, under the Postgres authority, the heads and owed rows, but
+those of a held document the erasure waits on or that ClickHouse still names the user
+on. A held document both stores name the user on keeps the name in both while its hold
+is in force; where the erasure holds no `waiting` row for it, the same command run with
+`--resume` after the hold is released counts the document in both stores and rewrites
+it. With `--resume` it rewrites them to `<erased>` under the saga's
+`document_people.scrub`, the heads and owed rows first, when either store counts one.
+The line's `rewrote` adds ClickHouse's versions and the values rewritten in Postgres,
+one per person column of a head or owed row, so it can be larger than the count. A user
+saga's receipt count reads every receipt of the org under the DDL deadline
+(`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with `--resume`, when it finds rows, the
+step's delete and a recount read them again: `--org` and `--id` narrow a run. A user
+saga whose directory cannot be read is reported and skipped, and the run exits 1. With
+`--completed-since`, a count that exceeds its deadline, or a delete still running after
+`LOOM_ERASURE_MUTATION_WAIT_S` (`MutationStillRunning`), ends the run with that error at
+that saga: sagas are taken oldest request first, and those after it are not checked. Run
+the command again: it finds a receipt delete that is still running and waits for it.
+When a user saga's receipt count timed out, set a higher `LOOM_CH_TIMEOUT_DDL_S` for the
+command. `--org` and `--id`, with ids read from `loom.erasure_requests`, reach the other
+sagas. If a saga cannot be recovered, issue the same `erasure.request` again; the
+operation is idempotent.
 
 While a [`loom authority migrate`](../architecture/authority-migration.md) pre-copy exists,
 `--completed-since` with `--resume` also takes each completed user saga's namespaces out of
@@ -273,7 +290,9 @@ the tables the census counts, the rows of the scope stamped (`tombstoned_at`, a 
 `--resume` deletes them: what the saga hid. A user's rows are deleted by the user steps as
 they find them, limited to those stamps. A row written since, served or stamped later,
 stays, so a scope used again after its erasure is cleaned too. Postgres needs nothing, as
-its steps always deleted. The orphan links and late read receipts are `--completed-since`'s.
+its steps always deleted, but for a user's name on the heads and owed rows of other
+writers' documents, which `--completed-since` counts and rewrites. The orphan links and
+late read receipts are `--completed-since`'s too.
 The ledger keeps a saga for 90 days, so an erasure older than that is not found.
 
 ### ClickStack erasure index

@@ -27,7 +27,9 @@ from server.settings._file import SettingsFileSource
 from server.settings._loaded import LOADING, Recorded
 from server.settings.catalog import (
     BUILTIN_COHERE,
+    BUILTIN_LOCAL,
     RECHECK,
+    RERANK_JOINED_LIVE,
     AssistantSettings,
     AuthSettings,
     ClickHouseSettings,
@@ -48,14 +50,19 @@ from server.settings.catalog import (
     ObservabilitySettings,
     ProviderSettings,
     RateLimitSettings,
+    RerankEndpoint,
     RuntimeSettings,
     StorageSettings,
     TaskSettings,
     TrackerSettings,
+    Transmitter,
     is_builtin_cohere,
     local_rerank_alias,
     local_rerank_refusal,
     local_rerank_unserved,
+    rerank_endpoint_map,
+    rerank_endpoints,
+    rerank_unmatched,
 )
 
 
@@ -96,6 +103,12 @@ OUTBOUND_HOSTS_ALLOWLIST_SETTING = "outbound_hosts_allowlist"
 # The bound on the people one namespace keeps out after person erasures, whose override
 # above what an older build reads waits for the fleet (`server.insights.app.setting_gates`).
 KEEP_OUT_MAX_SETTING = "erasure_keep_out_max_entries"
+
+# Which reads commit their receipts before the reply: a value other than "off" waits for the
+# fleet (`server.insights.app.setting_gates`), and Deployment settings, `loom settings set`
+# and `loom doctor` warn of it on a two-replica ClickHouse
+# (`server.insights.app.setting_notices`).
+AUDIT_READS_REQUIRED_SETTING = "audit_reads_required"
 
 # The cap on a mirrored source's permission bound, which the refusal of a larger bound and
 # `loom doctor`'s count of the sources read at the cap name.
@@ -525,7 +538,9 @@ def log_unknown_env_keys() -> None:
 
 __all__ = [
     "ALIAS_MAX_SETTING",
+    "AUDIT_READS_REQUIRED_SETTING",
     "BUILTIN_COHERE",
+    "BUILTIN_LOCAL",
     "COPY_MAX_AGE_SETTING",
     "COPY_WITHHOLD_SETTING",
     "DEV_JWT_SECRET",
@@ -539,7 +554,10 @@ __all__ = [
     "OUTBOUND_HOSTS_IMPLICIT_SETTING",
     "OUTBOUND_HOSTS_MODE_SETTING",
     "PERMISSION_LAG_CAP_SETTING",
+    "RERANK_JOINED_LIVE",
+    "RerankEndpoint",
     "Settings",
+    "Transmitter",
     "VECTOR_BUDGET_SETTING",
     "VECTOR_BUILDS_SETTING",
     "VECTOR_ORG_BUILDS_SETTING",
@@ -550,5 +568,8 @@ __all__ = [
     "local_rerank_refusal",
     "local_rerank_unserved",
     "log_unknown_env_keys",
+    "rerank_endpoint_map",
+    "rerank_endpoints",
+    "rerank_unmatched",
     "settings",
 ]

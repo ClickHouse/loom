@@ -5,14 +5,19 @@ changed moves it, and a child renamed or given another head moves the members pr
 
 A defect these fail on: a comment marker inside a string read as a comment, a rename read
 as a change of any print but the text's own, a space beside punctuation read as a change
-where the language's lexer ignores it (or dropped inside a string, between two operators,
-or in a language where it separates arguments or operators), a string read past its
-line, a head read from an attribute or from a name or a bracket quoted in one, cut inside
-a wrapped parameter list or run into an expression body, a SQL function's head cut before
-its parameters, a child's body counted in its container's own print, a child of a child
-counted as the container's, or a comment that shifts the lines after it."""
+where the language's lexer ignores it, an operator before a sign included (or dropped
+inside a string, between two operators that can join, or in a language where it separates
+arguments or operators), a whitespace run that costs more than linear time to print, a
+string read past its line, a head read from an attribute or from a name or a bracket
+quoted in one, cut inside a wrapped parameter list or run into an expression body, a SQL
+function's head cut before its parameters, a child's body counted in its container's own
+print, a child of a child counted as the container's, or a comment that shifts the lines
+after it."""
 
 from __future__ import annotations
+
+import re
+import time
 
 import pytest
 
@@ -21,8 +26,12 @@ from server.code.domain.anchor import language
 from server.code.domain.anchor_state import fingerprint
 from server.code.domain.extract.lang_detect import LANG_BY_EXTENSION
 from server.code.domain.symbol_prints import (
+    _FREE_SPACING,
+    COMMENT_SYNTAX,
     PRINTS_VERSION,
     Prints,
+    _printed,
+    _strings,
     clean,
     clean_lines,
     symbol_prints,
@@ -98,7 +107,14 @@ _HEREDOC = (
     "    public $limit = array( 1, 2 );\n\n    public function f( $a ) {\n        return $a;\n"
     "    }\n}\n"
 )
-_COUNTER = "public class Counter {\n    public int Next() => i++ + j;\n}\n"
+_COUNTER = (
+    "public class Counter {\n    public int Next() => i++ + j;\n"
+    "    public int Prev() => i - -1;\n}\n"
+)
+# an operator before a sign, which no lexer here joins into one operator
+_LIMITS = 'syntax = "proto2";\n\nmessage Limits {\n  optional int32 floor = 1 [default = -1];\n}\n'
+# `>` before a sign, which no lexer here joins with it, and `%`, which PostgreSQL does
+_OPEN = "CREATE VIEW open_orders AS\nSELECT id FROM orders WHERE total > -1 AND id % -2 = 0;\n"
 
 # path -> (the definition's qualified name, its file)
 _FILES = {
@@ -126,6 +142,8 @@ _FILES = {
     "db/v.sql": ("db.v::notes", _VIEW),
     "n.php": ("root.n::Notice", _HEREDOC),
     "N.cs": ("root.N::Counter", _COUNTER),
+    "l.proto": ("l::Limits", _LIMITS),
+    "db/o.sql": ("db.o::open_orders", _OPEN),
 }
 _TEXT = {"body"}  # a comment or a reindent: the text as written only
 _BODY = {"body", "doc_blind"}  # a child's body
@@ -188,6 +206,9 @@ _EDITS = [
     ("n.php", "array( 1, 2 )", "array(1, 2)", _TEXT),
     ("n.php", "f( $a )", "f($a)", _TEXT),
     ("N.cs", "i++ + j", "i++ +j", _TEXT),
+    ("l.proto", "[default = -1]", "[default=-1]", _TEXT),
+    ("db/o.sql", "total > -1", "total>-1", _TEXT),
+    ("db/o.sql", "id % -2", "id %-2", _OWN),  # `%-` is one operator
     # a comment marker inside a string is text
     ("s.prisma", "http://example.com", "http://example.org", _OWN),
     ("s.graphql", "use # cents", "use # pennies", _OWN),
@@ -201,6 +222,7 @@ _EDITS = [
     ("db/v.sql", "'a ,", "'a,", _OWN),  # the line a string opens on
     ("n.php", "array( 1, 2 )", "array( 1, 3 )", _OWN),
     ("N.cs", "i++ + j", "i + ++j", _BODY),  # two operators, not `i+++j` either way
+    ("N.cs", "i - -1", "i --1", _BODY),  # `-` joins a sign after it: `--` is one operator
     # a child's body edited: the container's own print keeps
     ("a.proto", "int32 qty = 1;", "int64 qty = 1;", _BODY),
     ("A.cs", "closed = true;", "closed = reason != null;", _BODY),
@@ -284,6 +306,42 @@ def test_a_rename_moves_only_the_text_as_written(
     """A definition the follow finds under another name reads renamed: its name is in no
     print but its text's own, so nothing the quiet-change rule compares moves."""
     assert _moved(path, old, new, renamed=renamed) == _TEXT
+
+
+def _backtracking_layout(language: str) -> re.Pattern[str]:
+    """The layout pass as one pattern whose whitespace runs are free to start anywhere:
+    the slow form its output is held to. A space between two operator characters is kept
+    where the first can take a sign after it, or the second is no sign."""
+    operator, takes_sign, no_sign = r"[-+*/%=<>!&|^~?.]", r"[-+%!&|^~?.]", r"[*/%=<>!&|^~?.]"
+    joined = f"(?<={takes_sign})\\s+(?={operator})|(?<={operator})\\s+(?={no_sign})"
+    return re.compile(
+        f"(?P<kept>{_strings(COMMENT_SYNTAX[language])}|{joined})"
+        r"|(?<![\w\s])\s+|\s+(?![\w\s])"
+    )
+
+
+@pytest.mark.parametrize("path", sorted(p for p in _FILES if language(p) in _FREE_SPACING))
+def test_the_layout_pass_prints_what_its_backtracking_form_prints(path: str) -> None:
+    """Each file above and each of its edits prints as the backtracking form prints it.
+    The two differ only in a run after a string that its line ended, which already ends
+    in whitespace, so the fold makes them one."""
+    lang, src = language(path), _FILES[path][1]
+    reference = _backtracking_layout(lang)
+    for text in [src, *(src.replace(old, new) for p, old, new, _ in _EDITS if p == path)]:
+        expected = " ".join(reference.sub(lambda m: m.group("kept") or "", text).split())
+        assert _printed(text, None, lang) == expected
+
+
+def test_a_long_whitespace_run_prints_in_linear_time() -> None:
+    """A run between two words is matched by no alternative of the layout pass; an
+    alternative free to start inside it would read the rest of the run again from each
+    of its characters, quadratic in its length."""
+    src = "CREATE TABLE orders (\n  id" + " " * 200_000 + "INT,\n  total INT\n);\n"
+    fa = file_at("db/w.sql", src.encode())
+    (table,) = [d for d in fa.defs if d.kind == "table"]
+    started = time.monotonic()
+    symbol_prints(table, fa.defs, fa.lines, "sql")
+    assert time.monotonic() - started < 1.0
 
 
 def test_a_lane_without_a_comment_syntax_moves_its_text_on_a_comment_edit() -> None:
@@ -380,7 +438,7 @@ _PINNED = {
     "A.kt": "bd89376ab78d2a9c",
     "C.cs": "f9b6b5786d4af7e8",
     "G.cs": "637033a82f5c97ad",
-    "N.cs": "efeb014e0d22db9d",
+    "N.cs": "e2c459f9fd7abffe",
     "O.cs": "a66f4a147d7e5536",
     "R.kt": "c684b7a40bf9c91c",
     "RO.kt": "a3cd9fbad30596bd",
@@ -389,7 +447,9 @@ _PINNED = {
     "a.proto": "dc2eddea6a31007b",
     "a.rb": "c72158cce2216885",
     "a.scala": "cc7f9d1eb1d64b14",
+    "l.proto": "bde0ad7af7ec9729",
     "db/ch.sql": "1b285e100c726f7d",
+    "db/o.sql": "4af27b40cc251469",
     "db/schema.sql": "af26d32b4e09f4ea",
     "db/tax.sql": "6d03b8f7bf8c27c2",
     "db/v.sql": "6b03f9b78cc82672",
@@ -411,7 +471,7 @@ def test_the_prints_change_only_with_prints_version(path: str) -> None:
     src = _FILES[path][1]
     texts = [src, *(src.replace(old, new) for p, old, new, _ in _EDITS if p == path)]
     pinned = fingerprint([v for text in texts for v in _prints(path, text)])[:16]
-    assert (PRINTS_VERSION, pinned) == (2, _PINNED.get(path)), (
+    assert (PRINTS_VERSION, pinned) == (3, _PINNED.get(path)), (
         "symbol prints changed: bump PRINTS_VERSION in server/code/domain/symbol_prints.py"
         " and re-pin"
     )

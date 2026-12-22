@@ -472,21 +472,32 @@ class PendingItem(BaseModel):
 class ExampleResult(BaseModel):
     # The example's place in the list the card shows, from 0.
     example: int
-    # ok (it found a copy), no_hit (it found none, which flags the card) or unknown (the
-    # probe could not run it, which flags nothing).
+    # ok (its answer shows the expected property), no_hit (it does not, which flags the
+    # card) or unknown (the probe could not run it, which flags nothing).
     outcome: ProbeOutcome
-    # Why it is unknown: an error's kind, or `partial` for a search that found nothing while
-    # it noted a part it could not read; '' otherwise.
+    # Why it is no_hit: `min_hits` (fewer hits than the property asks), `from_source` (too
+    # few from this source), `contains` (no counted hit holds the text) or
+    # `call_refused:<CODE>` (the read was refused with that error code); '' on a no_hit an
+    # earlier build recorded. Why it is unknown: an error's kind, or `partial` for a read
+    # that missed while it noted a part it could not read. '' for ok.
     reason: str = ""
+    # The card's place, from 1, among the catalogue hits a search for the question as a
+    # plain reader answers; 0 when it is not in the first 10; null when that search did not
+    # rank every card (it failed, or served only the cards the question names), or for a
+    # probe that ran before the place was recorded.
+    card_rank: int | None = None
 
 
 class ProbeView(BaseModel):
     # When the probe ran.
     ran_at: datetime
-    # Whether it flags the card: an example found nothing, or `missing_fields` names one.
+    # Whether it flags the card: an example failed, or `missing_fields` names one.
     failing: bool
     # Each example's outcome, in the card's order.
     examples: list[ExampleResult] = Field(default_factory=list)
+    # The share of examples with a `card_rank` whose card ranked first, to three places;
+    # null when none has one.
+    hit_at_1: float | None = None
 
 
 class KnowledgeSourceRate(BaseModel):

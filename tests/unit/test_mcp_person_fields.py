@@ -1,13 +1,16 @@
 """The fields only a person gives, over MCP: a call that sends one is refused with
 OP_NOT_ON_MCP before its handler runs, naming the first such field, and the refusal names
-where a person gives it, a command naming its namespace and source in full."""
+where a person gives it, a command naming its namespace and source in full. A never-save
+pattern for a whole org or deployment is one: MCP serves the namespace's."""
 
 from __future__ import annotations
 
 import pytest
 
 from server.operations.registry import OPERATIONS_BY_NAME
-from server.transport import mcp_call, mcp_op
+from server.transport import arg_feedback, mcp_call, mcp_op
+from tests.unit.test_hidden_op_says_why import _source_call
+from tests.unit.test_mcp_listing_budget import _listing
 
 ORG = "acme"
 NS = "team"
@@ -45,6 +48,60 @@ def test_every_source_command_a_refusal_names_takes_the_namespace_and_the_source
     instead = mcp_op._PERSON_FIELD_INSTEAD[field]
     if "loom knowledge source" in instead:
         assert "--namespace <ns>" in instead and "--name <source>" in instead, field
+
+
+@pytest.mark.parametrize("scope", ["org", "global"])
+def test_a_never_save_pattern_wider_than_the_namespace_is_refused_over_mcp(scope: str) -> None:
+    """Fails when MCP runs `blacklist.add` for a whole org or deployment, when the refusal
+    does not name where an administrator adds the pattern, or when the namespace's own
+    pattern, its sweep included, is refused too."""
+    op = OPERATIONS_BY_NAME["blacklist.add"]
+    wide = op.input_model(org=ORG, namespace=NS, pattern="card number", scope=scope, sweep=True)
+
+    refused = mcp_call._person_field_refusal(1, op, wide, {}, "req-1")
+
+    assert refused is not None
+    shown = refused["result"]["structuredContent"]
+    assert (shown["code"], shown["fields"]) == ("OP_NOT_ON_MCP", ["scope"])
+    assert "Settings → Memory → Never save" in shown["instead"]
+    assert "`loom guardrails never-save add" in shown["instead"]
+    own = op.input_model(org=ORG, namespace=NS, pattern="card number", sweep=True)
+    assert mcp_call._person_field_refusal(1, op, own, {}, "req-1") is None
+
+
+@pytest.mark.parametrize("loom_op", [False, True])
+@pytest.mark.parametrize("scope", ["org", "global"])
+def test_a_wider_never_save_pattern_reaches_no_handler_by_tool_name_or_loom_op(
+    monkeypatch: pytest.MonkeyPatch, loom_op: bool, scope: str
+) -> None:
+    """Fails when a `blacklist.add` for a whole org or deployment reaches its handler over
+    MCP, by its tool name or through `loom_op`, or when the namespace's own pattern stops
+    reaching it."""
+    wide = {"pattern": "card number", "scope": scope}
+
+    result, reached = _source_call(monkeypatch, "blacklist.add", wide, loom_op=loom_op)
+
+    assert reached == []
+    shown = result["structuredContent"]
+    assert (shown["code"], shown["fields"]) == ("OP_NOT_ON_MCP", ["scope"])
+    own = {"pattern": "card number"}
+    _, reached = _source_call(monkeypatch, "blacklist.add", own, loom_op=loom_op)
+    assert [r.scope for r in reached] == ["namespace"]
+
+
+def test_mcp_offers_no_scope_for_a_never_save_pattern() -> None:
+    """Fails when the listed `loom_blacklist_add`, the `loom_op` help row or the argument
+    feedback of `blacklist.add` names `scope`: the namespace's pattern, the default, is the
+    one MCP serves."""
+    op = OPERATIONS_BY_NAME["blacklist.add"]
+    listed = {t["name"]: t for t in _listing("core", True)}
+
+    shown = listed[op.mcp_tool_name]["inputSchema"]["properties"]
+
+    row = next(r for r in mcp_op.catalog(op.name, limit=1000)["ops"] if r["op"] == op.name)
+    assert "pattern" in shown and "scope" not in shown
+    assert "scope" not in arg_feedback.optional_args(op)
+    assert "scope" not in row["optional"]
 
 
 def test_a_recording_config_that_states_the_notice_is_refused_over_mcp() -> None:

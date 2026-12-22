@@ -409,6 +409,14 @@ dialog with nothing picked, and **New collection** beside the Destination create
 collection to add to, saying who will see it before Create. See
 [document sources](knowledge.md#document-sources).
 
+For the kind **Google Drive**, **File types to pull** takes the types to read as file
+patterns separated by commas, semicolons or spaces, `*.gdoc, *.gslides, *.pdf, *.pptx`
+by default; Google Docs, Slides and Sheets files are `*.gdoc`, `*.gslides` and
+`*.gsheet`. A chip under the field per type Loom reads adds its pattern, **Use the
+default file types** puts the default patterns back, and Check and Add stay off while
+the field names a type Loom can't read, a file name, a path, a wildcard, or nothing
+([the patterns](knowledge.md#document-sources)).
+
 For the kind **Slack channels** (a namespace admin's shared credential), the form takes
 the channels' links or ids, one per line, the bot token, how many days of earlier
 threads to read, and an optional contact for removal requests, which is added to the
@@ -2084,11 +2092,14 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   tags, document count, the four clocks (each "<Clock>: <state> · at <time> · within
   <bound>"), capability words, archive, the first 10 items (**Show all** lists the rest),
   the summary line of a source that follows more channels than it lists, waiting
-  channels, and a warning when the card's examples found nothing or its fields are no
-  longer provided. The repository document sets and the pushed sets follow. A namespace
-  admin's cards add the spend over 30 days, the upstream rate and the card's lint
-  findings, and **Edit card…** on a source's card; the tab shows only what the answer
-  carries, so a reader sees what the API answers them. With no source it names
+  channels, a warning when the card's examples failed or its fields are no longer
+  provided (to a namespace admin, each failing example's question and why, such as
+  "found fewer than 2 hits"; to anyone else, the counts), and "Hit@1 3 of 5", how many
+  examples find the card first among the catalogue hits for their question. The
+  repository document sets and the pushed sets follow. A namespace admin's cards add
+  the spend over 30 days, the upstream rate and the card's lint findings, and **Edit
+  card…** on a source's card; the tab shows only what the answer carries, so a reader
+  sees what the API answers them. With no source it names
   `knowledge.source.add`; past 20 pages of cards it says more exist and names
   `loom sources catalog`; a failed read shows the error with its request id, and a
   server without the catalogue has no Catalogue tab.

@@ -22,7 +22,7 @@ from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from loom.errors import LoomError, from_response
+from loom.errors import LoomError, _set_sdk_class, from_response
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -118,7 +118,10 @@ class AssistantCompletion:
     `unknown`; a value this SDK does not know reads as `unknown`), how long it took
     (`duration_ms`) and waited to start (`queue_ms`), its `usage`, model turns (`steps`)
     and tool calls, its `run_id`, `model` and `request_id`, and the client's `outcome`:
-    `ok`, `ok_partial`, `ok_unsupported`, `no_answer` or `needs_choice`."""
+    `ok`, `ok_partial`, `ok_unsupported`, `no_answer` or `needs_choice`.
+    `turn_key_checked` is whether the request's turn key was checked: False when the
+    server could not check it and answered anyway, None when the request sent no key or
+    the server does not read keys."""
 
     cost_usd: float | None
     cost_status: str
@@ -131,6 +134,7 @@ class AssistantCompletion:
     model: str
     request_id: str
     outcome: str
+    turn_key_checked: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -298,6 +302,7 @@ def _completion(raw: Any) -> AssistantCompletion | None:
     ):
         cost_usd = float(cost)
     reasoning = usage.get("reasoning")
+    checked = raw.get("turn_key_checked")
     return AssistantCompletion(
         cost_usd=cost_usd,
         cost_status=str(status) if cost_usd is not None else "unknown",
@@ -316,7 +321,17 @@ def _completion(raw: Any) -> AssistantCompletion | None:
         model=str(raw.get("model") or ""),
         request_id=str(raw.get("request_id") or ""),
         outcome=str(raw.get("outcome") or ""),
+        turn_key_checked=checked if isinstance(checked, bool) else None,
     )
+
+
+def _cut_off(what: str, request_id: str) -> LoomError:
+    """A stream that ended before its end: `dependency`, as a response cut off is, and
+    not retryable, since the answer may have run."""
+    err = LoomError(f"{ROUTE}: {what}")
+    err.request_id = request_id
+    _set_sdk_class(err, "dependency", False)
+    return err
 
 
 def _messages(question: str, history: Sequence[dict[str, str]] | None) -> list[dict[str, str]]:
@@ -338,18 +353,28 @@ class AssistantClient:
         history: Sequence[dict[str, str]] | None = None,
         namespace: str | None = None,
         answer_chars: int | None = None,
+        turn_key: str | None = None,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
     ) -> AsyncIterator[AssistantText | AssistantAnswer]:
         """The answer to `question` about `namespace` (default: this agent's), with
         the earlier turns in `history` (`{"role": "user" | "assistant", "content"}`):
         an `AssistantText` for each piece as it is written, then one `AssistantAnswer`.
         `answer_chars`: about how many characters the answer should be, a hint the
-        model is told, never a cut. A refusal before the answer starts raises its typed
-        error; a failure once it has started (The native assistant failing, the answer
-        limit) raises the same way, after the text written so far."""
+        model is told, never a cut. `turn_key`: the client's key for this question (1 to
+        128 of A-Z, a-z, 0-9, `.`, `_`, `:` and `-`); a second request with it while the
+        answer runs, or within the server's window after it completed, raises
+        `AnswerAlreadyStarted` with that answer's `run_id`. A refusal before the answer
+        starts raises its typed error; a failure once it has started (The native
+        assistant failing, the answer limit) raises the same way, after the text written
+        so far."""
         body: dict[str, Any] = {"stream": True, "messages": _messages(question, history)}
+        options: dict[str, Any] = {}
         if answer_chars is not None:
-            body["loom"] = {"answer_chars": answer_chars}
+            options["answer_chars"] = answer_chars
+        if turn_key is not None:
+            options["turn_key"] = turn_key
+        if options:
+            body["loom"] = options
         reading = _Reading()
         complete = False
         async with self._agent.transport.stream(
@@ -378,13 +403,9 @@ class AssistantClient:
                 if text:
                     yield AssistantText(text)
         if not reading.run_id:
-            err = LoomError(f"{ROUTE}: the stream ended before the answer began")
-            err.request_id = request_id
-            raise err
+            raise _cut_off("the stream ended before the answer began", request_id)
         if not complete:
-            err = LoomError(f"{ROUTE}: the stream ended before completion")
-            err.request_id = request_id
-            raise err
+            raise _cut_off("the stream ended before completion", request_id)
         yield reading.answer()
 
     async def ask(
@@ -394,6 +415,7 @@ class AssistantClient:
         history: Sequence[dict[str, str]] | None = None,
         namespace: str | None = None,
         answer_chars: int | None = None,
+        turn_key: str | None = None,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
     ) -> AssistantAnswer:
         """`stream`, whole: the `AssistantAnswer` once the answer ends."""
@@ -402,6 +424,7 @@ class AssistantClient:
             history=history,
             namespace=namespace,
             answer_chars=answer_chars,
+            turn_key=turn_key,
             read_timeout_s=read_timeout_s,
         ):
             if isinstance(event, AssistantAnswer):

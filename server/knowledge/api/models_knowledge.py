@@ -7,9 +7,9 @@ window.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import (
     AwareDatetime,
@@ -90,6 +90,7 @@ from server.knowledge.api.models_docset import (
     SourceName,
     WholeIdentifier,
     clean_uri_prefixes,
+    known_source_classes,
 )
 from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
@@ -146,8 +147,9 @@ from server.settings.catalog import DERIVED_FROM_CEILING, REPLACES_CEILING
 # ============================================================
 
 
-# The other namespaces a read names (`knowledge.search`, `knowledge.list`), each checked
-# by `readable_namespaces`.
+# The other namespaces a read names, each checked as a read of its own: refused when
+# unreadable by `knowledge.search` and `knowledge.list` (`readable_namespaces`), left out
+# and counted by `search.query` (`readable_named`).
 NamedNamespaces = Annotated[
     list[Annotated[str, Field(min_length=1, max_length=256)]], Field(max_length=100)
 ]
@@ -817,6 +819,23 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput):
     # over MCP.
     include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
+    # The options `search.query` does not take, each with why; the op reference lists them
+    # and `tests/unit/test_search_option_parity.py` keeps the list whole. Not a field.
+    parity_exceptions: ClassVar[Mapping[str, str]] = {
+        "cursor": (
+            "The date-order continuation; search.query continues a listing by the page in "
+            "its cut.next."
+        ),
+        "since_seconds": "The relative form of since; search.query takes the instant.",
+        "live_sources": (
+            "The connected-source search; search.query asks connected sources with live."
+        ),
+        "glossary": "A block of definitions after the hits, which a fused answer has no place for.",
+        "glossary_namespaces": "The namespaces the glossary compares.",
+        "include_hidden": "A person's HTTP-only option, refused to agents and over MCP.",
+        "machine_authored": "search.query ranks passages bots or agents wrote after the rest.",
+    }
+
     @field_validator("live_sources")
     @classmethod
     def _named_once(cls, v: list[LiveSourceRef]) -> list[LiveSourceRef]:
@@ -834,12 +853,7 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput):
     @field_validator("source_classes")
     @classmethod
     def _known_classes(cls, v: list[str]) -> list[str]:
-        from server.memory.domain.provenance import SOURCE_CLASSES
-
-        unknown = sorted(set(v) - set(SOURCE_CLASSES))
-        if unknown:
-            raise ValueError(f"source_classes {unknown} are not among {sorted(SOURCE_CLASSES)}")
-        return list(dict.fromkeys(v))
+        return known_source_classes(v)
 
     @field_validator("uri_prefix")
     @classmethod
@@ -1246,14 +1260,23 @@ class KnowledgeGetInput(ReplyResume, PerItemInput):
     revision: int | None = Field(default=None, ge=1, json_schema_extra=MCP_HIDDEN)
     # Only these lines of the text (from 1), split at each line feed. The answer's
     # `revision` and `content_sha256` stay the whole document's: never write a range
-    # back as the whole text. Not with `known_as_of` or `revision`
-    # (PAST_TIME_UNSUPPORTED). None reads the whole text.
+    # back as the whole text. At a past time, refused on a document held then as the
+    # passages of an earlier ingestion (PAST_TIME_UNSUPPORTED). None reads the whole text.
     lines: LineRange | None = None
     # Only these characters of the text (from 0, `end` exclusive), as `body_total` counts
-    # them. Not with `lines` (VALIDATION_FAILED, reason `chars_with_lines`),
-    # `include_turns`, `known_as_of` or `revision`. None reads the whole text. Past the
-    # reply budget a read is served a page at a time: `cut.next` reads on.
+    # them. Not with `lines` (VALIDATION_FAILED, reason `chars_with_lines`) or
+    # `include_turns`; at a past time, refused as `lines` is. None reads the whole text.
+    # Past the reply budget a read is served a page at a time: `cut.next` reads on.
     chars: CharRange | None = None
+    # Sent by the `cut.next` of a read at a past time, never set by a caller: what its
+    # `reply_offset` counts, characters of the span the read asks for (`chars`) or
+    # passages of an earlier ingestion (`passages`); a read of now counts characters. A
+    # document written again between pages can change the answer's form: a continuation
+    # that counts the other unit is then served from the start with `set_changed`, and
+    # one with `lines` or `chars` that meets passages is refused (PAST_TIME_UNSUPPORTED).
+    reply_unit: Literal["chars", "passages"] | None = Field(
+        default=None, json_schema_extra=MCP_HIDDEN
+    )
     # Hidden text
     # Also return the passages the original hid, each listed in hidden_passages. A
     # person's token over HTTP only; refused to agents and over MCP.
@@ -1280,6 +1303,15 @@ class KnowledgeGetInput(ReplyResume, PerItemInput):
     # or, for a draft with `drafted_from: "code"` on a repository's trunk, any reader of
     # the trunk.
     draft_id: str | None = Field(default=None, min_length=36, max_length=36)
+
+    @model_validator(mode="after")
+    def _unit_of_a_page(self) -> KnowledgeGetInput:
+        # It names what a `reply_offset` counts: without one there is no page to count.
+        if self.reply_offset is None and self.reply_unit is not None:
+            raise ValueError(
+                "reply_unit continues a page: send it with reply_offset, as cut.next gives it"
+            )
+        return self
 
 
 class HiddenPassageOut(BaseModel):
@@ -1319,7 +1351,7 @@ class DocumentPassage(BaseModel):
     hidden: str = ""
 
 
-class KnowledgeOutlineInput(ReplyChars, PerItemInput):
+class KnowledgeOutlineInput(ReplyResume, PerItemInput):
     """A document's table of contents, as recorded on its chunks at ingest,
     and optionally one section's assembled text.
 
@@ -2321,7 +2353,7 @@ class KnowledgeBulkDeleteOutput(BaseModel):
     total_chunks_tombstoned: int
 
 
-class KnowledgeReadsInput(ReplyChars):
+class KnowledgeReadsInput(ReplyResume):
     """How often agents opened each document over the last `days` (`knowledge.get`
     ledger rows; dashboard, assistant and bench traffic left out). Opened, not
     found — what a search returned is not recorded for knowledge."""
@@ -2517,7 +2549,7 @@ class KnowledgeIngestOutput(BaseModel):
     ignored_args: list[str] = Field(default_factory=list)
 
 
-class KnowledgeIngestStatusInput(ReplyChars, PerItemInput):
+class KnowledgeIngestStatusInput(ReplyResume, PerItemInput):
     """A knowledge.ingest job's state, stage, coverage, failure and published
     revision."""
 
@@ -2600,7 +2632,7 @@ class KnowledgeIngestCancelOutput(BaseModel):
     cancelled: bool = False
 
 
-class KnowledgeFormatsInput(ReplyChars):
+class KnowledgeFormatsInput(ReplyResume):
     """The document formats this deployment reads, as `knowledge.ingest` sends
     them to its extractors, and the upload's limits."""
 
@@ -2718,7 +2750,7 @@ class DatasetOut(BaseModel):
     rows: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class KnowledgeDatasetGetInput(ReplyChars, PerItemInput):
+class KnowledgeDatasetGetInput(ReplyResume, PerItemInput):
     """The typed datasets an ingested file's tables became: their schemas,
     what needs a person's answer, the rows rejected and, on request, the first
     rows."""

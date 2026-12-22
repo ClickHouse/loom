@@ -904,6 +904,7 @@ CENSUS = {
     "server/auth/platform_signin.py:_cell_origin": "c",
     "server/auth/oauth.py:token": "b",
     "server/auth/device.py:device_authorization": "b",
+    "server/auth/dpop.py:targets": "a",
     "server/auth/public_url.py:public_base_url": "c",
     "server/auth/public_url.py:own_origin": "b",
     "server/auth/public_url.py:on_own_host": "c",

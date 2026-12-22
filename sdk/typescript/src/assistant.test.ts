@@ -8,7 +8,7 @@ import {
   type AssistantTurn,
 } from "./assistant.js";
 import { LoomClient } from "./client.js";
-import { AuthError, BackendUnavailable, LoomError, RateLimited, TimeoutError } from "./errors.js";
+import { AnswerAlreadyStarted, AuthError, BackendUnavailable, LoomError, RateLimited, TimeoutError } from "./errors.js";
 import type { TokenProvider } from "./machine.js";
 import { Transport } from "./transport.js";
 
@@ -321,6 +321,40 @@ describe("loom.assistant.stream", () => {
     const [hinted, plain] = sent.map(({ init }) => JSON.parse(String(init.body)));
     expect(hinted.loom).toEqual({ answer_chars: 400 });
     expect(plain).not.toHaveProperty("loom");
+  });
+
+  it("sends the turn key in the loom object beside the other options", async () => {
+    const { loom, sent } = client(() => new Response(body(ANSWER)));
+    await collect(loom, { namespace: "handbook", question: "q", turnKey: "chat-42:3" });
+    await collect(loom, { namespace: "handbook", question: "q", turnKey: "chat-42:4", answerChars: 400 });
+    const [keyed, both] = sent.map(({ init }) => JSON.parse(String(init.body)));
+    expect(keyed.loom).toEqual({ turn_key: "chat-42:3" });
+    expect(both.loom).toEqual({ answer_chars: 400, turn_key: "chat-42:4" });
+  });
+
+  it("throws a repeated turn key as AnswerAlreadyStarted naming the run, and never resends it", async () => {
+    const runId = `assistant-${"d".repeat(32)}`;
+    const detail = { code: "ANSWER_ALREADY_STARTED", message: "m", reason: "completed", run_id: runId };
+    const { loom, sent } = client(() => new Response(JSON.stringify({ detail }), { status: 409 }));
+    const err = await collect(loom, { namespace: "handbook", question: "q", turnKey: "chat-42:3" }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(AnswerAlreadyStarted);
+    expect([(err as AnswerAlreadyStarted).reason, (err as AnswerAlreadyStarted).runId]).toEqual(["completed", runId]);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("reads whether the turn key was checked, absent when the server sends no boolean", async () => {
+    const checkedOf = async (value: unknown) => {
+      const done = { object: "loom.done", id: "chatcmpl-1", completion: { turn_key_checked: value } };
+      const { loom } = client(() => new Response(body(sse(chunk("Seven."), done))));
+      const last = (await collect(loom)).at(-1);
+      return last?.type === "answer" ? last.answer.completion : undefined;
+    };
+    expect((await checkedOf(false))?.turnKeyChecked).toBe(false);
+    expect((await checkedOf(true))?.turnKeyChecked).toBe(true);
+    expect(await checkedOf("yes")).not.toHaveProperty("turnKeyChecked");
+    expect(await checkedOf(undefined)).not.toHaveProperty("turnKeyChecked");
   });
 
   it("reads every display field of a verified citation", async () => {

@@ -15,6 +15,7 @@ import pytest
 from server.core.errors import ValidationError
 from server.knowledge.api.models_conversations import CONVERSATION_TOP_K_MAX
 from server.knowledge.app.catalog_section import CatalogSection
+from server.knowledge.app.knowledge_search import SearchScope
 from server.knowledge.app.source_filter import SourceSelection
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import fanout, handler, plan
@@ -33,6 +34,7 @@ SECTIONS = {
     "catalog": CatalogSection(),
 }
 SOURCED = SourceSelection((), (("home", "source:team-wiki"),), frozenset({"home"}))
+SOURCE_SCOPE = SearchScope(("home",), (), SOURCED)
 
 
 def _plan(query: str = "deploy day", *, selection: bool = False, **fields: Any) -> SearchPlan:
@@ -43,7 +45,7 @@ def _plan(query: str = "deploy day", *, selection: bool = False, **fields: Any) 
         order=order,
         listing=listing,
         order_applied=applied,
-        selection=SOURCED if selection else None,
+        source_scope=SOURCE_SCOPE if selection else None,
     )
 
 
@@ -72,7 +74,7 @@ RECENT = ("skipped", "order_recent")
                 "conversations": FILTERED,
                 "tracker": FILTERED,
                 "live": None,
-                "catalog": FILTERED,
+                "catalog": None,
             },
         ),
         (
@@ -84,7 +86,7 @@ RECENT = ("skipped", "order_recent")
                 "conversations": FILTERED,
                 "tracker": FILTERED,
                 "live": NO_QUERY,
-                "catalog": FILTERED,
+                "catalog": NO_QUERY,
             },
         ),
         (
@@ -257,11 +259,10 @@ def test_the_knowledge_section_searches_the_sources_the_plan_resolved(
 
     resolved: list[tuple[list[str], bool]] = []
     searched: list[Any] = []
-    scope = knowledge_search.SearchScope(("home",), (), SOURCED)
 
-    async def resolve(input: Any, *, refuse: bool = True) -> knowledge_search.SearchScope:
+    async def resolve(input: Any, *, refuse: bool = True) -> SearchScope:
         resolved.append((list(input.sources), refuse))
-        return scope
+        return SOURCE_SCOPE
 
     async def prepare(input: Any, _repo_namespace: str, given: Any) -> tuple[str, ReadPlan]:
         searched.append(given)
@@ -279,4 +280,5 @@ def test_the_knowledge_section_searches_the_sources_the_plan_resolved(
         )
     )
     assert resolved == [(["team-wiki"], True)]
-    assert searched == [scope] and built.selection == SOURCED
+    assert searched == [SOURCE_SCOPE] and built.source_scope is SOURCE_SCOPE
+    assert built.selection is SOURCED

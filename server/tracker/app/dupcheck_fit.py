@@ -58,8 +58,8 @@ PACE_S = 0.1
 @dataclass
 class RefitOutcome:
     namespace: str
-    # written | fresh | restricted | no_gold | degraded | degenerate | failed | off |
-    # dry_run
+    # written | fresh | restricted | no_gold | degraded | held | degenerate | failed |
+    # off | dry_run
     status: str
     n: int = 0
     positives: int = 0
@@ -140,7 +140,8 @@ async def replay_query(
     creation (so it is left out and nothing newer is a candidate) — and
     WITHOUT `issue_number`: the recorded relations are the gold's own
     labels and must not reach the features. The fused candidates' features
-    with the target label on each."""
+    with the target label on each, and `held`: the leg whose model call was held
+    for its endpoint, or ''."""
     from server.tracker.app import dupcheck_candidates as hd
 
     number = int(gold.get("number") or 0)
@@ -170,6 +171,14 @@ async def replay_query(
         "created_at": created,
         "cites": any(int(n) in targets for n in q.mentions),
         "legs": dict(status),
+        "held": next(
+            (
+                str(r["name"])
+                for r in run["leg_status"]
+                if r.get("cause") == "model_endpoint_insecure"
+            ),
+            "",
+        ),
         "items": [
             {
                 "number": int(r.get("number") or 0),
@@ -213,7 +222,8 @@ async def refit_namespace(
     """Refresh one namespace's fit when it is due: gold through the source,
     every query replayed at its filing time, fit, store. Raises only a call the
     model-call switch holds (`customer.HOLDS`) — otherwise the outcome says what
-    happened; the pass counts them."""
+    happened; the pass counts them. A leg held for its model endpoint ends the
+    refit at that replay, `held`, with nothing stored."""
     from server.tracker.domain.errors import TrackerUnavailable
 
     if not enabled():
@@ -230,7 +240,8 @@ async def refit_namespace(
         gold = await gather_gold(src, org, ns, negatives=n_neg)
         if sum(1 for g in gold if g.get("label")) < MIN_POSITIVES:
             return RefitOutcome(ns, "no_gold", n=len(gold), detail=f"{len(gold)} gold rows")
-        queries, replays, unavailable = [], 0, 0
+        queries: list[dict[str, Any]] = []
+        replays, unavailable = 0, 0
         for g in gold:
             try:
                 row = await replay_query(src, org, ns, g)
@@ -245,6 +256,17 @@ async def refit_namespace(
                 await asyncio.sleep(PACE_S)
             if row is None:
                 continue
+            if row["held"]:
+                # the rest would be held too, and no fit takes this replay with that
+                # leg's features at 0: the stored fit keeps serving
+                return RefitOutcome(
+                    ns,
+                    "held",
+                    n=len(queries),
+                    replays=replays,
+                    detail=f"replay of {row['number']}: the {row['held']} leg's model call "
+                    "was held for its endpoint",
+                )
             queries.append(row)  # no candidates is a `none` the curve must count
             if any(v == "tracker_unavailable" for v in row["legs"].values()):
                 unavailable += 1

@@ -28,7 +28,7 @@ from server.code.domain.index.remote import RepoReference
 from server.code.domain.index.symbol_history import PR_WINDOW
 from server.core.content_tag import CONTENT
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.tasks.api.models_run import LinkedRun
 
 # What may bound a frameless bisect scan
@@ -280,7 +280,7 @@ class CodeBisectCandidatesOutput(BaseModel):
     after: str = ""
 
 
-class CodeBackportGapInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeBackportGapInput(_CodeIdentity, ReplyResume, PerItemInput):
     """Which release branches still carry the bug this fix removed, and the exact PR to
     cherry-pick there? Name the merged fix (`pr_number`) or the issue it closes
     (`issue_number`: the tracker graph's `fixes` edges name the PR). Per release-branch
@@ -389,7 +389,7 @@ class CodeBackportGapOutput(BaseModel):
     trace_run_id: str = ""
 
 
-class CodeBackportGapsInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeBackportGapsInput(_CodeIdentity, ReplyResume, PerItemInput):
     """The set-wide backport report: which merged fixes labelled for
     backport does a release branch still owe? Rows come from
     loom.code_backport_gaps, written nightly by the `code_backport_gaps`
@@ -448,7 +448,7 @@ class CodeBackportGapsOutput(BaseModel):
     ms: int = 0
 
 
-class CodeBlameRangeInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeBlameRangeInput(_CodeIdentity, ReplyResume, PerItemInput):
     """Which merged PRs last touched these lines, between release A and B?
     `path` and a line range (at the upper end of the window, at most 400
     lines), the window as release versions (`26.3` → the release-branch
@@ -589,7 +589,7 @@ class CodeBlameRangeOutput(BaseModel):
     trace_run_id: str = ""
 
 
-class CodeWhyInput(_NamedNamespace, ReplyChars, PerItemInput):
+class CodeWhyInput(_NamedNamespace, ReplyResume, PerItemInput):
     """Why these lines exist: the merged pull requests that last changed them, the runs that
     made each one, with their goal, summary, decisions, checks and requirement coverage,
     and the decisions linked to the file. Needs PR history; `verdict` says what is missing.
@@ -683,7 +683,7 @@ class CodeWhyOutput(BaseModel):
     trace_run_id: str = ""
 
 
-class CodeCatchUpInput(_NamedNamespace, ReplyChars, PerItemInput):
+class CodeCatchUpInput(_NamedNamespace, ReplyResume, PerItemInput):
     """What merged in an area since you last caught up there: the merged pull requests,
     oldest first and grouped by module, each with its stored review brief's headline, the
     changed definitions others call most, the runs you can read or see as presence
@@ -858,7 +858,7 @@ class CodeCatchUpOutput(BaseModel):
     trace_run_id: str = ""
 
 
-class CodeSymbolHistoryInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeSymbolHistoryInput(_CodeIdentity, ReplyResume, PerItemInput):
     """The regression history of one function: the merged PRs that touched it (with
     linked issues, reverts, inline review comments inside its span), and — through the
     tracker namespace bound to this code namespace — which of those diffs name the
@@ -923,7 +923,7 @@ class CodeSymbolHistoryOutput(BaseModel):
     trace_run_id: str = ""
 
 
-class CodeFirstBuildInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeFirstBuildInput(_CodeIdentity, ReplyResume, PerItemInput):
     """Which CI build first carried this commit? One subject — a commit sha (7–40 hex)
     or a merged PR's number (the ledger supplies its merge commit and time). The tracker
     namespace bound to this code namespace supplies `version_history`: runs naming the
@@ -993,7 +993,7 @@ class CodeFirstBuildOutput(BaseModel):
     trace_run_id: str = ""
 
 
-class CodeHistoryInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeHistoryInput(_CodeIdentity, ReplyResume, PerItemInput):
     # A symbol name or `path:line`; the PRs over its definitions' files are returned.
     name: str = ""
     # An index symbol id; wins over `name`.
