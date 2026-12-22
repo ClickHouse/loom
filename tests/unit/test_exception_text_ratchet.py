@@ -65,7 +65,9 @@ BASELINE = {
     "server/code/app/index/instructions_lint.py": 2,
     "server/code/app/index/ingest_pass.py": 7,
     "server/code/app/index/pass_commit.py": 2,
-    "server/code/app/index/pass_fetch.py": 9,
+    # Six more sites record `gitrepo.failed_read(cfg, e)`: git's words for an operator's
+    # entry and a network remote, the exit code alone for an entry added by path.
+    "server/code/app/index/pass_fetch.py": 3,
     "server/code/app/index/pass_stream.py": 2,
     "server/code/app/index/risk_fit.py": 1,
     "server/code/app/index/sandbox.py": 1,

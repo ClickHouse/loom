@@ -276,6 +276,7 @@ type AnchoredSection struct {
 	SectionPath   *[]string         `json:"section_path,omitempty"`
 	Ordinal       *int64            `json:"ordinal,omitempty"`
 	TextOwner     TextOwner         `json:"text_owner"`
+	SourceClass   *string           `json:"source_class,omitempty"`
 	Mark          Optional[MarkOut] `json:"mark,omitempty"`
 	WriteMode     string            `json:"write_mode"`
 	EditLine      string            `json:"edit_line"`
@@ -6561,6 +6562,7 @@ type CoveringRow struct {
 	SourceURI      string            `json:"source_uri"`
 	Title          string            `json:"title"`
 	TextOwner      TextOwner         `json:"text_owner"`
+	SourceClass    *string           `json:"source_class,omitempty"`
 	Location       string            `json:"location"`
 	Section        string            `json:"section"`
 	SectionPath    *[]string         `json:"section_path,omitempty"`
@@ -7900,6 +7902,7 @@ type DraftOut struct {
 	Namespace         string                   `json:"namespace"`
 	SourceURI         string                   `json:"source_uri"`
 	Title             string                   `json:"title"`
+	SourceClass       *string                  `json:"source_class,omitempty"`
 	Author            string                   `json:"author"`
 	AuthorKind        string                   `json:"author_kind"`
 	SessionID         string                   `json:"session_id"`
@@ -8785,6 +8788,85 @@ type FeedReference struct {
 	LastRun   *string          `json:"last_run,omitempty"`
 }
 
+// FetchItem is a model used by Loom operations.
+type FetchItem struct {
+	SourceURI string              `json:"source_uri"`
+	Namespace Optional[string]    `json:"namespace,omitempty"`
+	Lines     Optional[LineRange] `json:"lines,omitempty"`
+	Chars     Optional[CharRange] `json:"chars,omitempty"`
+}
+
+// FetchItemOut is a model used by Loom operations.
+type FetchItemOut struct {
+	Namespace        Optional[string]                     `json:"namespace,omitempty"`
+	BodyTotal        Optional[int64]                      `json:"body_total,omitempty"`
+	LineCount        Optional[int64]                      `json:"line_count,omitempty"`
+	Range            Optional[TextRange]                  `json:"range,omitempty"`
+	Complete         Optional[bool]                       `json:"complete,omitempty"`
+	Evidence         Optional[string]                     `json:"evidence,omitempty"`
+	Found            Optional[bool]                       `json:"found,omitempty"`
+	SourceURI        string                               `json:"source_uri"`
+	Title            Optional[string]                     `json:"title,omitempty"`
+	Description      Optional[string]                     `json:"description,omitempty"`
+	Content          Optional[string]                     `json:"content,omitempty"`
+	Tags             Optional[[]string]                   `json:"tags,omitempty"`
+	Metadata         Optional[map[string]json.RawMessage] `json:"metadata,omitempty"`
+	IngestedAt       Optional[string]                     `json:"ingested_at,omitempty"`
+	Superseded       Optional[bool]                       `json:"superseded,omitempty"`
+	DocID            Optional[string]                     `json:"doc_id,omitempty"`
+	Revision         Optional[int64]                      `json:"revision,omitempty"`
+	SourceClass      Optional[string]                     `json:"source_class,omitempty"`
+	AuthorKind       Optional[string]                     `json:"author_kind,omitempty"`
+	EvidenceClass    Optional[string]                     `json:"evidence_class,omitempty"`
+	Format           Optional[string]                     `json:"format,omitempty"`
+	Parser           Optional[string]                     `json:"parser,omitempty"`
+	Coverage         Optional[map[string]json.RawMessage] `json:"coverage,omitempty"`
+	Extraction       Optional[map[string]json.RawMessage] `json:"extraction,omitempty"`
+	ContentSHA256    Optional[string]                     `json:"content_sha256,omitempty"`
+	SourceLink       Optional[string]                     `json:"source_link,omitempty"`
+	SourceModifiedAt Optional[string]                     `json:"source_modified_at,omitempty"`
+	CreatedAt        Optional[string]                     `json:"created_at,omitempty"`
+	Authority        *string                              `json:"authority,omitempty"`
+	SyncedFrom       Optional[SyncedFrom]                 `json:"synced_from,omitempty"`
+	Properties       Optional[map[string]string]          `json:"properties,omitempty"`
+	TextOwner        Optional[TextOwner]                  `json:"text_owner,omitempty"`
+	WriteNote        Optional[string]                     `json:"write_note,omitempty"`
+	StaleSections    Optional[[]MarkOut]                  `json:"stale_sections,omitempty"`
+	DerivedFrom      Optional[[]DerivedFromOut]           `json:"derived_from,omitempty"`
+	ReplacedBy       Optional[ReplacedByOut]              `json:"replaced_by,omitempty"`
+	Replaces         Optional[[]ReplacesOut]              `json:"replaces,omitempty"`
+	RestsOn          Optional[[]RestsOnOut]               `json:"rests_on,omitempty"`
+	Protected        Optional[bool]                       `json:"protected,omitempty"`
+	ProtectedBy      Optional[string]                     `json:"protected_by,omitempty"`
+	ProtectedAt      Optional[string]                     `json:"protected_at,omitempty"`
+	ProtectedPrefix  Optional[string]                     `json:"protected_prefix,omitempty"`
+	ChangeNote       Optional[string]                     `json:"change_note,omitempty"`
+	PublishedBy      Optional[string]                     `json:"published_by,omitempty"`
+	YourDraft        Optional[DraftOut]                   `json:"your_draft,omitempty"`
+	Draft            Optional[DraftOut]                   `json:"draft,omitempty"`
+	Drafts           Optional[[]DraftOut]                 `json:"drafts,omitempty"`
+	AsRecorded       *string                              `json:"as_recorded,omitempty"`
+	Passages         Optional[[]DocumentPassage]          `json:"passages,omitempty"`
+	DocVersion       Optional[int64]                      `json:"doc_version,omitempty"`
+	RecordedAt       Optional[string]                     `json:"recorded_at,omitempty"`
+	Since            Optional[string]                     `json:"since,omitempty"`
+	SupersededAt     Optional[string]                     `json:"superseded_at,omitempty"`
+	RestoredSince    Optional[bool]                       `json:"restored_since,omitempty"`
+	HistoryCoverage  Optional[Coverage]                   `json:"history_coverage,omitempty"`
+	HiddenOmitted    *int64                               `json:"hidden_omitted,omitempty"`
+	HiddenNote       *string                              `json:"hidden_note,omitempty"`
+	HiddenPassages   *[]HiddenPassageOut                  `json:"hidden_passages,omitempty"`
+	BidiControls     *int64                               `json:"bidi_controls,omitempty"`
+	MachineOmitted   *int64                               `json:"machine_omitted,omitempty"`
+	Discussion       Optional[DiscussionDocument]         `json:"discussion,omitempty"`
+	Truncated        *bool                                `json:"truncated,omitempty"`
+	Cut              Optional[Cut]                        `json:"cut,omitempty"`
+	SetChanged       Optional[bool]                       `json:"set_changed,omitempty"`
+	OnHold           Optional[bool]                       `json:"on_hold,omitempty"`
+	HoldIds          Optional[[]string]                   `json:"hold_ids,omitempty"`
+	Deferred         *bool                                `json:"deferred,omitempty"`
+}
+
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence struct {
 	MemoryKey     string `json:"memory_key"`
@@ -9080,6 +9162,7 @@ type GrepLine struct {
 	ContextBefore *[]string `json:"context_before,omitempty"`
 	ContextAfter  *[]string `json:"context_after,omitempty"`
 	Hidden        *string   `json:"hidden,omitempty"`
+	SourceClass   *string   `json:"source_class,omitempty"`
 }
 
 // GuidanceFreshness is a model used by Loom operations.
@@ -9303,6 +9386,7 @@ type HookDocumentRow struct {
 	SourceURI      string                     `json:"source_uri"`
 	Title          string                     `json:"title"`
 	TextOwner      TextOwner                  `json:"text_owner"`
+	SourceClass    *string                    `json:"source_class,omitempty"`
 	Location       string                     `json:"location"`
 	Section        string                     `json:"section"`
 	SectionPath    *[]string                  `json:"section_path,omitempty"`
@@ -9319,7 +9403,6 @@ type HookDocumentRow struct {
 	Text           *string                    `json:"text,omitempty"`
 	Substituted    *string                    `json:"substituted,omitempty"`
 	AuthorKind     *string                    `json:"author_kind,omitempty"`
-	SourceClass    *string                    `json:"source_class,omitempty"`
 	Pointer        string                     `json:"pointer"`
 	Note           *string                    `json:"note,omitempty"`
 	Checkout       Optional[CheckoutLinesOut] `json:"checkout,omitempty"`
@@ -9711,6 +9794,7 @@ type InspectCount struct {
 type InspectDocument struct {
 	SourceURI        string                       `json:"source_uri"`
 	Title            string                       `json:"title"`
+	SourceClass      *string                      `json:"source_class,omitempty"`
 	Format           string                       `json:"format"`
 	SourceScheme     string                       `json:"source_scheme"`
 	Version          int64                        `json:"version"`
@@ -10748,27 +10832,28 @@ type KnowledgeGapsListOutput struct {
 
 // KnowledgeGetInput is the request to knowledge.get.
 type KnowledgeGetInput struct {
-	ReplyChars        Optional[int64]     `json:"reply_chars,omitempty"`
-	ReplyOffset       Optional[int64]     `json:"reply_offset,omitempty"`
-	ReplyItemOffset   Optional[int64]     `json:"reply_item_offset,omitempty"`
-	ReplySet          Optional[string]    `json:"reply_set,omitempty"`
-	Org               string              `json:"org"`
-	Namespace         string              `json:"namespace"`
-	SourceURI         string              `json:"source_uri"`
-	IncludeSuperseded *bool               `json:"include_superseded,omitempty"`
-	KnownAsOf         Optional[string]    `json:"known_as_of,omitempty"`
-	Revision          Optional[int64]     `json:"revision,omitempty"`
-	Lines             Optional[LineRange] `json:"lines,omitempty"`
-	Chars             Optional[CharRange] `json:"chars,omitempty"`
-	ReplyUnit         Optional[string]    `json:"reply_unit,omitempty"`
-	Fields            Optional[[]string]  `json:"fields,omitempty"`
-	IncludeHidden     *bool               `json:"include_hidden,omitempty"`
-	IncludeTurns      *bool               `json:"include_turns,omitempty"`
-	TurnsCursor       Optional[string]    `json:"turns_cursor,omitempty"`
-	MachineAuthored   *string             `json:"machine_authored,omitempty"`
-	Draft             Optional[string]    `json:"draft,omitempty"`
-	DraftID           Optional[string]    `json:"draft_id,omitempty"`
-	IncludePerItem    json.RawMessage     `json:"include_per_item,omitempty"`
+	ReplyChars        Optional[int64]       `json:"reply_chars,omitempty"`
+	ReplyOffset       Optional[int64]       `json:"reply_offset,omitempty"`
+	ReplyItemOffset   Optional[int64]       `json:"reply_item_offset,omitempty"`
+	ReplySet          Optional[string]      `json:"reply_set,omitempty"`
+	Org               string                `json:"org"`
+	Namespace         string                `json:"namespace"`
+	SourceURI         *string               `json:"source_uri,omitempty"`
+	Items             Optional[[]FetchItem] `json:"items,omitempty"`
+	IncludeSuperseded *bool                 `json:"include_superseded,omitempty"`
+	KnownAsOf         Optional[string]      `json:"known_as_of,omitempty"`
+	Revision          Optional[int64]       `json:"revision,omitempty"`
+	Lines             Optional[LineRange]   `json:"lines,omitempty"`
+	Chars             Optional[CharRange]   `json:"chars,omitempty"`
+	ReplyUnit         Optional[string]      `json:"reply_unit,omitempty"`
+	Fields            Optional[[]string]    `json:"fields,omitempty"`
+	IncludeHidden     *bool                 `json:"include_hidden,omitempty"`
+	IncludeTurns      *bool                 `json:"include_turns,omitempty"`
+	TurnsCursor       Optional[string]      `json:"turns_cursor,omitempty"`
+	MachineAuthored   *string               `json:"machine_authored,omitempty"`
+	Draft             Optional[string]      `json:"draft,omitempty"`
+	DraftID           Optional[string]      `json:"draft_id,omitempty"`
+	IncludePerItem    json.RawMessage       `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeGetOutput is the response from knowledge.get.
@@ -10843,6 +10928,7 @@ type KnowledgeGetOutput struct {
 	SetChanged       Optional[bool]                       `json:"set_changed,omitempty"`
 	OnHold           Optional[bool]                       `json:"on_hold,omitempty"`
 	HoldIds          Optional[[]string]                   `json:"hold_ids,omitempty"`
+	Items            Optional[[]FetchItemOut]             `json:"items,omitempty"`
 }
 
 // KnowledgeGrepInput is the request to knowledge.grep.
@@ -11180,6 +11266,7 @@ type KnowledgeListEntry struct {
 	Namespace                *string                     `json:"namespace,omitempty"`
 	SourceURI                *string                     `json:"source_uri,omitempty"`
 	Title                    *string                     `json:"title,omitempty"`
+	SourceClass              *string                     `json:"source_class,omitempty"`
 	Topic                    *string                     `json:"topic,omitempty"`
 	Description              *string                     `json:"description,omitempty"`
 	Tags                     *[]string                   `json:"tags,omitempty"`
@@ -11276,12 +11363,13 @@ type KnowledgeListOutput struct {
 
 // KnowledgeLiveHit is a model used by Loom operations.
 type KnowledgeLiveHit struct {
-	ID       string        `json:"id"`
-	Title    string        `json:"title"`
-	URL      string        `json:"url"`
-	Provider string        `json:"provider"`
-	Content  *string       `json:"content,omitempty"`
-	Source   LiveSourceRef `json:"source"`
+	ID          string        `json:"id"`
+	Title       string        `json:"title"`
+	URL         string        `json:"url"`
+	Provider    string        `json:"provider"`
+	Content     *string       `json:"content,omitempty"`
+	Source      LiveSourceRef `json:"source"`
+	SourceClass *string       `json:"source_class,omitempty"`
 }
 
 // KnowledgeLiveResults is a model used by Loom operations.
@@ -11351,6 +11439,7 @@ type KnowledgeOutlineOutput struct {
 	Found            bool                   `json:"found"`
 	SourceURI        string                 `json:"source_uri"`
 	Title            *string                `json:"title,omitempty"`
+	SourceClass      *string                `json:"source_class,omitempty"`
 	Structured       *bool                  `json:"structured,omitempty"`
 	ChunkCount       *int64                 `json:"chunk_count,omitempty"`
 	Sections         *[]OutlineEntry        `json:"sections,omitempty"`
@@ -24489,6 +24578,7 @@ type SourceListOrgOutput struct {
 	Sources               *[]OrgSourceRow    `json:"sources,omitempty"`
 	Live                  *[]OrgLiveRow      `json:"live,omitempty"`
 	Next                  Optional[NextCall] `json:"next,omitempty"`
+	SyncConcurrency       Optional[int64]    `json:"sync_concurrency,omitempty"`
 }
 
 // SourceNote is a model used by Loom operations.
