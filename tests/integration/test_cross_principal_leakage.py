@@ -17674,7 +17674,20 @@ def test_an_org_admins_bot_listing_and_consents_name_nothing_of_a_restricted_nam
     ch_client.insert(
         "loom.agent_events",
         [
-            [now, org, ns, "-", "-", "-", "memory.search", uuid.uuid4().hex, 1, True, bot]
+            [
+                now,
+                org,
+                ns,
+                "-",
+                "-",
+                "-",
+                "memory.search",
+                "request",
+                uuid.uuid4().hex,
+                1,
+                True,
+                bot,
+            ]
             for ns, count in ((n, 2), (r, 7))
             for _ in range(count)
         ],
@@ -17686,6 +17699,7 @@ def test_an_org_admins_bot_listing_and_consents_name_nothing_of_a_restricted_nam
             "user_id",
             "session_id",
             "operation",
+            "kind",
             "request_id",
             "latency_ms",
             "success",

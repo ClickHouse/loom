@@ -5,7 +5,7 @@ listing also answers an org admin, for its own org."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Coroutine, Iterable
+from collections.abc import Awaitable, Iterable
 from datetime import datetime
 from typing import Annotated, Any, NamedTuple
 
@@ -478,13 +478,14 @@ async def _org_reads(
         view = await bot_view.view_for(info, org)
         hidden, scope, scope_params = bot_view.cut_of(view)
         labels = sorted({label for name in bots for label in flags[name].reads_as})
-        reads: tuple[Coroutine[Any, Any, Any], ...] = (  # `_OrgRead`'s fields after the view
-            source_reads_as.mapped_sources(
-                org, labels, hidden=hidden, scope=scope, scope_params=scope_params
-            ),
-            bot_use.use_in_view(org, bots, hidden=hidden, scope=scope, scope_params=scope_params),
+        mapped_read: Awaitable[Any] = source_reads_as.mapped_sources(
+            org, labels, hidden=hidden, scope=scope, scope_params=scope_params
         )
-        return _OrgRead(view, *await gather_or_cancel(*reads))
+        use_read: Awaitable[Any] = bot_use.use_in_view(
+            org, bots, hidden=hidden, scope=scope, scope_params=scope_params
+        )
+        mapped, use = await gather_or_cancel(mapped_read, use_read)
+        return _OrgRead(view, mapped, use)
 
     done = await bounded_gather(
         _ORG_READS_AT_ONCE, [read(org, bots) for org, bots in names.items()]
@@ -520,13 +521,11 @@ def _listed(
         "reads_as_complete": read.mapped.complete,
         "quota": _quota_out(r["org"], r["name"]),
         # A bot with no ledger row in the reader's view over the window used nothing.
-        "use": None if read.use is None else read.use.get(r["name"], _no_use()),
+        "use": (
+            None if read.use is None else read.use.get(r["name"], {"requests": 0, "cost_usd": 0.0})
+        ),
         "updated_by": r["updated_by"],
     }
-
-
-def _no_use() -> dict[str, Any]:
-    return {"requests": 0, "cost_usd": 0.0}
 
 
 def _quota_out(org: str, name: str) -> dict[str, Any]:

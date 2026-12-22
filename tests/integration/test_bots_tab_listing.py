@@ -4,12 +4,12 @@ grant on R; the bot holds a role on both, declares the identity label `support`,
 source in each namespace maps, and has made requests in both; ada consented for it on both.
 
 The org admin's `bots.list` and `delegation.list` show the bot as an org in which it holds
-nothing in R would: its role, mapping, use and consent in N alone, and the same listing,
-field by field, after the bot works more in R and a second source there maps its label; a
-consent bob gives on both namespaces lists N alone. A platform admin reads both roles and
-every org's bots; only a
-platform admin disables a bot; a namespace viewer lists nothing; and a consent an org admin
-listed and revoked ends the bot's token for it."""
+nothing in R would: its role, mapping, use and consent in N alone, and a consent bob gives
+on both namespaces lists N alone. Both answers stay the same, field by field, after the bot
+works more in R, a second source there maps its label and cara consents on R alone. A
+platform admin reads both roles and every org's bots; only a platform admin disables a
+bot; a namespace viewer lists nothing; and a consent an org admin listed and revoked ends
+the bot's token for it."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from server.observability import events
 from tests.integration._delegation import (
     RETURN,
     World,
+    add_account,
     add_grant,
     add_namespace,
     call_op,
@@ -199,19 +200,28 @@ async def test_an_org_admin_reads_the_bot_as_if_it_held_nothing_in_the_restricte
         {w.ordinary, w.restricted}
     ]
 
-    # The bot works more in R and a second source there maps its label: none of it
-    # reaches the org admin's listing.
-    await _requests(w, bot, w.restricted, 10)
-    await _mapped_source(w, w.restricted, "contracts")
-    assert await _bot_row(w, admin, bot) == row
     # bob, who holds a grant on N and on R, consents on both namespaces: his consent lists
     # N alone.
     await add_grant(w.ch, w.org, w.ordinary, w.bob, "viewer")
     await add_grant(w.ch, w.org, w.restricted, w.bob, "writer")
     await _consents(w, w.bob, bot, key)
-    listed = {c["person"]: c for c in await _consent_rows(w, admin, bot)}
+    consents = await _consent_rows(w, admin, bot)
+    listed = {c["person"]: c for c in consents}
     assert listed.keys() == {w.ada, w.bob} and listed[w.ada] == consented
     assert listed[w.bob]["namespaces"] == [w.ordinary]
+
+    # The bot works more in R, a second source there maps its label, and cara, who holds a
+    # grant on R alone, consents on it: none of it reaches the org admin's answers.
+    await _requests(w, bot, w.restricted, 10)
+    await _mapped_source(w, w.restricted, "contracts")
+    cara = f"cara@{w.ada.partition('@')[2]}"
+    w.homes[cara] = await add_account(w.ch, w.org, cara)
+    await add_grant(w.ch, w.org, w.restricted, cara, "viewer")
+    await _consents(w, cara, bot, key)
+    stored = {c["person_id"]: {ns for ns, _ in c["ns_roles"]} for c in await _rows(w, bot)}
+    assert stored[cara] == {w.restricted}
+    assert await _bot_row(w, admin, bot) == row
+    assert await _consent_rows(w, admin, bot) == consents
 
     operator = await _bot_row(w, _operator(w), bot, org=w.org)
     assert operator["namespace_roles"] == [f"{w.ordinary}=viewer", f"{w.restricted}=viewer"]

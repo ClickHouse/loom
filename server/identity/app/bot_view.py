@@ -7,26 +7,34 @@ the one exception: the registry as it is saved."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Sequence
 from typing import Any, NamedTuple
 
-from server.auth import authz
+from server.auth import authz, org_view
 from server.auth.context import collections_where
 from server.auth.jwt import AuthInfo
-from server.auth.org_view import OrgWideView, admits_org_wide, org_wide_view
-from server.core.errors import BackendUnavailableError
+from server.auth.org_view import OrgWideView, admits_org_wide
+from server.core.errors import AuthInsufficientError, BackendUnavailableError
+from server.identity.domain import credentials
+from server.settings import settings
 
 
 async def view_for(info: AuthInfo | None, org: str) -> OrgWideView | None:
-    """The caller's org-wide view of `org`; None with auth off, which cuts nothing. Raises
-    BackendUnavailableError (503) when the view cannot be told, so no partial page is
-    answered. The view's restricted namespaces are read for the bound caller: the route
-    calls `set_current_auth(info)` first."""
+    """The caller's org-wide view of `org`, a platform admin's included: what the bots
+    listing and `delegation.list` cut by. None, cutting nothing, only with auth off; no
+    caller with auth on is refused. Raises BackendUnavailableError (503, retryable) while
+    the org's restricted namespaces cannot be told, so no partial page is answered. The
+    view is read for the bound caller: a route outside the transports calls
+    `set_current_auth(info)` first."""
     if info is None:
+        if settings.auth_actually_required():
+            raise AuthInsufficientError("a signed-in caller is required")
         return None
-    view = await org_wide_view(info, org)
+    view = await org_view.org_wide_view(info, org)
     if view is None:
-        raise BackendUnavailableError("the restricted namespaces of an org cannot be read yet")
+        raise BackendUnavailableError(
+            "the restricted namespaces of this org cannot be read yet", retryable=True
+        )
     return view
 
 
@@ -54,12 +62,16 @@ def in_view(ns: str, view: OrgWideView | None) -> bool:
 
 
 def roles_in_view(
-    info: AuthInfo | None, ns_roles: Iterable[tuple[str, str]], view: OrgWideView | None
+    info: AuthInfo | None, ns_roles: Sequence[tuple[str, str]], view: OrgWideView | None
 ) -> list[tuple[str, str]]:
-    """A bot's registered roles as this reader is shown them. A platform admin reads every
-    one, as the registry holds it: a role on a restricted namespace admits no bot without
-    a live direct grant on its token's own subject, so listing it opens nothing. Anyone
-    else reads the roles whose namespace its view reaches."""
-    if authz.is_platform_admin(info):
-        return list(ns_roles)
-    return [(ns, role) for ns, role in ns_roles if in_view(ns, view)]
+    """A bot's registered roles as this reader is shown them, by the rule the credential
+    inventory's bot key keeps (`credentials.bot_roles_in_view`). A platform admin reads
+    every one, as the registry holds it: a role on a restricted namespace admits no bot
+    without a live direct grant on its token's own subject, so listing it opens nothing.
+    Anyone else reads the roles whose namespace its view reaches."""
+    seen = credentials.View(
+        org_wide=True,
+        platform=authz.is_platform_admin(info),
+        admits=lambda ns: in_view(ns, view),
+    )
+    return credentials.bot_roles_in_view(ns_roles, seen)

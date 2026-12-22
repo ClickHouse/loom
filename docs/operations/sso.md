@@ -674,9 +674,10 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   `loom call /v1/admin/bots.list`, which names another org only to answer 403. Each
   bot's roles, the sources that map its identity labels and its use over the last 24
   hours keep to the org admin's view, as do the delegations the tab reads from
-  `delegation.list` (scope `org`): a restricted namespace it cannot read shows none of
-  them, and nothing marks what was left out. A platform admin's listing shows every
-  role a bot is registered with, and cuts the rest to its view as well. A platform admin disables a bot there (**Disable**), with
+  `delegation.list` (scope `org`): a restricted namespace it cannot read shows none
+  of them, and nothing marks what was left out. A platform admin's listing shows
+  every role a bot is registered with, and cuts the rest to its view as well. A
+  platform admin disables a bot there (**Disable**), with
   `loom call /v1/admin/bots.disable --data '{"name": "…"}'`, or on the host with
   `loom bot disable --name …`; an org admin disables none.
 - Replacing or disabling a bot revokes its tokens up to the next second plus
