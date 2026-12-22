@@ -2924,9 +2924,17 @@ async def _fetchable(f: dict[str, Any], run: Pass, turn: TurnResult) -> bool:
             return False
     except extractors.ExtractorUnavailable as e:
         # The service its format is routed to cannot be read: the whole format waits,
-        # the turn's, not this file's. A released file keeps its record, so the turn
+        # the turn's, not this file's. The first file to find it so asks its check
+        # (`_servable` names the service for that file alone): one confirmed down is held
+        # in this process, as a failed extraction holds it (`_resolve_services`), so the
+        # files routed to it wait out the hold and the turn ends `dependency_hold`; one
+        # that answers fails the turn. A released file keeps its record, so the turn
         # after lists every file and reaches it again.
-        turn.fail("failed", f"extractor_unavailable: {e}"[:200])
+        if e.url and e.url in await dependency_checks.services_down((e.url,)):
+            hold = dependency_holds.hold_service(e.url)  # logged once where it starts
+            turn.set_dependency_hold(hold.record(), stops=False)
+        else:
+            turn.fail("failed", f"extractor_unavailable: {e}"[:200])
         return False
     if _over_size(f):
         give_up(f, turn, "too_large")  # the listing says so
@@ -3222,7 +3230,9 @@ async def _servable(f: dict[str, Any], run: Pass) -> bool:
     """Whether the file can be turned into text here: a native document or deck, or
     an upload or export whose format an extractor service declares. ExtractorUnavailable
     when the service its format is routed to could not be read: down is not the
-    same as not serving the format."""
+    same as not serving the format. It names the service (`url`) for the read that
+    failed alone, which `_fetchable` checks; a later file of the format finds the
+    pass's answer with no service named."""
     mime = str(f.get("mimeType") or "")
     if mime in (GDRIVE_MIME_TYPES["docs"], GDRIVE_MIME_TYPES["slides"]):
         return True
@@ -3236,8 +3246,11 @@ async def _servable(f: dict[str, Any], run: Pass) -> bool:
         else:
             try:
                 run.formats[fmt] = fmt in (await extractors.capabilities(url)).formats
-            except extractors.ExtractorUnavailable:
+            except extractors.ExtractorUnavailable as e:
                 run.formats[fmt] = None
+                raise extractors.ExtractorUnavailable(
+                    f"the extractor for {fmt} could not be read", url=url
+                ) from e
     supported = run.formats[fmt]
     if supported is None:
         raise extractors.ExtractorUnavailable(f"the extractor for {fmt} could not be read")

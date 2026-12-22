@@ -39,7 +39,7 @@ def route_format(job: Mapping[str, Any]) -> str:
 @dataclass(frozen=True)
 class HeldRoutes:
     """The jobs a queue read leaves out for their held extractor service, by the format
-    their route is read by and their media type (`media_type_of`), as
+    their route is read by and their media type (`routing_media_type`), as
     `extractors.endpoint_for` routes them: a format whose own route is held (`own`); a
     format with no route of its own while the default service is held (`by_default`),
     unless a route keyed by the job's media type that is not held takes it (`kept`,

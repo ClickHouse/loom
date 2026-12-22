@@ -68,6 +68,16 @@ _REOPEN = (
     f" version = $7, lease_token = lease_token + 1, row = $8::jsonb WHERE {_KEY}"
     " AND state = 'failed' RETURNING lease_token"
 )
+# The route format of an open job an earlier build queued with none, written once no run
+# holds it, and nothing else of the row (`fill_route_format`). A job another transaction
+# holds is skipped, not waited for, as a take skips it.
+_FILL_ROUTE = (
+    "UPDATE loom.knowledge_jobs j SET row = jsonb_set(j.row, '{route_format}', to_jsonb($4::text))"
+    f" FROM (SELECT org, namespace, ingestion_id FROM loom.knowledge_jobs WHERE {_KEY}"
+    f" AND {OPEN_JOB} AND lease_until < now() AND coalesce(row->>'route_format', '') = ''"
+    " FOR UPDATE SKIP LOCKED) t"
+    " WHERE (j.org, j.namespace, j.ingestion_id) = (t.org, t.namespace, t.ingestion_id)"
+)
 _RENEW = (
     "UPDATE loom.knowledge_jobs SET lease_until = now() + make_interval(secs => $5)"
     f" WHERE {_KEY} AND lease_token = $4 RETURNING 1"
@@ -136,8 +146,8 @@ def _up(lane: Lane) -> str:
     nor among the formats sent to a held default ($6) unless the route of its media type
     takes it ($8), and its "format media-type" pair not a held media type route's ($7)."""
     fmt = f"coalesce(j.row->>'{ingestions.route_column(lane)}', '')"
-    # The media type as `media_type_of` reads it: no parameters, spaces and tabs trimmed,
-    # ASCII letters lowercased whatever the database's locale.
+    # The media type as `routing_media_type` reads it: no parameters, spaces and tabs
+    # trimmed, ASCII letters lowercased whatever the database's locale.
     media = (
         "translate(btrim(split_part(coalesce(j.row->>'content_type', ''), ';', 1), ' ' || chr(9)),"
         " 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')"
@@ -384,6 +394,13 @@ async def reopen(row: dict[str, Any]) -> bool:
         return False
     await project(row)
     return True
+
+
+async def fill_route_format(org: str, namespace: str, ingestion_id: str, route_format: str) -> None:
+    """`route_format` written on the open job an earlier build queued with none, unless a
+    run holds it. Nothing else of the row changes, its version and save time included:
+    the projection, which no queue reads, keeps the one it had."""
+    await _write(_FILL_ROUTE, org, namespace, ingestion_id, route_format)
 
 
 async def earlier_open(row: dict[str, Any]) -> bool:

@@ -106,7 +106,7 @@ def lease_name(ingestion_id: str) -> str:
     return f"knowledge-ingest:{ingestion_id}"
 
 
-# How long a reopen holds the job's lease: a read and one insert.
+# How long a reopen, or a route format's fill, holds the job's lease: a read and one insert.
 _REOPEN_LEASE_S = 30.0  # not a setting: released at once; it bounds a dead holder
 
 
@@ -142,6 +142,36 @@ async def reopen(job: dict[str, Any]) -> bool:
             return False
         await ingestions.insert_ingestion(ingestions.ingestion_row(current, **fields))
         return True
+    finally:
+        await lease.release()
+
+
+async def fill_route_format(job: dict[str, Any]) -> None:
+    """Write the format its route is read by (`job_routes.route_format`) on an open job an
+    earlier build queued with none, which the queue read cannot leave out by its route
+    (`ingestions.held_sql`, `pg_jobs._up`): the next read leaves it out while that route
+    is held, so its namespace offers its next job. Nothing else of the job changes, its
+    `updated_at` included, so its turn in the queue, its namespace's last service and its
+    expiry stay as they were. A job a run holds is left to that run, whose saves write it
+    (`ingest_run._save`)."""
+    route_format = job_routes.route_format(job)
+    if not route_format:
+        return
+    key = (job["org"], job["namespace"], job["ingestion_id"])
+    if pg.enabled():
+        await pg_jobs.fill_route_format(*key, route_format)
+        return
+    lease = await leases.take(lease_name(job["ingestion_id"]), ttl_s=_REOPEN_LEASE_S)
+    if lease is None:
+        return
+    try:
+        # Read again under the lease: a run that held it may have just saved it.
+        with sequential_reads():
+            current = await ingestions.get_ingestion(*key)
+        if current is None or current["state"] not in OPEN_STATES or current["route_format"]:
+            return
+        row = ingestions.ingestion_row(current, route_format=route_format)
+        await ingestions.insert_ingestion({**row, "updated_at": current["updated_at"]})
     finally:
         await lease.release()
 
@@ -226,14 +256,17 @@ async def offered(
     route_of: Callable[[dict[str, Any]], str],
     probing: set[str],
 ) -> Offered:
-    """`due`'s candidates, one queue statement, less those passed over in memory with no
-    lease, read or write: a job whose route (`route_of`) is held, which the read could not
-    leave out (an earlier build queued it, or the hold began after the read), and a job of
-    a route whose hold ran out with no answer since (`dependency_holds.service_released`)
-    past the first one the read offered. `probing` holds the routes of the runs in flight,
-    whose jobs the read leaves out while such a run asks the service whether it is back,
-    and gains the route of each such first job kept. So a hold's end lets one job ask the
-    service, and the rest wait for its answer or its renewed hold."""
+    """`due`'s candidates, one queue statement, less those passed over with no run: a job
+    whose route (`route_of`) is held, which the read could not leave out (an earlier build
+    queued it, or the hold began after the read), and a job of a route whose hold ran out
+    with no answer since (`dependency_holds.service_released`) past the first one the read
+    offered. `probing` holds the routes of the runs in flight, whose jobs the read leaves
+    out while such a run asks the service whether it is back, and gains the route of each
+    such first job kept. So a hold's end lets one job ask the service, and the rest wait
+    for its answer or its renewed hold. A job passed over is not leased, read or written,
+    except one with no value in the column the read leaves a route out by (an earlier
+    build queued it): its route format is written (`fill_route_format`), so the next read
+    leaves it out and its namespace offers its next job."""
     jobs = await due(
         limit, stale_after_s=stale_after_s, refused=refused, lane=lane, probing=probing
     )
@@ -241,13 +274,13 @@ async def offered(
     passed: Counter[str] = Counter()
     for job in jobs:
         route = route_of(job)
-        if route and dependency_holds.service_released(route):
-            if route in probing:
-                passed[route] += 1
-                continue
+        released = bool(route) and dependency_holds.service_released(route)
+        if released and route not in probing:
             probing.add(route)
-        elif route and dependency_holds.service_held(route) is not None:
+        elif route and (released or dependency_holds.service_held(route) is not None):
             passed[route] += 1
+            if not job.get(ingestions.route_column(lane)):
+                await fill_route_format(job)
             continue
         kept.append(job)
     return Offered(kept, passed)

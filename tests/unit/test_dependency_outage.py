@@ -12,6 +12,7 @@ import json
 import logging
 import time
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -19,6 +20,7 @@ import pytest
 
 from server.clients import linear
 from server.clients._vendor import NotFound, Unreachable, VendorError
+from server.core import leases
 from server.knowledge.app import (
     dependency_checks,
     dependency_holds,
@@ -37,6 +39,7 @@ from server.knowledge.domain.sources import (
     sync_of_state,
     sync_shown,
 )
+from server.knowledge.store import ingestions
 from server.knowledge.workers import ingest as ingest_worker
 from server.workers import pass_context, registry, supervisor
 from tests.unit.held_routes_fake import held_out
@@ -1218,6 +1221,65 @@ def test_a_sync_file_whose_call_reached_its_service_is_given_up_while_it_stays_d
     assert _counts(detail) == {"item": 0, "dependency": 1, "queued": 0}
 
 
+def test_a_sync_turn_holds_again_while_its_extractor_s_capabilities_cannot_be_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch, clock: _Clock
+) -> None:
+    """A service still down after its hold ends holds the files routed to it again when
+    the next pass cannot read its capabilities: the check confirms it, the hold renews
+    (with a doubled backoff just after the last one ended, from the first a sync interval
+    later), each turn ends `dependency_hold` and not `failed`, and no file of the route
+    is downloaded until the service answers."""
+    asked = _down(monkeypatch, "extractor")
+    world.files = [_file("pdf1", PDF, "2026-01-01T00:00:00.000Z", size="14")]
+    world.extract_errors["pdf1"] = extractors.ExtractorUnavailable("no answer", url=_PDF_ROUTE)
+    asyncio.run(source_sync.run_sync())
+    first = dependency_holds.service_held(_PDF_ROUTE)
+    assert first is not None and first.backoff_s == failures.HOLD_FIRST_S
+    world.extractor_down = True
+    clock.t += failures.HOLD_FIRST_S + 1  # the hold ended; the service is still down
+    for _ in range(2):  # past the hold, then while the renewed one runs
+        asyncio.run(source_sync.run_sync())
+        detail = _detail(world)
+        assert detail["status"] == "dependency_hold", detail.get("error")
+        assert detail["dependency_hold"]["dependency"] == "extractor"
+        assert detail["file_waits"] == {}
+    renewed = dependency_holds.service_held(_PDF_ROUTE)
+    assert renewed is not None and renewed.backoff_s == 2 * failures.HOLD_FIRST_S
+    assert asked == ["extractor", "extractor"], "the renewed hold is asked of no check"
+    assert world.capability_calls == 2 and _downloads(world, "pdf1") == 1
+    clock.t += registry.worker_spec(source_sync.WORKER).interval_seconds
+    asyncio.run(source_sync.run_sync())
+    assert _detail(world)["status"] == "dependency_hold"
+    later = dependency_holds.service_held(_PDF_ROUTE)
+    assert later is not None and later.backoff_s == failures.HOLD_FIRST_S
+    assert _downloads(world, "pdf1") == 1
+
+    world.extractor_down = False
+    world.extract_errors.clear()
+    clock.t += failures.HOLD_MAX_S + 1
+    asyncio.run(source_sync.run_sync())
+    assert _detail(world)["status"] == "ok" and _uri("pdf1", "file") in world.docs
+
+
+def test_an_extractor_whose_capabilities_cannot_be_read_but_answers_its_check_fails_the_turn(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A service whose capabilities read fails but which answers its check is no outage:
+    the turn ends `failed`, nothing is held, and the format's other files ask no second
+    check in the pass."""
+    asked = _down(monkeypatch)
+    world.extractor_down = True
+    world.files = [
+        _file("pdf1", PDF, "2026-01-01T00:00:00.000Z", size="14"),
+        _file("pdf2", PDF, "2026-01-02T00:00:00.000Z", size="14"),
+    ]
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world)
+    assert detail["status"] == "failed" and "extractor_unavailable" in detail["error"]
+    assert asked == ["extractor"] and dependency_holds.service_held(_PDF_ROUTE) is None
+    assert _downloads(world, "pdf1") == _downloads(world, "pdf2") == 0
+
+
 def test_an_extractor_failure_is_checked_at_the_service_it_came_from(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1665,12 +1727,29 @@ class _Queue:
     first job its held routes leave in, in the order the statement sorts them. Every job
     is its own source. `take_and_run` runs a PDF to `ready`; a Word job asks the service
     at `word`, which is down, so its run holds the service again and goes back to
-    pending."""
+    pending. A job read or written outside a run (`get_ingestion`, `insert_ingestion`) is
+    read pending and written whole, under a lease nobody else holds."""
 
     def __init__(self, jobs: dict[str, list[dict[str, Any]]], word: str) -> None:
         self.jobs, self.word = jobs, word
         self.reads: list[int] = []
         self.taken: list[str] = []
+        self.read: dict[str, dict[str, Any]] = {}
+        self.written: list[dict[str, Any]] = []
+
+    def _job(self, namespace: str, ingestion_id: str) -> dict[str, Any]:
+        return next(j for j in self.jobs[namespace] if j["ingestion_id"] == ingestion_id)
+
+    async def get_ingestion(self, org: str, namespace: str, ingestion_id: str) -> Any:
+        job = self._job(namespace, ingestion_id)
+        stored = {"source_uri": job["ingestion_id"], "upload_id": "u", "sha256": "a" * 64}
+        row = ingestions.ingestion_row({**job, **stored, "state": "pending"})
+        self.read[ingestion_id] = row
+        return dict(row)
+
+    async def insert_ingestion(self, row: dict[str, Any]) -> None:
+        self.written.append(row)
+        self._job(row["namespace"], row["ingestion_id"])["route_format"] = row["route_format"]
 
     async def due(self, limit: int, *, held: Any, **_: Any) -> list[dict[str, Any]]:
         self.reads.append(limit)
@@ -1697,7 +1776,6 @@ def word_queue(monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> Any:
     and PDFs to another."""
     from server.core import org_registry
     from server.knowledge.app import ingest_run
-    from server.knowledge.store import ingestions
 
     settings_override(
         document_extractor_url="http://word:9000",
@@ -1710,11 +1788,23 @@ def word_queue(monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> Any:
     def install(jobs: dict[str, list[dict[str, Any]]]) -> _Queue:
         queue = _Queue(jobs, "http://word:9000")
         monkeypatch.setattr(ingestions, "due", queue.due)
+        monkeypatch.setattr(ingestions, "get_ingestion", queue.get_ingestion)
+        monkeypatch.setattr(ingestions, "insert_ingestion", queue.insert_ingestion)
+        monkeypatch.setattr(leases, "take", _free_lease)
         monkeypatch.setattr(ingest_run, "take_and_run", queue.take_and_run)
         monkeypatch.setattr(org_registry, "work_refused", refused)
         return queue
 
     return install
+
+
+async def _free_lease(name: str, **_: Any) -> Any:
+    """A lease nobody else holds."""
+
+    async def release() -> None:
+        return None
+
+    return SimpleNamespace(name=name, release=release)
 
 
 def _ingest_pass() -> dict[str, Any]:
@@ -1744,6 +1834,37 @@ def test_jobs_waiting_for_a_held_route_take_no_lease_and_no_turn_of_another_name
     dependency_holds.service_answered("http://word:9000")
     _ingest_pass()
     assert (queue.taken[-1], queue.reads[-1]) == ("ns0/f0.docx", 8)
+
+
+def test_jobs_an_earlier_build_queued_on_a_held_route_keep_no_namespace_waiting(
+    word_queue: Any,
+) -> None:
+    """Nine namespaces each come first with a Word file an earlier build queued with no
+    route format, routed to the held service, ahead of another's PDF. The queue read
+    cannot leave them out, so the first pass passes over the eight it read and writes
+    their route format, nothing else of them changed; the next read leaves those out, and
+    the PDF runs at the next pass. No Word job is run."""
+    older = {f"ns{n}": [{**_queued(f"ns{n}", "f.docx"), "route_format": ""}] for n in range(9)}
+    queue = word_queue({**older, "late": [_queued("late", "deck.pdf")]})
+    dependency_holds.hold_service("http://word:9000")
+
+    passed = {"passed_over": 8, "held_route": "word:9000"}
+    assert _ingest_pass() == {"ran": 0, "state": "", **passed}
+    assert [r["namespace"] for r in queue.written] == [f"ns{n}" for n in range(8)]
+    assert _ingest_pass() == {
+        "ran": 1,
+        "state": "ready",
+        "passed_over": 1,
+        "held_route": "word:9000",
+    }
+    assert queue.taken == ["late/deck.pdf"]
+    assert {j["route_format"] for n in range(9) for j in queue.jobs[f"ns{n}"]} == {"docx"}
+    for row in queue.written:  # its route format alone changed, as a new version
+        read = queue.read[row["ingestion_id"]]
+        assert row["version"] > read["version"]
+        assert {**row, "version": 0} == {**read, "route_format": "docx", "version": 0}
+    assert _ingest_pass()["passed_over"] == 0, "the read leaves them all out"
+    assert len(queue.written) == 9
 
 
 def test_a_namespace_s_pdf_behind_its_held_word_files_runs_while_the_hold_renews(

@@ -292,6 +292,48 @@ async def test_the_queue_leaves_out_the_jobs_routed_to_a_held_service(dsn: str, 
         assert bool(held) == (len(up) < len(jobs)), case
 
 
+async def test_a_job_an_earlier_build_queued_is_written_its_route_format_once_no_run_holds_it(
+    dsn: str,
+) -> None:
+    """A job an earlier build queued with no route format key is written the one its
+    route is read by, its version and save time kept, so the queue leaves it out while
+    that route is held; a job a run holds and an ended one are not written."""
+    from server.core.document_formats import KNOWN_FORMATS
+    from server.knowledge.app import ingest_jobs
+    from server.knowledge.domain import job_routes
+    from server.knowledge.store import pg_jobs
+
+    older = await _job("acme", namespace="older", source_uri="up://a", filename="a.docx")
+    leased = await _job("acme", namespace="leased", source_uri="up://b", filename="b.docx")
+    ended = await _job("acme", namespace="ended", source_uri="up://c", filename="c.docx")
+    await pg.execute("UPDATE loom.knowledge_jobs SET row = row - 'route_format'")
+    await pg.execute("UPDATE loom.knowledge_jobs SET state = 'ready' WHERE namespace = 'ended'")
+    assert await pg_jobs.take(*_key(leased), ttl_s=60) is not None
+    before = await pg.fetchrow(
+        "SELECT version, updated_at FROM loom.knowledge_jobs WHERE ingestion_id = $1",
+        older["ingestion_id"],
+    )
+    for job in (older, leased, ended):
+        await ingest_jobs.fill_route_format(job)
+
+    async def route_format(job: dict[str, Any]) -> str | None:
+        return await pg.fetchval(
+            "SELECT row->>'route_format' FROM loom.knowledge_jobs WHERE ingestion_id = $1",
+            job["ingestion_id"],
+        )
+
+    assert [await route_format(j) for j in (older, leased, ended)] == ["docx", None, None]
+    after = await pg.fetchrow(
+        "SELECT version, updated_at FROM loom.knowledge_jobs WHERE ingestion_id = $1",
+        older["ingestion_id"],
+    )
+    assert dict(after) == dict(before)
+    held = job_routes.held_routes({"http://word"}, {}, "http://word", KNOWN_FORMATS)
+    assert await pg_jobs.due(10, stale_after_s=120, refused=[], held=held) == []
+    rows = await pg_jobs.due(10, stale_after_s=120, refused=[])
+    assert [j["ingestion_id"] for j in rows] == [older["ingestion_id"]]
+
+
 # ---- the transcribe lane --------------------------------------------------------------
 
 

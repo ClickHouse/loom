@@ -1629,7 +1629,7 @@ async def _hold(
     the service's return: the job waits for as long as its route stays down, and holds no
     other route's work meanwhile (`dependency_holds.service_held`). The queue read leaves
     out the jobs of a held route, and the worker passes over one the read could not leave
-    out with no lease, read or write (`ingest_jobs.offered`). So of a held route's jobs
+    out with no run (`ingest_jobs.offered`). So of a held route's jobs
     only two kinds come here: the run that called its service, one a hold period in this
     process (the first job read once a hold ends asks the service again), and a run that
     read its job before the hold began (`_route_held` in `run`), which took the job's

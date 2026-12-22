@@ -726,6 +726,23 @@ def test_a_route_key_that_names_no_format_is_refused_at_load(key: str) -> None:
         Settings(document_extractors_json=json.dumps({key: "http://x"}))
 
 
+@pytest.mark.parametrize(
+    ("key", "routed"),
+    [
+        ("text/csv\u00a0", "text/csv"),
+        ("\ntext/csv", "text/csv"),
+        ("TEXT/MAR\u212aDOWN", "text/markdown"),
+    ],
+)
+def test_a_route_key_an_earlier_build_loaded_still_loads(key: str, routed: str) -> None:
+    """A key an earlier build accepted, with whitespace past spaces and tabs around it or
+    a capital beyond ASCII in it, still loads and routes its media type."""
+    from server.settings import Settings
+
+    loaded = Settings(document_extractors_json=json.dumps({key: "http://x"}))
+    assert loaded.document_extractor_routes() == {routed: "http://x"}
+
+
 def test_two_spellings_of_one_media_type_route_are_refused_at_load() -> None:
     from server.settings import Settings
 

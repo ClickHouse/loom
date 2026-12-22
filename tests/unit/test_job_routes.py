@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from server.core.document_formats import KNOWN_FORMATS, media_type_of
+from server.core.document_formats import KNOWN_FORMATS, format_of, route_key, routing_media_type
 from server.knowledge.app import dependency_holds, extractors, ingest_jobs, ingest_run
 from server.knowledge.domain import job_routes
 from server.knowledge.store import ingestions
@@ -64,9 +64,23 @@ def test_no_route_held_leaves_out_nothing(settings_override: Any) -> None:
     ],
 )
 def test_a_media_type_is_read_as_the_queue_statements_read_it(given: str, read: str) -> None:
-    """The router's reading of a media type (`media_type_of`) is the queue statements':
-    its parameters dropped, spaces and tabs trimmed, ASCII letters lowercased."""
-    assert media_type_of(given) == read
+    """The router's reading of a media type (`routing_media_type`) is the queue
+    statements': its parameters dropped, spaces and tabs trimmed, ASCII letters
+    lowercased."""
+    assert routing_media_type(given) == read
+
+
+@pytest.mark.parametrize(
+    "key", ["text/csv\u00a0", "\ntext/csv", "TEXT/CSV", " text/csv; charset=utf-8"]
+)
+def test_a_route_key_and_a_format_read_a_media_type_as_an_earlier_build_did(key: str) -> None:
+    """A route's key and a source's format read a media type with any whitespace trimmed
+    and any letter lowercased, as an earlier build did: a key it accepted still routes,
+    and a source's format is the one it read. The key a padded one normalizes to is
+    plain, so routing matches it alike."""
+    assert route_key(key) == "text/csv" == routing_media_type(route_key(key))
+    assert format_of("upload", key) == "csv"
+    assert route_key("TEXT/MAR\u212aDOWN") == "text/markdown"
 
 
 def _row(n: int, fmt: str, content_type: str, lane: Lane) -> str:

@@ -6,7 +6,7 @@ over the deployments of `CASES` and the media types of `CONTENT_TYPES`."""
 
 from __future__ import annotations
 
-from server.core.document_formats import KNOWN_FORMATS, MEDIA_FORMATS, media_type_of
+from server.core.document_formats import KNOWN_FORMATS, MEDIA_FORMATS, routing_media_type
 from server.knowledge.domain.job_routes import HeldRoutes
 from server.knowledge.store.ingestions import Lane
 
@@ -53,7 +53,7 @@ LANES = {Lane.INGEST: KNOWN_FORMATS, Lane.TRANSCRIBE: MEDIA_FORMATS}
 def held_out(held: HeldRoutes, fmt: str, content_type: str) -> bool:
     """Whether the queue read leaves out a job whose route is read by `fmt` (its
     `route_format`, a transcription's `format`), of `content_type`."""
-    pair = f"{fmt} {media_type_of(content_type)}"
+    pair = f"{fmt} {routing_media_type(content_type)}"
     return (
         fmt in held.own
         or pair in held.by_media

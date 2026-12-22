@@ -66,7 +66,7 @@ def held_sql(held: HeldRoutes, lane: Lane, alias: str, params: dict[str, Any]) -
     """The condition that leaves out the jobs of `lane` (`alias.` its columns) routed to a
     held service (`job_routes.HeldRoutes`), its lists bound in `params`; '1' with none
     held. A job's media type is its `content_type` up to the first `;`, trimmed and
-    lowercased (`media_type_of`)."""
+    lowercased (`routing_media_type`)."""
     if not held:
         return "1"
     params.update(
@@ -76,8 +76,8 @@ def held_sql(held: HeldRoutes, lane: Lane, alias: str, params: dict[str, Any]) -
         held_kept=list(held.kept),
     )
     fmt, a = route_column(lane, alias), f"{alias}." if alias else ""
-    # The media type as `media_type_of` reads it: no parameters, spaces and tabs trimmed,
-    # ASCII letters lowercased (`lower` lowers no other letter).
+    # The media type as `routing_media_type` reads it: no parameters, spaces and tabs
+    # trimmed, ASCII letters lowercased (`lower` lowers no other letter).
     media = f"lower(trimBoth(splitByChar(';', {a}content_type)[1], ' \\t'))"
     pair = f"concat({fmt}, ' ', {media})"
     return (

@@ -34,6 +34,7 @@ from server.core.secrets_at_rest import seal
 from server.knowledge.app import (
     catalog_stats,
     catalog_tags,
+    dependency_holds,
     extractors,
     legal_holds,
     source_gate,
@@ -1565,6 +1566,8 @@ def test_a_write_cut_before_its_chunks_is_done_again(
 
 
 def test_an_extractor_whose_capabilities_cannot_be_read_holds_the_turn(world: _World) -> None:
+    """A service whose capabilities cannot be read and which its check confirms down is
+    held from the first pass: the files routed to it wait, the others are written."""
     world.extractor_down = True
     world.files = [
         _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
@@ -1573,7 +1576,8 @@ def test_an_extractor_whose_capabilities_cannot_be_read_holds_the_turn(world: _W
     for _ in range(4):
         asyncio.run(source_sync.run_sync())
         detail = _detail(world)
-        assert detail["status"] == "failed" and "extractor_unavailable" in detail["error"]
+        assert detail["status"] == "dependency_hold", detail.get("error")
+        assert detail["dependency_hold"]["dependency"] == "extractor"
         # The whole format is down, which is the turn's: no file is given up on.
         assert world.states["decks"]["state_value"] == ""
         assert detail["unconverted"] == 0
@@ -4581,16 +4585,18 @@ def _a_held_pdf_released(world: _World, monkeypatch: pytest.MonkeyPatch) -> None
 def test_a_released_file_keeps_its_record_while_its_extractor_cannot_be_read(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An extractor that cannot be read fails the turn and settles no file: the
-    released file keeps its record, so the turn after lists every file and writes it."""
+    """An extractor that cannot be read holds the turn and settles no file: the
+    released file keeps its record, so the turn after the service answers lists every
+    file and writes it."""
     _a_held_pdf_released(world, monkeypatch)
     world.extractor_down = True
     asyncio.run(source_sync.run_sync())
     detail = _detail(world)
-    assert detail["status"] == "failed" and "extractor_unavailable" in detail["error"]
+    assert detail["status"] == "dependency_hold", detail.get("error")
     assert list(detail["checks_held"]) == ["pdf1"]
     assert _uri("pdf1", "file") not in world.docs
     world.extractor_down = False
+    dependency_holds.service_answered("http://extractor-pdf")
     asyncio.run(source_sync.run_sync())
     assert "modifiedTime >" not in _listings(world)[-1]
     assert _uri("pdf1", "file") in world.docs and "checks_held" not in _detail(world)

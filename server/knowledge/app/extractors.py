@@ -32,7 +32,7 @@ import httpx
 
 from server.clients._http import new_client
 from server.core.ch import set_query_tag
-from server.core.document_formats import MEDIA_FORMATS, media_type_of, routed_format_of
+from server.core.document_formats import MEDIA_FORMATS, routed_format_of, routing_media_type
 from server.knowledge.app import dependency_holds
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.extract import (
@@ -163,9 +163,10 @@ def endpoint_for(fmt: str, media_type: str = "") -> str:
     """The base URL of the service `fmt` goes to, or '' when none is set. A
     media type's route applies only to a source of that media type's format.
     Audio and video take only a route of their own, never
-    LOOM_DOCUMENT_EXTRACTOR_URL: a document extractor transcribes nothing."""
+    LOOM_DOCUMENT_EXTRACTOR_URL: a document extractor transcribes nothing. The media type
+    is read as the queue statements read a job's (`routing_media_type`)."""
     routes = settings.document_extractor_routes()
-    media = media_type_of(media_type)
+    media = routing_media_type(media_type)
     by_media = routes.get(media) if routed_format_of(media) == fmt else None
     default = "" if fmt in MEDIA_FORMATS else settings.document_extractor_url
     return (routes.get(fmt) or by_media or default).rstrip("/")

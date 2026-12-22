@@ -349,17 +349,19 @@ format no extractor takes is.
   (`ingest_jobs.held_routes`): by that format, or by the job's media type where a route
   keyed by a media type takes a format with no route of its own, as
   `extractors.endpoint_for` routes it; the media type is read as routing reads it
-  (`media_type_of`: parameters dropped, spaces and tabs trimmed, ASCII letters
+  (`routing_media_type`: parameters dropped, spaces and tabs trimmed, ASCII letters
   lowercased). A pass reads the queue in one statement under either store, the held
   routes bound as four short lists of formats and format and media type pairs
   (`ingestions.held_sql`, `pg_jobs._up`), none while no route is held. Such a job is
   left out after its source's pick, so its source's later jobs still wait behind it, and
   its namespace offers its next due job on a route that is up, in the same pass however
   many of its jobs, or of other namespaces', wait for the held one. A job the read could
-  not leave out, one an earlier build queued with no route format
-  ([rolling upgrades](rolling-upgrades.md) rule 633) or one read before the hold began,
-  is passed over in memory with no lease, read or write, so it stays `pending` as it was
-  (`ingest_jobs.offered`). The pass's outcome counts the jobs passed over
+  not leave out is passed over with no run (`ingest_jobs.offered`). One read before the
+  hold began stays as it was. One an earlier build queued with no route format
+  ([rolling upgrades](rolling-upgrades.md) rule 633) is written the one it lacks, under
+  its lease and with nothing else changed (`ingest_jobs.fill_route_format`), so the next
+  read leaves it out and its namespace offers its next job, however many namespaces such
+  jobs lead. The pass's outcome counts the jobs passed over
   (`passed_over`) and names the held routes' hosts (`held_route`). Once a hold ends, the
   queue offers the route's jobs again and each process starts one of them, which asks
   the service. Any answer of the service ends that release and the rest follow: its
@@ -390,9 +392,12 @@ format no extractor takes is.
   the process confirmed, fetches no more items in any of its legs. A turn that left
   files for an extractor service's hold ends `dependency_hold` too, with the files it
   wrote, unless a file failed on its own: it then ends `failed` with that file's error.
-  Only item failures, dependency failures while the dependency served other items, and
-  calls that reached a held extractor service count toward the three passes after which
-  an item is given up.
+  A turn that cannot read the capabilities of the service a format is routed to asks
+  that service's outage check once: down, the service is held as after a failed
+  extraction, again by each pass that finds it still down, and the format's files wait
+  (`source_sync._fetchable`); up, the turn ends `failed`. Only item failures,
+  dependency failures while the dependency served other items, and calls that reached a
+  held extractor service count toward the three passes after which an item is given up.
 - **The sync pass** a shared hold stops starts no other source and marks itself behind,
   so the next pass runs after `knowledge_source_sync_held_interval_seconds` (60 s), not
   the sync interval or its idle interval. A pass that left files for an extractor

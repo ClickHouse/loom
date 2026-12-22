@@ -14183,19 +14183,24 @@ in ClickHouse as before.
      out the jobs routed to a held extractor service by that format and the job's media
      type. N-1 queues jobs without it, and its saves of a job write it '' under
      ClickHouse and leave the key out under Postgres. N's ingest queue read cannot leave
-     such a row out: while a service it is routed to is held, a namespace whose next due
-     job is one offers it, the worker passes it over in memory as before, and that
-     namespace's jobs on other routes wait behind it until the hold ends, so such rows
-     can wait one per namespace behind a held route until they drain. N fills the field
-     when it runs or retries such a job. The transcribe lane reads the `format` column,
-     which both builds write, so its jobs are left out under both. N-1's saves write
-     `failure_class` the same way, '' under ClickHouse and no key under Postgres, so a
-     held job N-1 saves reads back as `item`. N reads a media type with only spaces and
-     tabs trimmed and only ASCII letters lowercased, as both queue statements do, so a
-     media type padded with other whitespace or holding a non-ASCII capital letter can
-     go to another service on N than on N-1. Nothing else changes: N-1 reads neither the
+     such a row out, so an N pass that passes one over for its held route writes the field
+     on it (`ingest_jobs.fill_route_format`): under ClickHouse a version row under the
+     job's lease, its `updated_at` kept; under Postgres the row's key, once no run holds
+     it. Nothing else of the job changes, and the next read leaves it out, so its
+     namespace offers its next job. N also fills the field when it runs or retries such a
+     job; an N-1 save drops it again, and N writes it once more. The transcribe lane reads
+     the `format` column, which both builds write, so its jobs are left out under both.
+     N-1's saves write `failure_class` the same way, '' under ClickHouse and no key under
+     Postgres, so a held job N-1 saves reads back as `item`. N's routing reads a source's
+     media type with only spaces and tabs trimmed and only ASCII letters lowercased, as
+     both queue statements do (`routing_media_type`), so a media type padded with other
+     whitespace or holding a non-ASCII capital letter, which N-1 matched to a route keyed
+     by that media type, goes to its format's route or the default on N. A route's key
+     and a source's format read a media type as on N-1, so a configuration N-1 loaded
+     loads on N and a source keeps its format. Nothing else changes: N-1 reads neither the
      columns nor the keys, and a rollback leaves values nothing reads.
-     `tests/unit/test_job_routes.py`, `tests/unit/test_dependency_outage.py` and
+     `tests/unit/test_job_routes.py`, `tests/unit/test_knowledge_extractors.py`,
+     `tests/unit/test_dependency_outage.py` and
      `tests/integration/test_knowledge_job_leases_pg.py` check N's side; the
      mixed-version gate does not check this rule.
 

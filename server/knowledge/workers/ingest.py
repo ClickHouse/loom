@@ -14,9 +14,10 @@ store outage holds this process's passes (`dependency_holds`), a pass takes no j
 queue read leaves out the jobs routed to an extractor service this process holds, so
 each namespace offers its next job on a route that is up (`ingest_jobs.due`). A
 candidate the read could not leave out (an earlier build queued it, or the hold began
-after the read) is passed over with no lease, read or write, as is a second job of a
-route whose hold just ended, whose first job asks the service whether it is back
-(`ingest_jobs.offered`); the pass's outcome counts them and names their routes' hosts.
+after the read) is passed over with no run, as is a second job of a route whose hold just
+ended, whose first job asks the service whether it is back (`ingest_jobs.offered`); one
+an earlier build queued is written the route format it lacks, so the next read leaves it
+out. The pass's outcome counts them and names their routes' hosts.
 """
 
 from __future__ import annotations
