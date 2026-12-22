@@ -1,7 +1,7 @@
-"""A chat platform held in memory: conversations, members, messages, people, posts with
-their payload and metadata, private posts, marks, acks and an event queue. Tests drive it
-through `emit`, `conversations`, `members_of`, `messages`, `people`, the `*_error`
-fields, `posts`, `marks` and `lookups`."""
+"""A chat platform held in memory: conversations, messages, people, posts with their
+payload and metadata, private posts, marks, acks and an event queue. Tests drive it
+through `emit`, `conversations`, `messages`, `people`, the `*_error` fields, `posts`,
+`marks` and `lookups`."""
 
 from __future__ import annotations
 
@@ -67,8 +67,6 @@ class MemoryPlatform:
     # A conversation not listed is a direct conversation with the app.
     conversations: dict[str, ConversationInfo] = field(default_factory=dict)
     conversation_error: PlatformError | None = None
-    members_of: dict[str, list[str]] = field(default_factory=dict)
-    members_error: PlatformError | None = None
     posts: list[MemoryPost] = field(default_factory=list)
     marks: list[tuple[MessageRef, str]] = field(default_factory=list)
     acks: list[PlatformEvent] = field(default_factory=list)
@@ -102,12 +100,6 @@ class MemoryPlatform:
         if self.conversation_error is not None:
             raise self.conversation_error
         return self.conversations.get(ref.conversation, DIRECT)
-
-    async def members(self, ref: ConversationRef) -> list[str]:
-        self.lookups["members"] += 1
-        if self.members_error is not None:
-            raise self.members_error
-        return list(self.members_of.get(ref.conversation, []))
 
     def render(self, doc: ir.Document) -> ir.Payload:
         return render(doc)

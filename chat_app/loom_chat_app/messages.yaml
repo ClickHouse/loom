@@ -29,7 +29,7 @@
     help: " For help: #help."
     request_id: "chat-0123456789abcdef01234567"
 - id: unavailable
-  trigger: Loom failed the question with no next step, or answered with no text
+  trigger: Loom failed the question with no next step, answered with no text, or refused the app's own setup when asked to confirm the asker
   visibility: thread
   template:
     - text: "The assistant is unavailable right now; try again in a minute."
@@ -58,7 +58,7 @@
   template:
     - text: "I don't answer in conversations shared with other organisations."
 - id: check_failed
-  trigger: The platform did not answer the lookup of the conversation or its members
+  trigger: The platform did not answer the lookup of the conversation
   visibility: private
   template:
     - text: "I couldn't check this conversation; please try again."

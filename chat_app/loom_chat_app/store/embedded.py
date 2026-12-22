@@ -24,6 +24,7 @@ from loom_chat_app.store.base import (
     POSTED_MAX,
     REPLAYED,
     TURN_COLUMNS,
+    DueTurns,
     NewTurn,
     PersonVerdict,
     State,
@@ -644,13 +645,18 @@ class EmbeddedStore:
     async def counts(self) -> StoreCounts:
         def counts(db: sqlite3.Connection, now: datetime) -> StoreCounts:
             rows = db.execute("SELECT state, count(*) FROM chat_turns GROUP BY state").fetchall()
-            oldest, due = db.execute(
-                "SELECT min(next_attempt_at), count(*) FROM chat_turns "
+            return StoreCounts({row[0]: row[1] for row in rows})
+
+        return await self._run(counts)
+
+    async def due(self) -> DueTurns:
+        def due(db: sqlite3.Connection, now: datetime) -> DueTurns:
+            turns, oldest = db.execute(
+                "SELECT count(*), min(next_attempt_at) FROM chat_turns "
                 "WHERE state IN ('stored', 'admitted') AND next_attempt_at <= ?",
                 (iso(now),),
             ).fetchone()
             first = _time(oldest)
-            lag = 0.0 if first is None else (now - first).total_seconds()
-            return StoreCounts({row[0]: row[1] for row in rows}, lag, due)
+            return DueTurns(turns, 0.0 if first is None else (now - first).total_seconds())
 
-        return await self._run(counts)
+        return await self._run(due)

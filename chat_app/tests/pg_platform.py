@@ -80,9 +80,6 @@ class PgPlatform:
     async def conversation(self, ref: ConversationRef) -> ConversationInfo:
         return DIRECT
 
-    async def members(self, ref: ConversationRef) -> list[str]:
-        return []
-
     async def post_private(self, target: Target, user_id: str, payload: ir.Rendered) -> None:
         raise NotImplementedError("a direct conversation takes no private post")
 

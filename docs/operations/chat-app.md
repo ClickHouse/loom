@@ -28,9 +28,12 @@ sent with the app's token and `X-Loom-On-Behalf-Of` reports `acting_for_mode: st
 once both steps are done. Either way, Loom's ledger row of an answer names the person as
 the subject and the chat app as the party that asked.
 
-Without step 1 Loom ignores the acting-for header, and the app refuses every mapped
-person: each reads that the assistant is unavailable, the turn settles with the reason
-`not_trusted_caller`, and the app logs a `not_trusted_caller` error line.
+Without step 1 Loom ignores the acting-for header. Under `identity.required_grant` (the
+default) the app then refuses every mapped person: each reads that the assistant is
+unavailable, the turn settles with the reason `not_trusted_caller`, and the app logs a
+`grant_check_failed` error line with that reason. With `required_grant: false` the app
+asks Loom nothing before the answer, so every answer runs as the app itself, with the
+app's reach and no person on the ledger: do step 1 before you turn it off.
 
 ## The platform app
 
@@ -159,8 +162,12 @@ Without `--adapter` it uses the config's adapter. An unknown adapter, entry or v
 Alert on `loom.chat_app.misconfigured_turns{reason}`. It counts each turn Loom refused
 as misconfigured, such as a token Loom will not let act for a person, or a person Loom
 cannot resolve. The asker's note says the team has been told; this counter is how the
-team is told. Alert too on any `not_trusted_caller` error line: Loom does not list the
-app's subject as a trusted caller, and every mapped person is refused.
+team is told. Alert too on any `grant_check_failed` error line: Loom refused the app's
+own setup, and every mapped person is refused. Its reason names why:
+`not_trusted_caller` (Loom does not list the app's subject as a trusted caller),
+`whoami_refused` (Loom refuses the acting-for header from the app's token, such as a
+strict caller's delegated token), `not_authenticated` (Loom refuses the app's token) or
+`contract_too_old` (Loom sends no `holds_own_grant`).
 
 `loom.chat_app.refusals{reason}` counts the turns refused for their conversation, their
 person or a limit; a rise in `queue_wait` or `per_person` says the limits are too tight

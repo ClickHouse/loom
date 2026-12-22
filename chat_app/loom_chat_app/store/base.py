@@ -79,8 +79,12 @@ TURN_COLUMNS: tuple[str, ...] = tuple(f.name for f in fields(Turn) if f.name != 
 @dataclass(frozen=True)
 class StoreCounts:
     by_state: Mapping[State, int]
-    oldest_due_s: float  # the oldest due open turn's wait since its next_attempt_at
-    due: int  # open turns whose next attempt is due: waiting for a pass
+
+
+@dataclass(frozen=True)
+class DueTurns:
+    turns: int  # open turns whose next attempt is due: waiting for a pass
+    oldest_s: float  # the oldest one's wait since its next_attempt_at
 
 
 class StoreUnavailable(Exception):
@@ -203,3 +207,6 @@ class Store(Protocol):
         """Delete turns and fallback feedback rows older than the retention."""
 
     async def counts(self) -> StoreCounts: ...
+
+    async def due(self) -> DueTurns:
+        """The open turns due for a pass, read over the open turns only."""

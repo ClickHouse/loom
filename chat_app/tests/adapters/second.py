@@ -3,8 +3,8 @@ its own message keys, a 500-character text limit, a body of its own shape and po
 metadata kept beside the posts rather than on them. The core suite runs on both.
 
 Tests drive it as they drive the first: `messages`, `people`, `person_error`,
-`conversations`, `members_of`, `posts`, `marks` and `acks`. Importing the module
-registers it under its name.
+`conversations`, `posts`, `marks` and `acks`. Importing the module registers it under its
+name.
 """
 
 from __future__ import annotations
@@ -48,7 +48,6 @@ class SecondPlatform:
     people: dict[str, Person] = field(default_factory=dict)
     person_error: PlatformError | None = None
     conversations: dict[str, ConversationInfo] = field(default_factory=dict)
-    members_of: dict[str, list[str]] = field(default_factory=dict)
     posts: list[MemoryPost] = field(default_factory=list)  # what the test reads
     marks: list[tuple[MessageRef, str]] = field(default_factory=list)
     acks: list[PlatformEvent] = field(default_factory=list)
@@ -79,9 +78,6 @@ class SecondPlatform:
 
     async def conversation(self, ref: ConversationRef) -> ConversationInfo:
         return self.conversations.get(ref.conversation, DIRECT)
-
-    async def members(self, ref: ConversationRef) -> list[str]:
-        return list(self.members_of.get(ref.conversation, []))
 
     def render(self, doc: ir.Document) -> ir.Payload:
         return render(doc)

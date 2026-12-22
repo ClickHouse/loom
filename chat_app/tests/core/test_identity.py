@@ -99,22 +99,30 @@ async def test_a_bot_the_config_does_not_list_starts_no_turn(
             "Your account can't use this app. For help: #help.",
         ),
         (
-            {},
-            (403, {"code": "AUTH_INSUFFICIENT", "reason": "subject_refused"}),
-            ("refused", "subject_refused"),
-            "Your account can't use this app. For help: #help.",
-        ),
-        (
             {"holds_own_grant": False},
             None,
             ("refused", "no_grant"),
             "You don't have access to any source I answer from yet; ask for access. "
             "For help: #help.",
         ),
+        # The app's own setup, never the person: each is logged as an error.
+        (
+            {},
+            # The body `/v1/whoami` sends for an acting-for header the token may not send.
+            (403, {"code": "AUTH_INSUFFICIENT", "message": "a strict caller acts for a person"}),
+            ("error", "whoami_refused"),
+            None,
+        ),
+        (
+            {"authenticated": False, "subject": ABSENT, "impersonated_by": ABSENT},
+            None,
+            ("error", "not_authenticated"),
+            None,
+        ),
         (
             {"impersonated_by": ""},
             None,
-            ("unavailable", "not_trusted_caller"),
+            ("error", "not_trusted_caller"),
             None,
         ),
         (
@@ -124,7 +132,14 @@ async def test_a_bot_the_config_does_not_list_starts_no_turn(
             None,
         ),
     ],
-    ids=["acted_for_refused", "subject_refused", "no_grant", "untrusted", "contract_too_old"],
+    ids=[
+        "acted_for_refused",
+        "no_grant",
+        "whoami_refused",
+        "not_authenticated",
+        "untrusted",
+        "contract_too_old",
+    ],
 )
 @embedded
 async def test_a_person_loom_does_not_confirm_is_refused_before_the_answer_is_asked(
@@ -151,8 +166,9 @@ async def test_a_person_loom_does_not_confirm_is_refused_before_the_answer_is_as
     assert note.text == expected
     assert fake_loom.requests == []
     assert [a["X-Loom-On-Behalf-Of"] for a in fake_loom.who_asked] == ["member-1@example.com"]
-    logged = capsys.readouterr().err
-    assert ('"event": "not_trusted_caller"' in logged) == (done.reason == "not_trusted_caller")
+    logged = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    failed = [line["reason"] for line in logged if line["event"] == "grant_check_failed"]
+    assert failed == ([] if text else [done.reason])
 
 
 @pytest.mark.parametrize(

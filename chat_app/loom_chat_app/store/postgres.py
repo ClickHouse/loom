@@ -20,6 +20,7 @@ from loom_chat_app.store.base import (
     POSTED_MAX,
     REPLAYED,
     TURN_COLUMNS,
+    DueTurns,
     NewTurn,
     PersonVerdict,
     State,
@@ -255,8 +256,8 @@ DELETE FROM chat_feedback_fallback WHERE (run_id, voter) IN (
 """
 
 _DUE = """
-SELECT coalesce(extract(epoch FROM now() - min(next_attempt_at)), 0)::float8 AS oldest,
-       count(*) AS due
+SELECT count(*) AS turns,
+       coalesce(extract(epoch FROM now() - min(next_attempt_at)), 0)::float8 AS oldest
 FROM chat_turns
 WHERE state IN ('stored', 'admitted') AND next_attempt_at <= now()
 """
@@ -537,6 +538,9 @@ class PostgresStore:
     async def counts(self) -> StoreCounts:
         async with self._conn() as conn:
             rows = await conn.fetch("SELECT state, count(*) AS n FROM chat_turns GROUP BY state")
-            due = await conn.fetchrow(_DUE)
-        by_state = {row["state"]: row["n"] for row in rows}
-        return StoreCounts(by_state, float(due["oldest"]), int(due["due"]))
+        return StoreCounts({row["state"]: row["n"] for row in rows})
+
+    async def due(self) -> DueTurns:
+        async with self._conn() as conn:
+            row = await conn.fetchrow(_DUE)
+        return DueTurns(int(row["turns"]), float(row["oldest"]))

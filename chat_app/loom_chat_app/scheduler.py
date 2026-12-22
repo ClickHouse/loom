@@ -1,5 +1,5 @@
 """The replica's loops: two pickers, lease renewal, the reaper, the expiry of turns that
-waited too long for a slot, the retention sweep and the store gauges, until a drain.
+waited too long for a slot, the retention sweep and the gauges, until a drain.
 
 The admission picker leases stored turns, up to `inflight_per_replica` at once, and
 takes no slot: a turn's checks and first signals reach the asker while every slot is
@@ -31,7 +31,10 @@ _IDLE_S = 0.5
 # How long a failed pick waits before the next.
 _PICK_RETRY_S = 1.0
 _SWEEP_EVERY_S = 3600.0
-_GAUGES_EVERY_S = 5.0
+# The turns by state need a count of the whole table; the due turns, read over the open
+# turns only, follow the queue closely.
+_GAUGES_EVERY_S = 15.0
+_QUEUE_GAUGES_EVERY_S = 5.0
 _EXPIRE_EVERY_S = 5.0
 _OPEN_STATES: tuple[State, ...] = ("stored", "admitted", "running")
 
@@ -68,6 +71,7 @@ class Scheduler:
             self._every(lambda: _EXPIRE_EVERY_S, self._expire),
             self._every(lambda: _SWEEP_EVERY_S, self._sweep, first=True),
             self._every(lambda: _GAUGES_EVERY_S, self._gauges, first=True),
+            self._every(lambda: _QUEUE_GAUGES_EVERY_S, self._queue_gauges, first=True),
         ]
         self._background = [asyncio.create_task(loop) for loop in loops]
         await asyncio.gather(*self._pickers, *self._background, return_exceptions=True)
@@ -101,7 +105,8 @@ class Scheduler:
         drained = asyncio.ensure_future(self._draining.wait())
         try:
             while not self._draining.is_set():
-                if self._slots.full if slotted else len(tasks) >= limit:
+                busy = self._slots.full if slotted else len(tasks) >= limit
+                if busy:
                     await asyncio.wait({*tasks, drained}, return_when=asyncio.FIRST_COMPLETED)
                     continue
                 if slotted:
@@ -190,6 +195,9 @@ class Scheduler:
         for state in _OPEN_STATES:
             metrics.OPEN_TURNS.set(counts.by_state.get(state, 0), {"state": state})
         metrics.DEAD_TURNS.set(counts.by_state.get("dead", 0))
+
+    async def _queue_gauges(self) -> None:
+        due = await self._store.due()
         metrics.IN_FLIGHT.set(self._slots.in_use)
-        metrics.QUEUED.set(counts.due)
-        metrics.STORE_LAG.set(counts.oldest_due_s)
+        metrics.QUEUED.set(due.turns)
+        metrics.STORE_LAG.set(due.oldest_s)

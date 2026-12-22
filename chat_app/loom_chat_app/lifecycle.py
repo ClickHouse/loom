@@ -6,8 +6,9 @@ passes then run the turn's checks (`Runner._checks`): the conversation, the pers
 question and, for a mapped person, Loom's confirmation that it acts for them. A refused
 turn gets the app's own sentence, and no answer is asked for. The checks read through
 caches, so the answering pass repeats them without new calls, and refuses with the same
-sentence when a fact changed between the passes. Only the admission pass, on a turn's
-first lease, counts the question against its person's limit.
+sentence when a fact changed between the passes. Only the admission pass counts the
+question against its person's limit, in every attempt: the count leaves the turn's own
+row out, so a turn whose earlier pass ended before or after the count is counted once.
 
 The answering pass asks Loom under the turn's request id, and posts nothing until the
 answer is whole: its citations checked and its completion read. Every post goes through
@@ -102,7 +103,7 @@ class Runner:
         self.holder = holder
         # The scheduler takes one before it leases a turn for its answering pass.
         self.slots = limits.Slots(cfg.limits.inflight_per_replica)
-        self.caches = admission.Caches()
+        self.conversations = admission.ConversationCache()
         self.grants = identity.GrantCache()
 
     def answer_target(self, turn: Turn) -> Target:
@@ -164,7 +165,7 @@ class Runner:
         check refused or skipped the turn and settled it. The confirmation `/v1/whoami`
         is the only Loom call among them, and runs after every platform check."""
         ref = ConversationRef(turn.workspace, turn.conversation)
-        facts = await admission.admit(self.adapter, ref, caches=self.caches)
+        facts = await admission.admit(self.adapter, ref, cache=self.conversations)
         if isinstance(facts, Refused):
             await self._refuse(turn, facts, self._known_kind(turn))
             return None
@@ -186,9 +187,8 @@ class Runner:
         if len(asked.text) > limits.MAX_MESSAGE_CHARS:
             await self._refuse(turn, _TOO_LONG, facts.kind)
             return None
-        # Counted once: a retried or reaped turn's later passes are not its first lease.
-        first = turn.was == "stored" and turn.attempts == 1
-        if first and not await self._within_limit(turn, facts.kind):
+        # Counted in every admission pass: an earlier pass may have ended before its count.
+        if turn.was == "stored" and not await self._within_limit(turn, facts.kind):
             return None
         if isinstance(decision, identity.Mapped):
             confirmed = await identity.confirm_grant(
@@ -204,9 +204,13 @@ class Runner:
                 )
                 return None
             if isinstance(confirmed, Refused):
-                if confirmed.reason == "not_trusted_caller":
-                    rid = turn.request_id
-                    logs.error("not_trusted_caller", turn_id=turn.turn_id, request_id=rid)
+                if confirmed.entry == "unavailable":  # the app's side, never the person's
+                    logs.error(
+                        "grant_check_failed",
+                        turn_id=turn.turn_id,
+                        request_id=turn.request_id,
+                        reason=confirmed.reason,
+                    )
                 await self._refuse(turn, confirmed, facts.kind)
                 return None
         automation = isinstance(decision, identity.Automation)
@@ -275,7 +279,7 @@ class Runner:
 
     def _known_kind(self, turn: Turn) -> ConversationKind | None:
         """The conversation's kind as admission last read it, if it still holds it."""
-        info = self.caches.conversations.get(ConversationRef(turn.workspace, turn.conversation))
+        info = self.conversations.get(ConversationRef(turn.workspace, turn.conversation))
         return info.kind if info is not None else None
 
     async def _answer(self, turn: Turn, ctx: TurnContext) -> None:

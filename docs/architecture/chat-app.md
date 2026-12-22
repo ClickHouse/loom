@@ -134,9 +134,7 @@ asked for. A check that refuses posts the entry named below and settles the turn
    refuses with `check_failed` (reason `conversation_lookup`): an unchecked conversation
    is never admitted. A direct conversation of several people refuses with `group_dm`.
    One shared with, or pending to, another organisation refuses with
-   `shared_conversation` (reason `external`). A direct conversation reads no members: its
-   other party is the asker. In any other conversation the members are read, and each
-   member's guest flag until the first guest; a failed lookup refuses as above.
+   `shared_conversation` (reason `external`). No member of the conversation is read.
 2. **Person** (`identity.decide`, see [Asking for the person](#asking-for-the-person)). A
    bot the config does not list settles `skipped` with no post; a deactivated person
    refuses with `revoked`, a guest of the workspace with `guest_refused`, and a person
@@ -145,17 +143,16 @@ asked for. A check that refuses posts the entry named below and settles the turn
 4. **Question.** The question is read from the platform again; a deleted one settles
    `skipped` with the reason `question_gone` and no post. One over 20,000 characters
    refuses with `question_too_long` (outcome `too_long`).
-5. **Questions per person**, in the admission pass of a turn's first lease only (see
-   [Limits](#limits)).
+5. **Questions per person**, in every admission pass (see [Limits](#limits)).
 6. **Grant**, for a mapped person under `identity.required_grant` (`identity.confirm_grant`).
 
 The one Loom call among the checks is the grant's `/v1/whoami`, after every platform
-check. What a lookup answered is cached per process: a conversation and its members for
-600 seconds, a member's guest flag for 3,600, a person (in the adapter) for 600 and a
-confirmed grant for 600. A refusal is never cached, so a fixed lookup is read again. So
-the answering pass repeats the checks with no new call in the common case, and refuses
-with the same entry when a fact changed between the passes. A refusal the asker reads
-privately goes to them alone in any conversation but a direct one (see
+check. What a lookup answered is cached per process, at most 10,000 entries each: a
+conversation for 600 seconds, a person (in the adapter) for 600 and a confirmed grant
+for 600. A failed lookup and a refused grant are never cached, so they are read again.
+So the answering pass repeats the checks with no new call in the common case, and
+refuses with the same entry when a fact changed between the passes. A refusal the asker
+reads privately goes to them alone in any conversation but a direct one (see
 [Messages](#messages)).
 
 ## Order
@@ -263,22 +260,33 @@ A failed user lookup is retried like any retryable platform error.
 Under `identity.required_grant` (the default), the first question of a mapped person
 asks `/v1/whoami` acting for them, and Loom's answer decides:
 
-| `/v1/whoami` answered                            | The turn                                                                              |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------- |
-| `impersonated_by` other than the app's subject   | `unavailable`; outcome `unavailable`, reason `not_trusted_caller`, logged as an error |
-| `acted_for_active: false`                        | `revoked`; reason `acted_for_refused`                                                 |
-| `403 AUTH_INSUFFICIENT`                          | `revoked`; reason `subject_refused`                                                   |
-| no `holds_own_grant` (a Loom too old to send it) | `unavailable`; outcome `error`, reason `contract_too_old`                             |
-| `holds_own_grant: null`, or no answer            | back to `stored` after 30 seconds, reason `whoami`                                    |
-| `holds_own_grant: false`                         | `no_grant`; reason `no_grant`                                                         |
-| `holds_own_grant: true`                          | confirmed and cached for 600 seconds                                                  |
+| `/v1/whoami` answered                            | The turn                                                 |
+| ------------------------------------------------ | -------------------------------------------------------- |
+| `403`                                            | `unavailable`; reason `whoami_refused`                   |
+| `authenticated: false`                           | `unavailable`; reason `not_authenticated`                |
+| `impersonated_by` other than the app's subject   | `unavailable`; reason `not_trusted_caller`               |
+| `acted_for_active: false`                        | `revoked`; outcome `refused`, reason `acted_for_refused` |
+| no `holds_own_grant` (a Loom too old to send it) | `unavailable`; reason `contract_too_old`                 |
+| `holds_own_grant: null`, or no answer            | back to `stored` after 30 seconds, reason `whoami`       |
+| `holds_own_grant: false`                         | `no_grant`; outcome `refused`, reason `no_grant`         |
+| `holds_own_grant: true`                          | confirmed and cached for 600 seconds                     |
+
+An `unavailable` row is the app's own setup, never the person's: the turn settles with
+the outcome `error`, and the app logs a `grant_check_failed` error line with the reason.
+`/v1/whoami` answers `403` only for an acting-for header the app's token may not send,
+such as a strict caller's delegated token, never for the person's state, which it
+reports in `acted_for_active`; `authenticated: false` means Loom refused the app's own
+token.
 
 `impersonated_by` names the app only when Loom honours its acting-for, that is when the
 app's subject is a trusted caller. `holds_own_grant` says whether the person holds a
 grant of their own, not one through a group or everyone, on a namespace of the app's
 token. A grant revoked within the cached 600 seconds is still refused by Loom, which
 checks the person on every answer. Without `required_grant` nothing is asked before the
-answer, and the chat route still refuses a person Loom revoked.
+answer, and the chat route still refuses a person Loom revoked. Nothing then checks that
+Loom honours the app's acting-for: a Loom that does not list the app's subject as a
+trusted caller ignores the header and runs every answer as the app itself, with the
+app's reach and no person on the ledger.
 
 Under `identity.unmapped: service`, `chat-app serve` first asks Loom whether answering
 an unmapped person as the app is safe (`config.live_checks`), and refuses to start with
@@ -319,9 +327,10 @@ past it.
   window gets `per_person_notice` and the mark `ui.marks.limited`, a later one only the
   mark, and both settle `failed` with the outcome `rate_limited` and the reason
   `limited_notice` or `per_person`. A limited question is never answered later, so a
-  notice or mark the platform refused is logged and the turn still settles. A turn is
-  counted only in the admission pass of its first lease, so a retried or reaped turn is
-  never counted twice.
+  notice or mark the platform refused is logged and the turn still settles. Every
+  admission pass counts, so a turn whose earlier pass ended before its count, after a
+  retryable failure, a lapsed lease or a lost store, is still counted; the count leaves
+  the turn's own row out, so a pass run again never counts it twice.
 - **Longest question.** 20,000 characters (`limits.MAX_MESSAGE_CHARS`).
 
 ## Posting only verified answers
@@ -404,8 +413,7 @@ The first chat platform's adapter, `slack`:
 - **Conversations.** `conversation` reads `conversations.info`: a direct conversation,
   one of several people, a private or a public channel, and shared when it is shared
   with, or pending to, another organisation. A direct conversation is also shared when
-  its other party is a stranger to the workspace or belongs to another one. `members`
-  reads `conversations.members` in pages of 1,000, at most 20, and fails past them.
+  its other party is a stranger to the workspace or belongs to another one.
 - **Private posts and marks.** `post_private` posts with `chat.postEphemeral`, which only
   the asker sees, in the question's thread. `mark` adds a reaction to the question, and
   a reaction already there is no failure.
@@ -462,12 +470,12 @@ or nothing.
 | --------------------- | ---------- | ----------------------------------------------------------------------------------- |
 | `answer`              | `thread`   | Loom's answer, once the stream completed, with its numbered sources                 |
 | `loom_failure`        | `thread`   | Loom refused or failed the question with a next step for the asker                  |
-| `unavailable`         | `thread`   | Loom failed with no next step, answered with no text, or ignores the acting-for     |
+| `unavailable`         | `thread`   | Loom failed with no next step, answered with no text, or refused the app's setup    |
 | `lost_answer`         | `thread`   | Loom answered 409 `completed` and no answer post of the turn exists                 |
 | `unmapped`            | `private`  | the platform has no verified email for the asker in the config's domains            |
 | `group_dm`            | `private`  | the question was asked in a direct conversation of several people                   |
 | `shared_conversation` | `private`  | the conversation is shared with, or pending to, another organisation                |
-| `check_failed`        | `private`  | the platform did not answer the lookup of the conversation or its members           |
+| `check_failed`        | `private`  | the platform did not answer the lookup of the conversation                          |
 | `guest_refused`       | `private`  | the asker is a guest of the workspace                                               |
 | `revoked`             | `private`  | the platform deactivated the asker, or Loom refuses to act for them                 |
 | `no_grant`            | `private`  | Loom says the asker holds no grant of their own on a namespace the app answers from |

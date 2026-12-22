@@ -3,9 +3,9 @@
 The chat app answers direct messages on a chat platform with Loom's assistant. It runs
 apart from the Loom server and reaches Loom only through the Python SDK
 (`clickhouse-loom`), asking as its own subject acting for the person who asked, once it
-has checked the conversation, the person and its limits. Each chat
-event is stored once as a turn, and turns run in order across replicas. How it works is
-in the [architecture page](../docs/architecture/chat-app.md), and running it on its first
+has checked the conversation, the person and its limits. Each chat event is stored once
+as a turn, and turns run in order across replicas. How it works is in the
+[architecture page](../docs/architecture/chat-app.md), and running it on its first
 platform in [chat app operations](../docs/operations/chat-app.md).
 
 The package contains no Loom server or ClickHouse client code. A platform adapter plugs
@@ -98,9 +98,10 @@ chat-app [--config PATH] [--json] preview ENTRY [--adapter NAME] [--var K=V]
 - `serve` runs one replica: it first runs the checks only Loom can answer, then takes
   the platform's events, answers turns and posts, until SIGTERM or SIGINT. Then it
   drains: no new event or turn is taken, the turns in flight get
-  `store.shutdown_grace_s` to end, the rest go back to the store, and it exits 0. When the platform's event stream ends first, it drains the same way and
-  exits 4. Any other error that ends intake drains the same way and then ends the process
-  with that error. It logs one JSON object per line on stderr, with or without `--json`.
+  `store.shutdown_grace_s` to end, the rest go back to the store, and it exits 0. When
+  the platform's event stream ends first, it drains the same way and exits 4. Any other
+  error that ends intake drains the same way and then ends the process with that error.
+  It logs one JSON object per line on stderr, with or without `--json`.
 - `replay TURN_ID` sends a dead turn back to be answered, with its attempts reset. The
   turn first looks for an answer its last attempt posted, and settles from it without
   asking Loom again. A turn id that names no dead turn exits 1.

@@ -123,7 +123,6 @@ async def test_a_mention_in_a_channel_that_passes_every_check_is_not_set_up_yet(
     make_runner: Callable[..., Runner],
     kind: str,
 ) -> None:
-    platform.members_of["channel-1"] = ["member-1", "member-2"]
     info = ConversationInfo(kind, external=False)  # type: ignore[arg-type]
     done, posts = await refused_in(store, platform, make_runner(), info, kind="mention")
     assert (done.state, done.outcome, done.reason) == ("failed", "misconfigured", "no_audience")
@@ -133,29 +132,18 @@ async def test_a_mention_in_a_channel_that_passes_every_check_is_not_set_up_yet(
     assert fake_loom.requests == [] and fake_loom.who_asked == []
 
 
-async def test_admission_reads_each_lookup_once_and_never_keeps_a_failure() -> None:
+async def test_admission_reads_the_conversation_once_and_never_keeps_a_failure() -> None:
     platform = MemoryPlatform()
     platform.conversations["channel-1"] = ConversationInfo("public", external=False)
-    platform.members_of["channel-1"] = ["member-1", "guest-1", "member-2"]
-    platform.people["guest-1"] = member("guest-1", is_guest=True)
-    caches = admission.Caches()
+    cache = admission.ConversationCache()
     platform.conversation_error = PlatformError("internal_error", retryable=True)
-    assert await admission.admit(platform, REF, caches=caches) == admission.Refused(
+    assert await admission.admit(platform, REF, cache=cache) == admission.Refused(
         "check_failed", "refused", "conversation_lookup"
     )
     platform.conversation_error = None
-    platform.members_error = PlatformError("internal_error", retryable=True)
-    assert isinstance(await admission.admit(platform, REF, caches=caches), admission.Refused)
-    platform.members_error = None
-    facts = await admission.admit(platform, REF, caches=caches)
-    assert facts == admission.ConversationFacts(REF, "public", external=False, has_guests=True)
-    assert await admission.admit(platform, REF, caches=caches) == facts
-    # Each lookup that failed was asked again; the members stop at the first guest.
-    assert platform.lookups == {"conversation": 2, "members": 2, "person": 2}
-
-
-async def test_a_direct_conversation_reads_no_members() -> None:
-    platform = MemoryPlatform()
-    facts = await admission.admit(platform, REF, caches=admission.Caches())
-    assert facts == admission.ConversationFacts(REF, "direct", external=False, has_guests=False)
-    assert platform.lookups == {"conversation": 1}
+    facts = await admission.admit(platform, REF, cache=cache)
+    assert facts == admission.ConversationFacts(REF, "public")
+    assert await admission.admit(platform, REF, cache=cache) == facts
+    # The failed lookup was asked again, the one that answered was not; nothing else is
+    # read, not even a channel's members.
+    assert platform.lookups == {"conversation": 2}

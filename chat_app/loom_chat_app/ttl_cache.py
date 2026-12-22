@@ -1,8 +1,8 @@
-"""A per-process cache whose entries end a fixed time after they were put.
+"""A per-process cache whose entries end a fixed time after they were put, holding at
+most `maxsize` of them.
 
-The admission and identity checks keep what a platform or Loom lookup answered in one,
-so a turn's second pass repeats its checks without new calls. Only a fact that let a
-turn through is put: a refusal is never cached, so a fixed lookup is read again.
+The turn's checks and the platform adapter keep what a lookup answered in one, so a
+turn's second pass repeats its checks without new calls.
 """
 
 from __future__ import annotations

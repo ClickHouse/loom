@@ -149,10 +149,6 @@ class Adapter(Protocol):
         """The conversation's kind and whether it reaches another organisation;
         `PlatformError` when the lookup fails."""
 
-    async def members(self, ref: ConversationRef) -> list[str]:
-        """The user ids of the conversation's members; `PlatformError` when the lookup
-        fails or the conversation has more members than one lookup reads."""
-
     def render(self, doc: ir.Document) -> ir.Payload:
         """The platform payload of a document. Only `inventory.render` calls it, and seals
         what it returns."""

@@ -290,15 +290,17 @@ async def test_a_wait_kept_across_a_requeue_holds_the_put_time(
     assert (await row(store, q)).queued_since == put_time
 
 
-async def test_counts_report_states_and_the_oldest_due_wait(store: Store, backend: Backend) -> None:
+async def test_counts_and_due_report_the_turns_by_state_and_those_due(
+    store: Store, backend: Backend
+) -> None:
     await admitted(store, new("m1"))
     assert await store.put(new("m2", "member-2"))
     backend.clock.advance(10)
     if backend.kind == "postgres":
         await backend.pg("UPDATE chat_turns SET next_attempt_at = now() - interval '10 seconds'")
-    counts = await store.counts()
-    assert dict(counts.by_state) == {"admitted": 1, "stored": 1}
-    assert counts.oldest_due_s >= 9
+    assert dict((await store.counts()).by_state) == {"admitted": 1, "stored": 1}
+    due = await store.due()
+    assert due.turns == 2 and due.oldest_s >= 9
 
 
 async def test_the_embedded_store_refuses_a_sqlite_without_strict_tables(

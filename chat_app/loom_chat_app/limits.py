@@ -10,20 +10,17 @@ slot ran out.
 
 from __future__ import annotations
 
-from typing import Final, Literal
+from typing import Final
 
 # The longest question the app asks, in characters.
 MAX_MESSAGE_CHARS: Final = 20_000
 
-# A question within the person's limit; the first one past it in the window, which
-# gets the notice; or a later one, which is only marked.
-PersonVerdict = Literal["ok", "notice", "mark"]
-
 
 class Slots:
     """The answers one replica runs at once (`limits.inflight_per_replica`). Only the
-    answer picker takes one, before it leases a turn, so a replica whose slots are all
-    held leases nothing and the turn stays in the store for another replica."""
+    answer picker takes one, once `full` is false and before it leases a turn, so a
+    replica whose slots are all held leases nothing and the turn stays in the store for
+    another replica."""
 
     def __init__(self, size: int) -> None:
         self.size = size
@@ -34,8 +31,6 @@ class Slots:
         return self.in_use >= self.size
 
     def take(self) -> None:
-        if self.full:
-            raise RuntimeError("every answer slot is held")
         self.in_use += 1
 
     def release(self) -> None:

@@ -117,7 +117,13 @@ async def confirm_grant(
     namespace the app answers from. A Loom that sends no `acted_for_active` leaves that
     check to the chat route; one that sends no `holds_own_grant` refuses under
     `required`, and an unread one is asked again. Without `required` nothing is asked:
-    the chat route still refuses a person Loom revoked."""
+    the chat route still refuses a person Loom revoked.
+
+    A refusal of the app's own setup, never of the person, reads `unavailable`: Loom
+    refused the app's token (`not_authenticated`) or its acting-for header
+    (`whoami_refused`: `/v1/whoami` answers 403 only for a header the token may not
+    send, never for the person's state), did not act for the person
+    (`not_trusted_caller`), or sent no `holds_own_grant` (`contract_too_old`)."""
     if not required:
         return m
     if cache.get(m.subject) is not None:
@@ -125,12 +131,14 @@ async def confirm_grant(
     try:
         who = await loom.whoami(on_behalf_of=m.subject, request_id=request_id)
     except LoomFailure as f:
-        if f.code == "AUTH_INSUFFICIENT":  # Loom refuses to act for this subject
-            return Refused("revoked", "refused", "subject_refused")
+        if f.status == 403:
+            return Refused("unavailable", "error", "whoami_refused")
         return Retry(GRANT_RETRY_S, "whoami")
+    if who.get("authenticated") is not True:
+        return Refused("unavailable", "error", "not_authenticated")
     if not who.get("impersonated_by") or who.get("impersonated_by") != who.get("subject"):
         # Loom did not act for the person: the app is not one of its trusted callers.
-        return Refused("unavailable", "unavailable", "not_trusted_caller")
+        return Refused("unavailable", "error", "not_trusted_caller")
     if who.get("acted_for_active") is False:
         return Refused("revoked", "refused", "acted_for_refused")
     if "holds_own_grant" not in who:

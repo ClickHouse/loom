@@ -207,7 +207,7 @@ async def test_a_person_whose_entry_expired_is_forgotten_at_the_next_lookup(
     await platform.person("U2")
     now[0] += 300
     await platform.person("U3")
-    assert list(platform._people) == ["U2", "U3"]
+    assert list(platform._people._entries) == ["U2", "U3"]
 
 
 async def test_message_picks_the_reply_by_its_key_not_its_place() -> None:
@@ -421,27 +421,6 @@ async def test_a_direct_conversation_is_shared_when_its_other_party_is_from_else
     info = await adapter(api).conversation(ConversationRef("T1", "D1"))
     assert info == ConversationInfo("direct", external)
     assert api.sent("users.info") == [{"user": "U1"}]
-
-
-async def test_members_are_read_page_by_page_up_to_a_bound() -> None:
-    pages = [
-        ok(members=["U1", "U2"], response_metadata={"next_cursor": "page-2"}),
-        ok(members=["U3"], response_metadata={"next_cursor": ""}),
-    ]
-    api = Api(**{"conversations.members": pages})
-    assert await adapter(api).members(ConversationRef("T1", "C1")) == ["U1", "U2", "U3"]
-    sent = api.sent("conversations.members")
-    assert [(p["limit"], p.get("cursor")) for p in sent] == [("1000", None), ("1000", "page-2")]
-    endless = Api(
-        **{
-            "conversations.members": lambda r: ok(
-                members=["U1"], response_metadata={"next_cursor": "more"}
-            )
-        }
-    )
-    with pytest.raises(PlatformError, match="too_many_members"):
-        await adapter(endless).members(ConversationRef("T1", "C1"))
-    assert len(endless.requests) == 20
 
 
 async def test_a_private_post_goes_to_the_asker_alone_in_the_thread() -> None:

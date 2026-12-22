@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 from conftest import T0, Backend, eventually
 from fake_loom import FakeLoom
-from loom_chat_app.adapters.base import MessageRef
+from loom_chat_app.adapters.base import MessageRef, PlatformError
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.scheduler import Scheduler
@@ -146,23 +146,57 @@ async def test_a_follow_up_behind_the_asker_s_own_held_answer_is_answered_after_
     assert texts(platform) == [BUSY]
 
 
-async def test_a_reaped_turn_s_second_admission_pass_does_not_count_it_again(
-    store: Store, backend: Backend, platform: MemoryPlatform, make_runner: Callable[..., Runner]
+async def test_a_reaped_turn_is_counted_once_and_the_question_after_it_is_limited(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
 ) -> None:
     runner = make_runner(limits={"per_person": {"questions": 1, "window_s": 3600}})
-    reaped = await put(store, platform, "m2", posted_at=at(1))
+    reaped = await put(store, platform, "m1", posted_at=at(0))
     assert await store.pick_stored("replica-gone", TTL) is not None
     await backend.lapse_leases()
     assert await store.reap(max_attempts=5) == [(reaped, "stored")]
-    # A question posted earlier but stored later: counted before the reaped one.
-    earlier = await put(store, platform, "m1", posted_at=at(0))
+    second = await put(store, platform, "m2", posted_at=at(1))
     await admit_all(store, runner)
-    assert (await turn(store, earlier)).state == "admitted"
+    # The count leaves the turn's own row out, so its second pass is not limited by it.
     again = await turn(store, reaped)
     assert (again.state, again.attempts) == ("admitted", 1)
+    limited = await turn(store, second)
+    assert (limited.state, limited.outcome, limited.reason) == (
+        "failed",
+        "rate_limited",
+        "limited_notice",
+    )
     await answer_all(store, runner)
-    assert [(await turn(store, t)).state for t in (earlier, reaped)] == ["posted", "posted"]
-    assert texts(platform) == []
+    assert (await turn(store, reaped)).state == "posted"
+    assert fake_loom.requests == [reaped]
+
+
+async def test_a_question_whose_first_pass_failed_before_its_count_is_counted_in_the_next(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+) -> None:
+    runner = make_runner(limits={"per_person": {"questions": 1, "window_s": 3600}})
+    answered = await put(store, platform, "m1", posted_at=at(0))
+    await admit_all(store, runner)
+    second = await put(store, platform, "m2", posted_at=at(1))
+    platform.person_error = PlatformError("ratelimited", retryable=True)
+    await admit_all(store, runner)
+    waiting = await turn(store, second)
+    assert (waiting.state, waiting.attempts, waiting.reason) == ("stored", 1, "ratelimited")
+    platform.person_error = None
+    await backend.make_due()
+    await admit_all(store, runner)
+    await answer_all(store, runner)
+    done = await turn(store, second)
+    assert (done.state, done.outcome, done.reason) == ("failed", "rate_limited", "limited_notice")
+    assert platform.marks == [(MessageRef("dm-1", "m2"), "hourglass")]
+    assert fake_loom.requests == [answered]
 
 
 async def test_past_the_limit_one_notice_then_marks_and_no_late_answer(
