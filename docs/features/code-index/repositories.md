@@ -414,6 +414,10 @@ must use HTTPS or SSH), before anything is read from the disk, so the answer say
 nothing of what the disk holds
 ([why](../../architecture/security.md#a-path-the-one-user-names)).
 
+On a single-user server the dashboard's **Repositories → Add repository** takes the path
+in its **Repository** field: it asks for no token, an empty **Branch** is the branch the
+checkout is on, and a refused path is shown with the server's reason.
+
 - **What is written as a path.** An absolute path, or `file://` followed by one, whose
   path is percent-decoded. Refused with `BAD_REPO`: a `file` URL with a host
   (`localhost` included), a query or a fragment, a path that starts with `./`, `../`

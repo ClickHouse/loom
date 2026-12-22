@@ -3066,6 +3066,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("chars", ""),
             ("draft", ""),
             ("draft_id", ""),
+            ("fresh", ""),
             ("include_hidden", ""),
             ("include_turns", ""),
             ("items", "items"),
@@ -6005,6 +6006,56 @@ pub enum KnowledgeGetOutputEvidence {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum FreshState {
+    #[serde(rename = "present")]
+    Present,
+    #[serde(rename = "gone")]
+    Gone,
+    #[serde(rename = "moved")]
+    Moved,
+    #[serde(rename = "no_access")]
+    NoAccess,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Fresh {
+    pub read_at: String,
+    pub changed: bool,
+    pub state: FreshState,
+    #[serde(default = "default_fresh_revision")]
+    pub revision: Option<String>,
+    #[serde(default = "default_fresh_source_modified_at")]
+    pub source_modified_at: Option<String>,
+    #[serde(default = "default_fresh_status")]
+    pub status: Option<String>,
+    #[serde(default = "default_fresh_title")]
+    pub title: Option<String>,
+    #[serde(default = "default_fresh_permalink")]
+    pub permalink: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeGetOutputFreshUnavailable {
+    #[serde(rename = "no_binding")]
+    NoBinding,
+    #[serde(rename = "rate_limited")]
+    RateLimited,
+    #[serde(rename = "deadline")]
+    Deadline,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    #[serde(rename = "not_permitted")]
+    NotPermitted,
+    #[serde(rename = "excluded")]
+    Excluded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum KnowledgeGetOutputAuthority {
     #[serde(rename = "primary")]
     Primary,
@@ -6985,6 +7036,23 @@ pub enum FetchItemOutEvidence {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum FetchItemOutFreshUnavailable {
+    #[serde(rename = "no_binding")]
+    NoBinding,
+    #[serde(rename = "rate_limited")]
+    RateLimited,
+    #[serde(rename = "deadline")]
+    Deadline,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    #[serde(rename = "not_permitted")]
+    NotPermitted,
+    #[serde(rename = "excluded")]
+    Excluded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum FetchItemOutAuthority {
     #[serde(rename = "primary")]
     Primary,
@@ -7033,6 +7101,10 @@ pub struct FetchItemOut {
     pub complete: Option<bool>,
     #[serde(default = "default_fetch_item_out_evidence")]
     pub evidence: Option<FetchItemOutEvidence>,
+    #[serde(default = "default_fetch_item_out_fresh")]
+    pub fresh: Option<Fresh>,
+    #[serde(default = "default_fetch_item_out_fresh_unavailable")]
+    pub fresh_unavailable: Option<FetchItemOutFreshUnavailable>,
     #[serde(default = "default_fetch_item_out_found")]
     pub found: Option<bool>,
     pub source_uri: String,
@@ -7171,6 +7243,10 @@ pub struct KnowledgeGetOutput {
     pub complete: Option<bool>,
     #[serde(default = "default_knowledge_get_output_evidence")]
     pub evidence: Option<KnowledgeGetOutputEvidence>,
+    #[serde(default = "default_knowledge_get_output_fresh")]
+    pub fresh: Option<Fresh>,
+    #[serde(default = "default_knowledge_get_output_fresh_unavailable")]
+    pub fresh_unavailable: Option<KnowledgeGetOutputFreshUnavailable>,
     pub found: bool,
     pub source_uri: String,
     #[serde(default = "default_knowledge_get_output_title")]
@@ -7519,6 +7595,12 @@ pub struct KnowledgeGetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub fresh: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub include_hidden: Option<bool>,
     #[serde(
         default,
@@ -7580,6 +7662,7 @@ impl KnowledgeGetInput {
             chars: None,
             reply_unit: None,
             fields: None,
+            fresh: None,
             include_hidden: None,
             include_turns: None,
             turns_cursor: None,
@@ -7691,6 +7774,10 @@ impl KnowledgeGetInput {
     }
     pub fn fields_null(mut self) -> Self {
         self.fields = Some(None);
+        self
+    }
+    pub fn fresh(mut self, fresh: bool) -> Self {
+        self.fresh = Some(fresh);
         self
     }
     pub fn include_hidden(mut self, include_hidden: bool) -> Self {
@@ -133781,6 +133868,27 @@ fn default_knowledge_get_output_complete() -> Option<bool> {
 fn default_knowledge_get_output_evidence() -> Option<KnowledgeGetOutputEvidence> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_fresh_revision() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fresh_source_modified_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fresh_status() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fresh_title() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fresh_permalink() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_fresh() -> Option<Fresh> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_fresh_unavailable() -> Option<KnowledgeGetOutputFreshUnavailable> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_get_output_title() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -134367,6 +134475,12 @@ fn default_fetch_item_out_complete() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_fetch_item_out_evidence() -> Option<FetchItemOutEvidence> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_fresh() -> Option<Fresh> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_fresh_unavailable() -> Option<FetchItemOutFreshUnavailable> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_fetch_item_out_found() -> Option<bool> {

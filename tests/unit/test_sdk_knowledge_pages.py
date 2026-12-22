@@ -299,3 +299,50 @@ def test_get_keeps_one_document_or_none() -> None:
     assert out == doc and "items" not in sent[0][1]
     out, _ = _run([{"found": False, "source_uri": "a.md"}], lambda a: a.knowledge.get("a.md"))
     assert out is None
+
+
+def test_get_and_get_many_send_fresh_only_when_asked() -> None:
+    _, sent = _run([_page("abc", None)], lambda a: a.knowledge.get("a.md", fresh=True))
+    assert sent[0][1]["fresh"] is True
+    _, sent = _run([_page("abc", None)], lambda a: a.knowledge.get("a.md"))
+    assert "fresh" not in sent[0][1]
+    _, sent = _run([_page("ab", 2), _page("cd", None)], lambda a: _pages(a, fresh=True))
+    assert sent[0][1]["fresh"] is True and "fresh" not in sent[1][1]
+    _, sent = _run([_page("abc", None)], _pages)
+    assert "fresh" not in sent[0][1]
+    _, sent = _run(
+        [_items_answer([_item("a.md", "A")])],
+        lambda a: a.knowledge.get_many([{"source_uri": "a.md"}], fresh=True),
+    )
+    assert sent[0][1]["fresh"] is True
+
+
+def test_get_raises_when_fresh_is_not_applied() -> None:
+    """A server a release behind serves the stored copy alone and names `fresh` in
+    `ignored_args`."""
+    stored = {**_page("abc", None), "ignored_args": ["fresh"]}
+    with pytest.raises(NotAppliedError) as raised:
+        _run([stored], lambda a: a.knowledge.get("a.md", fresh=True))
+    assert raised.value.fields == ("fresh",)
+
+
+def test_get_many_keeps_the_fresh_read_of_a_paged_items_first_page() -> None:
+    """Fails when the joined item drops the first page's `fresh`, which a later page does
+    not read again, or takes a later page's."""
+    live = {"read_at": "2026-03-01T12:00:00Z", "changed": True, "state": "present"}
+    paged = {**_page("ab", 2), "namespace": "n", "deferred": False, "fresh": live}
+    last = {**_page("cd", None), "complete": True}
+    out, sent = _run(
+        [_items_answer([paged]), last],
+        lambda a: a.knowledge.get_many([{"source_uri": "a.md"}], fresh=True),
+    )
+    (whole,) = out["items"]
+    assert (whole["content"], whole["fresh"]) == ("abcd", live)
+    assert "fresh" not in sent[1][1]
+    unread = {**paged, "fresh_unavailable": "no_binding"}
+    del unread["fresh"]
+    out, _ = _run(
+        [_items_answer([unread]), last],
+        lambda a: a.knowledge.get_many([{"source_uri": "a.md"}], fresh=True),
+    )
+    assert out["items"][0]["fresh_unavailable"] == "no_binding" and "fresh" not in out["items"][0]

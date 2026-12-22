@@ -578,14 +578,16 @@ Before the sources, the leg retracts the item links that a source
 raced the removal wrote when the removal's last retraction failed or was cut. It takes
 at most a tenth of the leg's time, so a backlog of sources never starves it. Only a
 source whose sync state carries the removal's mark is taken: any other retirement (with
-its namespace, for its owner, a disconnected account) is left alone. The marks cost one
-keyed read per org, counted against the tenth; those not done are taken oldest removal
-first, each under its turn lease, where the source's items are probed and, when any is
-held, retracted, cut at the end of that tenth. A cut lets the lease expire rather than
-releasing it. Once the source holds nothing its mark records the repair done, and later
-passes skip it; a busy lease, a cut retraction or a mark the tenth did not reach marks
-the pass behind ([links](links.md#writing-links)). After the sources, the leg settles
-the governance rows of removed sources.
+its namespace, for its owner, a disconnected account) is left alone. It takes an org at
+a time, its marks one keyed read counted against the tenth, and those not done oldest
+removal first, each under its turn lease, where the source's items are probed and, when
+any is held, retracted, cut at the end of that tenth. A cut lets the lease expire rather
+than releasing it. Once the source holds nothing its mark records the repair done, and
+later passes skip it; a busy lease, a cut retraction or an org the tenth did not reach
+marks the pass behind, and the next pass starts at the org the budget ended in, which the
+worker stores, so a new leader starts there too
+([links](links.md#repairing-a-removed-sources-links)). After the sources, the leg
+settles the governance rows of removed sources.
 
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
 pass's public counts are `removed`, `deferred`, `shortened`, `candidates_cancelled`,

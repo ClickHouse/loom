@@ -3243,6 +3243,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_fetch_max_items: Annotated[int, LIVE] = Field(
         default=20, ge=1, le=FETCH_ITEMS_CEILING
     )
+    # The most documents, 1 to 50, one knowledge.get with `fresh` reads from their sources;
+    # a call naming more is refused with 422 `limit_exceeded`, which names this setting.
+    knowledge_fetch_fresh_max_items: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
     # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
     # source's or namespace's hit score by; a namespace's archived_down_rank_factor
     # overrides it for its hits.
@@ -10363,11 +10366,15 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # served beside the text. Fifteen such runs measured p99 30-39 ms, the map read's own
     # p99 6-8 ms; a replicated store adds the same round trip. Any other document's read
     # keeps the op's budget, `include_turns` or not.
-    # "items": a call of several documents (`items`): a viewer check of each item's
-    # namespace past the call's, then the documents, each read as a read of one is, both
-    # 8 at a time. At the setting's highest 200 items that is 25 rounds of reads at up to
-    # 60 ms each, after the checks. Not measured.
-    "knowledge.get": {"discussion": 50, "turns": 60, "items": 1600},
+    # "items": a call of several documents (`items`) without `fresh`: a viewer check of
+    # each item's namespace past the call's, then the documents, each read as a read of
+    # one is, both 8 at a time. At the setting's highest 200 items that is 25 rounds of
+    # reads at up to 60 ms each, after the checks. Not measured.
+    # "fresh": a read with `fresh`, of one document or of several, that re-read each
+    # document it served from its source: the reads, then one upstream read of each
+    # document served, side by side, each stopped at the default
+    # `knowledge_live_search_timeout_s` (5 s). Not measured.
+    "knowledge.get": {"discussion": 50, "turns": 60, "items": 1600, "fresh": 5100},
     # "directory": a folder (`delimiter`): one aggregation over the keys under the prefix,
     # then up to 500 keyed rows and their chunk counts. Not measured.
     # "deleted": a page of deleted documents (`deleted_only`): the page, its removal

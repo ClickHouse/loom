@@ -8436,6 +8436,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "chars": "",
         "draft": "",
         "draft_id": "",
+        "fresh": "",
         "include_hidden": "",
         "include_turns": "",
         "items": "items",
@@ -21467,6 +21468,7 @@ class KnowledgeGetInput(TypedDict, total=False):
     chars: NotRequired[Optional["CharRange"]]
     reply_unit: NotRequired[Optional[Literal["chars", "passages"]]]
     fields: NotRequired[Optional[list[str]]]
+    fresh: NotRequired[bool]
     include_hidden: NotRequired[bool]
     include_turns: NotRequired[bool]
     turns_cursor: NotRequired[Optional[str]]
@@ -21517,6 +21519,7 @@ class KnowledgeGetBody(TypedDict, total=False):
     chars: NotRequired[Optional["CharRange"]]
     reply_unit: NotRequired[Optional[Literal["chars", "passages"]]]
     fields: NotRequired[Optional[list[str]]]
+    fresh: NotRequired[bool]
     include_hidden: NotRequired[bool]
     include_turns: NotRequired[bool]
     turns_cursor: NotRequired[Optional[str]]
@@ -21533,6 +21536,14 @@ class KnowledgeGetOutput(TypedDict, total=False):
     range: NotRequired[Optional["TextRange"]]
     complete: NotRequired[Optional[bool]]
     evidence: NotRequired[Optional[Literal["complete", "partial"]]]
+    fresh: NotRequired[Optional["Fresh"]]
+    fresh_unavailable: NotRequired[
+        Optional[
+            Literal[
+                "no_binding", "rate_limited", "deadline", "unavailable", "not_permitted", "excluded"
+            ]
+        ]
+    ]
     found: Required[bool]
     source_uri: Required[str]
     title: NotRequired[Optional[str]]
@@ -21603,6 +21614,19 @@ class TextRange(TypedDict, total=False):
     char_end: Required[int]
     line_start: NotRequired[Optional[int]]
     line_end: NotRequired[Optional[int]]
+
+
+class Fresh(TypedDict, total=False):
+    "The item's current state. A `no_access` answer holds nothing else."
+
+    read_at: Required[str]  # date-time as ISO-8601 text
+    changed: Required[bool]
+    state: Required[Literal["present", "gone", "moved", "no_access", "unknown"]]
+    revision: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
+    status: NotRequired[Optional[str]]
+    title: NotRequired[Optional[str]]
+    permalink: NotRequired[Optional[str]]
 
 
 class SyncedFrom(TypedDict, total=False):
@@ -21702,6 +21726,14 @@ class FetchItemOut(TypedDict, total=False):
     range: NotRequired[Optional["TextRange"]]
     complete: NotRequired[Optional[bool]]
     evidence: NotRequired[Optional[Literal["complete", "partial"]]]
+    fresh: NotRequired[Optional["Fresh"]]
+    fresh_unavailable: NotRequired[
+        Optional[
+            Literal[
+                "no_binding", "rate_limited", "deadline", "unavailable", "not_permitted", "excluded"
+            ]
+        ]
+    ]
     found: NotRequired[Optional[bool]]
     source_uri: Required[str]
     title: NotRequired[Optional[str]]

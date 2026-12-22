@@ -321,6 +321,11 @@ process.
   is retryable; `Agent.call` and `Transport.post` raise it too. `knowledge.get` takes
   `known_as_of=` or `revision=` and then returns the whole answer, never `None`
   ([reading a document at a past time](../features/knowledge.md#reading-a-document-at-a-past-time)).
+  `knowledge.get`, `knowledge.get_many` and `knowledge.get_pages` take `fresh=True`, sent
+  only when set (by `get_pages` with its first page alone): each document served also
+  answers `fresh` (its state at its source now, never stored) or `fresh_unavailable`, and
+  an answer from a server that did not apply it raises `NotAppliedError`
+  ([reading a document from its source now](../features/knowledge.md#reading-a-document-from-its-source-now)).
 - **Writing over the revision you read.** `knowledge.add`, `knowledge.upsert` and
   `knowledge.delete` take `expected_revision=`, sent only when given; a
   `knowledge.bulk_add` entry carries it as a key. A write stores only over that live

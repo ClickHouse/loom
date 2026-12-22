@@ -58,9 +58,10 @@ LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
 # which answer it is (`replaced_by` for a renamed address, `your_draft` and `draft` for a
 # document held as a draft, and `as_recorded`, `since` and `history_coverage` on a read at
 # another time, whose answer alone carries them); what says which span of the text it
-# holds and how the read continues (`cut` holds the one continuation); and its
+# holds and how the read continues (`cut` holds the one continuation); its
 # `source_class`, by which the prompt fence tells the text of a document copied from
-# outside Loom (`prompt_fence.fence_untrusted`).
+# outside Loom (`prompt_fence.fence_untrusted`); and, with `fresh`, what the source read
+# now.
 FETCH_ALWAYS: frozenset[str] = frozenset(
     {
         "found",
@@ -81,6 +82,8 @@ FETCH_ALWAYS: frozenset[str] = frozenset(
         "truncated",
         "cut",
         "set_changed",
+        "fresh",
+        "fresh_unavailable",
     }
 )
 
