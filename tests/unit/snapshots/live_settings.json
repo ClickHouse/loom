@@ -541,6 +541,7 @@
  "provider_check_timeout_s",
  "question_precedent_from_agents",
  "question_precedent_min_similarity",
+ "ratelimit_on_error",
  "ratelimit_subject_fraction",
  "read_receipts_enabled",
  "readiness_check_timeout_s",

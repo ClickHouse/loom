@@ -924,8 +924,8 @@ def _init_cost_instruments(meter: Any) -> None:
     # The cost caps' per-process entries (server/observability/budget.py).
     _budget_backoff_served = meter.create_counter(
         name="loom.budget.backoff_served_total",
-        description="Fail-open cost checks answered from a namespace's older spend read, "
-        "since its last read failed",
+        description="Cost checks answered from an older spend read of a namespace or a "
+        "bot, since its last read failed",
         unit="1",
     )
     _budget_unverified = meter.create_counter(

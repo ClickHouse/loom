@@ -26,8 +26,10 @@ The package ships `py.typed` and passes `mypy --strict`.
 
 ## Credentials
 
-The constructor's `profile` names a `loom login` session and its server.
-Otherwise its `base_url` and `api_key` win, and the SDK reads `LOOM_BASE_URL`
+A login the constructor gets as `auth` (`MachineLogin` or `StoredLogin`) is the only
+credential, for `base_url`, else `LOOM_BASE_URL`, else localhost. Otherwise its
+`profile` names a `loom login` session and its server; without either, its `base_url`
+and `api_key` win, and the SDK reads `LOOM_BASE_URL`
 (default `http://localhost:7777`), then `LOOM_API_KEY`, then a bot's
 `LOOM_CLIENT_ID` with its key or workload token (`loom.machine`, tokens of an
 hour, or the bot's shorter maximum, that it renews itself; with `LOOM_DPOP=1` bound to a
@@ -141,7 +143,7 @@ then refuses a key the op never sends, and reading `got["value"]` works as befor
 Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_s=None,
       pacing=True, coalesce_sets=True, ratelimit_max_wait_s=None, auto_run=None,
       retry=None, consumer="", mentor_brief=None, profile=None, session_protection=None,
-      declare_session_protection=False)
+      declare_session_protection=False, auth=None)
 ```
 
 | Argument                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -149,6 +151,7 @@ Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_
 | `org`, `namespace`, `agent` | The identity stamped on every call; see [Identity defaults](#identity-defaults) for what may be left empty. `user_id`, `session_id` and `run_id` are per call (the wire's `"-"` when omitted).                                                                                                                                                                                                                                                                                                                                                                                             |
 | `timeout_s`                 | Per-attempt timeout. Unset, it is 60 s, and an op the server declares a longer client timeout for (`OpSpec.client_timeout_s` in `loom.ops`) waits that long for its answer: 300 s for `memory.redact`, `erasure.request`, `collection.delete`, `knowledge.move`, `knowledge.restore`, `knowledge.source.worker_preview` and `erasure.export`. A set `timeout_s` applies to every op, these included, except in a method that sets its own (`agent.tasks.pull`, `agent.tasks.stream`, `agent.tasks.updates`, `agent.mentor`, `agent.guide`); a per-call `timeout_s` changes one call alone. |
 | `profile`                   | The `loom login` session to use, on the server it signed in to; not combined with `api_key` or another `base_url` ([Credentials](#credentials)).                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `auth`                      | A login object, `MachineLogin` (`loom.machine`) or `StoredLogin` (`loom.credentials`), that is the credential: it sends and renews its own token, and no `api_key`, `LOOM_API_KEY`, bot, session or token file is read. Its server must be the `base_url` (else `LOOM_BASE_URL`, else localhost); a login for another server, or `auth` with `api_key` or `profile`, raises `ValueError` before any request.                                                                                                                                                                               |
 | `consumer`                  | The product this process speaks for; stamped on every body that does not name its own and stored on the ledgers. `""` stamps nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `pacing`                    | Read `X-RateLimit-*`, sleep a refill tick when the budget is at the floor, and wait out a 429 after `Retry-After` (each sleep capped at 5 s) for up to `ratelimit_max_wait_s` (15 s by default) per call. `False` raises `RateLimited` at once.                                                                                                                                                                                                                                                                                                                                            |
 | `retry`                     | A `RetryPolicy` (or a dict of its fields); see [Retries](#retries-and-logging).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -406,10 +409,13 @@ sends no completion, so with `completion` None they may not have been read. The 
 server sends, are skipped, and `loom.done` is read into `completion`. `ask` returns the
 `AssistantAnswer` whole. The generated `client.assistant_ask` op method returns the
 server's output as it is. A refusal raises its typed error before any text, and an `error`
-event after the answer began raises the same way. An answer that began is never resent,
-nor one refused with a 429; a stored login's 401, which comes before the answer starts, is
-sent once more with a fresh token. `read_timeout_s` (300 s) bounds each read, as an answer
-is silent while a tool call runs. `SyncAgent` iterates `stream` blocking.
+event after the answer began raises the same way. A stream that ends before the answer
+began, or before its end, raises a `LoomError` whose `.category` is `dependency`, not
+retryable, as a response that was cut off does: the answer may have run. An answer that
+began is never resent, nor one refused with a 429; a stored login's 401, which comes
+before the answer starts, is sent once more with a fresh token. `read_timeout_s` (300 s)
+bounds each read, as an answer is silent while a tool call runs. `SyncAgent` iterates
+`stream` blocking.
 
 ## Sessions and tools
 

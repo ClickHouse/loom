@@ -1132,6 +1132,35 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it("lists whether each branch takes the trunk's readers, and none for the trunk", async () => {
+    const user = userEvent.setup();
+    const a = actions();
+    a.code.onSetAccess = vi.fn();
+    const admin = { my_role: "admin", my_status: "member" } as const;
+    const [card] = buildCards(
+      [
+        branch({ ...admin, inheritance: "" }),
+        branch({ ...admin, namespace: "code-clickhouse-26-8", branch: "26.8", inheritance: "inherits" }),
+        branch({
+          ...admin,
+          namespace: "code-clickhouse-26-7",
+          branch: "26.7",
+          inheritance: "off",
+          inheritance_blocked_by: "join_policy",
+        }),
+      ],
+      [],
+    );
+    render(<RepositoryCard card={card} busy={null} code={a.code} record={a.record} defaultOpen />);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const list = screen.getByRole("list", { name: "Trunk readers" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["26.8 · Takes the trunk's readers", "26.7 · Keeps its own readers: stricter join rule"]);
+  });
+
   it("a reader never sees Settings or the source's host", () => {
     mount([branch({ my_status: "member", my_role: "viewer" })], [source()]);
     expect(screen.queryByText("Settings")).toBeNull();

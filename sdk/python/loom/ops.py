@@ -12678,6 +12678,7 @@ class CodeRepoAddBranchInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     branch: Required[str]
+    inherits_trunk_access: NotRequired[bool]
 
 
 class CodeRepoAddBranchBody(TypedDict, total=False):
@@ -12686,6 +12687,7 @@ class CodeRepoAddBranchBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     branch: Required[str]
+    inherits_trunk_access: NotRequired[bool]
 
 
 class CodeRepoRemoteBranchesInput(TypedDict, total=False):
@@ -13171,6 +13173,20 @@ class CodeRepoSummary(TypedDict, total=False):
     searchable: NotRequired[bool]
     has_maintainer: NotRequired[bool]
     unreadable_reason: NotRequired[str]
+    inherits_trunk_access: NotRequired[Optional[bool]]
+    inheritance: NotRequired[Literal["", "inherits", "from_upgrade", "off"]]
+    inheritance_blocked_by: NotRequired[
+        Literal[
+            "",
+            "field",
+            "undecided",
+            "classification",
+            "join_policy",
+            "unknown",
+            "several_trunks",
+            "newer_trunk",
+        ]
+    ]
     docs_namespace: NotRequired[str]
     primary_namespace: NotRequired[str]
     bound_trackers: NotRequired[Optional[list[str]]]
@@ -36518,7 +36534,9 @@ class OpsIncidentsOutput(TypedDict, total=False):
 
 class OpsIncident(TypedDict, total=False):
     kind: Required[
-        Literal["readiness", "provider", "worker", "requests", "quota", "source_contract"]
+        Literal[
+            "readiness", "provider", "worker", "requests", "quota", "source_contract", "admission"
+        ]
     ]
     subject: Required[str]
     severity: Required[Literal["warn", "error"]]

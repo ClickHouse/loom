@@ -1,7 +1,8 @@
-"""The admission gates that fail open (the rate limiter, traffic
-classification): each failure is counted per gate, and logged at most once per
-interval with the count since the last line. The transports' gates and the
-routes outside the op registry that draw the same limits share it."""
+"""The admission gate that fails open, traffic classification: an unclassifiable call
+is `interactive`, and each failure is counted per gate and logged at most once per
+interval with the count since the last line. The transports' gates and the routes
+outside the op registry that classify their calls share it. A rate limiter that fails
+does not fail open: `ratelimit_on_error` decides (`server.core.limiter_errors`)."""
 
 from __future__ import annotations
 

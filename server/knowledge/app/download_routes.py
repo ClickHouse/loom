@@ -10,11 +10,13 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
+from server.auth import agents
 from server.auth.authz import check_acted_for, check_authorized
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
@@ -30,6 +32,7 @@ from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.documents import text_download_filename
 from server.knowledge.store import documents as documents_repo
 from server.memory.domain import review_policy
+from server.observability import budget
 from server.operations.base import Role
 from server.settings import settings
 
@@ -70,7 +73,14 @@ async def knowledge_download(
     # knowledge.get's org and credential buckets, once per download, before anything is
     # read; the org's held slot until the stream ends.
     cls = str(getattr(auth, "traffic_class", "") or "") if auth is not None else ""
-    with ratelimit.charged(ratelimit.charge_route("knowledge.get", auth, traffic_class=cls)):
+    charge = ratelimit.charge_route(
+        "knowledge.get",
+        auth,
+        traffic_class=cls,
+        bot=agents.bot_of(auth),
+        person_read=partial(agents.person_read, "knowledge.get", auth, cls),
+    )
+    with ratelimit.charged(charge):
         token_org = ratelimit.caller_org(auth)
         tenant_slots.hold_until_answered(token_org)
         try:
@@ -102,7 +112,10 @@ async def knowledge_download(
             label="knowledge.download",
             traffic_class=cls,
             org_tier=not ratelimit.org_charged(),
+            # The identity the call runs as now, acting-for included, as the op gate reads it.
+            person_read=partial(agents.person_read, "knowledge.get", auth, cls),
         )
+        await budget.admit_bot_of(auth, token_org or org)  # its daily cost, as an op's
         await note_restricted_access(
             auth, op="knowledge.download", org=org, namespace=namespace, transport="http"
         )

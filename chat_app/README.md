@@ -1,0 +1,104 @@
+# Loom chat app
+
+The chat app answers questions posted on a chat platform with Loom's assistant. It runs
+apart from the Loom server and reaches Loom only through the Python SDK
+(`clickhouse-loom`), asking as its own subject. Each chat event is stored once as a turn,
+and turns run in order across replicas. How it works is in the
+[architecture page](../docs/architecture/chat-app.md).
+
+The package contains no Loom server or ClickHouse client code. A platform adapter plugs
+into it under `loom_chat_app/adapters/`; the `testing` adapter keeps a platform in memory
+for the tests.
+
+## Configuration
+
+The app reads one YAML file: `--config PATH`, else `LOOM_CHAT_APP_CONFIG`, else
+`/etc/loom-chat-app/config.yaml`. A static error refuses the file before anything starts,
+with `config refused: <code> at <key>: <detail>` and exit code 2. The message never holds a
+value from the file. The codes are `unreadable`, `not_a_mapping`, `duplicate_key`,
+`unknown_key`, `missing_key`, `out_of_bounds`, `invalid_value` and `unknown_adapter`.
+
+| Key                           | Default                      | Meaning                                                                                       |
+| ----------------------------- | ---------------------------- | --------------------------------------------------------------------------------------------- |
+| `loom.url`                    | required                     | the Loom server, an address without `user:password@`                                          |
+| `loom.org`                    | required                     | the org the app asks in                                                                       |
+| `loom.namespace`              | required                     | the home namespace answers read: printable ASCII with no space at either end                  |
+| `loom.namespaces`             | `[]`                         | further namespaces, at most 100, each under the same rule; checked at load, not sent          |
+| `loom.consumer`               | `loom-chat-app`              | the consumer stamped on each request                                                          |
+| `loom.client_id`              | `""`                         | a bot's client id; with `loom.key_file`, the app signs in as that bot and renews its token    |
+| `loom.key_file`               | none                         | the bot's private key file                                                                    |
+| `loom.token_file`             | none                         | a bearer token another process keeps renewed; read again when the file changes                |
+| `platform.adapter`            | required                     | the platform adapter's name                                                                   |
+| `platform.credential_files`   | `{}`                         | the adapter's credential files by name                                                        |
+| `store.dsn_file`              | none                         | a file holding a Postgres DSN: the shared store, for two or more replicas                     |
+| `store.embedded_file`         | `/var/lib/chat-app/turns.db` | the SQLite file of the embedded store, used without `store.dsn_file`, for exactly one replica |
+| `store.retention_days`        | 7 (1–90)                     | days a turn or a fallback feedback row is kept                                                |
+| `store.lease_ttl_s`           | 30 (3–300)                   | seconds a replica's lease on a turn lasts unless renewed                                      |
+| `store.max_attempts`          | 5 (1–20)                     | attempts before a turn is dead                                                                |
+| `store.shutdown_grace_s`      | 60 (1–600)                   | seconds a stopping replica gives its turns in flight                                          |
+| `limits.inflight_per_replica` | 8 (1–256)                    | turns one replica runs at once in each pass                                                   |
+
+The credential is exactly one of `loom.client_id` with `loom.key_file`, or
+`loom.token_file`, and it is the only one the app sends: no `LOOM_API_KEY`, `loom login`
+session or other credential of the host is read. Files the config names must exist when
+it loads, and are read when used, so a rotated secret is picked up. While the token file
+is empty, not UTF-8, missing, or holds a token the SDK refuses (such as one with a line
+break inside, logged as `token_refused`), the app keeps the token it last read, and asks
+nothing before the first usable one.
+
+```yaml
+loom:
+  url: https://loom.example.com
+  org: acme
+  namespace: handbook
+  client_id: chat-app
+  key_file: /run/secrets/loom-key.pem
+platform:
+  adapter: testing
+store:
+  dsn_file: /run/secrets/chat-store-dsn
+```
+
+## Commands
+
+```text
+chat-app [--config PATH] [--json] replay TURN_ID
+chat-app [--config PATH] [--json] replay --list [--limit N]
+chat-app [--config PATH] [--json] forget --person ID [--workspace W]
+```
+
+- `replay TURN_ID` sends a dead turn back to be answered, with its attempts reset. The
+  turn first looks for an answer its last attempt posted, and settles from it without
+  asking Loom again. A turn id that names no dead turn exits 1.
+- `replay --list` lists dead turns, newest first (`--limit`, 1 to 1000, default 50), then
+  how many it showed of how many there are.
+- `forget --person ID` deletes the person's turns and fallback feedback rows on the
+  configured platform, in every workspace or in `--workspace W`. `ID` is the person's
+  platform member id.
+
+Output is text by default; `--json` prints one JSON object per line instead. The exit
+codes are the same either way: 2 for a config refusal and 3 when the store cannot be
+reached, each with its message on stderr.
+
+## Install
+
+The app installs from its lock (`uv.lock`), which takes the Python SDK from
+`sdk/python/` in this repository: the floor `clickhouse-loom>=1.4` does not guarantee the
+SDK keywords the app uses (`Agent(auth=)` and the assistant's `turn_key=`).
+`.github/workflows/chat-app.yml` builds the wheel and installs it with the lock's
+dependency set.
+
+## Tests
+
+The suite runs every store case on the embedded store, and on Postgres when
+`LOOM_CHAT_APP_TEST_DSN` names one. Each Postgres case uses a schema of its own and drops
+it.
+
+```bash
+docker run -d --name chat-app-pg -e POSTGRES_PASSWORD=chatapp -p 127.0.0.1:55432:5432 postgres:18
+cd chat_app && uv sync --frozen --group test && cd ..
+LOOM_CHAT_APP_TEST_DSN=postgresql://postgres:chatapp@127.0.0.1:55432/postgres \
+  chat_app/.venv/bin/python -m pytest -q chat_app/tests
+chat_app/.venv/bin/ruff check chat_app && chat_app/.venv/bin/mypy --strict chat_app/loom_chat_app
+docker rm -f chat-app-pg
+```
