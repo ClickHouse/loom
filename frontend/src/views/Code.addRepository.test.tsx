@@ -814,7 +814,7 @@ describe("Add repository — a name for the index's namespace", () => {
     // The rule is the field's own error, read after its hint.
     expect(nameField()).toHaveAccessibleDescription(`${NAME_HINT} Empty means the repository's own name. ${NAME_RULE}`);
     expect(addButton()).toBeDisabled();
-    // Enter in a field sends the form whatever the button's state.
+    // The form's own guard: a submit event that reaches it sends nothing either.
     fireEvent.submit(nameField());
     await act(async () => {});
     expect(addCodeRepo).not.toHaveBeenCalled();
@@ -822,12 +822,16 @@ describe("Add repository — a name for the index's namespace", () => {
   });
 
   // `team-` is on the way to `team-widgets`: the rule would be shown at every hyphen typed.
-  it("shows no rule while a hyphen waits for its next part, and still holds the add", async () => {
+  it.each([
+    ["a short part", "team-"],
+    // 55 with the hyphen: one more character fits.
+    ["54 characters", `${"a".repeat(54)}-`],
+  ])("shows no rule while a hyphen after %s waits for its next part, and still holds the add", async (_what, value) => {
     vi.mocked(addCodeRepo).mockResolvedValueOnce(added());
     mount();
     await fillRepo();
     openAdvanced();
-    typeName("team-");
+    typeName(value);
     expect(nameField()).not.toBeInvalid();
     expect(screen.queryByText(NAME_RULE)).toBeNull();
     expect(nameField()).toHaveAccessibleDescription(`${NAME_HINT} Empty means the repository's own name.`);
@@ -836,11 +840,40 @@ describe("Add repository — a name for the index's namespace", () => {
     fireEvent.submit(nameField());
     await act(async () => {});
     expect(addCodeRepo).not.toHaveBeenCalled();
-    typeName("team-widgets");
+    typeName(`${value}w`);
     expect(addButton()).toBeEnabled();
     fireEvent.click(addButton());
     await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
-    expect(sentBody()).toMatchObject({ name: "team-widgets" });
+    expect(sentBody()).toMatchObject({ name: `${value}w` });
+  });
+
+  // Left there, the waiting hyphen is all the form has: the rule says what holds the add.
+  it.each([
+    ["the field is left", () => fireEvent.blur(nameField())],
+    ["Enter is pressed in it", () => fireEvent.keyDown(nameField(), { key: "Enter" })],
+  ])("shows the rule for a waiting hyphen once %s, and hides it at the next change", async (_when, finish) => {
+    mount();
+    await fillRepo();
+    openAdvanced();
+    typeName("team-");
+    expect(screen.queryByText(NAME_RULE)).toBeNull();
+    finish();
+    expect(nameField()).toBeInvalid();
+    expect(nameField()).toHaveAccessibleDescription(`${NAME_HINT} Empty means the repository's own name. ${NAME_RULE}`);
+    expect(addButton()).toBeDisabled();
+    expect(await axeViolations(screen.getByRole("dialog"))).toEqual([]);
+    // Typed on, the text can still become a name: the rule goes, the add stays held.
+    typeName("team-wid-");
+    expect(nameField()).not.toBeInvalid();
+    expect(screen.queryByText(NAME_RULE)).toBeNull();
+    expect(addButton()).toBeDisabled();
+    // A name the server takes shows no rule, however the field is finished with.
+    typeName("team-wid");
+    finish();
+    expect(nameField()).not.toBeInvalid();
+    expect(screen.queryByText(NAME_RULE)).toBeNull();
+    expect(addButton()).toBeEnabled();
+    expect(addCodeRepo).not.toHaveBeenCalled();
   });
 
   it("takes 56 characters, and a refused name that is corrected", async () => {
@@ -858,21 +891,30 @@ describe("Add repository — a name for the index's namespace", () => {
     expect(sentBody()).toMatchObject({ name: "a".repeat(56) });
   });
 
-  it("keeps Advanced open while its name is refused, so the reason stays on screen", async () => {
+  // Typed and clicked, as a person does it: the click on the toggle is what leaves the field.
+  it("keeps Advanced open while its name is refused, and the click that leaves the field puts the rule on screen", async () => {
+    // Leaving the Repository field asks the remote for its branches.
+    vi.mocked(remoteBranches).mockResolvedValue(REMOTE);
+    const user = userEvent.setup();
     mount();
     await fillRepo();
     const advanced = screen.getByRole("button", { name: "Advanced" });
-    fireEvent.click(advanced);
-    typeName("Team");
-    fireEvent.click(advanced);
+    await user.click(advanced);
+    await user.type(nameField(), "team-");
+    expect(nameField()).toHaveFocus();
+    expect(screen.queryByText(NAME_RULE)).toBeNull();
+    await user.click(advanced);
     expect(advanced).toHaveAttribute("aria-expanded", "true");
+    expect(nameField()).toBeInvalid();
     expect(screen.getByText(NAME_RULE)).toBeTruthy();
-    typeName("team");
-    fireEvent.click(advanced);
+    // The hyphen taken back, the name stands and the section closes.
+    await user.type(nameField(), "{Backspace}");
+    expect(screen.queryByText(NAME_RULE)).toBeNull();
+    await user.click(advanced);
     expect(advanced).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByLabelText("Index name")).toBeNull();
     // Closed, the section keeps what was typed.
-    fireEvent.click(advanced);
+    await user.click(advanced);
     expect(nameField()).toHaveValue("team");
   });
 

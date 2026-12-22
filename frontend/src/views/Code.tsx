@@ -1411,6 +1411,9 @@ export function AddRepositoryDialog({
   const [search, setSearch] = useState("");
   const [advanced, setAdvanced] = useState(false);
   const [name, setName] = useState("");
+  // The text of Index name stands as it is: since its last change the field lost the focus
+  // or took Enter.
+  const [nameDone, setNameDone] = useState(false);
   const [prefixes, setPrefixes] = useState("");
   const [exclude, setExclude] = useState("");
   // Indexing knobs: skip generated files, and the compiler-tier producer
@@ -1465,11 +1468,13 @@ export function AddRepositoryDialog({
     : branch.trim();
   const overCap = remote !== null && chosen.length > Math.max(0, remote.cap);
   const cleanName = name.trim();
-  // A name the server would refuse is never sent. The rule is said under the field only for
-  // text that no further typing makes a name: not while a hyphen waits for a next part
-  // there is room for.
+  // A name the server would refuse is never sent. The rule is said under the field for text
+  // that no further typing makes a name, so not while a hyphen waits for a next part there
+  // is room for; and for any refused text that stands, when nothing else on screen would say
+  // what holds the Add button.
   const nameRefused = cleanName !== "" && (cleanName.length > INDEX_NAME_MAX || !INDEX_NAME.test(cleanName));
-  const nameRuleShown = nameRefused && !(INDEX_NAME_SO_FAR.test(cleanName) && cleanName.length < INDEX_NAME_MAX);
+  const nameRuleShown =
+    nameRefused && (nameDone || !(INDEX_NAME_SO_FAR.test(cleanName) && cleanName.length < INDEX_NAME_MAX));
   const valid =
     repoValid &&
     !nameRefused &&
@@ -1869,7 +1874,15 @@ export function AddRepositoryDialog({
                   id="add-name"
                   label="Index name"
                   value={name}
-                  onChange={(v) => setName(v)}
+                  onChange={(v) => {
+                    setName(v);
+                    setNameDone(false);
+                  }}
+                  onBlur={() => setNameDone(true)}
+                  // Add is unavailable for a refused name, so Enter sends nothing: the rule answers it.
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") setNameDone(true);
+                  }}
                   placeholder="team-widgets"
                   {...described("add-name-hint", fieldError("add-name-error", nameRuleShown ? INDEX_NAME_RULE : null))}
                 />
