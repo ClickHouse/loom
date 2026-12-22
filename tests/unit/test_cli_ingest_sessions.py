@@ -1508,14 +1508,21 @@ def test_a_window_carries_the_plugins_project_and_repo_tags(
 
 
 @pytest.mark.parametrize(
-    "remote", ["ci:made/up/more@git.example/acme/api", "/srv/git/acme/api.git"]
+    "remote",
+    [
+        "ci:made/up/more@git.example/acme/api",
+        "/srv/git/acme/api.git",
+        "ssh://ci%2Fteam@git.example/acme/api.git",
+        "[2001:db8::1]@git.example:acme/api.git",
+    ],
 )
 def test_a_window_from_a_checkout_whose_remote_names_no_repository_carries_its_project_tag_alone(
     home: Path, srv: Server, tmp_path: Path, remote: str
 ) -> None:
     """Fails when an imported window carries a `repo:<id>` for a checkout whose remote
-    reduces with an `@` in a part, or is a path on the machine: such a remote names no
-    host/owner/name, so the window is tagged as one from a checkout with no remote."""
+    reduces with an `@` in a part, is a path on the machine, or holds a `/` or a square
+    bracket in the text before its host: such a remote names no host/owner/name, so the
+    window is tagged as one from a checkout with no remote."""
     checkout = tmp_path / "api"
     checkout.mkdir()
     for argv in (["init", "-q"], ["remote", "add", "origin", remote]):
@@ -1525,6 +1532,48 @@ def test_a_window_from_a_checkout_whose_remote_names_no_repository_carries_its_p
     batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
     tags = {b["session_id"]: b["extra_tags"] for b in _queued(srv)}
     assert tags == {"s1": ["source:claude-code", "project:api", f"import-batch:{batch}"]}
+
+
+def test_a_window_whose_shell_names_a_remote_with_a_bracket_before_its_host_carries_its_project_tag_alone(
+    home: Path, srv: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an imported window carries a `repo:<id>` from a `LOOM_REPO_REMOTE`
+    that holds a square bracket in the text before its host, over a checkout whose
+    origin names a repository: the value names none, and the origin is not read in its
+    place."""
+    checkout = tmp_path / "api"
+    checkout.mkdir()
+    for argv in (["init", "-q"], ["remote", "add", "origin", "git@git.example:acme/api.git"]):
+        subprocess.run(["git", *argv], cwd=checkout, check=True, capture_output=True)
+    write_claude_session(home, "s1", _said(4), cwd=str(checkout))
+    monkeypatch.setenv("LOOM_REPO_REMOTE", "ssh://[2001:db8::1]@git.example:2222/acme/api.git")
+    monkeypatch.chdir(checkout)
+    assert _run("--discover", *EXTRACT) == 0
+    batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
+    tags = {b["session_id"]: b["extra_tags"] for b in _queued(srv)}
+    assert tags == {"s1": ["source:claude-code", "project:api", f"import-batch:{batch}"]}
+
+
+def test_the_import_reads_no_other_remote_in_the_place_of_one_that_names_no_repository(
+    tmp_path: Path,
+) -> None:
+    """Fails when the import, in a checkout whose `upstream` holds a percent-encoded
+    `/` in the text before its host, takes the `repo:<id>` of the `origin` that follows
+    it, or of the host after the `@` of the `upstream`: the first remote with a URL is
+    the one read, and it names no repository."""
+    from server.cli import native_memory
+
+    for argv in (
+        ["init", "-q"],
+        ["remote", "add", "origin", "git@git.example:acme/api.git"],
+        ["remote", "add", "upstream", "ssh://ci%2Fteam@git.example/acme/api.git"],
+    ):
+        subprocess.run(["git", *argv], cwd=tmp_path, check=True, capture_output=True)
+    assert native_memory.checkout_remote(tmp_path, {}) == ""
+    subprocess.run(
+        ["git", "remote", "remove", "upstream"], cwd=tmp_path, check=True, capture_output=True
+    )
+    assert native_memory.checkout_remote(tmp_path, {}) == "git@git.example:acme/api.git"
 
 
 def test_the_import_reads_a_checkouts_remote_without_the_user_info_of_its_url(

@@ -134,6 +134,13 @@
           "type": "integer",
           "description": "Characters of the namespace guide in a corpus answer's system block, its heading and fence included, cut at a line break with a note when longer; 0, or a bound too small to hold the heading and the fence, leaves the guide out."
         },
+        "assistant_history_share": {
+          "default": 0.3,
+          "maximum": 0.8,
+          "minimum": 0.05,
+          "type": "number",
+          "description": "Share of assistant_max_context_bytes the caller's earlier messages may fill, counted in UTF-8 bytes; a request's history_budget_chars may only lower it."
+        },
         "assistant_max_context_bytes": {
           "default": 100000,
           "maximum": 1000000,

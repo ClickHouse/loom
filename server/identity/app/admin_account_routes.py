@@ -267,6 +267,8 @@ class BotInput(_Input):
     grants_only_max_role: bot_flags.MaxRole = "viewer"
     # strict: acting for a person reads only what that person may read, within its roles.
     acting_for: bot_flags.ActingFor = "attribution"
+    # Every call that answers content names who will read it (its audience), or is refused.
+    require_audience: bool = False
     # `consented`: it may ask people for consent to read as them (server/auth/consent.py).
     delegation: bot_flags.Delegation = ""
     # Where a person who answers its consent link is sent back; https, matched exactly.
@@ -301,7 +303,9 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     names and the org of a bot that holds its name.
 
     A read-only, grants-only or strict bot is registered once every replica enforces
-    those flags (`ops.capabilities.bot_flags` reads `enforced`), and answers 422 before.
+    those flags (`ops.capabilities.bot_flags` reads `enforced`), and one that requires an
+    audience once every replica runs the migration that enforces it; each answers 422
+    before.
     A replace is the one way to change a bot's flags: it ends the bot's earlier tokens,
     and one that leaves out a flag or attribute the bot carries answers 422 naming each
     unless it sends `clear_flags`. The answer carries the bot's `flags` and their
@@ -342,6 +346,7 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             grants_only=input.grants_only,
             grants_only_max_role=input.grants_only_max_role,
             acting_for=input.acting_for,
+            require_audience=input.require_audience,
             delegation=input.delegation,
             redirect_uris=input.redirect_uris,
             reads_as=input.reads_as,

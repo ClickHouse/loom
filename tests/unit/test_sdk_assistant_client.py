@@ -18,6 +18,7 @@ from loom import (
     AssistantAnswer,
     AssistantCitation,
     AssistantCompletion,
+    AssistantHistoryUsed,
     AssistantNotChecked,
     AssistantProgress,
     AssistantStep,
@@ -929,3 +930,28 @@ def test_progress_yields_each_step_event_and_the_retry_in_stream_order() -> None
     assert len(events) == 5
     answer = events[-1]
     assert isinstance(answer, AssistantAnswer) and answer.text == "Deploys freeze on Fridays."
+
+
+def test_history_labels_and_the_history_budget_are_sent_and_history_used_is_read() -> None:
+    sent: list[httpx.Request] = []
+    used = {"read": 3, "left_out": 2, "cut": 1}
+    stream = _sse(_chunk("Seven."), {"object": "loom.citations", "history_used": used})
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, content=stream)
+
+    history = [
+        {"role": "user", "content": "hi", "name": "Ada", "speaker": "person"},
+        {"role": "assistant", "content": "Hello.", "speaker": "assistant"},
+    ]
+    answer = _collect(_agent(handler), history=history, history_budget_chars=5_000)[-1]
+    assert isinstance(answer, AssistantAnswer)
+    assert answer.history_used == AssistantHistoryUsed(read=3, left_out=2, cut=1)
+    (r,) = sent
+    body = json.loads(r.content)
+    assert body["messages"][:2] == history
+    assert body["loom"] == {"history_budget_chars": 5_000}
+    # A server that predates fitting sends no counts.
+    older = _collect(_agent(lambda r: httpx.Response(200, content=ANSWER)))[-1]
+    assert isinstance(older, AssistantAnswer) and older.history_used is None

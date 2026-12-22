@@ -361,7 +361,7 @@ Bot sign-in is Node-only. `transport.apiKeyHint` reads `bot:<client id>`; pass `
 
 ### Your tokens
 
-`loom.account` (and `bot.account` on an `Agent`) makes, lists and revokes your own tokens, as the dashboard's Settings → Tokens does. A new token is never wider than your own grants. `namespaces` is `"*"` by default: every namespace you belong to, now and later. A list without `"*"` reads exactly those, in read order, each a bare name or `{ namespace, role }`. `ttlDays` defaults to 90, `0` never expires. The token is in the answer once, with `saves_to` and each MCP client's setup in `clients`.
+`loom.account` (and `bot.account` on an `Agent`) makes, lists and revokes your own tokens, as the dashboard's Settings → Tokens does. A new token is never wider than your own grants. `namespaces` is `"*"` by default: every namespace you belong to, now and later. A list without `"*"` reads exactly those, in read order, each a bare name or `{ namespace, role }`. `ttlDays` defaults to 90, `0` never expires. The token is in the answer once, with `saves_to` and each MCP client's setup in `clients`. `toolset` names the MCP listing those setups mount, such as `"context"` or `"coding+context"`; it is a setup, never a grant, and an answer that does not echo it throws `NotAppliedError` whose `answer` holds the token. `personal: true` makes a "My coding agent" token, which acts as you, from a sign-in session.
 
 ```ts
 const loom = new LoomClient({ baseUrl, apiKey });
@@ -371,7 +371,8 @@ const ci = await loom.account.createToken(["support", { namespace: "docs", role:
   role: "writer",
   ttlDays: 30,
 });
-console.log(ci.token, ci.saves_to, ci.expires_at);
+const reader = await loom.account.createToken(["docs"], { name: "reader", toolset: "context" });
+console.log(ci.token, ci.saves_to, ci.expires_at, reader.clients["claude-code"].command);
 for (const t of await loom.account.tokens()) console.log(t.name, t.namespaces, t.revoked_at);
 await loom.account.revokeToken("ci");
 ```

@@ -78,8 +78,9 @@ class TurnIdentity:
 
     prompt_id: str = ""
     tool_call_id: str = ""
-    # The bot the call ran as and the principal its answer reached; '' outside a bound
-    # request, and the audience '' until the reach records it (`Reach.recorded`).
+    # The bot behind the call, by its name, and the principal its answer reached; ''
+    # outside a bound request, and the audience '' until the reach records it
+    # (`Reach.recorded`).
     bot: str = ""
     audience: str = ""
 
@@ -87,9 +88,10 @@ class TurnIdentity:
 def turn_identity() -> TurnIdentity:
     """The turn the call in flight serves, as its caller declared it: the ids
     `invocation` kept after checking each against `naming.DECLARED_ID`, so a malformed
-    id reads '' and never fails the call; and, from the request's bound reach, the bot it
-    ran as and, once the reach records it, the audience its answer reached
-    (`Audience.wire`). '' outside a call."""
+    id reads '' and never fails the call; and, from the request's bound reach, the bot
+    behind the call (`agents.bot_of`, the one its read receipts and its quota name) and,
+    once the reach records it, the audience its answer reached (`Audience.wire`). ''
+    outside a call."""
     from server.auth import reach
     from server.observability import invocation
 
@@ -239,11 +241,12 @@ def _judged_call_read(op_name: str, raw_args: dict[str, Any]) -> dict[str, Any]:
     `operation` names no op, an op whose row keeps no argument (`retains_no_payload`) or
     `policy.check` itself, whose `args` hold a call in turn that no model reads and no
     rule judges, and when they are no object or cannot be read. Of the arguments
-    `policy.check` does not declare, only a key the server reads of any op stays, with a
-    value it reads there (`event_args.declared_args`); an `operation` that names no op
-    is left out too. A judged call sent under another name than `args`, beside
-    `operation` or as its value lands there, and what stays of `operation` is the name
-    of an op."""
+    `policy.check` does not declare, only a key the server reads of any op stays
+    (`event_args.declared_args`), whatever its value: the projection of the row keeps it
+    only with a value the server reads there (`event_args.read_args`). An `operation`
+    that names no op is left out too. A judged call sent under another name than `args`,
+    beside `operation` or as its value lands there, and what stays of `operation` is the
+    name of an op."""
     if op_name != "policy.check":
         return raw_args
     from server.observability.event_args import declared_args, held_args

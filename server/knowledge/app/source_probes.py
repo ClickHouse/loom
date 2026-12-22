@@ -29,6 +29,7 @@ from server.clients._checked_access import CheckedAccess, Credential
 from server.core.errors import BadConfigError
 from server.knowledge.domain import failures, recording_scope
 from server.knowledge.domain import slack as slack_domain
+from server.knowledge.domain.kinds import github
 from server.knowledge.domain.sources import (
     SAMPLE_ITEMS,
     channel_items,
@@ -533,12 +534,11 @@ async def _probe_github(
     the token reads no other."""
     from server.clients import github_issues
     from server.knowledge.app import source_sync_github
-    from server.knowledge.domain.kinds import github
 
     try:
         app = source_sync_github.application(credential if isinstance(credential, str) else "")
     except ValueError:
-        # The fixed sentence, whatever the parser raised: it echoes none of the credential.
+        # The form's own text, which echoes no value, and nothing of the caught error's.
         raise CredentialRefused(
             github.CREDENTIAL_FORM, detail={"reason": "credential_form"}
         ) from None

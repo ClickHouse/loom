@@ -135,6 +135,23 @@ async def test_an_installation_github_does_not_know_or_suspended_is_a_refused_cr
         await github_issues.installation(app)
 
 
+@pytest.mark.parametrize("status", [403, 404])
+async def test_a_refused_installation_s_text_is_its_status_and_none_of_the_error_s(
+    app: github_feed.Application, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """Fails when the refusal keeps the text of the error it replaces."""
+
+    async def refused_in_words(*_: Any, **__: Any) -> Any:
+        error = github_issues.NotFound if status == 404 else github_issues.VendorError
+        raise error(f"github installation: http_{status}: the answer's words", status=status)
+
+    monkeypatch.setattr(github_issues, "_send", refused_in_words)
+    with pytest.raises(github_issues.CredentialRefused) as refused:
+        await github_issues.installation(app)
+    assert str(refused.value) == f"github installation: http_{status}"
+    assert refused.value.status == status
+
+
 async def test_the_installation_s_repositories_are_read_page_by_page(fake: FakeGitHub) -> None:
     fake.repo_page_size = 2
     for n in range(4):

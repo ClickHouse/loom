@@ -78,7 +78,7 @@ from loom import cli_output
 from loom._person_only import person_only_reason, require_terminal
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _plural, _session, _session_options
-from loom.cli_fields import forms
+from loom.cli_fields import forms, token
 from loom.cli_memory import _write_owner_only
 from loom.cli_output import notes
 from loom.cli_proposals import _age
@@ -1052,17 +1052,10 @@ def _set(args: argparse.Namespace, base_url: str | None) -> int:
     return 1 if isinstance(ignored, list) and any(name in changed for name in ignored) else 0
 
 
-def _token(name: str, value: Any) -> str:
-    """The token that gives `value` to `name`: `name=text` for a text, else `name:=json`."""
-    if isinstance(value, str):
-        return f"{name}={value}"
-    return f"{name}:={json.dumps(value, ensure_ascii=False)}"
-
-
 def _apply_line(args: argparse.Namespace, given: Mapping[str, Any], sha: str) -> str:
     """The command that applies a previewed change: the tokens given, with the dry run's
     `preview_sha256`, and `--apply`."""
-    tokens = [_token(n, v) for n, v in given.items() if n not in CONFIRM_FIELDS]
+    tokens = [token(n, v) for n, v in given.items() if n not in CONFIRM_FIELDS]
     return cli_output.printed_command(
         ["loom", "namespace", "set", args.namespace],
         cli_output.session_words(args),

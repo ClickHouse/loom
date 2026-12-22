@@ -378,23 +378,23 @@ def test_a_credential_that_is_not_an_app_s_is_refused_before_any_request(
 ) -> None:
     refused = _refusal(app.handle_knowledge_source_add(_add(key, credential="ghp_not-an-app")))
     assert (refused["code"], refused["reason"]) == ("CREDENTIAL_REFUSED", "credential_form")
-    assert refused["message"].endswith(github.CREDENTIAL_FORM)
     assert "ghp_not-an-app" not in str(refused)
     assert hub.requests == [] and world.store.rows == {}
 
 
-def test_a_refused_credential_form_is_the_fixed_sentence_whatever_the_parser_raised(
-    world: _World, hub: FakeGitHub, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+def test_a_credential_s_refusal_is_the_form_s_text_and_none_of_the_parser_s_error(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def refuse(credential: str) -> Any:
-        raise ValueError("no key in 0xC0FFEE")
+    """Fails when the probe's refusal keeps the text of the error the parser raised."""
 
-    monkeypatch.setattr(source_sync_github, "application", refuse)
-    refused = _refusal(app.handle_knowledge_source_add(_add(key)))
-    assert (refused["code"], refused["reason"]) == ("CREDENTIAL_REFUSED", "credential_form")
-    assert refused["message"].endswith(github.CREDENTIAL_FORM)
-    assert "0xC0FFEE" not in str(refused)
-    assert hub.requests == [] and world.store.rows == {}
+    def unparsed(_credential: str) -> Any:
+        raise ValueError("no app credential: ghp_not-an-app")
+
+    monkeypatch.setattr(source_sync_github, "application", unparsed)
+    with pytest.raises(source_probes.CredentialRefused) as refused:
+        asyncio.run(source_probes.probe("github", {}, "ghp_not-an-app", items=[]))
+    assert str(refused.value) == github.CREDENTIAL_FORM
+    assert refused.value.detail == {"reason": "credential_form"}
 
 
 def test_a_repository_the_installation_cannot_read_is_named(
