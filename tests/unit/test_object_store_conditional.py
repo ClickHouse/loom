@@ -47,6 +47,9 @@ class ConditionalS3:
             raise _client_error("AccessDenied")
         if base64.b64encode(hashlib.sha256(kw["Body"]).digest()).decode() != kw["ChecksumSHA256"]:
             raise _client_error("BadDigest")
+        if "ObjectLockMode" in kw and kw.get("ChecksumAlgorithm") != "SHA256":
+            # S3 refuses a write with a retention unless it names its checksum's algorithm.
+            raise _client_error("MissingUploadObjectWithObjectLockHeaders")
         key = kw["Key"]
         if kw.get("IfNoneMatch") == "*":
             if key in self.racing:
@@ -144,6 +147,8 @@ def test_create_if_absent_writes_once_under_its_lock(s3: ConditionalS3) -> None:
     assert sent["IfNoneMatch"] == "*"
     assert sent["ObjectLockMode"] == "COMPLIANCE"
     assert sent["ObjectLockRetainUntilDate"] == until
+    # A locked write names its checksum's algorithm, or the store refuses it.
+    assert sent["ChecksumAlgorithm"] == "SHA256"
 
 
 def test_an_unlocked_write_sends_no_lock(s3: ConditionalS3) -> None:

@@ -176,9 +176,12 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   the entries of `tests/mode_shapes.py`, and a change that takes one off a request path
   deletes its entry
   ([no impact between modes](../architecture/storage-authority.md#no-impact-between-modes)).
-- `tests/integration/test_document_object_store_live.py` also needs an S3-compatible store
+- `tests/integration/test_document_object_store_live.py` and
+  `tests/integration/test_governance_journal_bucket.py` also need an S3-compatible store
   in `LOOM_TEST_S3_ENDPOINT` (CI runs a local one, see `.github/workflows/ci.yml`) and
-  skips without it.
+  skip without it; the journal's cases need it to support object lock and create-if-absent
+  writes. `tests/integration/test_governance_journal_outage.py` needs that store and
+  `LOOM_PG_DSN`, and runs in the `integration-postgres` job.
 - `tests/integration/test_read_op_parity.py` registers a live source on the test's
   ClickHouse for its `live.*` vectors, at the host `LOOM_CH_HOST` names (`127.0.0.1` when
   it is `localhost`): start the server with that host in `LOOM_LIVE_PRIVATE_HOSTS`, as CI's

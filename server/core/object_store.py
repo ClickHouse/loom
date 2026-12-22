@@ -446,12 +446,14 @@ async def put_if_absent(
     """Create `loc` only where no object is: False when the store refuses because one is
     (412, or 409 for a write racing another). With `retain_until` the object is kept under
     compliance-mode object lock until then. Any other refusal is ObjectStoreError. The
-    store checks the bytes against their SHA-256, which a locked write must carry."""
+    store checks the bytes against their SHA-256, and a locked write is refused unless it
+    names the checksum's algorithm (`x-amz-sdk-checksum-algorithm`)."""
     args: dict[str, Any] = {
         "Bucket": loc.bucket,
         "Key": loc.key,
         "Body": data,
         "IfNoneMatch": "*",
+        "ChecksumAlgorithm": "SHA256",
         "ChecksumSHA256": base64.b64encode(hashlib.sha256(data).digest()).decode(),
     }
     if retain_until is not None:
