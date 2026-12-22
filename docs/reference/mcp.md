@@ -597,9 +597,9 @@ listed nor callable over MCP: `memory.search`, which `loom_search`
 replaces, the learnings review
 queue, the conflict queue's suggestions and allowlist, snapshot and restore, policy
 administration, audit and cost dashboards, code-index ingest, adding a repository to the
-code index and setting who reads it, and the ops whose input can carry an upstream
-credential (`CREDENTIAL_INPUT_OPS`): adding a document source, whatever its credential
-mode, adding a tracker source, rotating a document or tracker source's credential,
+code index and setting who reads it, an org's administration, and the ops whose input can
+carry an upstream credential (`CREDENTIAL_INPUT_OPS`): adding a document source, whatever
+its credential mode, adding a tracker source, rotating a document or tracker source's credential,
 inspecting a tracker database, registering a query-history connection, confirming a push
 source's setup and setting an org's sign-in connection. A call to one answers `isError`
 with code `OP_NOT_ON_MCP` and what to use instead; for a credential op, where the user
@@ -608,7 +608,24 @@ toolset `memory.search` is listed and callable, and a call to any other hidden o
 `UNKNOWN_OP`. The rule for hiding an op: would a typical end user, not an operator, reach
 for it in chat? An op whose input can carry a credential is hidden whatever the answer:
 an input field marked `CREDENTIAL` keeps its op off MCP
-(`tests/unit/test_mcp_credential_ops_hidden.py`). A namespace-wide view can be hidden
+(`tests/unit/test_mcp_credential_ops_hidden.py`). An org's administration is hidden too:
+an op that changes who administers the org or how its people sign in (`org.admin.*`,
+`org.sso.*`, `org.scim.*`), which token issuers or mail domains it trusts
+(`org.issuers.*`, `org.domain.*`) or who a person is (`person.alias_*`), and a setting of
+the whole org (`org.set_retention`, `extraction_policy.set` and `extraction_policy.clear`,
+`org.set_model_calls`), is an administrator's act over HTTP, an SDK, the CLI or the
+dashboard, never an agent's. The reads of what an org trusts (`org.sso.get`,
+`org.issuers.get`, `org.domain.list`) are hidden with their writes, and so are the org's
+accounts (`admin.users`) and its repair queue of failed projections
+(`ops.projection_failures.*`). `org.retention` and `org.model_calls`, which each read one
+value, and `extraction_policy.get` stay callable. `blacklist.add` serves a namespace's
+pattern and refuses `scope` `org` or `global` with `OP_NOT_ON_MCP`: a pattern for a whole
+org or deployment is an administrator's. Every other op that declares the `org_admin` or
+`platform_admin` role, and every other op of the `org`, `person` and `instance` groups, is
+hidden unless an agent has a use for it (`tests/unit/test_mcp_org_admin_ops_hidden.py`).
+The rule reads the role an op declares: `erasure.request` declares `writer`, asks an org
+admin's reach in its handler for the erasure of a user or of a list of namespaces, and
+stays callable. A namespace-wide view can be hidden
 while a variant bounded to the caller stays on MCP: `namespace.list` is hidden and
 `namespace.list_mine` callable (listed on `all` and `readonly`, through `loom_op` on
 every other toolset except `assistant`); `memory.extraction_status` (every batch queued
@@ -684,7 +701,7 @@ the session never calls.
 
 The default connection (`LOOM_MCP_TOOLSET=core`, `LOOM_MCP_SCHEMA_PROFILE=standard`,
 `LOOM_MCP_CODE_TOOLS` off) lists 9 tools: the `core` roster plus `loom_search`,
-`loom_activate` and `loom_op`. The array is 20,691 bytes (20.7 KB) and 5,172 tokens.
+`loom_activate` and `loom_op`. The array is 20,569 bytes (20.6 KB) and 5,142 tokens.
 
 Bytes are the UTF-8 length of that array as compact JSON (`,` and `:` separators,
 non-ASCII left as characters), the encoding of the HTTP body. The KB column is that
@@ -694,7 +711,7 @@ the remainder. `tests/unit/test_mcp_listing_budget.py` applies that estimate to
 [`loom.mcp.listing_tokens`](../features/observability/telemetry.md#requests-and-cost)
 counts the array with `estimate_value` (`server/observability/token_estimate.py`):
 long tool text as prose, the JSON structure at 1.15, then rounded up. The default
-listing is 5,493 on that estimate. These figures are the listing the server builds.
+listing is 5,459 on that estimate. These figures are the listing the server builds.
 The budget test fails when a roster grows past its ceiling.
 
 The HTTP body wraps the array as a JSON-RPC result with `ttlMs` and `cacheScope`.
@@ -704,10 +721,10 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 
 | Listing                                        | Tools |   Bytes |    KB | Tokens |
 | ---------------------------------------------- | ----: | ------: | ----: | -----: |
-| Default: `core`, `standard`                    |     9 |  20,691 |  20.7 |  5,172 |
-| `core`, `compact`                              |     9 |  12,474 |  12.5 |  3,118 |
-| `core`, `full`                                 |     9 |  91,273 |  91.3 | 22,818 |
-| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` |    17 |  34,556 |  34.6 |  8,639 |
+| Default: `core`, `standard`                    |     9 |  20,569 |  20.6 |  5,142 |
+| `core`, `compact`                              |     9 |  12,355 |  12.4 |  3,088 |
+| `core`, `full`                                 |     9 |  91,219 |  91.2 | 22,804 |
+| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` |    17 |  34,434 |  34.4 |  8,608 |
 | `coding`, `standard`                           |    24 |  41,896 |  41.9 | 10,474 |
 | `coding`, `compact`                            |    24 |  29,342 |  29.3 |  7,335 |
 | `coding`, `compact`, `X-Loom-Code-Scope` set   |    14 |  16,117 |  16.1 |  4,029 |
@@ -717,14 +734,14 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 | `atomic`, `standard`                           |    11 |  22,281 |  22.3 |  5,570 |
 | `tasks`, `standard`                            |    16 |  19,431 |  19.4 |  4,857 |
 | `tracker`, `standard`                          |    16 |  23,695 |  23.7 |  5,923 |
-| `readonly`, `standard`                         |    47 |  53,193 |  53.2 | 13,298 |
-| `assistant`, `standard`                        |    35 |  53,392 |  53.4 | 13,348 |
-| `all`, `standard`                              |    80 | 113,900 | 113.9 | 28,475 |
+| `readonly`, `standard`                         |    47 |  53,172 |  53.2 | 13,293 |
+| `assistant`, `standard`                        |    35 |  53,385 |  53.4 | 13,346 |
+| `all`, `standard`                              |    80 | 113,757 | 113.8 | 28,439 |
 
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
 without a `compact` row, `compact` is `atomic` 17,423 bytes, `tasks` 14,165,
-`tracker` 13,866, `readonly` 40,757, `assistant` 42,348 and `all` 83,886. `full` on
-`all` is 459,663 bytes (114,915 tokens).
+`tracker` 13,866, `readonly` 40,736, `assistant` 42,306 and `all` 83,746. `full` on
+`all` is 459,588 bytes (114,897 tokens).
 
 What selects the array:
 

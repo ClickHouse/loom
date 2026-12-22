@@ -658,6 +658,45 @@ client's session, could repoint the connection and sign in through it again as a
 first-party org admin. Their reads (`org.sso.get`, `org.issuers.get`, `org.domain.list`)
 keep the op's role.
 
+**An org's administration is not served over MCP** (`_MCP_HIDDEN_OPS` in
+`server/operations/toolsets.py`). An agent that holds an org admin's own token passes
+`own_authority` and every role gate, so on MCP the transport refuses instead: an op that
+changes how an org's people sign in, which token issuers or mail domains it trusts or who a
+person is, and a setting of the whole org, is an administrator's act over HTTP, an SDK, the
+CLI or the dashboard, never an agent's. MCP serves none of the ops above, nor
+`org.scim.issue` and `org.scim.revoke`, nor `person.alias_add`, `person.alias_remove` and
+`person.alias_confirm` (an access list that names a proved alias admits the person), nor
+`org.set_retention` (a lower value deletes the older rows of every namespace that follows
+the org's default), nor `extraction_policy.set` and `extraction_policy.clear` (every
+extraction model call of the org runs under the rules as the operator's text, so text an
+agent read must not become them), nor `org.set_model_calls` (on sends the org's data to a
+model, and off drops queued extraction work past `LOOM_MODEL_CALLS_OFF_MAX_WAIT_DAYS`):
+`loom_op` and the tool name answer `OP_NOT_ON_MCP`. The reads of what an org trusts are
+hidden with their writes, since they answer its identity provider, its admin group and the
+claims a token must carry, which no agent's step needs. So are `admin.users` (every
+account's contact email, admin flags and aliases) and the repair queue of failed
+projections (`ops.projection_failures.list`, `.resolve` and `.retry`, whose rows carry
+other namespaces' keys and payloads). `blacklist.add` stays on MCP for a namespace's
+pattern, and a call with `scope` `org` or `global` answers `OP_NOT_ON_MCP` naming the
+field (`Operation.person_fields`): such a pattern refuses writes, and its sweep tombstones
+rows, in namespaces the session does not work in. `org.retention`, `org.model_calls` and
+`extraction_policy.get` stay callable: each reads one setting. The cost is that an org
+admin's agent shows nothing of the org's sign-in connection, issuers, domains, accounts or
+projection failures and changes none of these settings, and the admin uses the dashboard,
+`loom call`, `loom guardrails` or the SDK. Every op that declares the `org_admin` or
+`platform_admin` role, and every op of the `org`, `person` and `instance` groups whatever
+role it declares, is hidden from MCP, or reviewed with why an agent calls it
+(`tests/unit/test_mcp_org_admin_ops_hidden.py`). An op of another group that declares a
+lower role and asks an org admin's reach in its handler is outside that check:
+`erasure.request` for a user or a list of namespaces stays callable.
+
+What this does not stop: MCP is one transport. An agent that runs commands in a shell
+holding an org admin's `loom login` session acts as that admin, and `loom call` sends these
+ops without asking. Over HTTP an op admits every token its role gate and its handler admit:
+`own_authority` covers the ops it lists, while `org.set_retention`, the alias changes, the
+extraction rules and the model-call switch ask only `org_admin` of the org. Give agents
+their own tokens.
+
 **Making and removing org admins** (`server/identity/app/org_admin_changes.py`). A platform
 admin does it in any org with `org.update` (`add_org_admin`, `remove_org_admin`), an org admin
 in its own org with `org.admin.add` and `org.admin.remove`; both run on the org's own cell
