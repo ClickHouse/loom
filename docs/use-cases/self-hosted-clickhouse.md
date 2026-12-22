@@ -109,20 +109,9 @@ A solo machine, one team host, and a Kubernetes cluster are the three layouts. c
 
 | Topology                          | What runs                                                                                                                                                                                            | How you start it                                                                                                                                 |
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Solo local                        | One process on chDB with its embedded Keeper. No separate ClickHouse and no Docker.                                                                                                                  | `clickhouse-loom-lite`, or `loom lite` from a checkout. [No Docker](../guides/local-memory-server-without-docker.md).                            |
+| Solo local                        | One process on chDB with its embedded Keeper. No separate ClickHouse and no Docker.                                                                                                                  | `loom lite` from a checkout. [No Docker](../guides/local-memory-server-without-docker.md). [Loom Lite](loom-lite.md).                            |
 | Single-node team Docker           | Loom and ClickHouse OSS. The bundled stack runs an embedded Keeper (`deploy/clickhouse-config/keeper.xml`). The same installer can point at an external ClickHouse instead of the bundled container. | From a checkout, `loom up`. The released image uses the [installer](../getting-started/quickstart.md#fast-path-released-image-no-clone).         |
 | High-availability Kubernetes Helm | N web replicas (`replicaCount` is 3 by default) over ClickHouse Cloud or an external ClickHouse cluster with Keeper. Managed Postgres when you choose it at first boot.                              | [Install](../operations/kubernetes.md#install). The cloud overlay is [ClickHouse Cloud and Managed Postgres](../operations/clickhouse-cloud.md). |
-
-Install the solo package while the machine has a network, then start it. `uvx` installs the same package. [Run with no network](../operations/run-with-no-network.md).
-
-```bash
-pipx install --python 3.13 clickhouse-loom-lite
-clickhouse-loom-lite
-```
-
-```bash
-uvx --python 3.13 clickhouse-loom-lite
-```
 
 A team bootstrap is `loom up` on a checkout, or the Helm install, then one `loom mint-token` per teammate or coding agent. `loom mint-token` signs the token on that server and needs `LOOM_JWT_SECRET`. The writer role is the default. Each command below is a different subject: a person on the team namespace, and an agent that can write that namespace and read the code namespace. The Helm example mints an admin token on every namespace, which is the laptop command in [Kubernetes](../operations/kubernetes.md#on-a-laptop).
 
