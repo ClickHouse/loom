@@ -524,13 +524,13 @@ instead of replacing:
   passed on either side (`_check_mode_steps`, the steps `loom`'s commands refuse on): the
   copy carries the source's Postgres rows as those steps left them, and no step runs again
   over the copied rows. It refuses too while no boot of this build sealed the source's
-  memory rows stored plain (`content_keys.MARKED` on the source), which `loom migrate`
-  does not: the seal runs once, at a boot, so rows copied plain would stay plain once a
-  boot here sealed, which may come between two passes, and a source sealed after a pass
-  no longer matches what the pass copied. A source of this build that has served is
-  sealed. The Postgres copy carries the org's retention row (`org_retention`) with its
-  other settings, and its own SCIM tokens (`org_scim_tokens`, hashes, revoked ones too)
-  with its sign-in connection.
+  memory rows stored plain (`content_keys.SEALED_MARK` on the source), which
+  `loom migrate` does not: the seal runs once, at a boot, so rows copied plain would stay
+  plain once a boot here sealed, which may come between two passes, and a source sealed
+  after a pass no longer matches what the pass copied. A source of this build that has
+  served is sealed. The Postgres copy carries the org's retention row (`org_retention`)
+  with its other settings, and its own SCIM tokens (`org_scim_tokens`, hashes, revoked
+  ones too) with its sign-in connection.
 - **Token revocations** (`server/cli/absorb_revocations.py`). `loom.revoked_tokens` has no
   org column, so the absorb reads which org a key names as the source's own listing does
   (an end user's `<org>/user:<id>` under its own key, an operator cutoff's or SCIM's, an

@@ -597,15 +597,17 @@ def test_an_org_in_the_source_s_directory_with_no_namespace_keeps_it_serving() -
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 def test_a_release_counts_from_when_the_source_was_recorded_copied_on_the_table() -> None:
     """`_released_since` on the table's own definition: a source row released before the
-    absorb's `copied` record leaves a rerun to fence the source, one released since, at the
-    same key as a later version, keeps it serving."""
+    absorb's `copied` record leaves a rerun to fence the source, and one released since
+    keeps it serving, unless a later version of its key fenced it again."""
 
     def released(*rows: str) -> bool:
         insert = (
             "INSERT INTO loom.deployment_moves (move_id, role, state, updated_at) VALUES "
             + ", ".join(rows)
         )
-        client = migration_client(LocalCH(ddl("deployment_moves"), insert))
+        # The count as the driver reads it, a number: JSON quotes 64-bit ones.
+        quote = "SET output_format_json_quote_64bit_integers = 0"
+        client = migration_client(LocalCH(quote, ddl("deployment_moves"), insert))
         return instance_absorb._released_since(client, "loom", _RECORDED)
 
     assert not released("('m1', 'source', 'released', '2029-12-31 00:00:00')")

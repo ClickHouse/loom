@@ -289,7 +289,13 @@ def absorb(request: Request, say: Say = print, stop: Callable[[], bool] = lambda
     done = cc.recorded(dst, target.database, absorb_id)
     if not done:
         _refuse_unheld(request.orgs, held_there, source)
-    fence = _Fence((src, source.database), (dst, target.database), held_there, pg_side is None, say)
+    fence = _Fence(
+        (src, source.database),
+        (dst, target.database),
+        held_there,
+        directory=pg_side is None,
+        say=say,
+    )
     landed = _move_row(dst, target.database, absorb_id, "target")
     if landed and landed["state"] == "moved":
         # The cutover ran: copying again would bring the source's fence along with it. An
