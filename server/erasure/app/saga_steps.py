@@ -1051,10 +1051,14 @@ async def held_by_address(
     A caller whose step also runs a ClickHouse statement through `beside_holds` reads
     the held scope once (`held_steps.held_scope`) and hands it to both as `held`, so
     both stores run beside one read of the holds: the filter is built from that scope,
-    and no held namespace and no scope is read here.
+    and no held namespace and no scope is read here. A scope comes with the spellings
+    it was read under, empty for a namespace's: TypeError with none.
     HoldsUnreadable when the holds, the wait rows or the named versions cannot be read.
     `spellings`: the user's, when the caller read them. `ch`: the client the reads go
     through."""
+    if held is not None and spellings is None:
+        # Read here, the named versions would be read under other spellings than the scope.
+        raise TypeError("a held scope comes with the spellings it was read under")
     if not pg.enabled():
         return None
     if held is None:
@@ -1387,9 +1391,12 @@ async def beside_holds(
     saga runs it again. `held` and `spellings`: the held scope and the spellings it was
     read under, when the caller already read them (`held_by_address` takes the same
     scope): no held namespace, scope or directory is read then, and the pages take
-    those spellings. A user's scope comes with its spellings: TypeError with none.
+    those spellings. The two come together, the spellings empty for a namespace's
+    scope: TypeError with one alone.
     `ch`: the client the step itself writes through."""
     if held is None:
+        if spellings is not None:
+            raise TypeError("spellings come with the held scope they were read under")
         holders = await held_steps.scope_holders(org, scope_type, scope, ch=ch)
         if not holders[0]:
             return await run()
@@ -1398,11 +1405,9 @@ async def beside_holds(
             org, scope_type, scope, user_id=user_id, spellings=spellings, holders=holders, ch=ch
         )
     elif spellings is None:
-        if scope_type == "user_id":
-            # Read lazily, the pages of a large held set would run under other spellings
-            # than the scope they are cut from.
-            raise TypeError("a user's held scope comes with the spellings it was read under")
-        spellings = []
+        # Read lazily, the pages of a large held set would run under other spellings
+        # than the scope they are cut from.
+        raise TypeError("a held scope comes with the spellings it was read under")
     if held.empty():
         return await run()
     if (f := held_steps.exclusion(held)) is not None:

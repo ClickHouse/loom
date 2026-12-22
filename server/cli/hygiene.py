@@ -1017,11 +1017,12 @@ async def _document_people_left(
     is read at two times: once before the first count, for that count's filter, and
     with `resume`, when it finds a document, once before the rewrites
     (`steps_held.held_scope`, under the command's spellings), for the filter of the
-    Postgres rewrite, the scope ClickHouse's rewrite runs beside and the filter of the
-    recount. ClickHouse's count also reads the held namespaces itself, at each count
-    (`count_document_people_before`). So a held document both stores name the user on
-    at the read before the rewrites keeps the name in both, and a run after its hold
-    is released counts and rewrites it.
+    Postgres rewrite, the scope ClickHouse's rewrite runs beside and the recount's
+    filter by address: without the Postgres authority there is no such filter, and the
+    recount takes nothing from that read. ClickHouse's count also reads the held
+    namespaces itself, at each count (`count_document_people_before`). So a held
+    document both stores name the user on at the read before the rewrites keeps the
+    name in both, and a run after its hold is released counts and rewrites it.
     The line's `rewrote` adds ClickHouse's versions and the values rewritten in
     Postgres, one per person column of a head or owed row, so it can be larger than the
     count. How many are left; 0 for a namespace, whose documents are erased whole."""
@@ -1072,8 +1073,9 @@ async def _document_people_left(
 
     rewritten = 0
     if found:
-        # One read of the user's held documents for both rewrites and the recount: a held
-        # document both stores name the user on at this read keeps the name in both.
+        # One read of the user's held documents for both rewrites and the recount's filter
+        # by address: a held document both stores name the user on at this read keeps the
+        # name in both.
         scope_read = await steps_held.held_scope(
             org, "user_id", user, user_id=user, spellings=spellings, ch=ch
         )

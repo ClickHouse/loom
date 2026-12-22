@@ -1974,13 +1974,13 @@ async def _rewrite_names(client: Any) -> int:
     )
 
 
-def _held_at(*uris: str) -> Any:
+def _held_at(*uris: str, also: tuple[str, ...] = ()) -> Any:
     """A held scope of team's documents at `uris`, and its filter by address when
-    ClickHouse still names the user at each."""
+    ClickHouse still names the user at each. `also`: other namespaces the read holds."""
     from server.erasure.domain.held_scope import HeldScope
 
     held = HeldScope(
-        namespaces=("team",),
+        namespaces=("team", *also),
         docs=tuple(("team", uri, "plans") for uri in uris),
         doc_keys=tuple(range(11, 11 + len(uris))),
     )
@@ -2023,7 +2023,10 @@ async def test_completed_since_hands_the_pages_of_clickhouses_rewrite_the_scope_
     from server.erasure.domain.held_scope import DocFilter
     from server.erasure.store import steps_held
 
-    (first, one), (second, both) = _held_at("docs://held"), _held_at("docs://held", "docs://late")
+    # The second read holds a namespace the first does not: their `outside` runs differ.
+    first, one = _held_at("docs://held")
+    second, both = _held_at("docs://held", "docs://late", also=("legal",))
+    assert first.outside() != second.outside()
     steps, _reads, client = _name_rewrite(monkeypatch, [first, second])
     page = DocFilter(mode="include", doc_keys=((21,),), docs=(("team", "docs://free"),))
     paged: list[Any] = []

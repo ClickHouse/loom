@@ -245,8 +245,9 @@ def test_a_step_runs_beside_the_held_scope_and_spellings_its_caller_read(
     """Fails when `beside_holds`, handed the held scope and the spellings its caller
     read, reads the held namespaces, the scope or the directory itself, runs the step
     under another filter than that scope's, or hands the pages another scope, other
-    spellings or another client. A user's scope handed without its spellings is refused
-    before the step runs."""
+    spellings or another client. A scope handed without its spellings, and spellings
+    handed without a scope, are refused for either scope type before a hold is read or
+    the step runs."""
     seen: list[DocFilter | None] = []
     paged: list[tuple[Any, ...]] = []
     client = object()
@@ -265,10 +266,10 @@ def test_a_step_runs_beside_the_held_scope_and_spellings_its_caller_read(
         seen.append(mutations.current_doc_filter())
         return 1
 
-    def run(held: HeldScope, **kw: Any) -> int:
+    def run(held: HeldScope | None, scope_type: str = "user_id", **kw: Any) -> int:
         seen.clear()
         beside = saga_steps.beside_holds(
-            "o", "user_id", "u", step, user_id="u", held=held, ch=client, **kw
+            "o", scope_type, "u", step, user_id="u", held=held, ch=client, **kw
         )
         return asyncio.run(beside)
 
@@ -285,9 +286,12 @@ def test_a_step_runs_beside_the_held_scope_and_spellings_its_caller_read(
     assert run(HELD_SCOPE, spellings=["u", "U@x"]) == 3
     assert seen == [OUTSIDE, *scope["pages"]]
     assert paged == [(HELD_SCOPE, ["u", "U@x"], client)]
-    with pytest.raises(TypeError):
-        run(HELD_SCOPE)
-    assert seen == []
+    for scope_type in ("user_id", "namespace"):
+        with pytest.raises(TypeError):
+            run(HELD_SCOPE, scope_type)
+        with pytest.raises(TypeError):
+            run(None, scope_type, spellings=["u"])
+        assert seen == []
 
 
 # ---- the document index of a held namespace ----
@@ -909,11 +913,13 @@ def test_the_filter_by_address_is_built_from_the_held_scope_its_caller_read(
     rows and, for a name rewrite, the named versions answer at that scope's addresses,
     or reads them through another client than its caller's. Wait rows that cannot be
     read fail it as unreadable holds do; an empty scope, and any scope without the
-    Postgres authority, answers no filter and reads nothing."""
+    Postgres authority, answers no filter and reads nothing. A scope handed without
+    the spellings it was read under is refused before a read, for either scope type,
+    with the Postgres authority and without."""
     from server.erasure.store import steps_pg
 
     async def unread(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("the caller read the held scope")
+        raise AssertionError("the caller read the held scope and the spellings")
 
     monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)
     for name in ("scope_holders", "held_scope"):
@@ -933,6 +939,17 @@ def test_the_filter_by_address_is_built_from_the_held_scope_its_caller_read(
     assert asyncio.run(_held_by_address(["u"], held=HeldScope(namespaces=()))) is None
     monkeypatch.setattr(steps_pg.pg, "enabled", lambda: False)
     assert asyncio.run(_held_by_address(["u"], names_before=CUT, held=TWO_HELD)) is None
+    assert wait_reads == [] and len(name_reads) == 1
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", unread)
+    for authority in (False, True):
+        monkeypatch.setattr(steps_pg.pg, "enabled", lambda authority=authority: authority)
+        for scope_type in ("user_id", "namespace"):
+            alone = saga_steps.held_by_address(
+                "o", scope_type, "u", erasure_id=ERASURE, names_before=CUT, held=TWO_HELD
+            )
+            with pytest.raises(TypeError):
+                asyncio.run(alone)
     assert wait_reads == [] and len(name_reads) == 1
 
     monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)

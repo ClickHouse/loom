@@ -687,7 +687,10 @@ def test_a_name_rewrite_keeps_a_document_held_through_an_unpublished_head_that_s
     async def no_copy(_org: str, _user: str) -> int:
         return 0
 
-    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    async def no_directory(_org: str, _user: str) -> list[str]:
+        raise AssertionError("the command hands its own spellings to both rewrites")
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", no_directory)
     monkeypatch.setattr(saga_steps, "forget_copy_by_user", no_copy)
     monkeypatch.setattr(erasure_mutations, "_default_client", lambda: ch)
     left = asyncio.run(
@@ -781,8 +784,8 @@ def test_the_reverify_name_rewrite_runs_in_both_stores_beside_one_read_of_the_he
     async def no_copy(_org: str, _user: str) -> int:
         return 0
 
-    async def spellings(_org: str, user: str) -> list[str]:
-        return [user]
+    async def no_directory(_org: str, _user: str) -> list[str]:
+        raise AssertionError("the command hands its own spellings to both rewrites")
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", nothing)
@@ -791,9 +794,9 @@ def test_the_reverify_name_rewrite_runs_in_both_stores_beside_one_read_of_the_he
     monkeypatch.setattr(steps_pg, "count_pg_document_people", counted)
     monkeypatch.setattr(steps_pg, "scrub_pg_document_people", rewritten)
     monkeypatch.setattr(saga_steps, "forget_copy_by_user", no_copy)
-    # The directory, for a `beside_holds` that reads the holds itself: this command
-    # hands it the held scope and its own spellings.
-    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    # The directory is not read: the command hands the held scope and its own spellings
+    # to `held_by_address` and to `beside_holds`.
+    monkeypatch.setattr(saga_steps, "folded_spellings", no_directory)
     for module in (steps_held, hold_waits, living, erasure_mutations):
         monkeypatch.setattr(module, "_default_client", lambda: ch)
 
