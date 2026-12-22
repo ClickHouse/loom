@@ -9610,15 +9610,12 @@ in ClickHouse as before.
 457. **`knowledge.get` is listed as `loom_fetch`** (no migration): N lists the op as
      `loom_fetch` on every toolset that carries it, where N-1 lists
      `loom_knowledge_get`. N answers a call to `loom_knowledge_get` as `loom_fetch` and
-     lists it nowhere (`RENAMED_TOOLS` in `server/transport/mcp_op.py`), so a client
-     that N-1 listed keeps reading documents when N serves its call. N-1 answers a call
-     to `loom_fetch` as any unknown tool, so a client listed by N gets that refusal
-     from an N-1 replica until every replica runs N. The release after this one removes
-     the former name, and a call to it then answers as any unknown tool does. The SDK
-     tool helpers' own parked-text tool, which reads `context.fetch`, is
-     `loom_read_parked` in the Python, TypeScript and Rust SDKs; it has no server side.
-     A rollback leaves nothing behind. `tests/unit/test_tool_names_unique.py` checks N's
-     side, and the mixed-version gate checks both builds (`fetch_tool_rename_across`).
+     lists it nowhere, so a client that N-1 listed keeps reading documents when N serves
+     its call. N-1 answers a call to `loom_fetch` as any unknown tool, so a client listed
+     by N gets that refusal from an N-1 replica until every replica runs N. A later
+     release removes the former name (rule 653). The SDK tool helpers' own parked-text
+     tool, which reads `context.fetch`, is `loom_read_parked` in the Python, TypeScript
+     and Rust SDKs; it has no server side. A rollback leaves nothing behind.
 
 458. **A trace names a memory of another namespace, and `memory.provenance` names a
      copy's source** (no migration, no column): N classifies a `source_trace` of the form
@@ -14688,6 +14685,35 @@ in ClickHouse as before.
      that a base build names the field, over HTTP and the MCP fetch tool
      (`fetch_fresh_across`).
 
+653. **`context` lists `loom_query`, live hits a reply budget cut continue through a live
+     handle, and `loom_knowledge_get` is no tool name** (no migration; rows of
+     `loom.live_handles`; wire change on `search.query` and `knowledge.search`). N lists
+     `loom_query` third on `?toolset=context`, where N-1 lists the other three tools, and
+     adds it to what N-1 lists on `core+context` and `coding+context`, so the listing a
+     client caches depends on the replica that answered until every replica runs N. A
+     client N listed that calls `loom_query` on N-1 is answered as by `live.query`, since
+     N-1 serves every op that is not hidden by its tool name. A `search.query` or
+     `knowledge.search` reply N cuts to its reply budget serves its live hits last and
+     leaves the ones it drops out of the parked list: it stores them as one live handle
+     in `loom.live_handles`, each row under the namespace of its hit's source and the
+     call's identity, and names the `live.query` call that pages it in `cut.next_live`. N
+     ships in a later release than the one that first carries `live.query` and its
+     handles (rule 591), so N-1 serves that call by the handle, bound to the same
+     principal set; N-1 never names `cut.next_live`, and its cuts leave live hits whole
+     in the reply. The parked list is unchanged. `search.query`'s live hits add `source`,
+     the namespace and name of the connected source, which a client of N-1 ignores; it
+     has a default on the wire, so a generated SDK of N decodes N-1's live hits with
+     `source` null. N answers a call to the former fetch name `loom_knowledge_get` as any
+     unknown tool; N ships in a later release than the one that first lists `loom_fetch`
+     (rule 457), so every replica of a rolling upgrade to N lists it. A rolling upgrade
+     to N from a release before both is not supported: a client listed there calls
+     `loom_knowledge_get`, and a replica there reads no live handle. On a rollback the
+     handles N stored stay readable by N-1 until their TTL drops them, and erasure covers
+     them as rule 591 says. `tests/unit/test_reply_budget.py`,
+     `tests/unit/test_parked_refs.py` and `tests/unit/test_tool_names_unique.py` check
+     N's side, and the mixed-version gate checks the listing and the former name
+     (`context_listing_across`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -14712,10 +14738,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   build), serves the whole answer's sets once and in order, and a base build sent this
   build's cursor reads on as this build does or names `cursor` in `ignored_args`
   (`catalog_cursor_across`, rule 595; skipped where the base build has no catalogue);
-- this build lists `knowledge.get` over MCP as `loom_fetch` and not as
-  `loom_knowledge_get`, and answers a call to `loom_knowledge_get` as it answers
-  `loom_fetch`; a base build serves `loom_knowledge_get`, and answers `loom_fetch` as an
-  unknown tool unless it lists it (`fetch_tool_rename_across`, rule 457);
+- this build lists `loom_search`, `loom_fetch`, `loom_query` and `loom_op` over MCP on
+  `?toolset=context`, in that order, where a base build that lists `loom_fetch` there
+  lists the same or the three without `loom_query`, in that order; it answers a call to
+  the former fetch name `loom_knowledge_get` as an unknown tool, and a base build serves
+  `loom_fetch`, or `loom_knowledge_get` where it does not list `loom_fetch`
+  (`context_listing_across`, rule 653);
 - this build answers `search.query` with a `catalog` section and a base build without
   the section answers it without one, and each answers the `catalog://` address of a
   card the namespace does not hold as `found: false` (`catalog_section_across`, rule 612);

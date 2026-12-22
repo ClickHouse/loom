@@ -66,6 +66,7 @@ CONTEXT_FIXED_SETS: Mapping[str, tuple[str, ...]] = {
         "fields",
         "links",
     ),
+    "loom_query": ("calls", "handle", "offset", "limit", "format", "reduce"),
 }
 
 # Each typed tool's options a `context` listing leaves out: served when sent, under their
@@ -126,6 +127,7 @@ CONTEXT_HIDDEN: Mapping[str, frozenset[str]] = {
             "include_per_item",
         }
     ),
+    "loom_query": frozenset({"reply_chars", "handle_ttl_s", "deadline_ms", "max_age_s"}),
 }
 
 # Fixed-set options no op input holds yet: the listing keeps their place and budget, and

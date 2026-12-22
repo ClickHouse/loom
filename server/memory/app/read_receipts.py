@@ -23,9 +23,10 @@ declared:
   row, and a refused reply records nothing. So does a call that continues a cut answer
   (it names a position earlier pages served, `read_envelope.continues`), whose reply
   leaves out the items those pages served and recorded. The answer's items are read from
-  it with each list cut as the reply cut it (`_kept_view`), and an item only a dropped
-  entry names is left out too. A direct answer and a held one commit through the same
-  step (`_commit_answer`), a held one under the private work it was made in.
+  it with each list cut as the reply cut it, its live legs' hits cut with its live hits
+  (`_kept_view`); an item only a dropped entry names is left out too. A direct answer
+  and a held one commit through the same step (`_commit_answer`), a held one under the
+  private work it was made in.
 
 The write is gated: `read_receipts_enabled`, and every live replica on the migration that
 added the private table and the reader columns or later (an older one's erasure knows
@@ -49,7 +50,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from typing import Any, Literal, Protocol
+from typing import Any, Final, Literal, Protocol
 
 from server.auth import context as auth_context
 from server.core import instances, request_work
@@ -58,7 +59,8 @@ from server.core.diagnostics import codes_only, private_work, public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
 from server.core.past_time import record_bound_ns
-from server.core.read_envelope import Coverage, continues, current_budget
+from server.core.read_envelope import SERVED_STATES, Coverage, continues, current_budget
+from server.knowledge.app import live_search
 from server.memory.app import read_batch, recall_credit, receipt_commit
 from server.memory.app.served_reads import reader, stack_keys
 from server.memory.domain.read_receipts import (
@@ -231,14 +233,46 @@ def held_commit_ms() -> int:
     return 0 if scope is None else scope.commit_ms
 
 
+# The list of an answer's live hits (`search.query`'s and `knowledge.search`'s): the hits
+# its served live legs (`_live_legs`) name, in their order.
+_LIVE_HITS: Final = "live.results"
+
+
 def _kept_view(out: Any, kept: Mapping[str, tuple[int, int, int]]) -> Any:
     """`out` with the list at each path of `kept` cut to the items the reply kept, where
     `out` holds a list there as long as the answer's was: HTTP's reply is `out`'s dump, and
     MCP's lean shape keeps a list's items one for one. A list of another length, one the
-    reply reshaped, is left whole. Copies are shallow, so private attributes stay."""
+    reply reshaped, is left whole. A cut of the live hits cuts the hits its live legs name
+    with them (`_cut_legs`). Copies are shallow, so private attributes stay."""
     for path, (first, end, held) in kept.items():
         out = _cut_at(out, path.split("."), slice(first, end), held)
+    if (live := kept.get(_LIVE_HITS)) is not None:
+        # A live list is cut to a prefix, never served from an offset (`live_paths`).
+        _, end, held = live
+        out = _cut_legs(out, end, held)
     return out
+
+
+def _cut_legs(out: Any, k: int, held: int) -> Any:
+    """`out` with its live legs (`_live_legs`) serving only the first `k` of the `held` live
+    hits, where its served legs name that many: the hits those legs name (`locators`), in
+    order, are the answer's live list (`live_search._fill`). A leg the cut reached serves
+    its first hits as a leg the hit budget displaced does (`live_search.served_prefix`),
+    and keeps its own row; a hit the reply left out has none."""
+    legs = getattr(out, "_live_legs", ())
+    if sum(len(leg.locators) for leg in legs if leg.state in SERVED_STATES) != held:
+        return out
+    cut = []
+    for leg in legs:
+        if leg.state in SERVED_STATES:
+            n = min(k, len(leg.locators))
+            if n < len(leg.locators):
+                leg = live_search.served_prefix(leg, n)
+            k -= n
+        cut.append(leg)
+    copied = copy.copy(out)
+    copied._live_legs = tuple(cut)
+    return copied
 
 
 def _cut_at(node: Any, keys: Sequence[str], kept: slice, held: int) -> Any:

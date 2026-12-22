@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -61,6 +62,7 @@ from pydantic import BaseModel
 
 from server.auth.context import current_auth, principal_of
 from server.auth.fanout import named_scope
+from server.auth.gateway import personal_namespace
 from server.core.ch import get_client, query_step_tag
 from server.core.errors import AuthInsufficientError, error_code
 from server.core.read_envelope import (
@@ -89,6 +91,7 @@ from server.knowledge.app.conversations import read_turns_around
 from server.knowledge.app.session_search import excerpt_needles
 from server.knowledge.domain.search_order import Order
 from server.knowledge.domain.session_refs import parse_ref
+from server.live.app import broker, handles
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import search_pages
@@ -115,14 +118,29 @@ if TYPE_CHECKING:
     from server.knowledge.app.knowledge_search import SearchRequest
     from server.knowledge.app.source_access import ReadPlan
 
+log = logging.getLogger(__name__)
+
 PAGE_VERSION_REFS: Final = 3
 # A listing of a search ordered by date: parked refs and the cursor of the next documents.
 PAGE_VERSION_RECENT: Final = 4
 # Ends the query tag of each statement a page runs (`query_step_tag`).
 PAGE_TAG: Final = "search.page"
 # The sections whose hits a cut parks, in the order a `search.query` reply serves them.
-# Live hits are never parked.
+# Live hits are never parked: they follow these, and a cut stores the ones it left out as
+# a live handle (`park_live`).
 PARKABLE: Final = ("memory", "knowledge", "conversations", "tracker", "catalog")
+# The columns of a live handle's row of one live hit a cut left out: its place in the
+# answer's live list, the hit as served and the source it came from.
+LIVE_HIT_COLUMNS: Final = (
+    ("rank", "UInt64"),
+    "id",
+    "title",
+    "url",
+    "provider",
+    "content",
+    "source_namespace",
+    "source_name",
+)
 # The call arguments a parked list leaves out: the page itself, and the budget, which each
 # page call sends again.
 _NOT_CONTINUED: Final = frozenset({"page", "reply_chars"})
@@ -581,6 +599,118 @@ def parker(op: str) -> Callable[[Any, AuthInfo | None, BaseModel], Any]:
         return park_dropped
 
     return factory
+
+
+def live_parker(op: str) -> Callable[[Any, AuthInfo | None, BaseModel], Any]:
+    """The transport's parker factory for the live hits a cut of `op`'s answer left out,
+    over the handler's answer, the caller and the input the handler ran on: it stores them
+    as one live handle (`park_live`), read by position in the answer's live list."""
+
+    def factory(result: Any, auth: AuthInfo | None, input: BaseModel) -> Any:
+        async def park_dropped(dropped: list[Any], kept: int) -> NextCall | None:
+            hits = _live_hits(op, result)
+            if not dropped or len(hits) != kept + len(dropped):
+                return None  # not the answer that was cut
+            return await park_live(hits[kept:], start=kept, auth=auth, input=input)
+
+        return park_dropped
+
+    return factory
+
+
+def _live_hits(op: str, result: Any) -> list[Any]:
+    """The live hits of `result`, `op`'s answer, in the order its reply serves them; none
+    of an answer that is no output model, such as a stored answer replayed."""
+    answer = KnowledgeSearchOutput if op == "knowledge.search" else SearchOutput
+    live = result.live if isinstance(result, answer) else None
+    return list(live.results) if live is not None else []
+
+
+async def park_live(
+    hits: Sequence[Any], *, start: int, auth: AuthInfo | None, input: BaseModel
+) -> NextCall | None:
+    """Store `hits`, the live hits of the answer to `input` from its `start`-th on, as one
+    live handle that only the caller's principal set pages (`handles.read`), until
+    `live_handle_ttl_s`; the `live.query` call that pages it. Each row is filed under the
+    namespace its source is registered in, so that namespace's erasure removes it, and
+    under the call's identity and the caller's actor, so the caller's does; a hit that
+    names no source is not stored. None, with the cut's counts left whole, when no hit
+    names a namespace (`@me` of a caller who is no end user), the caller's reach cannot
+    be read, or the handle is refused (`handles.store` counts the refusal) or fails to
+    store (logged). No live hit, text or locator, enters a parked list."""
+    reach = broker.request_reach(auth)
+    if reach.unreadable:
+        return None
+    org = str(getattr(input, "org", "") or "")
+    rows: dict[str, list[dict[str, Any]]] = {}
+    for rank, hit in enumerate(hits, start):
+        source = hit.source
+        if source is not None and (namespace := _live_namespace(auth, org, source.namespace)):
+            rows.setdefault(namespace, []).append(
+                {
+                    "rank": rank,
+                    "id": hit.id,
+                    "title": hit.title,
+                    "url": hit.url,
+                    "provider": hit.provider,
+                    "content": hit.content,
+                    "source_namespace": source.namespace,
+                    "source_name": source.name,
+                }
+            )
+    if not rows:
+        return None
+    owner = handles.owner_of(
+        reach,
+        agent=str(getattr(input, "agent", "") or "-"),
+        user_id=str(getattr(input, "user_id", "") or "-"),
+        session_id=str(getattr(input, "session_id", "") or "-"),
+    )
+    held = handles.HandleRows(rows_by_namespace=rows, columns=LIVE_HIT_COLUMNS)
+    try:
+        [ref] = await handles.store(org, [held], owner=owner, ttl_s=settings.live_handle_ttl_s)
+    except Exception as e:  # noqa: BLE001 — an unstored live handle drops the continuation, never the reply
+        log.warning("search cut: live handle not stored: %s", type(e).__name__)
+        return None
+    if ref is None:
+        return None
+    return live_next(
+        org,
+        ref.handle_id,
+        ref.rows_total,
+        table=getattr(input, "format", None) == "table",
+        reply_chars=getattr(input, "reply_chars", None),
+    )
+
+
+def _live_namespace(auth: AuthInfo | None, org: str, named: str) -> str:
+    """The namespace a live hit's source is registered in, from the name the answer gives
+    it (`@me` read as the caller's personal collection); "" for none."""
+    try:
+        return personal_namespace(auth, org, named)
+    except ValueError:
+        return ""
+
+
+def live_next(
+    org: str | None,
+    handle: str,
+    rows: int,
+    *,
+    table: bool = False,
+    reply_chars: int | None = None,
+) -> NextCall:
+    """The `live.query` call that reads the `rows` rows of the live handle `handle`, in
+    `org`: all of them, within the search's `reply_chars` when it sent one, and as a table
+    when it asked for tables."""
+    arguments: dict[str, Any] = {"handle": handle, "offset": 0, "limit": rows}
+    if org:
+        arguments = {"org": org, **arguments}
+    if reply_chars is not None:
+        arguments["reply_chars"] = reply_chars
+    if table:
+        arguments["format"] = "table"
+    return NextCall(op="live.query", arguments=arguments)
 
 
 # ------------------------------------------------------------------------------ serving

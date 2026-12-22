@@ -121,6 +121,15 @@ def test_the_listing_shows_the_fixed_sets_in_order(monkeypatch: pytest.MonkeyPat
     [
         ("search.query", {"query": "q", "dedupe": False, "literal": "auto"}),
         ("knowledge.get", {"source_uri": "doc.md", "include_superseded": True}),
+        (
+            "live.query",
+            {
+                "calls": [{"op": "acme/metrics/requests"}],
+                "handle_ttl_s": 600,
+                "deadline_ms": 5000,
+                "max_age_s": 0,
+            },
+        ),
     ],
 )
 def test_a_hidden_option_is_served_when_sent(op_name: str, arguments: dict[str, Any]) -> None:
@@ -129,3 +138,18 @@ def test_a_hidden_option_is_served_when_sent(op_name: str, arguments: dict[str, 
     hidden = set(arguments) & CONTEXT_HIDDEN[op.mcp_tool_name]
     assert hidden
     assert arg_check.ignored_block(op, {"org": "o", "namespace": "n", **arguments}) == {}
+
+
+def test_loom_query_lists_each_call_field_and_requires_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call of `loom_query` keeps every field of the op's call, since a catalogue hit may
+    name any of them, and the tool requires neither `calls` nor `handle`: it takes one of
+    the two."""
+    from server.live.api.models import LiveCallIn
+
+    schema = _context_listing(monkeypatch)["loom_query"]["inputSchema"]
+    call = schema["$defs"]["LiveCallIn"]
+    assert list(call["properties"]) == list(LiveCallIn.model_fields)
+    assert call["required"] == ["op"]
+    assert "required" not in schema

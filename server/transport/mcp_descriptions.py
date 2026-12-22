@@ -179,7 +179,8 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "table: each section's hits as columns, rows and constants; default objects."
     ),
     ("loom_search", "live"): (
-        "Also search the asker's connected sources, storing none of their results; default false."
+        "Also search the asker's connected sources, storing only hits a cut drops, briefly, "
+        "for cut.next_live; default false."
     ),
     (
         "loom_fetch",
@@ -199,6 +200,19 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("loom_fetch", "revision"): "The document as it was at this published revision (1, 2, ...).",
     ("loom_fetch", "fields"): (
         "Only these answer fields; each answer keeps found, its address and the span it holds."
+    ),
+    ("loom_query", "calls"): "Operations to run at once, each as a catalogue hit names it.",
+    ("loom_query", "handle"): (
+        "A stored result to page, as a call's next or a search's cut.next_live names it."
+    ),
+    ("loom_query", "offset"): "With handle: the page's first row, default 0.",
+    ("loom_query", "limit"): "With handle: the most rows of the page, default 1000.",
+    ("loom_query", "format"): (
+        "With handle: objects (the default), table (one array per row) or csv."
+    ),
+    ("loom_query", "reduce"): (
+        "With handle: group and aggregate every stored row instead of a page; not with offset "
+        "or limit."
     ),
 }
 
@@ -3259,19 +3273,18 @@ TOOL_DESCRIPTIONS["insights.catalog"] = (
 )
 TOOL_DESCRIPTIONS["live.query"] = (
     "Run approved live operations and get current rows from a namespace's live "
-    "sources. Each call names one operation as `<namespace>/<live source>/<operation>`, "
-    "exactly as a catalogue hit shows it, with `params` matching its typed parameters "
-    "(relative times such as `now-1h` are accepted), or `source` "
-    "`<namespace>/<live source>` with one `sql` statement where ad hoc SQL is on. "
-    "Calls in one request run in parallel and answer in request order, each with its "
-    "own `status`. A refused call says why in `reason` and how to fix it in `rewrite`: "
-    "`unknown_operation` lists close matches you can read, `param_invalid` names the "
-    "parameter, its schema and the value sent, and a refused `sql` names the rule, "
-    "operations to use instead and the tables' columns. Rows are live upstream data, "
-    "read at `as_of`: cite the operation and `as_of` with any figure you report. A large "
-    "result returns a preview of whole rows, a `handle` and a `next` that pages it. Call "
-    "`next` as given. `format: table` returns one header with constant columns in "
-    "`constants`. `receipt.digest` identifies the full result for a chart."
+    "sources. Use it when a catalogue hit names a live operation, or to page the "
+    "`handle` a call's `next` or a search's `cut.next_live` names; read stored documents "
+    "with search.query and knowledge.get. Name each operation as the hit shows it, "
+    "`<namespace>/<live source>/<operation>`, with `params` of its typed parameters "
+    "(a time may be `now-1h`), or `source` `<namespace>/<live source>` with one `sql` "
+    "statement where ad hoc SQL is on. Calls run at once and answer in order, each with "
+    "its own `status`; a refused one says why in `reason` and how to fix it in "
+    "`rewrite`, and a refused `sql` names the rule, operations to use instead and the "
+    "tables' columns. Rows are upstream data read at `as_of`: cite the operation and "
+    "`as_of` with any figure. A large result returns whole rows, a `handle` and a `next` "
+    "that pages it: call `next` as given. `receipt.digest` identifies the full result "
+    "for a chart."
 )
 TOOL_DESCRIPTIONS["insights.sql_access"] = (
     "List the SQL users whose `loom sql-access` grant covers this namespace: "

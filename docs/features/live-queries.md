@@ -375,6 +375,22 @@ again. An organization holds at most `live_handle_max_bytes_per_org` bytes of un
 handles: past it, and while the fleet is still upgrading, a cut call answers its preview
 and `cut` with no `next`.
 
+### Handles from a search
+
+A `search.query` or `knowledge.search` reply cut to its budget never parks the live hits
+it leaves out with the rest: it stores them as one handle and names, in `cut.next_live`,
+the page read that returns them,
+`{"org": ..., "handle": ..., "offset": 0, "limit": <every row>}`, with the search's
+`reply_chars` when it sent one and `"format": "table"` when it asked for tables. Each row
+is one hit: `rank` (its place in the answer's live list), `id`, `title`, `url`,
+`provider`, `content`, `source_namespace` and `source_name`. Rows are filed under the
+namespace of each hit's source, so a page lists one namespace's rows before the next and
+`rank` gives the answer's order. The handle lives `live_handle_ttl_s` seconds, under the
+caller's identity and principal set, and a namespace or user erasure deletes its rows as
+any handle's. Past `live_handle_max_bytes_per_org`, while the fleet is still upgrading, or
+on an MCP connection whose tools reach no `live.query`, the cut keeps its counts with no
+`cut.next_live`.
+
 ## Reduce a result
 
 A call that sends `reduce` answers its result grouped and aggregated, computed in Loom's
@@ -672,4 +688,6 @@ when any call answers no rows. `--json` prints the answer.
 ## Where to use it
 
 - `live.query` ([reference](../reference/operations/live.md#livequery)): call approved
-  live operations with `loom live query`, or over MCP through `loom_op`.
+  live operations with `loom live query`, or over MCP as `loom_query` on a `context`
+  connection (`?toolset=context`, `core+context` or `coding+context`) and through
+  `loom_op` elsewhere.

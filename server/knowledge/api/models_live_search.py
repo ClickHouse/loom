@@ -49,7 +49,7 @@ class LiveSourceOutcome(BaseModel):
 
 
 class KnowledgeLiveHit(BaseModel):
-    """One result a named source returned for this request; Loom stores none of it."""
+    """One result a named source returned for this request, kept only in a cut's live handle."""
 
     model_config = ConfigDict(extra="forbid")
 

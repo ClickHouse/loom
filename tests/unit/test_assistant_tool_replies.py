@@ -94,7 +94,7 @@ def _answering(monkeypatch: pytest.MonkeyPatch, *results: dict[str, Any]) -> Non
     monkeypatch.setattr(tools, "new_client", client)
 
 
-def _request(arguments: dict[str, Any], name: str = "loom_knowledge_get") -> dict[str, Any]:
+def _request(arguments: dict[str, Any], name: str = "loom_fetch") -> dict[str, Any]:
     tool = tools.Tools("acme", "team", "token", "run")
     return asyncio.run(tool._request(name, arguments))
 

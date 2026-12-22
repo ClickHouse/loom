@@ -498,9 +498,8 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
 
 - **Name.** `loom_` plus the op name with dots as underscores (`memory.set` →
   `loom_memory_set`), except where the op's `Operation.mcp_tool` names its tool:
-  `search.query` is `loom_search` and `knowledge.get` is `loom_fetch`. A call to
-  `loom_fetch`'s former name `loom_knowledge_get` is answered as `loom_fetch` and is
-  not listed.
+  `search.query` is `loom_search`, `knowledge.get` is `loom_fetch` and `live.query` is
+  `loom_query`.
 - **Description.** The curated text in `TOOL_DESCRIPTIONS`
   (`server/transport/mcp_descriptions.py`) when there is one, else a one-line
   fallback with the op's latency budget, idempotency and minimum role. The
@@ -689,7 +688,7 @@ only and a tool whose op is not a read is refused when called by name too
 | `tasks`     | `task.pull/create/complete/fail/wont_do/defer/heartbeat/updates/list/get`, `inbox.list`, `run.active`, `question.ask`.                                                                                                                                                                                                                                                                                                                                                 | a session acting as an agent with a task inbox |
 | `atomic`    | `memory.set/get/delete/ask`, `working_memory.set/append`, `run.begin/complete`.                                                                                                                                                                                                                                                                                                                                                                                        | minimal, policy-shaped agents                  |
 | `readonly`  | The `all` listing minus every tool whose `readOnlyHint` is false; `loom_op` routes read ops only.                                                                                                                                                                                                                                                                                                                                                                      | read-only registrations                        |
-| `context`   | The typed read tools `loom_search` (`search.query`) and `loom_fetch` (`knowledge.get`), each with its fixed set of options, then `loom_op`, which routes read ops only; no `loom_activate`. Any op whose `readOnlyHint` is false, `assistant.ask` included, is refused, through `loom_op` or called by its tool name, whatever the token's role. Joins any curated roster: `core+context` and `coding+context` keep the other roster's tools and route writes by role. | agents that read a team's content              |
+| `context`   | The typed read tools `loom_search` (`search.query`), `loom_fetch` (`knowledge.get`) and `loom_query` (`live.query`), each with its fixed set of options, then `loom_op`, which routes read ops only; no `loom_activate`. Any op whose `readOnlyHint` is false, `assistant.ask` included, is refused, through `loom_op` or called by its tool name, whatever the token's role. Joins any curated roster: `core+context` and `coding+context` keep the other roster's tools and route writes by role. | agents that read a team's content              |
 | `assistant` | A fixed set of reads for investigating Loom on a person's behalf: `namespace.get/summary/inventory/worklist/tune/taxonomy/audit/validate/guide_get/guide_history/list_categories`, `mentor.brief/guide`, `help.search/get`, `grants.list`, `memory.inspect/search/ask/get/list/history/provenance/aggregate`, `facts.traverse/path`, `knowledge.search/get/list/grep/inspect`, `code.search/symbol`, `insights.catalog/query`. No synthetic tools.                     | a chat client acting for a signed-in person    |
 | `all`       | Every non-hidden op whose `maturity` is `stable`, plus the `experimental` ops the core or atomic roster lists. An experimental op that neither roster lists is left out; it is still callable by name or through `loom_op`. Code tools only with `LOOM_MCP_CODE_TOOLS=true`.                                                                                                                                                                                           | operators                                      |
 
@@ -711,9 +710,9 @@ when and how to list one.
 
 ### The `context` toolset
 
-`?toolset=context` lists `loom_search`, `loom_fetch` and `loom_op`, in that order. Each
-typed tool lists a fixed set of options, each with one sentence (`CONTEXT_FIXED_SETS` in
-`server/transport/mcp_context.py`, `CONTEXT_FIELD_DESCRIPTIONS` in
+`?toolset=context` lists `loom_search`, `loom_fetch`, `loom_query` and `loom_op`, in that
+order. Each typed tool lists a fixed set of options, each with one sentence
+(`CONTEXT_FIXED_SETS` in `server/transport/mcp_context.py`, `CONTEXT_FIELD_DESCRIPTIONS` in
 `server/transport/mcp_descriptions.py`). Every other option of its op is hidden from the
 listing and served when sent, under its own rules. The listing is built from the op
 models alone, so it is the same bytes for every org, namespace and caller, whatever
@@ -730,9 +729,9 @@ the call names: the read-only rule binds the connection, whatever the token's ro
 has no toolset and serves each op by role. `readonly` keeps its own rule: every op that
 is not hidden stays callable by tool name there.
 
-`core+context` and `coding+context` list the other roster's tools and `loom_fetch` with
-its fixed set, and their `loom_search` lists the fixed set followed by every other field
-the other roster's `loom_search` lists. Both route writes by role. `context` alone makes
+`core+context` and `coding+context` list the other roster's tools, and `loom_fetch` and
+`loom_query` with their fixed sets, and their `loom_search` lists the fixed set followed by
+every other field the other roster's `loom_search` lists. Both route writes by role. `context` alone makes
 no startup recall in the `initialize` instructions, and `core+context` recalls as `core`
 does.
 
@@ -912,6 +911,21 @@ What selects the array:
   op stays callable by name and through `loom_op`, except on `assistant`, and
   `loom_op` on `readonly` routes reads only. On `context` an unlisted read op stays
   callable both ways, and a write is refused both ways.
+
+#### `loom_query` on `context`
+
+| Option         | Listed | Does                                                                                                                                                      |
+| -------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `calls`        | yes    | Operations to run at once, each as a catalogue hit names it, with its `id`, `op`, `params`, `fields`, `max_rows`, `format`, `estimate_only` and `reduce`. |
+| `handle`       | yes    | A stored result to page, as a call's `next` or a search's `cut.next_live` names it.                                                                       |
+| `offset`       | yes    | With `handle`, the page's first row.                                                                                                                      |
+| `limit`        | yes    | With `handle`, the most rows of the page.                                                                                                                 |
+| `format`       | yes    | With `handle`, `objects`, `table` or `csv`.                                                                                                               |
+| `reduce`       | yes    | With `handle`, groups and aggregates over every stored row.                                                                                               |
+| `reply_chars`  | hidden | At most this many characters in the reply.                                                                                                                |
+| `handle_ttl_s` | hidden | Seconds the result a call stores stays readable.                                                                                                          |
+| `deadline_ms`  | hidden | Most milliseconds the request waits for its calls.                                                                                                        |
+| `max_age_s`    | hidden | The oldest cached result a call may be answered from.                                                                                                     |
 
 ## Results
 
