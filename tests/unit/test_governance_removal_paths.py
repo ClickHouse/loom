@@ -837,7 +837,8 @@ def test_the_scan_follows_constants_loops_and_helpers():
 def test_the_scan_follows_each_helper_of_one_name_and_each_table_parameter():
     """A call is resolved by the name it calls, so two helpers of one name in two modules,
     whose table sits at another position and after another prefix, and a helper with two
-    table parameters, are each followed: none hides a table the other deletes from."""
+    table parameters, called itself or through a function that passes both on, are each
+    followed: none hides a table the other deletes from."""
     first = (
         "async def drop(table, ch):\n    await ch.execute(f'DELETE FROM {table} WHERE org = 1')\n"
     )
@@ -848,6 +849,9 @@ def test_the_scan_follows_each_helper_of_one_name_and_each_table_parameter():
         "async def both(old, new, ch):\n"
         "    await ch.execute(f'DELETE FROM {old} WHERE org = 1')\n"
         "    await ch.execute(f'DELETE FROM {new} WHERE org = 1')\n"
+        "\n"
+        "async def both_of(old, new, ch):\n"
+        "    await both(old, new, ch)\n"
     )
     callers = (
         "from server.memory.store import seeded_first, seeded_second\n"
@@ -860,6 +864,9 @@ def test_the_scan_follows_each_helper_of_one_name_and_each_table_parameter():
         "\n"
         "async def pair(ch):\n"
         "    await seeded_second.both('loom.memory_records', 'loom.llm_response_cache', ch)\n"
+        "\n"
+        "async def pair_of(ch):\n"
+        "    await seeded_second.both_of('loom.memory_chunks', 'loom.memory_embeddings', ch)\n"
     )
     found = delete_sites(
         [
@@ -873,6 +880,39 @@ def test_the_scan_follows_each_helper_of_one_name_and_each_table_parameter():
         "server.memory.app.seeded:chunks": ["loom.memory_chunks"],
         "server.memory.app.seeded:vectors": ["loom.memory_embeddings"],
         "server.memory.app.seeded:pair": ["loom.llm_response_cache", "loom.memory_records"],
+        "server.memory.app.seeded:pair_of": ["loom.memory_chunks", "loom.memory_embeddings"],
+    }
+
+
+def test_the_scan_follows_a_forwarder_named_as_the_helper_it_calls():
+    """A function that passes its table on to a helper of its own name is a helper of that
+    name too, with its own position for the table: its caller is a site."""
+    helper = (
+        "async def drop(table, ch):\n    await ch.execute(f'DELETE FROM {table} WHERE org = 1')\n"
+    )
+    forwarder = (
+        "from server.memory.store import seeded_first\n"
+        "\n"
+        "async def drop(ch, table):\n"
+        "    await seeded_first.drop(table, ch)\n"
+    )
+    # The caller passes no parameter of its own, so it is no forwarder under a new name.
+    callers = (
+        "from server.memory.store import seeded_second\n"
+        "\n"
+        "async def chunks():\n"
+        "    await seeded_second.drop(client(), 'loom.memory_chunks')\n"
+    )
+    found = delete_sites(
+        [
+            ("server.memory.store.seeded_first", Path("seeded_first.py"), helper),
+            ("server.memory.store.seeded_second", Path("seeded_second.py"), forwarder),
+            ("server.memory.app.seeded", Path("seeded.py"), callers),
+        ],
+        census.content_tables(),
+    )
+    assert {site: sorted(s.targets) for site, s in found.items()} == {
+        "server.memory.app.seeded:chunks": ["loom.memory_chunks"]
     }
 
 
