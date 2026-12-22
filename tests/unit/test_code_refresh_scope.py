@@ -215,18 +215,24 @@ def _postgres_mode(monkeypatch: pytest.MonkeyPatch) -> _PollerHolds:
     return poller
 
 
-async def test_a_refresh_of_a_shared_branch_waits_for_the_pollers_pass(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("entry", ["shared", "copied into the store"])
+async def test_a_refresh_of_an_entry_of_a_store_waits_for_the_pollers_pass(
+    monkeypatch: pytest.MonkeyPatch, entry: str
 ) -> None:
-    """Under ClickHouse the poller holds a shared branch's refresh lease while it serves the
-    branch, and may have fetched before the push: the call waits for the lease, as in Postgres
-    mode, and indexes the push in a pass of its own, instead of answering `already_running`."""
+    """Under ClickHouse the poller holds the refresh lease of an entry that shares its
+    repository's store, or is copied into it, while it serves the entry, and may have fetched
+    before the push: the call waits for the lease, as in Postgres mode, and indexes the push
+    in a pass of its own, instead of answering `already_running`."""
+    from server.code.app.index import store_fill
     from server.code.domain.index import repos
     from server.core import leases
 
     poller = _PollerHolds()
     monkeypatch.setattr(leases, "take", poller.take)
-    monkeypatch.setitem(repos._content_stores, ("clickhouse", "code-clickhouse"), "crs-x")
+    if entry == "shared":
+        monkeypatch.setitem(repos._content_stores, ("clickhouse", "code-clickhouse"), "crs-x")
+    else:
+        monkeypatch.setattr(store_fill, "store_of", lambda cfg: "crs-x")
     ran: list[str] = []
     _passes(monkeypatch, ran)
     call = asyncio.create_task(

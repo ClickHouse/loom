@@ -196,15 +196,22 @@ def enforce_principal_target(namespace: str, subject: str, *, public_grant: bool
 async def _refuse_outside_org_rule(org: str, namespace: str, subject: str) -> None:
     """A branch that shares its repository's chunk content is read by the org's own principals
     and nobody else (`authz._standard_code_read`: a service's end user is no member of the
-    org's code): a grant for one is refused until the branch is pinned."""
-    from server.code.app.index.grants import route_read
+    org's code): a grant for one is refused until the branch is pinned, and while the route of a
+    configuration entry is not decided."""
+    from server.code.app.index.grants import grant_route
     from server.core.ch import sequential_reads
     from server.core.principals import USER, principal_id
 
     if not principal_id(subject, USER):
         return
     with sequential_reads():  # a branch added a moment ago on another server counts
-        shared = await route_read(org, namespace)
+        shared = await grant_route(org, namespace)
+    if shared is None:
+        raise ValidationError(
+            f"where {quoted_name(namespace)} reads its chunk content is not decided yet; retry "
+            "shortly",
+            code="BUSY",
+        )
     if shared:
         raise ValidationError(
             f"{quoted_name(namespace)} shares its repository's chunk content with its other "

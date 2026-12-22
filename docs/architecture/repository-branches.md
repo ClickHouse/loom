@@ -109,6 +109,7 @@ Branches with rows of their own keep serving while builds N-1 and N overlap unde
 6. A model switch is refused while any member row names a chunk: member rows carry the old model. The member rows of an existing index copied into a store count too, so pinning every shared branch is not enough: they go once each such index is pinned, restricted or removed and a freeing has run.
 7. An operator entry's route is decided once per process, from the data; a first backfill by another process, or a configuration change, is seen after a restart.
 8. The lexical leg of a shared branch's search reads the store's word statistics (`code_term_df`, `code_term_freq`, `code_doc_stats`), over every branch's chunks and the copies of existing indexes, so its ranking can differ from the same branch pinned, and moves when another branch is added. The vector and grep legs read the branch's own lines either way.
+9. A pass that began serving an index before its repository's first shared branch was added may copy it in that pass without the index's refresh lease; the next pass holds it.
 
 ### Example
 

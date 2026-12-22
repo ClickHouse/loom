@@ -208,6 +208,18 @@ async def route_decided(org: str, namespace: str) -> bool:
     return not route_undecided(org, namespace)
 
 
+async def grant_route(org: str, namespace: str) -> str | None:
+    """For a grant that could reach beyond the org rule: the store `namespace` reads its chunk
+    content from, by its registry row read now, else its configuration entry's route; None
+    while that route is not decided (`route_decided`)."""
+    from server.code.domain.index.repos import operator_store_of
+    from server.code.store.index import CodeRepo
+
+    if not await route_decided(org, namespace):
+        return None
+    return await CodeRepo().content_store_of(org, namespace) or operator_store_of(org, namespace)
+
+
 @contextlib.asynccontextmanager
 async def branch_claim(org: str, namespace: str) -> AsyncIterator[Grant[str] | None]:
     """The claim a writer of a branch's chunk rows holds for its run: for a branch that shares

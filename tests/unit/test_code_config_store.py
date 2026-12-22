@@ -127,6 +127,29 @@ async def test_an_entry_whose_read_fails_waits_alone_and_its_writer_decides_it(
     assert repos.content_store_of(ORG, "code-api-dev") == "", "it keeps rows of its own"
 
 
+async def test_a_grant_to_an_end_user_waits_for_an_undecided_route(
+    configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An entry whose route could not be decided may yet share: an outside grant is refused
+    busy until it is decided, not let through as rows of its own."""
+    from server.identity.app import grants
+
+    async def down(_ch: Any, org: str, ns: str) -> bool:
+        raise RuntimeError("ClickHouse is down")
+
+    configured["monkeypatch"].setattr(content_store, "holds_own_rows", down)
+    await configured["configure"](_entry("code-api-main"))
+
+    class _NoRow:
+        async def content_store_of(self, org: str, namespace: str) -> str:
+            return ""
+
+    monkeypatch.setattr("server.code.store.index.CodeRepo", _NoRow)
+    with pytest.raises(ValidationError) as refused:
+        await grants._refuse_outside_org_rule(ORG, "code-api-main", "user:alice")
+    assert refused.value.to_detail()["code"] == "BUSY"
+
+
 async def test_an_access_row_does_not_hide_the_route_of_its_entry(configured) -> None:
     await configured["configure"](_entry("code-api-main"))
     access = repo_config(
@@ -223,10 +246,11 @@ async def test_a_grant_to_an_end_user_of_a_shared_operator_entry_needs_a_pin(
         _entry("code-api-main"), _entry("code-api-dev"), own=("code-api-dev",)
     )
 
-    async def read(**_: Any) -> list[Any]:  # the registry, read strictly: no row of its own
-        return []
+    class _NoRow:
+        async def content_store_of(self, org: str, namespace: str) -> str:
+            return ""
 
-    monkeypatch.setattr(reg, "refresh_db_repos", read)
+    monkeypatch.setattr("server.code.store.index.CodeRepo", _NoRow)
     with pytest.raises(ValidationError) as refused:
         await grants._refuse_outside_org_rule(ORG, "code-api-main", "user:alice")
     assert "pin it first" in str(refused.value)
