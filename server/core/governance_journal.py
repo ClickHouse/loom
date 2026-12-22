@@ -617,16 +617,26 @@ _PATHS: dict[str, PathRule] = {
             "and a namespace's own before the worker writes them again after a reset"
         ),
     ),
-    # Every partition drop of a vector index build, the document index's and the memory
-    # index's alike (`server/core/vectors/index/build.py`).
+    # Every partition drop of a vector index build and its sweep's delete of a build row,
+    # the document index's and the memory index's alike
+    # (`server/core/vectors/index/build.py`).
     "vector_index.build": PathRule(
         "housekeeping",
-        frozenset({"loom.chunk_vectors", "loom.memory_vectors"}),
+        frozenset(
+            {
+                "loom.chunk_vectors",
+                "loom.memory_vectors",
+                "loom.chunk_vector_state",
+                "loom.memory_vector_state",
+            }
+        ),
         "worker",
         reason=(
-            "drops a namespace's index partitions once no search reads them: before the "
-            "build copies them again, when the index is turned off and where no method "
-            "row is left; the rows are copies of vectors their source tables still hold"
+            "drops index partitions no search reads: before the build copies them again "
+            "and once the index is turned off, copies of vectors their source tables "
+            "hold; and for a namespace with no method row, those partitions and its "
+            "build row, which a build wrote behind an erasure that deleted the "
+            "namespace's index state and recorded the removal"
         ),
     ),
     "conflict.unallow": PathRule(

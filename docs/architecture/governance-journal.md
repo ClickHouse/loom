@@ -177,7 +177,9 @@ the pass shares with a move's take-back (`discussion_turns.delete_revisions`, ma
 cases in `tests/unit/test_retired_purge.py`. An erasure step function that a worker pass
 calls outside a saga, which the scan maps to `erasure.request`, is held to its pass's path
 the same way: a vector index build's partition drop (`steps_index_vectors._drop_partitions`)
-to `vector_index.build` in `tests/unit/test_vector_index_worker.py`, and the postings
+and its sweep's delete of a build row with no method row
+(`steps_ledgers.delete_index_build_row`) to `vector_index.build` in
+`tests/unit/test_vector_index_worker.py`, and the postings
 pass's delete after a reset (`steps_memory.delete_namespace_chunk_terms`) to
 `knowledge.chunk_terms` in `tests/unit/test_chunk_terms_worker.py`. The account delete that
 an owner's deletion shares with a namespace erasure and an org's deletion

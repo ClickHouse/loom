@@ -966,7 +966,9 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
     for state in states:
         if state.build and not state.method:
             plane.hooks.check_stop()
-            await plane.hooks.delete_build_row(state.org, state.namespace)
+            # The build's own row, written behind an erasure of the namespace's state.
+            with governance_journal.not_journalled("vector_index.build"):
+                await plane.hooks.delete_build_row(state.org, state.namespace)
             swept += 1
         elif disabled and state.method == vi.HNSW and state.build == vi.OFF:
             await _drop(plane, state.org, state.namespace)

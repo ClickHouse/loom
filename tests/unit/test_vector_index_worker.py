@@ -2840,4 +2840,35 @@ async def test_a_build_drops_either_index_table_inside_its_journal_path(
     assert governance_journal.REMOVAL_PATHS["vector_index.build"].tables == {
         build.DOCUMENTS.spec.index_table,
         memory_build.MEMORY.spec.index_table,
+        build.DOCUMENTS.spec.state_table,
+        memory_build.MEMORY.spec.state_table,
     }
+
+
+@pytest.mark.parametrize(
+    "plane", [build.DOCUMENTS, memory_build.MEMORY], ids=lambda p: p.spec.state_table
+)
+async def test_a_sweep_deletes_a_build_row_with_no_method_inside_the_builds_journal_path(
+    monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None], plane: engine.Plane
+) -> None:
+    """A `build` row with no `method` row beside it, which a build wrote behind an
+    erasure of the namespace's state, is deleted by the sweep with the erasure step's own
+    statement while the guard refuses a delete outside a journal path that holds the
+    state table. Fails when the delete runs outside the build's path: the sweep raises,
+    and a server counts a governance bypass."""
+    sent = RecordingCH()
+    sent.on("NOT IN (SELECT org, namespace FROM loom.", [])  # no orphan partitions
+    sent.on("system.mutations", [{"is_done": 1}])
+    sent.install(monkeypatch)
+    census_guard(sent)
+    left = vi.IndexState(ORG, NS, "", 0, 0, False, vi.BUILDING, 0, {}, {})
+
+    assert await engine.sweep(plane, [left]) == 1
+
+    [delete] = sent.statements("DELETE FROM", kind="execute")
+    assert f"DELETE FROM {plane.spec.state_table}" in delete.sql
+    assert "slot = 'build'" in delete.sql
+    assert governance_journal.bypasses() == []
+    # Outside the sweep the guard refuses the same step's delete.
+    with pytest.raises(GovernanceBypass, match=plane.spec.state_table):
+        await plane.hooks.delete_build_row(ORG, NS)
