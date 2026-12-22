@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from server.cli._entrypoint import _load_dotenv_like_the_container
+from server.core.env_file import env_file_path
 
 _CLI_SETTINGS = """
 import json
@@ -215,7 +216,7 @@ def test_reads_the_working_directory_env_without_overriding_exports(
 
     (cwd / ".env").write_text("ZZ_DOTENV_A=file\nZZ_DOTENV_B=file\n")
     monkeypatch.setenv("ZZ_DOTENV_B", "shell")
-    _load_dotenv_like_the_container()
+    _load_dotenv_like_the_container(env_file_path())
     assert os.environ["ZZ_DOTENV_A"] == "file" and os.environ["ZZ_DOTENV_B"] == "shell"
 
 
@@ -227,10 +228,10 @@ def test_loom_env_file_names_the_file_and_empty_reads_none(
     (cwd / ".env").write_text("ZZ_DOTENV_A=cwd\n")
     (cwd / "other.env").write_text("ZZ_DOTENV_A=other\n")
     monkeypatch.setenv("LOOM_ENV_FILE", "")
-    _load_dotenv_like_the_container()
+    _load_dotenv_like_the_container(env_file_path())
     assert "ZZ_DOTENV_A" not in os.environ
     monkeypatch.setenv("LOOM_ENV_FILE", str(cwd / "other.env"))
-    _load_dotenv_like_the_container()
+    _load_dotenv_like_the_container(env_file_path())
     assert os.environ["ZZ_DOTENV_A"] == "other"
 
 
@@ -242,7 +243,7 @@ def test_no_env_in_the_working_directory_reads_nothing(
     (cwd / "sub").mkdir()
     (cwd / ".env").write_text("ZZ_DOTENV_A=parent\n")
     monkeypatch.chdir(cwd / "sub")
-    _load_dotenv_like_the_container()
+    _load_dotenv_like_the_container(env_file_path())
     assert "ZZ_DOTENV_A" not in os.environ
 
 
@@ -256,7 +257,7 @@ def test_an_export_in_another_letter_case_wins_over_the_file(
         monkeypatch.delenv(k)
     (cwd / ".env").write_text("LOOM_ZZ_DOTENV=file\nZZ_DOTENV_A=file\n")
     monkeypatch.setenv("loom_zz_dotenv", "shell")
-    _load_dotenv_like_the_container()
+    _load_dotenv_like_the_container(env_file_path())
     held = [v for k, v in os.environ.items() if k.upper() == "LOOM_ZZ_DOTENV"]
     assert held == ["shell"] and os.environ["ZZ_DOTENV_A"] == "file"
 
@@ -267,7 +268,7 @@ def test_python_dotenv_disabled_copies_nothing(cwd: Path, monkeypatch: pytest.Mo
     `test_python_dotenv_disabled_reads_as_load_dotenv_reads_it`."""
     (cwd / ".env").write_text("ZZ_DOTENV_A=file\n")
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
-    _load_dotenv_like_the_container()
+    _load_dotenv_like_the_container(env_file_path())
     assert "ZZ_DOTENV_A" not in os.environ
 
 
@@ -296,7 +297,7 @@ def test_a_file_the_copy_cannot_apply_stops_the_command_naming_it(
             pytest.skip("a mode bit stops no read here")
         env.chmod(0)
     with pytest.raises(error):
-        _load_dotenv_like_the_container()
+        _load_dotenv_like_the_container(env_file_path())
     assert _entrypoint.main(["--version"]) == 2
     assert capsys.readouterr().err.startswith("✗ cannot load .env: ")
 
@@ -327,7 +328,7 @@ def test_a_python_dotenv_whose_reader_moved_raises(
     (cwd / ".env").write_text("ZZ_DOTENV_A=file\n")
     monkeypatch.setattr(_entrypoint, "dotenv_copies", moved)
     with pytest.raises(ImportError):
-        _load_dotenv_like_the_container()
+        _load_dotenv_like_the_container(env_file_path())
     with pytest.raises(ImportError):
         _entrypoint.main(["--version"])
 
@@ -357,7 +358,7 @@ def test_a_value_the_file_fills_from_another_takes_the_environments_first(
     `load_dotenv` without override fills it: fails when the file's line wins."""
     (cwd / ".env").write_text("ZZ_DOTENV_A=file\nZZ_DOTENV_B=${ZZ_DOTENV_A}\n")
     monkeypatch.setenv("ZZ_DOTENV_A", "shell")
-    _load_dotenv_like_the_container()
+    _load_dotenv_like_the_container(env_file_path())
     assert os.environ["ZZ_DOTENV_B"] == "shell"
 
 
