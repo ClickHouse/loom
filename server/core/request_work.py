@@ -143,7 +143,8 @@ class RequestWork:
     # `refused` (the store did not answer); "" for none.
     idempotent_replay: str = ""
     # The reply budget the call ran under, in characters, None for none; and its cut as
-    # `<reason>:<dropped>:<clipped>`, "" when the reply was not cut (`note_reply`).
+    # `<reason>:<dropped>:<clipped>`, followed by `:<live>:<true|false>` when it left out
+    # live hits (`reply_budget.ledger_cut`), "" when the reply was not cut (`note_reply`).
     reply_chars: int | None = None
     reply_cut: str = ""
     # Milliseconds the gates waited on what the op's budget does not price (the comment

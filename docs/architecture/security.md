@@ -361,6 +361,34 @@ either: neither comes from a grant.
   `jwt_revocation_max_stale_seconds`, the bound a token check already lives with, and
   answers a retryable 503 past it.
 
+**A child token reaches a collection as far as its creator does.** A token minted from
+another (a personal token, a service-account token, the assistant's answer token, all
+through `server/auth/delegation.py`) is held on a collection to the role its creator holds
+there through grants alone, read by the rule `sharing.granted_role` defines: the creator's
+own grants, its groups' and `everyone`'s, on the collection or on a collection above it,
+and a `public` grant on the collection itself at `viewer`. The mint reads it
+(`delegation._creator_role`) and the gate reads it again on every request, as the creator
+cap of `sharing.roles`; the token's own principals and claim still decide what it reaches
+inside that cap. Any other namespace keeps the creator's direct grant
+(`authz.grant_role_for`), so a service account's inheritance from its own creator does not
+count there.
+
+- A child never reaches further than its creator reads at that moment. Group and
+  `everyone` grants are part of what the creator reads, so a cap below them would hold a
+  child narrower than the rule the rest of the gate applies, and `grants.invite` checks
+  an invitation's maker by the same rule.
+- The cap is read on each request from the cached grant maps and group memberships the
+  creator's own requests read. Removing the creator from a group, or revoking the group's
+  grant, ends the child's reach once that cache drops the change, as revoking the
+  creator's own grant does.
+- The child's own claim still caps it: a token asked for `viewer` on a collection stays a
+  viewer there, whatever its creator holds.
+- Groups are read per org, so a group of the same name in another org grants nothing.
+- A `public` grant counts for a child as for every caller: on the collection it names, at
+  `viewer`, never on a collection below it.
+- A grant, group or tree that cannot be read refuses: the mint refuses the namespace and
+  notes the failed read, and the gate answers as for any grant it cannot read.
+
 **One exchange per credential.** `/oauth/token` spends a code or refresh token by
 compare-and-set in Keeper, so of two concurrent presenters exactly one wins; see "Each
 credential is spent exactly once" below. A read that fails answers a retryable 503 and
@@ -1449,7 +1477,7 @@ claim. The row-only attributes (`delegation`, `public_client`, `client_id_url`,
 know a key or value of the `bot_flags` claim refuses the token, so the claim names only what
 every serving build reads.
 A build serves a flag only where it enforces it, so a replica never serves a bot wider
-than its flags. This build enforces three flags:
+than its flags. This build enforces all four flags:
 
 - `read_only`: every role the bot's token names is read at viewer, its agent's own
   namespace's too, whichever build minted the token (`jwt.verify_token`), so every call
@@ -1475,14 +1503,29 @@ than its flags. This build enforces three flags:
   one outside them answers as a missing one; an org-readable one inside them is read with
   no grant, as anyone in the org reads it; mirrors read as nobody, since the call acts
   for another subject. A strict caller's own delegated token cannot act for anyone.
+- `require_audience`: every call that answers content, a write such as `memory.set`
+  included, names who will read the answer, by the `audience` argument, the
+  `X-Loom-Audience` header or a token bound to an audience, and is served only what both
+  the bot and that audience may read. One that names none is refused 400
+  `VALIDATION_FAILED`, reason `audience_required`, before anything is read, over HTTP and
+  MCP alike, `GET /v1/knowledge.download` included. The watch stream serves task content
+  and takes no audience, so it refuses the bot's token 403 `audience_unsupported`. The
+  assistant cannot keep its answer to an audience yet: `assistant.ask` answers the bot 400
+  `audience_required` without one and 403 `assistant_audience_unsupported` with one, and
+  the chat route answers 403 `assistant_audience_unsupported`. Routes that answer no
+  content, such as uploads and `/v1/me/*`, serve it, and MCP's startup instructions,
+  prompts and resources serve it without its profile, which is read for the bot alone.
+  `audience_required` and `audience_unsupported` count in `loom.auth.refusals`. A
+  platform-admin bot takes no such flag, since the admin routes take no audience.
 
-It refuses `require_audience`, and a claim key or value it cannot read, when the token is
-authenticated: 503 `AUTH_UNAVAILABLE`, reason `bot_flags_pending`, `Retry-After: 30`, on
-every surface, which a replica that enforces the flag serves. A narrowing flag is set only
-once every replica in `loom.instances` runs the bot flag gate migration (`ops.capabilities`
-and `/v1/whoami` report `bot_flags: enforced`): before, `bots.create` and
+It refuses a claim key or value it cannot read when the token is authenticated: 503
+`AUTH_UNAVAILABLE`, reason `bot_flags_pending`, `Retry-After: 30`, on every surface, which a
+replica that enforces the flag serves. A narrowing flag is set only once every replica in
+`loom.instances` runs the bot flag gate migration (`ops.capabilities` and `/v1/whoami`
+report `bot_flags: enforced`), and `require_audience` only once every replica runs its own
+later gate migration (`bot_flags.REQUIRE_AUDIENCE_MIGRATION`): before, `bots.create` and
 `loom bot create` refuse it, since an earlier replica would serve the bot's token wider
-than its flags. A replace is the one way to change a bot's flags; it ends the bot's
+than its flags or refuse it. A replace is the one way to change a bot's flags; it ends the bot's
 earlier tokens, delegation tokens included, and is refused when it would drop a flag or
 row attribute the bot carries unless it names it again or clears the flags
 (`clear_flags`).
@@ -1909,10 +1952,16 @@ act for email subjects, which a sign-up name cannot spell, or grant each handle 
 `effective_subject` is the subject the call runs as and `impersonated_by` the trusted caller
 acting for it, `""` when the header is ignored, as it is from a bearer outside
 `LOOM_TRUSTED_CALLERS`. An end-user token reports the service that signed it as
-`impersonated_by`, with or without the header. Whoami answers for the bearer and its own
+`impersonated_by`, with or without the header. `act` and `acting_for_mode` say who acts and
+how, from the same resolution the op endpoint makes: `""` and `own` for a caller reading as
+itself, the bot and `delegated` for a delegation token, the trusted caller and `strict` or
+`attribution` for a call that acts for a subject. Whoami answers for the bearer and its own
 header only: it checks nothing of the subject the header names, so a revoked or unknown
 subject is reported as sent, and it lists none of that subject's roles, groups or grants. A
 header no trusted caller may send, such as a grant principal, is refused 403 as on a call.
+`loom whoami` sends `--on-behalf-of` and `--audience` as `X-Loom-On-Behalf-Of` and
+`X-Loom-Audience` and prints the endpoint's answer unchanged after the credential and server
+it asked, so the two always agree.
 
 **OIDC and OAuth.** OIDC login trusts only the configured issuer's discovery, verified
 emails, nonce-bound id_tokens (a refresh's ID token, from Loom's own token request, is
@@ -2514,14 +2563,16 @@ Under the Postgres memory authority, with org hosts on, an org's admin issues th
 SCIM token with `org.scim.issue` (rows of `loom.org_scim_tokens`,
 `server/auth/org_scim_tokens.py`) and revokes one, or every one, with `org.scim.revoke`. The
 token, `lsco_` and 64 hex characters, is answered once, with the SCIM URL on the org's host.
-Loom stores only its SHA-256, which is its `token_id`, and the audit row records the id
-alone. The SCIM routes take the token on the org's host alone: on any other host, the
-deployment's own included, it is refused 401 as any unknown bearer is. An org with no host
-on the server, such as one whose name is reserved or is not a DNS label (`org_host.serves`),
-is refused 409 by `org.scim.issue`, and no reader looks for the revocations of an org whose
-name is not a DNS label. Each request reads its row, so a revoked token stops at once on
-every process. With ClickHouse alone there is no table, both ops answer 503
-`ORG_REGISTRY_UNAVAILABLE`, and SCIM takes the cell's token alone.
+Loom stores only its SHA-256, which is its `token_id`. An issue's audit row records that id and
+never the token, and a revoke's `revoked`, how many live tokens it revoked, and the id the call
+named, `null` where the org holds no token under it, live or revoked: a token's 64 hex
+characters read as an id. The SCIM routes take the token on the org's host alone: on any other
+host, the deployment's own included, it is refused 401 as any unknown bearer is. An org with no
+host on the server, such as one whose name is reserved or is not a DNS label
+(`org_host.serves`), is refused 409 by `org.scim.issue`, and no reader looks for the
+revocations of an org whose name is not a DNS label. Each request reads its row, so a revoked
+token stops at once on every process. With ClickHouse alone there is no table, both ops answer
+503 `ORG_REGISTRY_UNAVAILABLE`, and SCIM takes the cell's token alone.
 
 A request with an org's token reads and writes only that org's SCIM users: rows of
 `loom.scim_users` under the org, each id a UUIDv5 of the email under a namespace of the
@@ -4408,7 +4459,19 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   session is refused at its next refresh and its owner signs in again, whether single
   sign-on is on or off, and a sign-in in flight starts again.
 - **Ledger arguments.** `loom.agent_events` stores free-text arguments as
-  `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
+  `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`). The digest
+  of a call's arguments (`args['_sha256']`) and every entry of the map are built without
+  the fields the op marks as carrying a credential, without every argument that an op
+  which takes a credential does not declare, and without an undeclared argument whose
+  name marks a credential, so they are the same whatever such an argument holds. The
+  identity keys are columns of the row, never part of the map. A key the transports read
+  or the mark of a restricted namespace stays, whether the op declares it or not, with
+  text, a number, a switch or nothing (the mark as the server writes it), and is left out
+  with an object or a list. The row of a `policy.check` call reads the call it judges the
+  same way, an identity key of that call under the same rule, without those keys and the
+  identity keys where the judged op does not declare them, and keeps no other argument
+  that `policy.check` does not declare, nor an `operation` that names no op. The `error`
+  entry of a call its input model refused names the field and the rule it broke.
 - **Errors.** A 500 carries only the request id, never exception text.
 - **Repository.** `make lint` runs `scripts/gates/check_no_secrets.py` over tracked files.
   It catches prefixed provider keys and tokens, private-key blocks, chat tokens with a 24+

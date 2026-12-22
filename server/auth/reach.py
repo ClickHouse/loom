@@ -31,6 +31,9 @@ Under a narrowed reach (an audience that is not the person read as, or any audie
 trusted caller acting for a person by attribution) a read also leaves out personal
 collections, rows of one user, mirrored documents and live reads of a connected account.
 
+A bot registered to require an audience (`require_audience`) reads content only under
+one: a content read that names none is refused before anything is read for it.
+
 Nothing outside a request binds a reach, so a worker never narrows.
 """
 
@@ -49,6 +52,7 @@ from typing import TYPE_CHECKING, Final, Literal
 from server.core.ch import query_tag
 from server.core.errors import (
     AudienceRequestError,
+    AudienceRequiredError,
     AuthInsufficientError,
     BackendUnavailableError,
     LoomServerError,
@@ -90,6 +94,12 @@ _QUERY_TAG: Final = "auth.audience"
 _UNRESOLVED = "audience must be group:<id>, everyone, public or user:<person>"
 _NO_GROUP = "no group of this org with that name has members"
 _NO_PERSON = "no person of this org with that name"
+# The refusal of a bot that requires an audience and named none. It names the argument
+# first: MCP reads the argument alone.
+_REQUIRED = (
+    "this bot must name an audience on every call that answers content: send the audience "
+    "argument (over HTTP, the X-Loom-Audience header also works), or use a token bound to one"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,10 +219,11 @@ def header_names_audience(headers: Mapping[str, str]) -> bool:
     return bool((headers.get(AUDIENCE_HEADER) or "").strip())
 
 
-def _person(auth: AuthInfo) -> str:
+def person_of(auth: AuthInfo) -> str:
     """The person the request reads as or for: the subject of a person's own token, of a
     delegation's, or the one a trusted bot acts for, whose token, a service account's or
-    not, is the bot's own; '' for a service account or a grant principal."""
+    not, is the bot's own; '' for a service account or a grant principal. A read receipt
+    names the same person where no reach is bound."""
     if auth.subject.startswith((SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES)):
         return ""
     return auth.subject if auth.impersonated_by or not auth.is_service_account else ""
@@ -235,7 +246,7 @@ def for_token(auth: AuthInfo | None, org: str) -> Reach:
         org=org,
         mode=mode,
         bot=bot_of(auth),
-        person=_person(auth),
+        person=person_of(auth),
         delegation_id=auth.delegation_id,
         reader=reader_subject(auth),
     )
@@ -257,7 +268,9 @@ async def resolve(
     `audience_unresolved` for an audience that names nothing, no group of the org with a
     member, no person of the org, or one whose membership cannot be read (the same words
     as the absent case of its kind, so a client never retries into a read). Each is
-    counted in `loom.read.audience`."""
+    counted in `loom.read.audience`. A bot registered to require an audience whose
+    request names none by field, header or claim is refused 400 `audience_required`
+    (`AudienceRequiredError`), which the caller counts in `loom.auth.refusals`."""
     base = for_token(auth, org)
     if not content:
         return base
@@ -286,6 +299,8 @@ async def resolve(
             )
         requested = claim
     if not requested.sent:
+        if auth is not None and auth.bot_flags.require_audience:
+            raise AudienceRequiredError(_REQUIRED, reason="audience_required", field="audience")
         return base
     return await _resolved(base, requested)
 
@@ -521,6 +536,7 @@ __all__ = [
     "note_unlisted",
     "note_withheld",
     "parse_audience",
+    "person_of",
     "resolve",
     "sent_argument",
     "state",

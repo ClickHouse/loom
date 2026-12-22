@@ -108,11 +108,12 @@ reads mirrored documents as nobody: the person never agreed to that service read
 documents, and its reach is its own token's. A delegation token is the person's consent,
 bounded by the bot's roles, so mirrors read as the person (`reader_identity.reader_subject`
 returns the creator) and `impersonated_by` stays empty. The bot is named in `act` instead:
-the request ledger records it in `impersonated_by` beside the person as `subject`, the rate
-limiter keys on it (each bot's budget is its own, whoever it reads as), and `/v1/whoami`
-reports `act` and `delegation_id`. A token delegated from a delegation token keeps `act`
-and `delegation_id`, so it is checked the same way, and it never mints a service-account
-token.
+the request ledger records it in `impersonated_by` beside the person as `subject`, and the
+bot's name in `bot`, as the request's read receipts do beside the person read for
+([who read and for whom](read-receipts.md#who-read-and-for-whom)); the rate limiter keys on
+it (each bot's budget is its own, whoever it reads as), and `/v1/whoami` reports `act` and
+`delegation_id`. A token delegated from a delegation token keeps `act` and `delegation_id`,
+so it is checked the same way, and it never mints a service-account token.
 
 ## Reach
 

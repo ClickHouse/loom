@@ -7,7 +7,7 @@ each holding a meeting F is not in, sit F's rows: a trusted caller acting as its
 for F as `unmapped:<member id>` (its receipt in both tables and its ledger row), a bot's
 digest reached F by email in the audience, a bot's read named F's email as its end user
 (its receipts and its ledger row), and the trusted caller acted for F's email
-(the receipt, which names F only as its subject, the request's ledger row and a
+(the receipt, which names F as its subject and its person, the request's ledger row and a
 deferred consistency verdict, which records no impersonation). In A and B the server
 writes the acting-for receipt and ledger row from a real `X-Loom-On-Behalf-Of` read; R
 refuses that read to a person with no grant there, so R's are written in the same shape.
@@ -79,9 +79,9 @@ RECEIPTS = {
     "kept-user": (LOOM_USER, F_EMAIL, [], "-"),
 }
 # The receipt of the trusted caller's read acting for F, in the ordinary store, as the
-# server writes it: F is its subject, and it names no person and no audience.
+# server writes it: F is its subject and its person, and it names no audience.
 ACTING_FOR = "acting-for"
-ACTED_FOR_RECEIPT = (F_EMAIL, "", [], "-")
+ACTED_FOR_RECEIPT = (F_EMAIL, F_EMAIL, [], "-")
 # key -> (user_id, subject, impersonated_by, kind) of a ledger row each of them holds
 LEDGER = {
     "unmapped": (UNMAPPED, TRUSTED, "", "request"),
@@ -389,10 +389,11 @@ def test_a_person_erasure_keeps_every_row_that_names_a_loom_principal(
     read_keys = _keys(ch_client, TABLES[0], org, h)
 
     # Each principal in every role a receipt holds, and acted for by the trusted caller,
-    # whose receipt names them only as its subject; G, a person with no account, acted for.
+    # whose receipt names them as its subject and its person; G, a person with no account,
+    # acted for.
     named = {p: (p, p, [f"user:{p}"], p) for p in PRINCIPALS}
-    acted = {f"acted:{p}": (p, "", [], "-") for p in PRINCIPALS}
-    _receipts(ch_client, org, h, {**named, **acted, "g": (G_EMAIL, "", [], "-")})
+    acted = {f"acted:{p}": (p, p, [], "-") for p in PRINCIPALS}
+    _receipts(ch_client, org, h, {**named, **acted, "g": (G_EMAIL, G_EMAIL, [], "-")})
     acted_for = {p: ("-", p, TRUSTED, "request") for p in (*PRINCIPALS, G_EMAIL)}
     _ledger(ch_client, org, h, acted_for)
 

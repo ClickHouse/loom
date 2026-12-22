@@ -10,7 +10,7 @@ import math
 import re
 import time
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final, Literal
@@ -20,7 +20,7 @@ from server.assistant.app import catalogue, prompt_cache, service
 from server.assistant.app.catalogue import CatalogueRead
 from server.assistant.app.search_results import documents
 from server.assistant.app.tools import CallRecord, Prepared, Receipt, Tools
-from server.assistant.domain import budgets, context, corpus, corpus_context, instructions
+from server.assistant.domain import budgets, context, corpus, corpus_context, fitting, instructions
 from server.assistant.domain.steps import Step, step_of
 from server.code.app.history import holds_tracker_records
 from server.core import cut_deadline
@@ -105,6 +105,9 @@ class State:
     wrap_up_trigger: str = ""
     refused_turns: int = 0
     longest_step_s: float = 0.0
+    # What the answer did with the caller's earlier messages to fit its history budget;
+    # None before it fitted them.
+    history_used: fitting.HistoryUsed | None = None
 
 
 def _event(obj: str, state: State, **fields: Any) -> dict[str, Any]:
@@ -569,34 +572,46 @@ def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict
     return arguments
 
 
+def _history_item(message: Mapping[str, Any]) -> fitting.HistoryItem:
+    """An earlier message, as `AssistantMessage` dumps it, as a `fitting.HistoryItem`."""
+    return fitting.HistoryItem(
+        message["role"], message["content"], message["name"], message["speaker"]
+    )
+
+
 def _messages(
     system: str,
-    history: list[dict[str, str]],
+    history: Sequence[fitting.HistoryItem | fitting.Omission],
+    question: str,
     asker: str,
     options: AskOptions,
     now: datetime,
 ) -> list[dict[str, Any]]:
     """The answer's opening messages: its system block (with the tools, the prefix the
-    provider caches), the history, then the question, which opens with the asker line and
-    ends with any length hint and the current time (`now`), so none of them moves the
-    cached prefix."""
-    asked = history[-1]
-    content = f"Caller context: {asker}\n\n{asked['content']}"
+    provider caches), then one user message: the fitted `history`, the asker line, the
+    question, any length hint and the current time (`now`), so none of them moves the
+    cached prefix. The fitted history is fenced text that opens the question's message,
+    not role turns, so the caller's assistant messages are data the model reads; one user
+    message, because some chat templates refuse two in a row."""
+    content = f"Caller context: {asker}\n\n{question}"
     if options.answer_chars is not None:
         # Clamped to the output bound, so a large hint never steers the answer past it.
         hint = min(options.answer_chars, settings.assistant_max_output_chars)
         content += f"\n\nWrite about {hint} characters."
     content += f"\n\n{corpus_context.time_line(now)}"
-    return [
-        {"role": "system", "content": system},
-        *history[:-1],
-        {**asked, "content": content},
-    ]
+    if history:
+        # Keyed by the question and the messages, so every turn of the answer sends the
+        # same bytes, and a message's author, who lacks the server's secret, cannot know
+        # the marker that closes its fence.
+        said = (e.content for e in history if isinstance(e, fitting.HistoryItem))
+        nonce = prompt_fence.new_nonce(question, *said)
+        content = f"{fitting.render(history, nonce)}\n\n{content}"
+    return [{"role": "system", "content": system}, {"role": "user", "content": content}]
 
 
 async def _mode(
     tools: Tools,
-    history: list[dict[str, str]],
+    history: list[dict[str, Any]],
     instructed: str,
     state: State,
     *,
@@ -606,16 +621,19 @@ async def _mode(
     """The answer's host plan, the ops it is offered and its system block, as its
     namespace's catalogue decides: in corpus mode the plan of the newest question alone
     (`corpus.plan`), the corpus roster, and the corpus system block (`_corpus_system`);
-    otherwise `context`'s plan and roster and the instructions alone, followed by a line
-    saying the catalogue could not be read when it could not. The catalogue is read as
-    `reader_digest` names the reader, under a token that reads mirrored documents when
-    `mirrored` (`catalogue.read`). Records the catalogue, the mode and the plan's ops on
-    `state`."""
+    otherwise `context`'s plan from the asker's questions, its roster, and the
+    instructions alone, followed by a line saying the catalogue could not be read when it
+    could not. The catalogue is read as `reader_digest` names the reader, under a token
+    that reads mirrored documents when `mirrored` (`catalogue.read`). Records the
+    catalogue, the mode and the plan's ops on `state`."""
     state.catalogue = await catalogue.read(
         tools, [tools.namespace], reader_digest=reader_digest, mirrored=mirrored
     )
     state.corpus = catalogue.corpus_of(state.catalogue)
-    questions = [m["content"] for m in history if m["role"] == "user"]
+    # The asker's questions, the question last: a person's or a bot's message (an alert,
+    # a pasted log) is history the model reads, never words the plan searches with.
+    questions = [m["content"] for m in history[:-1] if m["speaker"] == "asker"]
+    questions.append(history[-1]["content"])
     if state.corpus:
         plan, roster = corpus.plan(questions[-1]), corpus.ROSTER
         system = await _corpus_system(tools, instructed, state.catalogue)
@@ -663,20 +681,25 @@ async def run(
     namespace: str,
     token: str,
     asker: str,
-    history: list[dict[str, str]],
+    history: list[dict[str, Any]],
     state: State,
     *,
     reads_mirrors: bool = False,
     reader_digest: str,
     options: AskOptions = NO_OPTIONS,
 ) -> AsyncGenerator[dict[str, Any]]:
-    """The answer's host context, then its model turns and the tools they ask for. The
-    tools of an answer whose token `reads_mirrors` serve the namespace's mirrored
+    """The answer's host context, then its model turns and the tools they ask for.
+    `history` is the caller's messages, the question last: the ones before it, each with
+    the `name` and `speaker` `AssistantMessage` gives it, are fitted into the history
+    budget (`fitting.fit`), the smaller of `history_budget_chars` and
+    `assistant_history_share` of the context bound, and sent fenced at the start of the
+    question's message, after the cached prefix; what was kept is recorded on `state`.
+    The tools of an answer whose token `reads_mirrors` serve the namespace's mirrored
     documents under it, from whichever mirror holds them when they read, so its turns
-    carry text no namespace names (`endpoint_posture.UNNAMED`). `reader_digest` names who
-    the answer reads as, which keys the catalogue this process keeps (`catalogue.read`).
-    `options` are the request's: a length hint ends the question, after the cached
-    prefix, and the current time ends it after that.
+    carry text no namespace names (`endpoint_posture.UNNAMED`). `reader_digest` names
+    who the answer reads as, which keys the catalogue this process keeps
+    (`catalogue.read`). `options` are the request's: a length hint ends the question,
+    after the cached prefix, and the current time ends it after that.
 
     The namespace's catalogue decides the mode first (`_mode`): where it holds a document
     corpus, the answer plans from the newest question alone, is offered the corpus roster
@@ -689,6 +712,12 @@ async def run(
     from what it holds (`budgets`): the calls it asks for after that are refused unsent,
     and two turns of them switch its tools off for the next turn."""
     set_query_tag("assistant.native")
+    room = fitting.budget(
+        options.history_budget_chars,
+        settings.assistant_history_share,
+        settings.assistant_max_context_bytes,
+    )
+    earlier, state.history_used = fitting.fit([_history_item(m) for m in history[:-1]], room)
     tools = Tools(org, namespace, token, state.run_id)
     state.receipts, state.calls = tools.receipts, tools.calls
     if reads_mirrors:
@@ -706,7 +735,7 @@ async def run(
         reader_digest=reader_digest,
         mirrored=reads_mirrors,
     )
-    messages = _messages(system, history, asker, options, utc_now())
+    messages = _messages(system, earlier, history[-1]["content"], asker, options, utc_now())
     # Built once and sent unchanged on every turn: the same tools in the same order.
     # Fixed here, before any tool result exists: nothing a result says adds a tool.
     descriptors = tools.descriptors(roster)

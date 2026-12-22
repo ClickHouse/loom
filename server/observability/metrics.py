@@ -1417,6 +1417,7 @@ AUTH_REFUSAL_REASONS = (
     "dpop_proof_invalid",
     "audience_bound",
     "audience_unsupported",
+    "audience_required",
 )
 # `loom.auth.security_events`' outcomes.
 SECURITY_EVENT_OUTCOMES = ("applied", "ignored", "unverifiable", "unavailable")
