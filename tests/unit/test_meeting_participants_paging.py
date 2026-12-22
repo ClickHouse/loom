@@ -8,7 +8,7 @@ end. A read of a span that holds no text continues by the participant offset alo
 which tells each later page from a first page. A continuation that names no participant
 offset, as a build that served the participants on every page names it, serves none.
 `fields` that leave `discussion` out page no participant, and `fields` that leave
-`content` out serve every one left."""
+`content` out page them with no text."""
 
 from __future__ import annotations
 
@@ -26,8 +26,9 @@ from server.core.read_envelope import ReplyBudget, bind_budget, continues
 from server.knowledge.api.models_discussion import DiscussionDocument, DiscussionParticipant
 from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
 from server.knowledge.app import discussion_hits, document_reads, source_access
+from server.knowledge.domain import fetch_page
 from server.knowledge.domain.discussion import Participant, TurnMap
-from server.knowledge.domain.fetch_page import PAGE_MIN_CHARS
+from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS, PAGE_MIN_CHARS
 from server.knowledge.domain.transcript_upload import MAX_PARTICIPANTS
 from server.knowledge.store import documents
 from server.memory.domain import prompt_fence
@@ -347,17 +348,44 @@ def test_a_read_whose_fields_leave_out_the_discussion_holds_no_room_for_particip
     assert "reply_participant_offset" not in sent["cut"]["next"]["arguments"]["arguments"]
 
 
-def test_a_read_whose_fields_leave_out_the_content_holds_every_participant(
+def test_a_read_whose_fields_leave_out_the_content_holds_the_participants_that_fit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`fields` that leave `content` out serve the rest of the span as one page, which
-    holds every participant left: no cut, and the read is complete."""
+    holds the participants left that fit: all 50 under 20,000, so no cut, and the read is
+    complete."""
     _copied_document(monkeypatch, _meeting_text(1_500), people=50)
     page = asyncio.run(_read(20_000, fields=["discussion"]))
     assert page.discussion is not None
     assert [p.name for p in page.discussion.participants] == _names(50)
     assert (page.cut, page.complete) == (None, True)
     assert "content" not in page.model_dump(mode="json")
+
+
+def test_a_read_of_the_discussion_alone_walks_the_most_participants_over_mcp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`fields: ["discussion"]` over MCP at the default ceiling, of a copied meeting of
+    `MAX_PARTICIPANTS` participants whose fenced names pass it: the first page covers the
+    whole span with no text sent and as many participants as fit, with none of the room
+    kept for text, and each page its `cut.next` reads holds the next of them from the
+    span's end, a later page as `read_envelope.continues` tells it. Each participant is
+    served once, in order, every page within the ceiling, and the last page alone is
+    complete. Sent whole on one page, the reply was refused as the ceiling's."""
+    text = _meeting_text(2_000)
+    _copied_document(monkeypatch, text, people=MAX_PARTICIPANTS)
+    asked = {**_ASKED, "fields": ["discussion"]}
+    pages = _walk(_claude_code(monkeypatch), asked)
+    sent = [page["structuredContent"] for page in pages]
+    calls = [asked] + [s["cut"]["next"]["arguments"]["arguments"] for s in sent[:-1]]
+    inputs = [KnowledgeGetInput.model_validate({"org": "acme", **call}) for call in calls]
+    assert len(pages) > 1 and all("content" not in s for s in sent)
+    assert all(_sent_size(page) <= settings.mcp_reply_max_chars for page in pages)
+    assert [continues(i) for i in inputs] == [False] + [True] * (len(pages) - 1)
+    assert all(i.reply_offset == len(text) and i.fields == ["discussion"] for i in inputs[1:])
+    assert [p["name"] for p in _served(pages)[0]] == _names(MAX_PARTICIPANTS)
+    assert all(s["discussion"]["participant_count"] == MAX_PARTICIPANTS for s in sent)
+    assert [s["complete"] for s in sent] == [False] * (len(sent) - 1) + [True]
 
 
 def _long_named(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
@@ -375,6 +403,35 @@ def _long_named(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
         return named.model_copy(deep=True), None
 
     monkeypatch.setattr(document_reads, "_discussion", discussion)
+
+
+def test_a_page_that_sends_no_text_keeps_no_room_for_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A page whose `fields` leave `content` out fills the room the rest of the reply leaves
+    with participants and covers the rest of the span; a page that sends its text keeps a
+    page of it (`PAGE_MIN_CHARS`) out of that room."""
+    people = [DiscussionParticipant(name=name) for name in _names(10)]
+    output = KnowledgeGetOutput(
+        found=True,
+        source_uri=_MEETING,
+        discussion=DiscussionDocument(
+            kind="meeting", time_precision="turn", participants=people, participant_count=10
+        ),
+    )
+    monkeypatch.setattr(document_reads, "_without_text", lambda *_a, **_k: 1_000)
+    monkeypatch.setattr(document_reads, "_participant_chars", lambda _o, sent, **_k: [100] * 10)
+    budget = ReplyBudget(1_000 + PAGE_MARGIN_CHARS + 1_000, "call")  # room for all ten
+    asked = KnowledgeGetInput.model_validate({"org": "acme", **_ASKED})
+    text = _meeting_text(100)
+    req = fetch_page.PageRequest(0, len(text))
+
+    def planned(keep: frozenset[str] | None) -> tuple[int, int]:
+        output._projection = keep
+        page, kept = document_reads._planned(text, req, budget, output, asked, people)
+        return page.end, kept
+
+    assert planned(frozenset({"discussion"})) == (len(text), 10)
+    end, kept = planned(None)
+    assert end < len(text) and kept == (1_000 - PAGE_MIN_CHARS) // 100
 
 
 def test_a_budget_short_of_the_longest_participant_left_names_one_a_walk_ends_at(

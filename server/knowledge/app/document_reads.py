@@ -1642,9 +1642,10 @@ def _fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     other field is filled: its text, its passages, the `range` it covers, whether the
     pages read cover the whole text and, for a cut, the `cut.next` that reads on. A
     meeting's or chat's participants are served on the read's first pages alone
-    (`_page_participants`), as many as fit beside a page of text. With no budget, or
-    `fields` that leave `content` out, the page is the rest of the span and holds every
-    participant left. An answer with no text is left as it is. Raises
+    (`_page_participants`), as many as fit beside a page of text. With no budget the page
+    is the rest of the span and holds every participant left; with `fields` that leave
+    `content` out it is the rest of the span too, and holds the participants left that
+    fit. An answer with no text is left as it is. Raises
     `ReplyBudgetTooSmallError` when the budget leaves no room for the text, or for the
     longest participant left beside it."""
     served = output._served
@@ -1723,30 +1724,36 @@ def _planned(
     it holds: as many as fit beside a page of text (`fetch_page.PAGE_MIN_CHARS`), so a page
     that reads on starts past the first page's text, as a continuation does, unless the
     span is empty, where its participant offset tells it from a first page
-    (`read_envelope.continues`). With no budget, or none of the text served, the rest of
-    the span and every one of them. A budget with no room for the longest participant
-    left beside that text is refused, so a walk at a budget that served a page is not
-    refused for a participant later. The refusal names the least budget with room for
-    both and, as a refusal of a page of text alone does, a page of text more
-    (`_page_refused`), which covers the call's own `reply_chars` a retry adds to the
-    page's `cut.next`."""
-    if budget.chars is None or not _sends(output, "content"):
+    (`read_envelope.continues`). With no budget, the rest of the span and every one of
+    them. With none of the text sent (`fields` without `content`), the rest of the span
+    and as many as fit with no text set aside: each page after it reads on from the
+    span's end, so it holds no text and the next of them. A budget with no room for the
+    longest participant left beside that text is refused, so a walk at a budget that
+    served a page is not refused for a participant later. The refusal names the least
+    budget with room for both and, as a refusal of a page of text alone does, a page of
+    text more (`_page_refused`), which covers the call's own `reply_chars` a retry adds to
+    the page's `cut.next`."""
+    texted = _sends(output, "content")
+    if budget.chars is None or not (texted or people):
         return fetch_page.plan_page(text, req, None), len(people)
     assert budget.bound_by is not None  # a budget that holds chars names what set it
     fenced = budget.fences_copied_text
     without = _without_text(output, input, req, fenced=fenced)
     room = budget.chars - without - fetch_page.PAGE_MARGIN_CHARS
+    text_min = fetch_page.PAGE_MIN_CHARS if texted else 0  # what the page's text keeps
     kept = 0
     if people:
         costs = _participant_chars(output, people, fenced=fenced)
-        spare = room - fetch_page.PAGE_MIN_CHARS  # what the page's text leaves them
+        spare = room - text_min  # what the page's text leaves them
         if max(costs) > spare:
             raise _page_refused(budget, budget.chars - spare + max(costs))
         for cost in costs:
             if cost > spare:
                 break
             kept, spare = kept + 1, spare - cost
-        room = spare + fetch_page.PAGE_MIN_CHARS
+        room = spare + text_min
+    if not texted:
+        return fetch_page.plan_page(text, req, None), kept
     try:
         return fetch_page.plan_page(text, req, room), kept
     except fetch_page.PageTooSmall:
@@ -1870,7 +1877,9 @@ def _without_text(
         nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
         sent, count = prompt_fence.fence_untrusted(sent, nonce)
         note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
-    return units.reply_chars(sent) - len(_TEXT_STAND_IN) + note
+    # A reply that sends no `content` sends no stand-in to take back.
+    stand_in = len(_TEXT_STAND_IN) if _sends(output, "content") else 0
+    return units.reply_chars(sent) - stand_in + note
 
 
 def _next_call(
@@ -1936,8 +1945,7 @@ def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
         output.set_changed = True
     offset = 0 if changed else input.reply_offset or 0
     rest = output.passages = held[offset:]
-    keep = output._projection
-    if budget.chars is None or not rest or (keep is not None and "passages" not in keep):
+    if budget.chars is None or not rest or not _sends(output, "passages"):
         return
     assert budget.bound_by is not None  # a budget that holds chars names what set it
     skeleton = output.model_copy(

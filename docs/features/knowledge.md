@@ -5581,8 +5581,10 @@ one with the SDK's untyped call, such as `agent.call("knowledge.search", ...)` i
 `your_draft`, `draft`, and on a read at another time `as_recorded`, `since` and
 `history_coverage`) and what says which span it holds and how the read continues
 (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`). An
-answer whose `fields` leave out `content` covers the whole span in one page, and a
-`cut.next` carries the call's `fields`.
+answer whose `fields` leave out `content` covers the whole span in one page; when it keeps
+the `discussion` of a meeting or chat whose participants pass the reply budget, that page
+holds as many as fit, and each page its `cut.next` reads holds the next of them and no
+text. A `cut.next` carries the call's `fields`.
 
 ### Matching the namespace's glossary
 

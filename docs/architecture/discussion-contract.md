@@ -381,11 +381,15 @@ in `reply_participant_offset` beside the `reply_offset` its text reads on from. 
 offset is past 0 unless the span asked for is empty: an empty text, `chars` whose `end` is
 its `start` or whose `start` is at or past the text's end, or `lines` past the last line.
 The participant offset alone then marks the page as one that continues the read
-(`read_envelope.continues`, `documents.agent_opens`). Every later page, and every page of
-turns read by `turns_cursor`, serves none, and each page counts them in
-`participant_count`. A budget with no room for the longest participant left beside a page
-of text is refused with the least budget that has room for both, so a walk at a budget
-that served a page is not refused for a participant later.
+(`read_envelope.continues`, `documents.agent_opens`). A read whose `fields` leave
+`content` out sends no text: its first page covers the rest of the span and holds as many
+participants as fit with no room kept for text, and each page after it reads on from the
+span's end with the next of them. One whose `fields` leave `discussion` out serves none,
+and its pages are planned as a document's. Every later page, and every page of turns read
+by `turns_cursor`, serves none, and each page counts them in `participant_count`. A budget
+with no room for the longest participant left beside a page of text is refused with the
+least budget that has room for both, so a walk at a budget that served a page is not
+refused for a participant later.
 
 ## Hits
 

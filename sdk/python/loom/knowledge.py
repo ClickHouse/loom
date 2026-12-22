@@ -575,12 +575,13 @@ class KnowledgeClient:
         precision and participants. Under `reply_chars` the first page serves the
         participants that fit and each page `cut.next` reads serves the next of those
         left, while `discussion.participant_count` counts them all. `include_turns=True`
-        adds a page of 200 turns to `discussion.turns` with `discussion.next_turns_cursor`;
-        pass it back as `turns_cursor`. The server refuses `include_turns` or `turns_cursor` with
-        `known_as_of` or `revision` (`PAST_TIME_UNSUPPORTED`: turns are read as the
-        document is now) and with `lines` (turn ranges count the whole text), and
-        `turns_cursor` without `include_turns`. Raises `NotAppliedError` when the server
-        that answered does not know `include_turns`.
+        adds a page of 200 turns to `discussion.turns` with
+        `discussion.next_turns_cursor`; pass it back as `turns_cursor`. The server refuses
+        `include_turns` or `turns_cursor` with `known_as_of` or `revision`
+        (`PAST_TIME_UNSUPPORTED`: turns are read as the document is now) and with `lines`
+        (turn ranges count the whole text), and `turns_cursor` without `include_turns`.
+        Raises `NotAppliedError` when the server that answered does not know
+        `include_turns`.
 
         `draft="mine"` also returns your open draft of the document with its text, in the
         answer's `draft`. `draft_id` (36 characters, from the answer's `your_draft` or

@@ -415,8 +415,10 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "expected_revision",
         "session_document_tokens",
         "offer_shown_at",
-        # Flags and modes of the call, and the form of its reply or rendering (`format`),
-        # one of a fixed set of words: `profile.render` refuses any other it is sent.
+        # Flags and modes of the call, and the form of its reply or rendering (`format`):
+        # every op whose namespace the gate does not decide takes `format` as a closed
+        # `Literal`, which a test checks of every key here:
+        # `test_every_kept_key_of_an_op_whose_namespace_the_gate_does_not_decide_names_nothing`.
         "action",
         "mode",
         "format",
