@@ -454,7 +454,7 @@ jobs:
 
   local-model:
     needs: validate-ref
-    name: local models (document windows under their tokenizers, no cache directory)
+    name: local models (document windows under their tokenizers, no cache directory, one reranker batch at a time)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # The local_model cases skip where the local embedder's libraries or a local model's
@@ -1202,6 +1202,7 @@ jobs:
           pytest tests/integration -q --durations=20
           --ignore=tests/integration/test_mirror_checked_search_http.py
           --ignore=tests/integration/test_mirror_checked_list_http.py
+          --ignore=tests/integration/test_per_item_reads.py
           --ignore=tests/integration/test_usage_meter_requests.py
           --ignore=tests/integration/test_cross_principal_leakage.py
           --ignore=tests/integration/test_read_scope_isolation.py
@@ -1326,6 +1327,7 @@ jobs:
           tests/integration/test_own_namespace_recording.py
           tests/integration/test_assistant_history.py
           tests/integration/test_assistant_refusals.py
+          tests/integration/test_assistant_options.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
@@ -1349,6 +1351,7 @@ jobs:
           tests/integration/test_mirror_checked_list_http.py
           tests/integration/test_parked_pages.py::test_a_hit_changed_or_no_longer_readable_is_counted_and_the_rest_served
           tests/integration/test_slack_private_mirror_http.py
+          tests/integration/test_per_item_reads.py
           tests/integration/test_assigned_mirror_source.py::test_the_probe_is_invisible_to_every_other_principal
           tests/integration/test_assigned_mirror_source.py::test_a_list_older_than_the_bound_is_withheld_and_counted
           tests/integration/test_assigned_mirror_source.py::test_a_groups_only_list_admits_nobody
@@ -1997,6 +2000,7 @@ jobs:
           tests/integration/test_instances_pg.py
           tests/integration/test_registry_reads_pg.py
           tests/integration/test_code_repos_head_pg.py
+          tests/integration/test_code_repo_name_stem.py::test_a_stem_a_retired_row_left_is_not_inherited_by_a_branch
           tests/integration/test_code_repos_changes_pg.py
           tests/integration/test_registry_settings_pg.py
           tests/integration/test_request_path_registry_pg.py
@@ -2112,6 +2116,7 @@ jobs:
           tests/integration/test_code_scip_carry_pg.py
           tests/integration/test_code_scip_bucket_pg.py
           tests/integration/test_code_paths_jobs_pg.py
+          tests/integration/test_code_paths_apply_pg.py
           tests/integration/test_instance_transfers_ch.py::test_an_org_exports_downloads_uploads_and_imports
           tests/integration/test_instance_transfers_ch.py::test_a_boot_under_the_postgres_authority_carries_the_ledger_into_jobs
           tests/integration/test_pg_journal_partitions.py
@@ -2348,6 +2353,7 @@ jobs:
           tests/integration/test_blacklist.py
           tests/integration/test_mirror_checked_search_http.py
           tests/integration/test_mirror_checked_list_http.py
+          tests/integration/test_per_item_reads.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_sensitivity_high_canary.py
           tests/integration/test_run_presence_leakage.py

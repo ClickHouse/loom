@@ -17348,6 +17348,7 @@
                 "confirm",
                 "delete_naming_decisions",
                 "keep_title",
+                "leave_mirror",
                 "no_retitle_later",
                 "reference",
                 "requester",
@@ -17436,6 +17437,21 @@
                "required": false,
                "help": "keep this title that names the person, as a title line ends (repeatable)",
                "metavar": "NS/ADDRESS"
+              },
+              {
+               "option_strings": [
+                "--leave-mirror"
+               ],
+               "dest": "leave_mirror",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "leave the copies in this mirror, as a mirror line names it (repeatable)",
+               "metavar": "CODE"
               },
               {
                "option_strings": [
@@ -20848,7 +20864,7 @@
         "catalog": {
          "prog": "loom sources catalog",
          "usage": null,
-         "description": "Each source's catalogue card in the namespaces you read (knowledge.catalog): its name, kind\nand type, the mode it is read at, how current it is, the documents you may read and the\nfirst sentence of its description, then the repository document sets and each namespace's\nlargest pushed sets. --lint adds, for a namespace admin, the findings on each card's texts:\n`refuse` keeps a text from being saved or served, `advise` does not. --source and --kind\nkeep the sources named. --json prints the operation's answers as one JSON array, one\nanswer per page read, each card with only the parts this command prints and no items, or\na refusal's code and detail.\n\n  loom sources catalog --namespace eng\n  loom sources catalog --namespace eng --kind slack --lint\n\nExit 0 when the cards printed; 1 when the server refused, did not answer, or with --lint a\ncard holds a refusing finding or the findings were not returned (they are shown to\nnamespace admins only); 2 for flags that do not go together.\n",
+         "description": "Each source's catalogue card in the namespaces you read (knowledge.catalog): its name, kind\nand type, the mode it is read at, how current it is, the documents you may read and the\nfirst sentence of its description, a line when its examples found nothing or its fields\nare no longer provided, and for a namespace admin its spend over 30 days and its upstream\nbudget; then the repository document sets and each namespace's largest pushed sets.\n--lint adds, for a namespace admin, the findings on each card's texts: `refuse` keeps a\ntext from being saved or served, `advise` does not. --source and --kind keep the sources\nnamed. --json prints the operation's answers as one JSON array, one answer per page read,\neach card with only the parts this command prints, or a refusal's code and detail. A card\nlists no items, except with --json and one --source: that card then lists the items you\nmay see, each followed channel included, and an item's `key` is the KEY that\n`loom knowledge source update --item-description` and `--item-tag` take.\n\n  loom sources catalog --namespace eng\n  loom sources catalog --namespace eng --kind slack --lint\n\nExit 0 when the cards printed; 1 when the server refused, did not answer, or with --lint a\ncard holds a refusing finding or the findings were not returned (they are shown to\nnamespace admins only); 2 for flags that do not go together.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -28338,7 +28354,7 @@
         "search": {
          "prog": "loom docs search",
          "usage": null,
-         "description": "`loom docs search`: the passages of the stored documents that answer a query, best\nfirst, with the stored session.\n\n  loom docs search QUERY [--top-k N] [--tag T ... | --all-tags T ...] [--since DATE]\n      [--until DATE] [--folder PREFIX ...] [--exact TEXT] [--order relevance|recent]\n      [--cursor C] [--reply-chars N] [--page HANDLE] [--explain] [--namespace NS]\n      [--org O] [--server URL] [--profile P] [--json] [name=value ...]\n\n  loom docs search 'token validation'\n  loom docs search 'token validation' --all-tags adr --all-tags security --since 2026-12-01\n  loom docs search 'rollback' --folder runbooks/ --exact ERR_42\n  loom docs search 'release notes' --order recent\n  loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>\n  loom docs search 'token validation' --top-k 20 --reply-chars 4000\n  loom docs search 'token validation' --reply-chars 4000 --page <the page the answer printed>\n  loom docs search 'token validation' brute_force=true --explain\n\nA hit is a block of lines. The first is the document's address, its date (the source's\ndate, else the time Loom wrote it) and its title, joined by tabs. The second, when the\nhit has any of them, is the section, the revision and the lines, pages, rows or key the\npassage sits at, the source the copy came from and the source's link. A passage of a\nmeeting or chat adds a line of who speaks in it, where its first cited turn starts in the\nrecording and when, in UTC. Then, indented, the first lines of the passage. `--explain`\nadds a line of the hit's scores. An address of another namespace is\n`knowledge:<namespace>/<source_uri>`, which `loom docs cat` reads.\n\nAfter the hits, `ranked by:` names what ranked them: a namespace's vector index or the\nexact scan (brute force) with why an indexed namespace was scanned, what ranked the\nwords, and the reranker. `brute_force=true` ranks by the exact scan where a namespace has\nan index. A page ordered by date ends with `more: --cursor <cursor>` when another follows.\nAn answer cut to `--reply-chars` ends with `more: --page <handle>`: the same search with\nthat `--page` prints the passages it left out, in their order, each read again under your\naccess now.\n\nEvery other field of the operation is a `name=value` token after the query, such as\n`match=all`, `search_mode=lexical`, `rerank=none`, `formats=sql formats=toml` or\n`known_as_of=<time>`; `loom call knowledge.search --help` lists them. A field a flag\nsets is given once, by the flag. A day (`YYYY-MM-DD`) is read in UTC: `--since` from its\nfirst second, `--until` to its last. By default the search also reads your other\nnamespaces: `namespace_scope=this` keeps to `--namespace` and, for a collection, the\ncollections inside it, and `namespaces=<ns>` names the others to read. `loom docs grep`\nmatches a pattern line by line and ranks nothing.\n\nExit 0 when a passage was printed, 1 when none matched, 2 when the search could not run:\na usage error, a field given twice, a refusal of the server, a server out of reach, or a\nfield the server does not support, in which case nothing is printed.\n",
+         "description": "`loom docs search`: the passages of the stored documents that answer a query, best\nfirst, with the stored session.\n\n  loom docs search QUERY [--top-k N] [--tag T ... | --all-tags T ...] [--since DATE]\n      [--until DATE] [--date modified|created] [--folder PREFIX ...] [--source NAME ...]\n      [--exact TEXT [--whole]] [--order relevance|recent]\n      [--machine-authored demote|include|exclude] [--cursor C] [--reply-chars N]\n      [--page HANDLE] [--explain] [--namespace NS] [--org O] [--server URL] [--profile P]\n      [--json] [name=value ...]\n\n  loom docs search 'token validation'\n  loom docs search 'token validation' --all-tags adr --all-tags security --since 2026-12-01\n  loom docs search 'rollback' --folder runbooks/ --exact ERR_42\n  loom docs search '' --exact x-ab-12 --whole --order recent\n  loom docs search 'release notes' --source wiki --source drive --date created --since 2026-12-01\n  loom docs search 'release notes' --order recent\n  loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>\n  loom docs search 'token validation' --top-k 20 --reply-chars 4000\n  loom docs search 'token validation' --reply-chars 4000 --page <the page the answer printed>\n  loom docs search 'refund policy' --machine-authored exclude\n  loom docs search 'token validation' brute_force=true --explain\n\nA hit is a block of lines. The first is the document's address, its date (the source's\ndate, else the time Loom wrote it) and its title, joined by tabs. The second, when the\nhit has any of them, is the section, the revision and the lines, pages, rows or key the\npassage sits at, when the item was created at its source, the source the copy was synced\nfrom with its kind and when it was last confirmed current, the source's grade when an\nadmin graded it, and the source's link. A passage of a meeting or chat adds a line of who\nspeaks in it, where its first cited turn starts in the recording and when, in UTC. Then,\nindented, the first lines of the passage. `--explain` adds a line of the hit's scores. An\naddress of another namespace is `knowledge:<namespace>/<source_uri>`, which `loom docs\ncat` reads.\n\nAfter the hits, `ranked by:` names what ranked them: a namespace's vector index or the\nexact scan (brute force) with why an indexed namespace was scanned, what ranked the\nwords, and the reranker. `brute_force=true` ranks by the exact scan where a namespace has\nan index. A page ordered by date ends with `more: --cursor <cursor>` when another follows.\nAn answer cut to `--reply-chars` ends with `more: --page <handle>`: the same search with\nthat `--page` prints the passages it left out, in their order, each read again under your\naccess now. When the answer is not complete (a source behind, a part of the search that\ncould not run), or the search asked for a record time, what it did not cover and its\nsummary are printed on standard error, also with `--json`.\n`--machine-authored` places the passages bots and agents wrote: `demote` (the server's\ndefault) after the rest, `include` where they rank, `exclude` not at all.\n\nEvery other field of the operation is a `name=value` token after the query, such as\n`match=all`, `search_mode=lexical`, `rerank=none`, `formats=sql formats=toml` or\n`known_as_of=<time>`; `loom call knowledge.search --help` lists them. A field a flag\nsets is given once, by the flag. A day (`YYYY-MM-DD`) is read in UTC: `--since` from its\nfirst second, `--until` to its last; `--date created` compares them with when each item\nwas created at its source, leaving out a document whose source does not say. `--order\nrecent` lists by words alone in any mode, and the server names that in its answer. By\ndefault the search also reads your other namespaces: `namespace_scope=this` keeps to\n`--namespace` and, for a collection, the collections inside it, and `namespaces=<ns>`\nnames the others to read. `loom docs grep` matches a pattern line by line and ranks\nnothing.\n\nExit 0 when a passage was printed, 1 when none matched, 2 when the search could not run:\na usage error, a field given twice, a refusal of the server, a server out of reach, or a\nfield the server does not support, in which case nothing is printed.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -28369,9 +28385,13 @@
             "all_tags",
             "since",
             "until",
+            "date",
             "folder",
+            "source",
             "exact",
+            "whole",
             "order",
+            "machine_authored",
             "cursor",
             "reply_chars",
             "page",
@@ -28490,7 +28510,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": "the words or the question ('' with --exact and --order recent)",
+           "help": "the words or the question ('' with --order recent and --exact or a filter)",
            "metavar": "QUERY"
           },
           {
@@ -28505,7 +28525,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": "return at most N passages (1-100, default 5)",
+           "help": "return at most N passages (default 5; the server refuses more than its search_top_k_max, 100 unless an admin raised it)",
            "metavar": "N"
           },
           {
@@ -28570,6 +28590,24 @@
           },
           {
            "option_strings": [
+            "--date"
+           ],
+           "dest": "date",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "modified",
+            "created"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the date --since and --until compare: modified (default) or created",
+           "metavar": null
+          },
+          {
+           "option_strings": [
             "--folder"
            ],
            "dest": "folder",
@@ -28582,6 +28620,21 @@
            "required": false,
            "help": "only documents whose address starts with PREFIX (repeatable, up to 8)",
            "metavar": "PREFIX"
+          },
+          {
+           "option_strings": [
+            "--source"
+           ],
+           "dest": "source",
+           "action": "_AppendAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "only documents of this source; repeat for more",
+           "metavar": "NAME"
           },
           {
            "option_strings": [
@@ -28600,6 +28653,21 @@
           },
           {
            "option_strings": [
+            "--whole"
+           ],
+           "dest": "whole",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "with --exact, match it only as a whole identifier (x-ab-12, not x-ab-123)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
             "--order"
            ],
            "dest": "order",
@@ -28613,7 +28681,26 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "recent: the documents that hold a word of the query, newest first, one passage a document",
+           "help": "relevance (default): best first; recent: newest first by the document's date, one passage a document, matched by words",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--machine-authored"
+           ],
+           "dest": "machine_authored",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "demote",
+            "include",
+            "exclude"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the passages bots and agents wrote: after the rest (demote, the default), where they rank (include) or left out (exclude)",
            "metavar": null
           },
           {
@@ -48865,7 +48952,7 @@
        "choices_help": [
         {
          "dest": "extract",
-         "help": "Mine one knowledge document into decision records: the model reads the document whole (or in windows of whole sections past LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS; a heading over only an image and its caption is not sent), again when its reply holds no decision, and writes each decision's outcome, reasons and rejected options in its own words, each claim citing quotes of the text. A claim none of whose quotes is in the text is left out, and a decision whose outcome quote is missing or only in a recap, summary or background section is dropped; a second call, the support check, keeps only the claims their quotes state and reads the extractor's stored rows against the text. Kept decisions are written through decision.record as agent loom-decisions. A re-run revises or retires the extractor's own rows the text no longer states and tags a pinned or attested row source-changed instead: pinning or attesting freezes a row against re-extraction. Dry run by default (still calls the model); --apply writes. Exits 1 when it could not run on the document (no document, no chunks, no usable model, model calls held for the org, which stops the run with nothing more written and nothing retired, an unknown --repo or a namespace it may not use, --into without --repo or source on another repository's namespace, a --repo with no remote to tag rows with, the dashboard's repositories unread, its own rows unreadable, left in another namespace or linked to another repository, or in a dry run without their lineage edge yet, no window read), 2 when a write, or a read it needed (a window or its support check included), was refused or failed (a row changed since the run read it is reported, not counted).",
+         "help": "Mine one knowledge document into decision records: the model reads the document whole (or in windows of whole sections past LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS; a heading over only an image and its caption is not sent), again when its reply holds no decision, and writes each decision's outcome, reasons and rejected options in its own words, each claim citing quotes of the text. A claim none of whose quotes is in the text is left out, and a decision whose outcome quote is missing or only in a recap, summary or background section is dropped; a second call, the support check, keeps only the claims their quotes state and reads the extractor's stored rows against the text. Kept decisions are written through decision.record as agent loom-decisions. A re-run revises or retires the extractor's own rows the text no longer states and tags a pinned or attested row source-changed instead: pinning or attesting freezes a row against re-extraction. Dry run by default (still calls the model); --apply writes. Exits 1 when it could not run on the document (no document, a copy of a rolling source, whose copies are derived again within a window, no chunks, no usable model, model calls held for the org, which stops the run with nothing more written and nothing retired, an unknown --repo or a namespace it may not use, --into without --repo or source on another repository's namespace, a --repo with no remote to tag rows with, the dashboard's repositories unread, its own rows unreadable, left in another namespace or linked to another repository, or in a dry run without their lineage edge yet, no window read), 2 when a write, or a read it needed (a window or its support check included), was refused or failed (a row changed since the run read it is reported, not counted).",
          "metavar": "extract"
         },
         {
@@ -50121,6 +50208,7 @@
                 "archived_on",
                 "preferred",
                 "kind_option",
+                "rolling_days",
                 "declared_rps",
                 "burst",
                 "class_rps",
@@ -50579,7 +50667,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "An item's description, by its item key such as channel:<id>; KEY= removes it; repeatable",
+               "help": "An item's description, by its item key such as channel:<id>; KEY= removes it; repeatable. KEY is the `key` of an `items` entry in `loom sources catalog --source NAME --json`.",
                "metavar": "KEY=TEXT"
               },
               {
@@ -50594,7 +50682,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Tag an item, KEY=TAG; repeat for more tags on one item. The tags given for an item replace its stored tags; KEY= removes them.",
+               "help": "Tag an item, KEY=TAG; repeat for more tags on one item. The tags given for an item replace its stored tags; KEY= removes them. KEY is the `key` of an `items` entry in `loom sources catalog --source NAME --json`.",
                "metavar": "KEY=TAG"
               },
               {
@@ -50691,6 +50779,21 @@
                "required": false,
                "help": "A shared native source's option, such as author_tags=true: TEXT typed as the option is, JSON after :=; repeatable",
                "metavar": "KEY=TEXT|KEY:=JSON"
+              },
+              {
+               "option_strings": [
+                "--rolling-days"
+               ],
+               "dest": "rolling_days",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "gdrive: the rolling window, 2 to 30 days: each copy is derived again before it is N days old (kind_options.rolling_days)",
+               "metavar": "N"
               },
               {
                "option_strings": [
@@ -58128,7 +58231,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Skip the namespace's typed edges (operator_edges → relates_to); shared-entity links are still written.",
+       "help": "Skip the namespace's typed edges (operator_edges → relates_to); shared-entity links are still written. An import of such a bundle with --prune retracts no link.",
        "metavar": null
       },
       {
@@ -58385,7 +58488,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Lint the bundle and read the namespace, then list the rows it would write or prune; write nothing",
+       "help": "Lint the bundle and read the namespace, then list the rows it would write or prune and the links it would retract; write nothing",
        "metavar": null
       },
       {
@@ -58445,7 +58548,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Do not re-create the bundle's relates_to edges with memory.link.",
+       "help": "Do not re-create the bundle's relates_to edges with memory.link, and retract none with --prune.",
        "metavar": null
       },
       {
@@ -58460,7 +58563,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Delete the rows an earlier import wrote (this --agent, an okf: source_trace, and the token this run sends, or none when it sends none) whose key is no longer in the bundle. Refuses an empty bundle (but not a namespace's folder imported through the folder that holds it) or one that does not match its loom.corpus_digest; a bundle its export did not mark complete is written but not pruned. With --dry-run, lists the rows it would delete.",
+       "help": "Delete the rows an earlier import wrote (this --agent, an okf: source_trace, and the token this run sends, or none when it sends none) whose key is no longer in the bundle. Refuses an empty bundle (but not a namespace's folder imported through the folder that holds it) or one that does not match its loom.corpus_digest; a bundle its export did not mark complete is written but not pruned. Also retracts this caller's own row of each link an earlier import wrote that is no longer in the bundle, when both its keys are in the bundle or pruned by this run and the export marked its typed links complete. With --dry-run, lists the rows it would delete and the links it would retract.",
        "metavar": null
       }
      ]
@@ -67338,7 +67441,7 @@
        "nargs": null,
        "type": "server.cli.hygiene:_utc_instant",
        "required": false,
-       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Four things are counted: their orphan row links (entity_triple_rows, entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no live row and no row written since the census), the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in), the shared_versions rows of the scope stamped before that second, and the document_parses, document_anchors, document_open_marks, document_marks, document_mark_events and discussion_turns rows of the scope written before the census, which a build without those tables left; --resume deletes them",
+       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Nine things are counted: their orphan row links (entity_triple_rows, entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no live row and no row written since the census); the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in); the shared_versions rows of the scope stamped before that second; the document_parses, document_anchors, document_open_marks, document_marks, document_mark_events, document_links and document_link_targets rows of the scope written before the census, and for a namespace the decision marks elsewhere that name one of its erased decisions; the document_drafts versions, the decision_sources lineage edges and the discussion_turns rows of the scope written before the census; and for a user, the memories of any writer that name them as their verifier in an attestation made before the census, and the document versions of any writer that name them as publisher, protector or hidden-passage reviewer before it. A build without those steps left them; --resume deletes them, and rewrites to <erased> a user named as verifier or in a document",
        "metavar": "ISO_TIMESTAMP"
       },
       {

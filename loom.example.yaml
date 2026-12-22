@@ -251,6 +251,21 @@ settings:
   # either compute's number of replicas. [restart]
   # ch_analyst_host: ""
 
+  # --- document sets of insights.query (`doc_sets`) ---
+
+  # Most named document sets one insights.query statement reads; a request with more is
+  # refused (422 limit_exceeded naming this setting). [live]
+  # insights_doc_sets_max: 8
+
+  # Most documents one set holds; a set with more is cut here and flagged (`truncated`,
+  # `cut.reason: "cap"`), and the statement still runs. [live]
+  # insights_doc_set_max_documents: 10000
+
+  # Seconds the sets of one statement take to resolve; a set still resolving then joins
+  # the statement with what it holds, flagged (`truncated`, `cut.reason: "deadline"`).
+  # [live]
+  # insights_doc_set_resolve_timeout_s: 5.0
+
   # --- traffic classes ---
 
   # JSON map {traffic class: ClickHouse settings} applied by
@@ -1331,6 +1346,18 @@ settings:
   # estimate; real unpriced models are refused before a send. Zero refuses calls.
   # [restart]
   # assistant_answer_ceiling_usd: 0.1
+
+  # Mark the answer loop's stable prompt prefix cacheable on the anthropic and bedrock
+  # routes; false sends no marker, and no answer waits on another. [live]
+  # assistant_prompt_cache: true
+
+  # How long the provider keeps a marked prefix: `5m` (its default, sent as no ttl) or
+  # `1h`; a model that refused the ttl is sent none. [live]
+  # assistant_prompt_cache_ttl: "5m"
+
+  # Seconds an answer's first model call waits, at most, for the answer writing the same
+  # prompt prefix to the provider's cache to begin its response; 0 sends at once. [live]
+  # assistant_prompt_cache_wait_s: 10.0
 
   # The online answer judge's input token budget, which its fingerprint names
   # (`answer_judge.fingerprint_in_force`). [live]
@@ -4271,6 +4298,11 @@ settings:
   # since the last one: what finds a file trashed or moved out of a folder. [live]
   # knowledge_source_sync_full_interval_seconds: 86400
 
+  # Hours before a rolling Drive source's window ends that a copy is derived again; at
+  # least 25, before its expire age
+  # (docs/architecture/source-governance.md#rolling-sources). [live]
+  # knowledge_source_rolling_margin_hours: 48
+
   # Bytes of one file a sync downloads or exports; a larger file is not ingested. [live]
   # knowledge_source_sync_max_file_bytes: 67108864
 
@@ -4317,6 +4349,15 @@ settings:
   # The most typed attributes one relation declares, 1 to 64; more is refused with 422
   # `relation_attributes_max`. [live]
   # knowledge_relation_attributes_max: 16
+
+  # The link rows one item may own over all its asserters, 100 to 20,000. Past it a
+  # write keeps its strong links first; the rest are counted in the source's
+  # `links_capped`, not stored. [live]
+  # knowledge_links_per_item_max: 2000
+
+  # Days a retired entity record still resolves its address, 1 to 3,650; a record
+  # retired longer ago reads as absent. [live]
+  # knowledge_entity_catalog_history_days: 180
 
   # ===== The live broker: legs read from upstreams at request time =====
 
@@ -4381,6 +4422,14 @@ settings:
   # cut call stores no handle and answers its cut with no next. [live]
   # live_handle_max_bytes_per_org: 1073741824
 
+  # Whether a live source may run ad hoc SQL at all; it also needs its own switch. Off,
+  # every ad hoc call reads refused: sql_disabled. [live]
+  # live_sql_enabled: false
+
+  # Who may turn on a live source's ad hoc SQL: admin (a namespace admin) or org_admin.
+  # Raised to org_admin, it turns off every switch a namespace admin turned on. [live]
+  # live_sql_approval_role: "admin"
+
   # Run the live_registration_check worker, which runs each live source's checklist
   # again. Off, no source is checked again, so each stops serving at its check's maximum
   # age. [restart]
@@ -4405,6 +4454,14 @@ settings:
   # out when the request sets no `min_similarity`. A literal match (under `literal:
   # "auto"`, a words or key match too) is kept at any similarity. [restart]
   # mcp_loom_search_knowledge_min_similarity: 0.3
+
+  # Whether search.query's first page carries the `catalog` section, the catalogue cards
+  # the query names or means. [live]
+  # mcp_loom_search_catalog_enabled: true
+
+  # Cosine similarity a catalogue card's line needs to be a loom_search hit; a card
+  # whose name the query names exactly is served whatever its similarity. [live]
+  # mcp_loom_search_catalog_min_similarity: 0.3
 
   # loom_search's profile leg: sections the words missed pass by cosine against
   # `label\nvalue` at this hard floor. 0 = lexical only. [restart]
@@ -5879,6 +5936,19 @@ settings:
   # knob: set well above what one person holds, so it bounds a runaway sweep rather than
   # trimming normal ones. [live]
   # memory_search_fanout_max_namespaces: 32
+
+  # Most hits a search.query section or a knowledge.search returns; a request past it is
+  # refused naming this setting, and loom_search clamps it. Raise it past 100 only once
+  # every replica runs a build that knows it. [live]
+  # search_top_k_max: 100
+
+  # Most source names, and most source kinds, one search filters by (`sources`,
+  # `kinds`); a request past it is refused naming this setting. [live]
+  # search_sources_max: 32
+
+  # Most refs one search may name in `exclude`; a request past it is refused naming this
+  # setting. [live]
+  # search_exclude_max: 200
 
   # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
   # builtin:cohere, builtin:openai or builtin:local) may take to answer, connect

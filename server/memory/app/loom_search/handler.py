@@ -4,6 +4,7 @@ server/memory/api/models_loom_search.py; the legs and assembly in memory/app/loo
 from __future__ import annotations
 
 from contextlib import nullcontext
+from datetime import UTC, datetime
 from typing import Any
 
 from server.core.diagnostics import private_work
@@ -16,6 +17,7 @@ from server.core.read_envelope import (
 )
 from server.core.request_work import mirror_marked
 from server.knowledge.app import bm25 as knowledge_bm25
+from server.knowledge.domain.documents import check_search_limits
 from server.knowledge.domain.search_match import check_every_token
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
@@ -28,11 +30,17 @@ from server.memory.app.loom_search.fanout import (
     memory_section,
     search_sections,
 )
-from server.memory.app.loom_search.plan import build_plan
+from server.memory.app.loom_search.plan import (
+    build_plan,
+    continued_order,
+    seen_refs,
+    served_order,
+)
 from server.memory.app.loom_search.sections import BudgetDeadline, SearchPlan
 from server.memory.app.search import date_window
 from server.memory.app.search.output import page_expired_output
 from server.memory.app.search_pages import PAGE_VERSION
+from server.memory.domain.search_types import RecentNote
 from server.observability import degradations, metrics
 
 # The kinds the search returns with no time field and not with one.
@@ -58,8 +66,9 @@ def _page_expired(input: SearchInput) -> SearchOutput:
 async def _search_at(input: SearchInput, instants: Instants) -> SearchOutput:
     """The search at another time: the memory section alone, over the addressed
     namespace and every agent, as `memory.search` answers there with the same time
-    fields, the namespace's shared copies at that time among its hits. No other section
-    is run; each comes back empty, and `coverage` names the kinds left out."""
+    fields and without the memory keys `exclude` names, the namespace's shared copies at
+    that time among its hits. No other section is run; each comes back empty, and
+    `coverage` names the kinds left out."""
     from server.memory.app.search.past_time import search_at
 
     with degradations.unit():
@@ -74,6 +83,8 @@ async def _search_at(input: SearchInput, instants: Instants) -> SearchOutput:
                 tags_every=input.tags_every,
                 exclude_tags=list(input.exclude_tags),
                 bodies=input.bodies,
+                # Its other refs name documents and turns, which are not searched there.
+                exclude_keys=list(seen_refs(input.exclude).keys),
             ),
             instants,
             searched=_LEFT_OUT_AT_A_PAST_TIME,
@@ -104,6 +115,20 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     date_window.window(input)  # refuses `until` earlier than `since`
     if input.match == "all":
         check_every_token(knowledge_bm25.tokenize(input.query))
+    # A page continues the call that parked it in the order that call was served in, and
+    # does not run the order rule: the build that served it may have taken a query with
+    # no word and no filter, which any other call is refused for. A memory page continues
+    # a search by relevance, the one order that searches memory, whatever words its query
+    # holds; a listing's page continues one by date (`parked.search_query_recent_page`).
+    # A first call is checked for its limits here, before the short path of a time field
+    # too; a page once its version is read.
+    if input.page.strip():
+        served = continued_order(input, "relevance")
+    else:
+        check_search_limits(
+            top_k=input.top_k, sources=input.sources, kinds=input.kinds, exclude=input.exclude
+        )
+        served = served_order(input)
     # A time field reads the version history of the addressed namespace by its own
     # short path: nothing below serves a request that carries one.
     instants = past_time.instants_of(
@@ -124,6 +149,11 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             "uri_prefix": bool(input.uri_prefix),
             # The memory section alone answers at another time.
             "sections": input.sections is not None and "memory" not in input.sections,
+            # Documents are not searched at another time, nor listed by date.
+            "sources": bool(input.sources),
+            "kinds": bool(input.kinds),
+            "date": input.date == "created",
+            "order": served.order == "recent",
         },
     )
     if instants is not None:
@@ -134,28 +164,71 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         # reply budget cut is served from its parked refs alone.
         found = await parked.read_page("search.query", input.org, input.namespace, input.page)
         version = found[2].get("v") if found is not None else None
-        if found is None or version not in (PAGE_VERSION, parked.PAGE_VERSION_REFS):
+        if found is None or version not in _PAGE_VERSIONS:
             return _page_expired(input)
         if version == parked.PAGE_VERSION_REFS:
             page = await parked.search_query_page(input, found)
             return page if page is not None else _page_expired(input)
+        if version == parked.PAGE_VERSION_RECENT:
+            page = await parked.search_query_recent_page(input, found)
+            return page if page is not None else _page_expired(input)
+        # The pages above run on their first call's stored arguments, which a setting
+        # lowered since must not refuse; a memory page searches with this call's own.
+        check_search_limits(
+            top_k=input.top_k, sources=input.sources, kinds=input.kinds, exclude=input.exclude
+        )
         memory_page = found
-    plan = await build_plan(input, parked=memory_page)
+    listed_at = datetime.now(UTC)
+    plan = await build_plan(input, parked=memory_page, served=served)
     payload, cov = await search_sections(plan, BudgetDeadline())
+    recent = await _listing(input, plan, payload, listed_at) if plan.order == "recent" else None
     with private_work() if mirror_marked() else nullcontext():
         _record_gap_miss(plan, payload, cov)
-        served = payload.pop(SERVED_MEMORY_HITS, [])  # none from a stand-in fan-out
+        memory_hits = payload.pop(SERVED_MEMORY_HITS, [])  # none from a stand-in fan-out
         live_legs = payload.pop(SERVED_LIVE_LEGS, ())
         empty = not any(leg.hits for leg in cov.legs)
         coverage = finish_coverage(cov, empty=empty, view=plan.view)
         metrics.record_coverage("search.query", coverage)
-        applied = [plan.live_applied] if plan.live_applied is not None else []
+        applied = [a for a in (plan.order_applied, plan.live_applied) if a is not None]
         applied += payload.pop(SERVED_APPLIED, [])
         out = SearchOutput.model_validate({**payload, "coverage": coverage, "applied": applied})
-        out._memory_hits = served
+        out._memory_hits = memory_hits
         out._live_legs = live_legs
         out._repo_namespace = plan.repo_namespace
+        out._recent = recent
         return out
+
+
+# The parked pages a `search.query` page reads: the memory leg's own, a cut reply's refs,
+# and a listing ordered by date.
+_PAGE_VERSIONS = frozenset({PAGE_VERSION, parked.PAGE_VERSION_REFS, parked.PAGE_VERSION_RECENT})
+
+
+async def _listing(
+    input: SearchInput, plan: SearchPlan, payload: dict[str, Any], listed_at: datetime
+) -> RecentNote:
+    """Where the listing of `input`, ordered by date and read at `listed_at`, continues:
+    its knowledge section's `knowledge.search` cursor, taken off the section, which
+    instead names the page of the next documents (`cut`) when any follow. With the
+    knowledge section not searched the note holds no cursor and no scope, and a cut of
+    the answer still parks a version 4 list, so only a build that reads a search by date
+    serves its page: an older build answers it as expired. The page of a query with no
+    word sends that empty `query`, which an older build refuses at validation instead."""
+    from server.knowledge.app import parked_reads
+    from server.knowledge.app.repo_docs import RepoSearchRequest
+
+    knowledge = payload.get("knowledge")
+    prepared = plan.knowledge[0] if plan.knowledge is not None else None
+    args = parked.continued(input)
+    if not isinstance(knowledge, dict) or not isinstance(prepared, RepoSearchRequest):
+        return RecentNote(None, "", listed_at, args, plan.repo_namespace)
+    cursor = knowledge.pop("next_cursor", None)
+    note = RecentNote(
+        cursor, parked_reads.scope_digest(prepared.base), listed_at, args, plan.repo_namespace
+    )
+    if cursor is not None:
+        await parked.continue_listing(input, knowledge, note)
+    return note
 
 
 # The held-back reasons that mean an answer led and the rest was set aside.
@@ -176,10 +249,14 @@ def _record_gap_miss(plan: SearchPlan, payload: dict[str, Any], cov: Coverage) -
     input, repo_namespace = plan.input, plan.repo_namespace
     if input.reviewed_only or date_window.asked(input) or plan.filters:
         return  # a filtered search that finds nothing is no gap in the namespace
+    if plan.selection is not None or plan.order == "recent":
+        return  # a source filter, or a listing by date, asks for part of the namespace
     if payload.get("live"):
         return  # a live answer must not become a persisted unanswered-query contribution
     if input.page.strip() or input.tags or input.exclude_tags:
         return  # a later page was judged with the first; tags narrow the search
+    if input.exclude:
+        return  # the refs the caller has already seen may have answered it
     if any(leg.held_back and leg.held_back.reason in _ANSWER_LED for leg in cov.legs):
         return  # an answer led and withheld the rest
     if payload.get("tracker") or any(leg.reason in UNREAD_REASONS for leg in cov.legs):

@@ -486,6 +486,14 @@ def _register_update(ssub: Any) -> None:
     _attesting(p_update)
     _carding(p_update)
     _kind_option(p_update)
+    p_update.add_argument(
+        "--rolling-days",
+        type=int,
+        default=None,
+        metavar="N",
+        help="gdrive: the rolling window, 2 to 30 days: each copy is derived again before it "
+        "is N days old (kind_options.rolling_days)",
+    )
     _rating(p_update, clears=True)
     p_update.set_defaults(func=_cmd_update)
 
@@ -970,7 +978,8 @@ def _carding(p: argparse.ArgumentParser) -> None:
         default=[],
         metavar="KEY=TEXT",
         help="An item's description, by its item key such as channel:<id>; KEY= removes it; "
-        "repeatable",
+        "repeatable. KEY is the `key` of an `items` entry in "
+        "`loom sources catalog --source NAME --json`.",
     )
     p.add_argument(
         "--item-tag",
@@ -978,7 +987,8 @@ def _carding(p: argparse.ArgumentParser) -> None:
         default=[],
         metavar="KEY=TAG",
         help="Tag an item, KEY=TAG; repeat for more tags on one item. The tags given for an "
-        "item replace its stored tags; KEY= removes them.",
+        "item replace its stored tags; KEY= removes them. KEY is the `key` of an `items` "
+        "entry in `loom sources catalog --source NAME --json`.",
     )
     p.add_argument(
         "--authority",
@@ -1549,6 +1559,38 @@ def _paused_lines(out: dict[str, Any]) -> list[str]:
     return _source_lines(out, lines_of)
 
 
+def _link_lines(out: dict[str, Any]) -> list[str]:
+    """For each listed source whose last sync pass counted any link: what it wrote,
+    tombstoned, refused by reason, found invalid and cut at the per-item cap. An answer
+    without the fields, an older server's, names none."""
+
+    def count(sync: dict[str, Any], name: str) -> int:
+        value = sync.get(name)
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        found = sync.get("links_refused")
+        refused = {
+            str(k): v
+            for k, v in (found if isinstance(found, dict) else {}).items()
+            if isinstance(v, int) and not isinstance(v, bool) and v > 0
+        }
+        counts = [count(sync, f"links_{n}") for n in ("written", "retracted", "invalid", "capped")]
+        if not any(counts) and not refused:
+            return []
+        written, retracted, invalid, capped = counts
+        reasons = ", ".join(f"{_one_line(r)} {n}" for r, n in sorted(refused.items()))
+        name = _one_line(str(source.get("name") or ""))
+        when = _one_line(str(sync.get("last_synced_at") or ""))
+        return [
+            f"{name}: links last pass ({when}): {written} written, {retracted} retracted, "
+            f"{sum(refused.values())} refused{f' ({reasons})' if reasons else ''}, "
+            f"{invalid} invalid, {capped} capped"
+        ]
+
+    return _source_lines(out, lines_of)
+
+
 def _reader_option_lines(out: dict[str, Any]) -> list[str]:
     """For each listed source whose worker reported its reader's options: each option
     that is set, a nested one as its first value with the rest in parentheses. An
@@ -1571,6 +1613,38 @@ def _reader_option_lines(out: dict[str, Any]) -> list[str]:
             if value is not None and value is not False
         ]
         return [_one_line(f"{name}: reader options: {', '.join(words) or 'none set'}")]
+
+    return _source_lines(out, lines_of)
+
+
+def _age_words(seconds: int) -> str:
+    """An age in whole days, or in hours under a day."""
+    if seconds >= 86400:
+        return f"{seconds // 86400} d"
+    return f"{seconds // 3600} h" if seconds >= 3600 else "<1 h"
+
+
+def _rolling_lines(out: dict[str, Any]) -> list[str]:
+    """For each listed source whose rolling window applies (`sync.rolling_since`): its
+    window, how many copies were derived again, or that none is in strict mode, and once
+    the governance pass read them the age of its oldest copy and the copies removed with
+    none derived again. An answer without the fields, an older server's, names none."""
+    from server.knowledge.domain.rolling import DEFAULT_DAYS
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        if not sync.get("rolling_since"):
+            return []
+        options = source.get("kind_options")
+        options = options if isinstance(options, dict) else {}
+        name = _one_line(str(source.get("name") or ""))
+        window = f"{name}: {options.get('rolling_days') or DEFAULT_DAYS}-day window"
+        age, purged = sync.get("max_derived_age_s"), sync.get("purged_unrederived")
+        tail = f"; oldest copy {_age_words(age)}" if isinstance(age, int) and age > 0 else ""
+        tail += f"; {purged} removed unrederived" if isinstance(purged, int) and purged > 0 else ""
+        if options.get("rolling_rederive") is False:
+            return [f"{window}: copies not re-derived{tail}"]
+        total = sync.get("rederived_total")
+        return [f"{window}: {total if isinstance(total, int) else 0} copies re-derived{tail}"]
 
     return _source_lines(out, lines_of)
 
@@ -1706,9 +1780,11 @@ def _cmd_list(args: argparse.Namespace) -> int:
             + _revoked_lines(args, out)
             + _paused_lines(out)
             + _reader_option_lines(out)
+            + _rolling_lines(out)
             + _tags_pending_lines(out)
             + _governance_lines(args, out)
             + _access_lines(out.get("sources") or [])
+            + _link_lines(out)
         )
 
     return _call(args, "knowledge.source.list", {}, notes=notes)
@@ -2405,6 +2481,7 @@ _UPDATE_CHANGES = (
     "mining",
     "members_notified",
     "kind_option",
+    "rolling_days",
     *_RATE_OPTIONS,
 )
 # The dests of the card options of `update`, each None, [] or False when not given.
@@ -2697,6 +2774,9 @@ def _cmd_update(args: argparse.Namespace) -> int:
         if options is None:
             return 2
         body["kind_options"] = options
+    if args.rolling_days is not None:
+        # The server checks the bound: an update names no kind to check it by here.
+        body["kind_options"] = {**body.get("kind_options", {}), "rolling_days": args.rolling_days}
     check = _AppliedCheck(body)
     code = _call(
         args, "knowledge.source.update", body, show=check, refused=_update_refusal, whole=True

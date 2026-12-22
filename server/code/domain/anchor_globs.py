@@ -11,7 +11,6 @@ Pure: no I/O.
 
 from __future__ import annotations
 
-import functools
 import re
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -19,6 +18,7 @@ from typing import Any, Literal
 from server.code.domain import search_scope
 from server.core.caller_regex import compile_caller_regex
 from server.core.errors import ValidationError
+from server.core.ttl_cache import memo
 
 GlobClass = Literal["subtree", "ext", "basename", "regex", "all"]
 GLOB_CHARS_MAX = search_scope.GLOB_CHARS_MAX
@@ -75,7 +75,7 @@ def is_glob(text: str) -> bool:
     return not _GLOB_CHARS.isdisjoint(text)
 
 
-@functools.lru_cache(maxsize=256)
+@memo(maxsize=256)
 def _compiled(re2: str) -> Any:
     """The RE2 program of a glob's pattern. Process-wide and holding tenant patterns, so
     bounded twice: 256 entries, each at most _RE2_MAX_MEM."""

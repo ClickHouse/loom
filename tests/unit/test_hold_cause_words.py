@@ -95,6 +95,8 @@ def test_every_cause_has_words_and_a_store_reads_by_its_kind() -> None:
     assert hold_causes.cause_words("store_deleted", "slack") == "deleted at Slack"
     assert hold_causes.cause_words("store_deleted") == "deleted at the source"
     assert hold_causes.cause_words("something_new") == "something_new"
+    assert hold_causes.cause_words("rolling_expired") == "rolling window expired"
+    assert cli_holds.CAUSE_BY["rolling_expired"] == "at the end of its source's rolling window"
     assert set(cli_holds.CAUSE_BY) <= set(hold_causes.CAUSE_WORDS)
     assert set(hold_causes.RESTORE_WINDOW_CAUSES) <= set(hold_causes.CAUSE_WORDS)
 

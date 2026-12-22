@@ -54,7 +54,7 @@ def test_live_results_bound_every_private_field_and_do_not_become_served_keys() 
             "coverage": SEARCHED,
         }
     )
-    expected = {**hit, "live": True}
+    expected = {**hit, "live": True, "source_class": "external"}
     assert output.model_dump(mode="json")["live"] == {"live": True, "results": [expected]}
     request = SearchInput(org="org", namespace="scope", query="question")
     assert search_query_keys(request, output) == [("scope", "indexed-key")]

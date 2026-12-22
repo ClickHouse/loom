@@ -179,6 +179,27 @@
           "type": "string",
           "description": "Price-table model used for assistant route aliases (for example a Bedrock inference profile). Empty uses assistant_model, or for the `local` provider on a server off the inference gateway the $0 `local` price. The operator verifies its rate."
         },
+        "assistant_prompt_cache": {
+          "default": true,
+          "type": "boolean",
+          "description": "Mark the answer loop's stable prompt prefix cacheable on the anthropic and bedrock routes; false sends no marker, and no answer waits on another."
+        },
+        "assistant_prompt_cache_ttl": {
+          "default": "5m",
+          "enum": [
+            "1h",
+            "5m"
+          ],
+          "type": "string",
+          "description": "How long the provider keeps a marked prefix: `5m` (its default, sent as no ttl) or `1h`; a model that refused the ttl is sent none."
+        },
+        "assistant_prompt_cache_wait_s": {
+          "default": 10.0,
+          "maximum": 60,
+          "minimum": 0,
+          "type": "number",
+          "description": "Seconds an answer's first model call waits, at most, for the answer writing the same prompt prefix to the provider's cache to begin its response; 0 sends at once."
+        },
         "assistant_provider": {
           "default": "",
           "enum": [
@@ -3797,6 +3818,27 @@
           "type": "number",
           "description": "Seconds one agents.connected answer per (org, namespace, window, caller) is reused: the sidebar badge asks every 30 s per tab and the answer is a 24 h scan of agent_events."
         },
+        "insights_doc_set_max_documents": {
+          "default": 10000,
+          "maximum": 50000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Most documents one set holds; a set with more is cut here and flagged (`truncated`, `cut.reason: \"cap\"`), and the statement still runs."
+        },
+        "insights_doc_set_resolve_timeout_s": {
+          "default": 5.0,
+          "maximum": 30.0,
+          "minimum": 0.5,
+          "type": "number",
+          "description": "Seconds the sets of one statement take to resolve; a set still resolving then joins the statement with what it holds, flagged (`truncated`, `cut.reason: \"deadline\"`)."
+        },
+        "insights_doc_sets_max": {
+          "default": 8,
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most named document sets one insights.query statement reads; a request with more is refused (422 limit_exceeded naming this setting)."
+        },
         "instance_bundle_retention_hours": {
           "default": 72,
           "maximum": 8760,
@@ -4045,6 +4087,13 @@
           "type": "integer",
           "description": "Seconds knowledge_document_purge waits, instead of its 600, after a pass that left due records: 16 batches done, the page cut, or the deadline share reached (1 to 600)."
         },
+        "knowledge_entity_catalog_history_days": {
+          "default": 180,
+          "maximum": 3650,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent."
+        },
         "knowledge_gaps_enabled": {
           "default": false,
           "type": "boolean",
@@ -4148,6 +4197,13 @@
           "minimum": 60,
           "type": "integer",
           "description": "Seconds one pass, which runs one job, may take before it is cancelled: the extractor's timeout plus embedding the largest source. A job cut off runs again from its start and counts toward its attempts."
+        },
+        "knowledge_links_per_item_max": {
+          "default": 2000,
+          "maximum": 20000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "The link rows one item may own over all its asserters, 100 to 20,000. Past it a write keeps its strong links first; the rest are counted in the source's `links_capped`, not stored."
         },
         "knowledge_live_search_max_ancestors": {
           "default": 3,
@@ -4544,6 +4600,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Days a Slack source's token may stay revoked before its copies are deleted for good; a rotation before then deletes nothing."
+        },
+        "knowledge_source_rolling_margin_hours": {
+          "default": 48,
+          "maximum": 168,
+          "minimum": 25,
+          "type": "integer",
+          "description": "Hours before a rolling Drive source's window ends that a copy is derived again; at least 25, before its expire age (docs/architecture/source-governance.md#rolling-sources)."
         },
         "knowledge_source_self_service_enabled": {
           "default": true,
@@ -4989,6 +5052,20 @@
           "type": "integer",
           "description": "Most live sources one namespace may hold; another add is refused."
         },
+        "live_sql_approval_role": {
+          "default": "admin",
+          "enum": [
+            "admin",
+            "org_admin"
+          ],
+          "type": "string",
+          "description": "Who may turn on a live source's ad hoc SQL: admin (a namespace admin) or org_admin. Raised to org_admin, it turns off every switch a namespace admin turned on."
+        },
+        "live_sql_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Whether a live source may run ad hoc SQL at all; it also needs its own switch. Off, every ad hoc call reads refused: sql_disabled."
+        },
         "llm_anthropic_effort": {
           "default": "",
           "type": "string",
@@ -5159,6 +5236,18 @@
           "default": false,
           "type": "boolean",
           "description": "Serve the upload ops (code.scip_ingest, code.scip_status, code.paths_ingest, code.paths_status) over MCP, which hides them when off. On, a compiler-tier upload is accepted, on every transport, only for a namespace that has a repository entry."
+        },
+        "mcp_loom_search_catalog_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Whether search.query's first page carries the `catalog` section, the catalogue cards the query names or means."
+        },
+        "mcp_loom_search_catalog_min_similarity": {
+          "default": 0.3,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "Cosine similarity a catalogue card's line needs to be a loom_search hit; a card whose name the query names exactly is served whatever its similarity."
         },
         "mcp_loom_search_floor_mode": {
           "default": "drop",
@@ -8408,6 +8497,13 @@
           "type": "number",
           "description": "The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived source's or namespace's hit score by; a namespace's archived_down_rank_factor overrides it for its hits."
         },
+        "search_exclude_max": {
+          "default": 200,
+          "maximum": 2000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most refs one search may name in `exclude`; a request past it is refused naming this setting."
+        },
         "search_page_ttl_s": {
           "default": 1800,
           "maximum": 86400,
@@ -8420,6 +8516,20 @@
           "minimum": 0,
           "type": "integer",
           "description": "Vector rows (every memory_embeddings row of the namespace, about two a memory) past which a memory.search or memory.search_trace that reads the whole namespace answers 422 SCOPE_TOO_LARGE and a search with namespace_scope taken_up that reads its namespaces whole leaves a taken-up namespace unread; 0 = off. Separate from `namespace_scan_ceiling_rows`, which only flags writes and may be set lower."
+        },
+        "search_sources_max": {
+          "default": 32,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most source names, and most source kinds, one search filters by (`sources`, `kinds`); a request past it is refused naming this setting."
+        },
+        "search_top_k_max": {
+          "default": 100,
+          "maximum": 500,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Most hits a search.query section or a knowledge.search returns; a request past it is refused naming this setting, and loom_search clamps it. Raise it past 100 only once every replica runs a build that knows it."
         },
         "search_trace_log_enabled": {
           "default": false,

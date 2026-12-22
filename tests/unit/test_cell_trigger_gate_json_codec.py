@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from bench import cell_trigger_gate as gate
+from tests.unit.memory_rows import sealed
 from tests.unit.test_bench_cell_trigger_gate import (
     args,
     head_record,
@@ -131,7 +132,7 @@ async def test_actual_verify_keeps_full_proof_with_native_json(monkeypatch, faul
     records = [
         {
             **head_record(pg_memory.encode_row(row)),
-            "revision": json.dumps(pg_memory.encode_row(row)),
+            "revision": json.dumps(sealed(pg_memory.encode_row(row))),
             "audit": json.dumps(pg_memory.encode_audit(audit)),
             "seq": i + 1,
             "targets": 0,

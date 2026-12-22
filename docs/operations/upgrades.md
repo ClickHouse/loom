@@ -471,6 +471,25 @@ holds it, which `knowledge.source.list` answers as `discover_org_wide: true`: th
 build reads that source's selectors as unavailable, and its crawl stops. A row the older
 build rewrites loses the switch, which hides the copies again.
 
+## Per-item content a read serves unasked
+
+From 1.5.0, a content read's `include_per_item` decides which per-item content it serves:
+the copies of a mirrored source, each read through its own access list, and the rows
+derived from them ([which reads serve per-item
+content](../architecture/access-lists.md#which-reads-serve-per-item-content)). Unasked,
+neither the knowledge section nor the memory stack of `context.pack` serves a mirrored
+passage, where the previous release served each one the caller's list admitted, and its
+answer counts what it left out in an `include_per_item` entry of `applied`. A caller that
+wants them sends `include_per_item: true` (`agent.context.pack(..., include_per_item=True)`
+in the Python SDK). Search, `knowledge.get`, `knowledge.list` and every other question or
+keyed read serve them as before. A client of an earlier release that calls one of these
+reads over HTTP without the field gets the same documents, and from `knowledge.search` an
+`include_per_item` entry.
+
+No migration runs. During the rollout a replica of the previous build serves the pack's
+mirrored passages as before and names `include_per_item` in `ignored_args`. A rollback
+leaves nothing behind.
+
 ## Outbound host enforcement
 
 Migration 274 marks the first release whose every outbound client checks the
@@ -1481,7 +1500,14 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    `loom.knowledge_deliveries` and `loom.idempotency` anew, with its indexes, before it
    drops its old files. Plan free space of a little over twice the largest of the six tables
    with its indexes, plus the size of the other five; a volume that runs out fails the boot
-   mid-`VACUUM FULL`.
+   mid-`VACUUM FULL`. Before `VACUUM FULL` the boot waits, with no time limit, for every
+   session of the database and every standby whose snapshot is older than its seal, every
+   replication slot whose xmin is older, and every transaction of any database, prepared
+   ones included, that holds an older xid, and logs each holder every 30 s: end the
+   transaction; for a slot, drop it if its standby is gone, or end the query on the standby
+   that holds the older snapshot; or commit or roll back the prepared transaction the log
+   names (`COMMIT PREPARED` or `ROLLBACK PREPARED` with its id)
+   ([vacuum and wraparound](./postgres.md#vacuum-and-wraparound)).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
      startup budget (15 minutes) plus `minReadySeconds` (the grace period, with
      `postgres.connectionBudget` set), and never with `--atomic` or a deploy tool's
@@ -1854,6 +1880,16 @@ audit.
 From the first release after 1.4 back to 1.4, roll back as
 [the full stop](#the-full-stop-from-14) says: restore the backup taken during the stop.
 
+Before rolling back across `333_code_repo_name_stem.sql`, pause `code.repo.add` and
+`code.repo.add_branch` on every deployment sharing the registry. Block new calls on
+both HTTP and MCP and pause any jobs that submit them. Let every admitted call finish,
+including its extra branches, before any older process accepts writes. If you cannot
+isolate these calls, stop the writers with their full shutdown grace period and wait
+for them to exit before starting the previous build. Keep adds paused until only the
+previous build serves. A fleet check can miss an older writer that starts after the
+check. That writer claims only its own namespace and could register the same branch
+twice ([rolling upgrades](../architecture/rolling-upgrades.md), rule 617).
+
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
 back to a build without the document vector index, turn the indexes off and wait until
 their tables are empty: an erasure that build runs does not reach the index's rows. Set
@@ -1940,7 +1976,7 @@ serves (rule 219). Under the Postgres authority, a rollback to a build without r
 times loses the times the newer build set: the previous build's next version of such a
 memory drops them, and its delivery worker parks a revision that holds one; once the
 newer build serves again, retry the parked deliveries and set the lost times again
-(rule 601). A namespace erasure the previous build runs leaves the
+(rule 618). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one
@@ -2183,6 +2219,27 @@ issues at viewer ([rolling upgrades](../architecture/rolling-upgrades.md), rules
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).
+
+### Rolling back below the keep-out of upstream ids
+
+A person erasure that names an upstream id, such as a code-host login, writes its hash into
+each keep-out entry it leaves (`uid_sha256`). Every build that runs migration 296 applies it
+to later syncs, re-reads, imports and change-history passes; a build before 296 ignores it,
+so its next sync or full re-sync would bring the person's comments and change text back.
+Before rolling back to a build that does not run migration 296, count the entries that hold
+one:
+
+```sql
+SELECT count() FROM loom.speaker_suppressions FINAL
+WHERE state = 'active' AND notEmpty(uid_sha256)
+```
+
+While the count is above 0, roll back only to a build that runs migration 296 or later. A
+rollback from a build that runs migration 327 to one that runs 296 but not 327 keeps those
+entries applied, and a person erasure that build cannot finish fails closed until the newer
+build's `loom erasure-re-verify --resume` finishes it
+([rolling upgrades](../architecture/rolling-upgrades.md), the rule for a person erasure by
+upstream ids and mirrors).
 
 ### Downgrading an installer install
 

@@ -48,7 +48,6 @@ CacheTtl = Literal["5m", "1h"]
 # A 400 naming a `ttl` that was sent refuses it for the model, like a field above:
 # the call is re-sent on the default.
 _DEFAULT_TTL: Final = "5m"
-_TTL = "cache_control.ttl"
 _SPLIT_KEYS = frozenset({"ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens"})
 _cache_ttl: ContextVar[CacheTtl] = ContextVar("loom_anthropic_cache_ttl", default=_DEFAULT_TTL)
 
@@ -162,7 +161,7 @@ def _payload(
         # five minutes from its last use unless the caller's scope asks
         # for longer (`cache_ttl`).
         cache_control = {"type": "ephemeral"}
-        if _cache_ttl.get() != _DEFAULT_TTL and _TTL not in t.refused:
+        if _cache_ttl.get() != _DEFAULT_TTL and traits.CACHE_TTL_FIELD not in t.refused:
             cache_control["ttl"] = _cache_ttl.get()
         payload["system"] = [{"type": "text", "text": system, "cache_control": cache_control}]
     if temperature is not None and "temperature" not in t.refused:
@@ -200,7 +199,7 @@ def _refusal(model: str, r: httpx.Response, payload: dict[str, Any]) -> str | No
         body, payload, _OPTIONAL
     )
     if name is None and _asked_one_hour(payload) and traits.names(body, "ttl"):
-        name = _TTL
+        name = traits.CACHE_TTL_FIELD
     if name is None:
         return None
     traits.traits(model).refused.add(name)

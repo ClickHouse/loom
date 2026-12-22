@@ -21,7 +21,7 @@ from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
-from server.core import bm25, request_work, scan_slots
+from server.core import bm25, cut_deadline, per_item_scope, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.datetimes import to_naive_utc
 from server.core.diagnostics import private_work
@@ -2421,10 +2421,15 @@ async def _sections_by(
 ) -> list[Any]:
     """Each section's result at loop time `until`, in the dict's order. A section still
     running then yields None and is named in `cut`, and its task is cancelled; an inference
-    thread or a ClickHouse statement it started is not stopped with it."""
-    tasks = {name: asyncio.ensure_future(work) for name, work in sections.items()}
+    thread or a ClickHouse statement it started is not stopped with it. The sections are
+    started with that cut declared, a fixed one (`cut_deadline`): a search's wait for the
+    local reranker's slot ends before it, and no wait is taken for an inference that would
+    end past it."""
+    loop = asyncio.get_running_loop()
+    with cut_deadline.cut_at(until):
+        tasks = {name: asyncio.ensure_future(work) for name, work in sections.items()}
     try:
-        left = max(0.0, until - asyncio.get_running_loop().time())
+        left = max(0.0, until - loop.time())
         done, _ = await asyncio.wait(tasks.values(), timeout=left)
         cut.extend(name for name, task in tasks.items() if task not in done)
         return [task.result() if task in done else None for task in tasks.values()]
@@ -2488,6 +2493,8 @@ _PACK_SECTIONS: tuple[str, ...] = (
     "conversations",
     "runs",
 )
+# The sections whose reads count what the request's per-item scope leaves out.
+_COUNTING_SECTIONS = ("memory_stack", "knowledge")
 # The sections a `reviewed_only` pack never serves: every one but the memory search, whose
 # check filters its rows. Listings and other planes hold no review by another person and
 # are cut before a filter could run.
@@ -2545,6 +2552,10 @@ async def _gather_sections(
         # and so is the taken-up section, for a request the scope applied to
         if "memories" in st.cut and st.asked_taken_up:
             st.cut.append("taken_up_memories")
+    # A section that counts what the request's per-item scope leaves out and did not finish
+    # leaves the count partial, which would read as exact: the pack answers none.
+    if any(name in st.cut or name in st.failed for name in _COUNTING_SECTIONS):
+        per_item_scope.note_uncounted()
     # Read by name: a section added to `work` moves no other section's answer.
     results = dict(zip(sections, answers, strict=True))
     return (
@@ -2689,7 +2700,9 @@ def _put_vocabulary(st: _PackState) -> None:
         served = tuple(i for i in plan.block.served if i not in gone)
         # the block's own lines: no later match moves up into a shadowed line's room
         body = vocabulary_render.joined([line_of[i] for i in served])
-        complete = not plan.block.left_out
+        # every named term the session does not hold has its line in the block: none past
+        # the five a prompt delivers, none over the budget
+        complete = not plan.block.past_cap and not plan.block.left_out
     meta: dict[str, Any] = {
         "served_ids": list(served),
         "shadowed": shadowed,
@@ -3049,7 +3062,9 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
         scopes.add(input.namespace)
     # The knowledge section counts the copies a stale list holds back (`ReadPlan.keeps_stale`).
     plan = (
-        await source_access.prepare(input.org, sorted(scopes), keeps_stale=request is not None)
+        await source_access.prepare(
+            input.org, sorted(scopes), keeps_stale=request is not None, counts_left_out=True
+        )
         if scopes
         else source_access.ReadPlan(input.org)
     )

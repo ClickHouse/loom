@@ -7,14 +7,14 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.core import ch_params, lease_writes, rmt_carry
+from server.core import ch_params, governance_journal, lease_writes, rmt_carry
 from server.knowledge.app import resting_documents
 from server.memory.app import decision_purge as app
 from server.memory.domain.lineage import EXTRACTOR_AGENT
@@ -630,6 +630,19 @@ async def test_graph_ownership_binds_the_unshared_keys() -> None:
     assert "countIf(memory_key NOT IN {keys:Array(String)}) = 0" in read.sql
     await store.delete_graph(store.GRAPH_PAIRS[0], ORG, "team", owned, ch=ch)
     assert "DELETE FROM loom.entity_edges" in ch.calls[1].sql
+
+
+@pytest.mark.parametrize("pair", store.GRAPH_PAIRS, ids=lambda pair: pair[0])
+async def test_the_graph_delete_is_inside_the_purges_path(
+    census_guard: Callable[[Any], None], pair: tuple[str, str, str]
+) -> None:
+    """The purge deletes the graph rows only its keys link inside `decision.purge`, the
+    one path it holds."""
+    ch = RecordingCH()
+    census_guard(ch)
+    with governance_journal.not_journalled("decision.purge"):
+        assert await store.delete_graph(pair, ORG, "team", [11], ch=ch) == 1
+    assert f"DELETE FROM {pair[0]} " in ch.calls[0].sql
 
 
 async def test_residue_counts_every_incarnation_for_its_key() -> None:

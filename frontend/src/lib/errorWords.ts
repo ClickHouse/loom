@@ -364,7 +364,6 @@ export function refusalLine(err: unknown): string {
  *  code (`server/core/errors.py`): the order, the date range or the query. */
 export type RefusedSearchControl = "order" | "range" | "query";
 const SEARCH_REFUSALS: Record<string, RefusedSearchControl> = {
-  ORDER_RECENT_NEEDS_LEXICAL: "order",
   ORDER_RECENT_NEEDS_A_WORD: "order",
   DATE_RANGE_EMPTY: "range",
   TOO_MANY_TOKENS: "query",
@@ -379,6 +378,14 @@ export function refusedSearchControl(err: unknown): RefusedSearchControl | null 
  *  again from its first page. */
 export function cursorFiltersChanged(err: unknown): boolean {
   return err instanceof ApiError && err.code === "CURSOR_FILTERS_CHANGED";
+}
+
+/** The most hits a search takes, from its refusal of a `top_k` past the server's
+ *  `search_top_k_max` setting (`reason: limit_exceeded`); null for any other failure. */
+export function topKLimit(err: unknown): number | null {
+  if (!(err instanceof ApiError) || err.detail.reason !== "limit_exceeded" || err.detail.field !== "top_k") return null;
+  const limit = err.detail.limit;
+  return typeof limit === "number" && Number.isInteger(limit) && limit > 0 ? limit : null;
 }
 
 // Here, not in Toast.tsx: the boot chunk is at its budget, and the pages that write load this.

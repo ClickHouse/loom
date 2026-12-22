@@ -464,18 +464,22 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "erasure.request": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "erasure.speaker_preview": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "erasure.status": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "erasure.suppressions_list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "erasure.suppressions_remove": (
@@ -635,6 +639,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.catalog": (
         "sdk_method",
         "sdk_example",
+        "dashboard",
     ),
     "knowledge.citations.check": (
         "sdk_method",
@@ -854,6 +859,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.source.inspect": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.source.list": (

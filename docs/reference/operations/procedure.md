@@ -59,6 +59,7 @@ Consolidate a procedure's accumulated run traces into an improved graph: rank th
 | `strike_limit` | `int \| None` | `None` | Consecutive failed runs that quarantine the procedure; None = LOOM_PROCEDURE_STRIKE_LIMIT (3), 0 = never. |
 | `gate_cost_tolerance` | `float` | `0.25` | Cost tie-break on an accepted revision: revert when its successful runs cost more than this fraction above the accepted graph's, over every revision number it served under (first of duration, steps, tokens both reported); both sides need… |
 | `gate_cost_min_samples` | `int \| None` | `None` | Costed successful runs each side needs for the cost check; `None` = `gate_min_runs`. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -102,6 +103,7 @@ Copy a procedure from a namespace the caller can read into the request namespace
 | `memory_key` | `str` | required | Key of the procedure to copy in `from_namespace`. |
 | `new_name` | `str` | `''` | Rename on the way in (the memory key derives from the name). |
 | `reason` | `str` | `''` | Why the procedure was adopted; kept in `forked_from`. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -128,6 +130,7 @@ Enumerate registered procedures in the namespace (optionally filtered by memory_
 | `prefix` | `str` | `''` | Only procedures whose key starts with `procedure_` + this; "" lists all. |
 | `tags` | `list[str]` | *(computed)* | Only procedures carrying at least one of these tags; empty = no tag filter. |
 | `limit` | `int` | `50` | At most this many procedure rows are read (the server caps it at 500). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -153,6 +156,7 @@ Where am I in this procedure, and what comes next?
 | `hops` | `int` | `2` | How far ahead to expose. 2 is enough for the next decision; more is more tokens. |
 | `include_notes` | `bool` | `True` | Attach recent failure notes from the ledger for transitions ahead. |
 | `max_notes` | `int` | `5` | At most this many failure notes; 0 attaches none. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -197,6 +201,7 @@ Find procedures whose `situation` field is semantically closest to the caller's 
 | `tool_boost` | `float` | `0.2` | Weight of `tool_overlap` in the fused `score`; 0 ignores `recent_tools`. |
 | `utility_weight` | `float \| None` | `None` | Weight on the ledger-derived utility term of the fused score: score = similarity + tool_boost*overlap + weight * ((ok+1)/(total+2) - 0.5). |
 | `goal` | `str \| None` | `None` | The objective the agent is pursuing, as distinct from the state it is in. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -250,6 +255,7 @@ Propose an edited topology for a procedure — you are the refiner.
 | `graph` | `dict[str, Any]` | required | The proposed topology (full graph; nodes keep their ids where unchanged so their statistics carry over). |
 | `reason` | `str` | `''` | Why: what the failed runs showed and what this edit changes. |
 | `force` | `bool` | `False` | Propose a topology the gate already rejected anyway. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

@@ -12,7 +12,7 @@ import { ApiError } from "./errors";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
-import type { SourceLifecycle } from "./sourceArchive";
+import type { ContractView, SourceCardSummary } from "../api/catalog";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -109,6 +109,20 @@ export interface KnowledgeSourceSync {
   /** With `revoked_since`: when the source's copies are deleted for good unless the token
    *  is rotated first; "" otherwise. Absent from an older server. */
   revoked_purge_at?: string;
+  /** Drive only: when the source's rolling window began to apply; "" for a source that is
+   *  not rolling and before every server keeps the window. Absent from an older server. */
+  rolling_since?: string;
+  /** Drive only: the copies derived again before their window ended, since the source
+   *  began rolling. Absent from an older server. */
+  rederived_total?: number;
+  /** A shared Drive source in its namespace only: the age in seconds of the oldest copy
+   *  within its window, as the governance pass last read it; 0 with none and for every
+   *  other source. Absent from an older server. */
+  max_derived_age_s?: number;
+  /** A shared Drive source in its namespace only, 0 for every other: the copies removed
+   *  at their window's end, a day before it, with none derived again, since the source
+   *  began rolling. Absent from an older server. */
+  purged_unrederived?: number;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -138,6 +152,37 @@ export interface KnowledgeSourceSync {
   /** Documents the last turn did not write because the source's secret policy refuses
    *  a document that holds a credential-shaped value. */
   documents_refused?: number;
+  /** Links the last turn stored, tombstoned, refused for an attribute, address or validity
+   *  not of its type, and cut at the per-item cap. Absent from an older server; 0 for a
+   *  source the server shows no counts of (one that does not take controls). */
+  links_written?: number;
+  links_retracted?: number;
+  links_invalid?: number;
+  links_capped?: number;
+  /** Links the relation registry refused in the last turn, by reason. */
+  links_refused?: Record<string, number>;
+}
+
+/** The link counts of a source's last turn as Coverage lists them, the registry's
+ *  refusals by reason in name order. Null for an answer without them, and for a source
+ *  that does not take controls (mirrored, worker or connected): the server shows it no
+ *  counts, so its zeros are defaults, not a pass that wrote nothing. */
+export function linkCounts(
+  s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access" | "sync">,
+): { counts: [label: string, n: number][]; refused: [reason: string, n: number][] } | null {
+  const sync = s.sync;
+  if (sync.links_written === undefined || !takesControls(s)) return null;
+  return {
+    counts: [
+      ["Written", sync.links_written ?? 0],
+      ["Retracted", sync.links_retracted ?? 0],
+      ["Invalid", sync.links_invalid ?? 0],
+      ["Capped", sync.links_capped ?? 0],
+    ],
+    refused: Object.entries(sync.links_refused ?? {})
+      .filter(([, n]) => n > 0)
+      .sort(([a], [b]) => a.localeCompare(b)),
+  };
 }
 
 /** Who reads the copies a source stores, as the server states it in codes. A later server
@@ -454,6 +499,10 @@ export interface KnowledgeSource {
   secret_policy?: string;
   /** How many allow patterns the source keeps; the patterns are not answered. */
   secret_allow_pattern_count?: number;
+  /** A chat source, to a namespace admin: the authors left out of its copies, member and
+   *  bot ids and `answer_app` for posts whose metadata event type is `loom_answer`; null or
+   *  absent otherwise. */
+  exclude_authors?: string[] | null;
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
@@ -474,8 +523,8 @@ export interface KnowledgeSource {
   /** How many documents the source's exclusion list keeps out of it; 0 for a source with
    *  no list and for a list the server cannot read. Absent from an older server. */
   excluded?: number;
-  /** Whether decisions are mined from the source's documents; false on a mirrored or
-   *  assigned source, which is never mined. Absent from an older server. */
+  /** Whether decisions are mined from the source's documents; false on a mirrored,
+   *  assigned or rolling Drive source, which is never mined. Absent from an older server. */
   mine_decisions?: boolean;
   /** A shared source of a native kind's options, to a caller shown its items; null for a
    *  source that takes none, absent from an older server. */
@@ -483,9 +532,9 @@ export interface KnowledgeSource {
   /** The document item types the stored author-tag choice covers; null when
    *  `kind_options` is. */
   author_tag_types?: string[] | null;
-  /** How the source is read: indexed, a rolling window, a cache or live; a server without
-   *  the field sends none. */
-  mode?: string;
+  /** The source's contract: its words, bounds, terms and each data set's mode; null when
+   *  the server could not read it, absent from an older server. */
+  contract?: ContractView | null;
   /** How far the source's import has come, in the server's words; a server without the
    *  field sends none. */
   progress?: { summary: string } | null;
@@ -536,6 +585,11 @@ export interface KnowledgeSourceKindOptions {
   author_tags?: boolean | null;
   /** gdrive: whether each file's copy ends with its comments; absent from an older server. */
   include_comments?: boolean | null;
+  /** gdrive: the rolling window in days; absent from an older server. */
+  rolling_days?: number | null;
+  /** gdrive: whether a copy is derived again before its window ends; absent from an older
+   *  server. */
+  rolling_rederive?: boolean | null;
   /** slack: who reads the copies of the private channels it reads; absent for public channels. */
   private_channels?: { access: PrivateAccess } | null;
   /** slack: a person stated that the namespace's readers are its private channels' audience. */
@@ -586,9 +640,99 @@ export function commentsChoice(s: Pick<KnowledgeSource, "kind" | "kind_options">
 }
 
 /** Whether a source has a mining switch: a shared source its namespace reads, on a server
- *  that states the value. A mirrored or assigned source is never mined. */
-export function hasMiningSwitch(s: Pick<KnowledgeSource, "credential_mode" | "access" | "mine_decisions">): boolean {
-  return s.credential_mode === "shared" && s.access === "namespace" && s.mine_decisions !== undefined;
+ *  that states the value. A mirrored, assigned or rolling source is never mined. */
+export function hasMiningSwitch(
+  s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access" | "mine_decisions" | "worker_subject">,
+): boolean {
+  return s.credential_mode === "shared" && s.access === "namespace" && s.mine_decisions !== undefined && !isRolling(s);
+}
+
+/** The least and most days of a rolling Drive source's window, and the window of one that
+ *  sets none. */
+export const ROLLING_DAYS_MIN = 2;
+export const ROLLING_DAYS_MAX = 30;
+export const ROLLING_DEFAULT_DAYS = 28;
+export const ROLLING_DAYS_LABEL = "Rolling window (days)";
+export const ROLLING_DAYS_HELP = `${ROLLING_DAYS_MIN} to ${ROLLING_DAYS_MAX} days. Each copy is derived again before it is this old.`;
+export const ROLLING_DAYS_PROBLEM = `Rolling window: ${ROLLING_DAYS_MIN} to ${ROLLING_DAYS_MAX} days.`;
+export const ROLLING_REDERIVE_LABEL = "Re-derive copies within the window";
+export const ROLLING_REDERIVE_HELP =
+  "On: each copy is fetched and derived again before its window ends. Off: no copy is derived again; one changes only when its file does.";
+/** Why a rolling source has no mining switch. */
+export const ROLLING_NOT_MINED = "Off: rolling sources are not mined";
+/** A connected or crawl Drive source's window: the defaults, which it cannot change. */
+export const ROLLING_DEFAULT_LINE = `Copies re-derived before they are ${ROLLING_DEFAULT_DAYS} days old: the default for this source type`;
+
+/** The kinds whose sources are rolling, as the server's `rolling.rolling_kind` reads each
+ *  kind's spec (tests/unit/test_rolling_domain.py keeps the two equal). */
+export const ROLLING_KINDS: readonly string[] = ["gdrive"];
+
+/** Whether a source derives each copy again within a rolling window: every source of a
+ *  rolling kind the sync writes, not one assigned to a worker subject. */
+export function isRolling(s: Pick<KnowledgeSource, "kind" | "worker_subject">): boolean {
+  return ROLLING_KINDS.includes(s.kind) && !s.worker_subject;
+}
+
+/** A shared Drive source's window as stored; null for any other source, and from a server
+ *  that does not answer it. */
+export function rollingChoice(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options">,
+): { days: number; rederive: boolean } | null {
+  const days = isRolling(s) ? s.kind_options?.rolling_days : undefined;
+  if (typeof days !== "number") return null;
+  return { days, rederive: s.kind_options?.rolling_rederive !== false };
+}
+
+/** Whether the days field holds a window a source may set. */
+export function rollingDaysValid(text: string): boolean {
+  const t = text.trim();
+  if (!/^\d+$/.test(t)) return false;
+  const n = Number(t);
+  return n >= ROLLING_DAYS_MIN && n <= ROLLING_DAYS_MAX;
+}
+
+/** A rolling source's window, for its details: whether copies are derived again within it,
+ *  and how many were; a connected or crawl source's defaults. "" for any other. */
+export function rollingLine(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options" | "credential_mode"> & {
+    sync?: { rederived_total?: number } | null;
+  },
+): string {
+  if (!isRolling(s)) return "";
+  const choice = rollingChoice(s);
+  const count = s.sync?.rederived_total ? `; ${fmtInt(s.sync.rederived_total)} re-derived` : "";
+  if (choice === null) return s.credential_mode === "shared" ? "" : `${ROLLING_DEFAULT_LINE}${count}`;
+  if (!choice.rederive) return `${fmtInt(choice.days)}-day window; copies are not re-derived`;
+  return `Copies re-derived before they are ${fmtInt(choice.days)} days old${count}`;
+}
+
+/** How long ago a copy `seconds` old was derived: whole days, hours under a day. */
+function derivedAgo(seconds: number): string {
+  const days = Math.floor(seconds / 86_400);
+  if (days > 0) return `${fmtInt(days)} ${days === 1 ? "day" : "days"} ago`;
+  const hours = Math.floor(seconds / 3_600);
+  if (hours > 0) return `${hours} ${hours === 1 ? "hour" : "hours"} ago`;
+  return "under an hour ago";
+}
+
+/** A rolling source's copies as the governance pass last read them: how old the oldest
+ *  is, and how many were removed at their window's end with none derived again; "" before
+ *  it read any. A strict source derives none again, so its removed copies are only said
+ *  to have reached their window's end. */
+export function rollingAgeLine(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options"> & {
+    sync?: Pick<KnowledgeSourceSync, "max_derived_age_s" | "purged_unrederived"> | null;
+  },
+): string {
+  const age = s.sync?.max_derived_age_s ?? 0;
+  const purged = s.sync?.purged_unrederived ?? 0;
+  const strict = rollingChoice(s)?.rederive === false;
+  const parts: string[] = [];
+  if (age > 0) parts.push(`Oldest copy derived ${derivedAgo(age)}`);
+  if (purged > 0) {
+    parts.push(`${fmtInt(purged)} removed ${strict ? "at their window's end" : "before they were re-derived"}`);
+  }
+  return parts.join("; ");
 }
 
 /** A document a source wrote, as knowledge.source.inspect lists it. */
@@ -661,9 +805,10 @@ export function digestPrefix(digest: string): string {
 /** knowledge.source.inspect: the source and the documents it wrote. */
 export interface KnowledgeSourceDetail extends KnowledgeSource {
   documents: KnowledgeSourceDocument[];
-  /** The source's card: here only its archive, null when no archive date is set. Absent from
-   *  an older server, and null when the cards could not be read. */
-  card?: { lifecycle?: SourceLifecycle | null } | null;
+  /** The source's card: its description, tags, authority grade and archive, and to a
+   *  namespace admin its item descriptions and tags. Absent from an older server, and null
+   *  when the cards could not be read. */
+  card?: Partial<SourceCardSummary> | null;
   /** What the subject that assigned a source wrote for it, answered to that subject alone:
    *  the host's connection and its generation, the approved profile, how the items are
    *  read and whether a pass asks only for changes. Null or absent to anyone else. */
@@ -3149,11 +3294,21 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   backfill_days: "the days of earlier threads to read",
   include: "the file kinds to pull",
   kind_options: "the source's options",
-  archived_on: "the archive date",
-  preferred_sources: "the preferred sources",
   secret_policy: "the secret policy",
   secret_allow_patterns: "the allow patterns",
+  exclude_authors: "the authors to leave out",
 };
+
+/** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`
+ *  out of a chat source. */
+export const ANSWER_APP_AUTHOR = "answer_app";
+
+/** The `exclude_authors` a chat source's form sends: the `loom_answer` entry when `app` is
+ *  on, then each member or bot id typed one per line, blank lines and repeats dropped. */
+export function excludedAuthors(app: boolean, ids: string): string[] {
+  const typed = nonBlankLines(ids).filter((id) => id !== ANSWER_APP_AUTHOR);
+  return [...new Set([...(app ? [ANSWER_APP_AUTHOR] : []), ...typed])];
+}
 
 /** The secret policies a namespace admin picks from, in the order the dialog lists them. */
 export const SECRET_POLICY_OPTIONS = [
@@ -3167,8 +3322,8 @@ export const SECRET_POLICY_OPTIONS = [
   { value: "refuse", label: "Refuse the document", hint: "A document that holds one is not stored." },
 ] as const;
 
-/** The allow patterns a textarea holds: one per line, blank lines dropped. */
-export function allowPatterns(text: string): string[] {
+/** A textarea's lines, each trimmed, blank lines dropped. */
+export function nonBlankLines(text: string): string[] {
   return text
     .split("\n")
     .map((line) => line.trim())

@@ -32,6 +32,7 @@ from server.memory.domain.curator import Mode as CuratorMode
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.recheck import MAX_RECHECK_SECONDS
 from server.memory.domain.rerank_names import RerankName
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN, GrantRoleStr
 from server.operations.reply_shape import ReplyChars
 
@@ -376,7 +377,7 @@ class NamespaceRegisterOutput(BaseModel):
     attribution_preview: AttributionPreviewField = None
 
 
-class NamespaceListInput(BaseModel):
+class NamespaceListInput(PerItemInput):
     org: str
     # True lists active namespaces only; false includes soft-deleted ones.
     active_only: bool = True
@@ -431,7 +432,7 @@ class NamespaceListOutput(BaseModel):
     truncated: bool = False
 
 
-class NamespaceGetInput(ReplyChars):
+class NamespaceGetInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
 
@@ -586,7 +587,7 @@ class NamespaceDeleteOutput(BaseModel):
     sources_retired: list[str] = Field(default_factory=list)
 
 
-class NamespaceBrowseInput(ReplyChars):
+class NamespaceBrowseInput(ReplyChars, PerItemInput):
     org: str
     # Substring match on the namespace name or description, or on a public
     # namespace's guide summary.
@@ -706,7 +707,7 @@ class NamespaceCancelRequestOutput(BaseModel):
     cancelled_at: datetime | None = None
 
 
-class NamespaceListMineInput(ReplyChars):
+class NamespaceListMineInput(ReplyChars, PerItemInput):
     org: str
     # Whose memberships to list, used only when the request carries no authenticated
     # caller (dev mode).
@@ -847,6 +848,7 @@ class _SnapshotMemoryRow(BaseModel):
     content_sha256: str = ""
     actor: str = ""
     source_class: str = ""
+    evidence_class: str = ""
     source_resource_id: str = ""
     verified_by: str = ""
     verified_at: datetime | None = None
@@ -946,7 +948,7 @@ class _SnapshotAuditRow(BaseModel):
     subject_json: Annotated[str, CONTENT]
 
 
-class NamespaceSnapshotInput(BaseModel):
+class NamespaceSnapshotInput(PerItemInput):
     """Freeze a namespace's curated state as a portable JSON payload.
 
     `include_embeddings=False` lets the target re-embed under its own model;

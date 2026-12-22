@@ -15,15 +15,18 @@
 // Where the session holds a team vocabulary match file (lib/vocabulary.mjs),
 // the task's terms come first, from the server alone: the recall's pack
 // decides them, or `namespace.try_ontology` with recall off. With no answer
-// the subagent gets none; the terms it was told are its own seen set.
+// the subagent gets none, and a refusal of the token by either removes the
+// session's files; the terms it was told are its own seen set.
 
 import { holdPromptRecords } from "../lib/file-context.mjs";
 import {
   envSwitch,
+  okBody,
   planeEnabled,
-  postBounded,
+  postBoundedResult,
   promptRecallMode,
   readStdinJson,
+  refusedToken,
   repoHeader,
   resolveScope,
   resolveServerUrl,
@@ -55,11 +58,12 @@ import {
   vocabularyContext,
 } from "../lib/vocabulary.mjs";
 
-/** The subagent's recall: {res, held, text}, as the prompt hook's, `held` the records
- *  it gives whole. */
+/** The subagent's recall: {res, refused, held, text}: the pack's answer (null when none
+ *  came), whether the server refused its token for good (refusedToken), the citations of
+ *  the records it gives whole, as a Set, and the text to print. */
 async function packRecall(scope, payload, query, token, bound, vocabulary) {
   const { minConf, topK, budget, maxChars } = recallSettings();
-  const res = await postBounded(
+  const sent = await postBoundedResult(
     "context.pack",
     recallBody(scope, payload, query, {
       budget,
@@ -69,15 +73,17 @@ async function packRecall(scope, payload, query, token, bound, vocabulary) {
     }),
     { token, serverUrl: resolveServerUrl(), timeoutMs: bound, headers: repoHeader(scope) },
   );
+  const res = okBody(sent);
+  const refused = refusedToken(sent);
   const accepted = acceptedSections(res, minConf);
-  if (!accepted.size) return { res, held: new Set(), text: "" };
+  if (!accepted.size) return { res, refused, held: new Set(), text: "" };
   const cwd = payload.cwd || process.cwd();
   const held = await heldCommits(res, cwd);
   const { text, whole } = renderRecall(res, [], { maxChars, holds: (commit) => held.has(commit), accepted });
   if (payload.agent_id && envSwitch("LOOM_FILE_CONTEXT", true))
     holdPromptRecords(payload.session_id, whole, { agentId: payload.agent_id });
   // A cut definition gave its key, not its text: its term's vocabulary line still comes.
-  return { res, held: new Set(whole), text };
+  return { res, refused, held: new Set(whole), text };
 }
 
 async function recall() {
@@ -101,6 +107,7 @@ async function recall() {
   const vocab = vocabulary
     ? await promptVocabulary({
         res: ran?.res,
+        refused: ran?.refused,
         held: ran?.held,
         ask: ran ? null : () => askVocabulary(scope, query, [], token, bound),
         isStub: () => readVocabularyMatch(payload.session_id)?.stub === true,

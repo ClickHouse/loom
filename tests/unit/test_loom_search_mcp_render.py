@@ -771,11 +771,12 @@ _DISPUTE_READ = " (every claim: memory.definitions.disputes)"
 
 
 def _disputed_payload(
-    *, block: bool, both_hits: bool = False, incomplete: bool = False
+    *, block: bool, both_hits: bool = False, incomplete: bool = False, claim_class: str = ""
 ) -> dict[str, Any]:
     """A `search.query` payload whose first memory hit is a definition another live
     definition disputes, with `definition/b` a hit of its own under `both_hits`.
-    `incomplete` is what each dispute object reads."""
+    `incomplete` is what each dispute object reads, `claim_class` the `source_class` of
+    each other claim."""
     from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
     from server.memory.app.ask.reader_render import render_reader_block
     from server.memory.domain.use_guidance import (
@@ -803,6 +804,7 @@ def _disputed_payload(
             term="Active User",
             applies_to={},
             body=body,
+            source_class=claim_class,
         )
         detail = DefinitionDisputeDetail(
             state="suspected",
@@ -1322,6 +1324,57 @@ def test_teammate_marked_hit_names_writer_and_clause(monkeypatch: pytest.MonkeyP
     # a reply holding only the caller's own marked hit has no clause
     shown, _ = lines(_marked_hits(teammate=False))
     assert shown[0] == f"{served_label.OUT_OF_DATE_PART}."
+
+
+def _listing_page(uris: list[str], cut: bool = True) -> dict[str, Any]:
+    """A `search.query` answer whose knowledge section holds a document hit for each of
+    `uris`, and names the page of the next documents when `cut`."""
+    from server.knowledge.api.models_knowledge import _SearchHit
+
+    hits = [
+        _SearchHit(
+            source_uri=uri, chunk_idx=0, content=uri, tags=[], distance=1.0, similarity=0.0
+        ).model_dump()
+        for uri in uris
+    ]
+    knowledge: dict[str, Any] = {"results": hits}
+    if cut:
+        call = {"op": "search.query", "arguments": {"page": "page/x@0"}}
+        knowledge["cut"] = {"reason": "limit", "next": call}
+    return {
+        "memory": {"results": []},
+        "knowledge": knowledge,
+        "profile": {"results": []},
+        "conversations": {"results": []},
+    }
+
+
+def test_a_listing_with_more_documents_says_which_call_lists_them() -> None:
+    """Fails when the text of a listing whose knowledge section names the page of its next
+    documents does not say so, also when the page holds no hit the agent-rule filter
+    kept, so a reader of the text alone stops early, or a section with no such page says
+    it."""
+    from server.transport.mcp_tools import KNOWLEDGE_CUT_LINE, search_answer
+
+    for uris in (["docs/a.md"], []):
+        text = search_answer(_listing_page(uris), {"query": ""}, "team")["content"][0]["text"]
+        assert text.splitlines()[-1] == KNOWLEDGE_CUT_LINE, uris
+    text = search_answer(_listing_page(["docs/a.md"], cut=False), {"query": ""}, "team")
+    assert KNOWLEDGE_CUT_LINE not in text["content"][0]["text"]
+
+
+def test_a_page_shows_every_document_it_served() -> None:
+    """A page of a listing first called with `top_k` 20 serves 20 documents, and its call
+    sends no `top_k`. Fails when its text shows fewer than the page served, so a reader of
+    the text alone skips the documents the next page continues past."""
+    from server.transport.mcp_tools import search_answer
+
+    uris = [f"docs/{n:02d}.md" for n in range(20)]
+    page = {"query": "", "page": "page/x@0", "top_k": 5}
+    text = search_answer(_listing_page(uris), page, "team")["content"][0]["text"]
+    assert all(uri in text for uri in uris)
+    first = search_answer(_listing_page(uris), {"query": "", "top_k": 5}, "team")
+    assert sum(uri in first["content"][0]["text"] for uri in uris) == 5
 
 
 def test_a_meeting_hit_names_its_turns_under_one_legend() -> None:

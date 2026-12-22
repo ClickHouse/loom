@@ -486,7 +486,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def _as_of(repo, org, ns):
         return {"commit": f"{ns}-head", "status": "fresh"}
 
-    monkeypatch.setattr(h, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     authz: list[list[str]] = []
 
     async def _authorize(org, namespaces, *, op="code.search"):

@@ -9,7 +9,7 @@ import re
 from datetime import datetime
 from typing import Annotated, Any, Final, Literal
 
-from pydantic import AfterValidator, BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, PrivateAttr, field_validator
 
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
@@ -25,6 +25,7 @@ from server.live.domain.model import (
     ServingState,
 )
 from server.live.domain.spec import LiveColumnIn, LiveParamIn
+from server.operations.arguments import PerItemInput
 from server.operations.base import CREDENTIAL
 from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyChars
@@ -99,7 +100,7 @@ class LiveLimits(ClosedModel):
     )
 
 
-class LiveSourceAddInput(BaseModel):
+class LiveSourceAddInput(PerItemInput):
     """Register a ClickHouse database for live reads, or re-add one to change it. Loom runs
     the checklist (the host, TLS, the login and the user's read-only checks) before it
     stores anything, and seals the credential. On a re-add, every field left out keeps its
@@ -166,6 +167,13 @@ class LiveSourceAddInput(BaseModel):
         description="`{table: column}` every statement over the table must filter on; the "
         "table must be one of `objects`.",
     )
+    ad_hoc_sql: bool | None = Field(
+        default=None,
+        description="Let readers run read-only SQL on the source; left out keeps the stored "
+        "value, null turns it off.",
+    )
+    # Not on the wire: the ad hoc switch the add stored (0, 30 or 40), for its audit row.
+    _ad_hoc_stored: int | None = PrivateAttr(default=None)
 
     @field_validator("required_filters")
     @classmethod
@@ -178,7 +186,7 @@ class LiveSourceAddInput(BaseModel):
         return value
 
 
-class LiveSourceRotateInput(BaseModel):
+class LiveSourceRotateInput(PerItemInput):
     """Replace a live source's credential. Loom runs the checklist (the host, TLS, the login
     and the user's read-only checks) with the new credential before it stores anything; a
     failed check keeps the old one."""
@@ -193,6 +201,8 @@ class LiveSourceRotateInput(BaseModel):
         max_length=128,
         description="Another database user to log in as; default the stored one.",
     )
+    # Not on the wire: the ad hoc switch the rotate stored (0, 30 or 40), for its audit row.
+    _ad_hoc_stored: int | None = PrivateAttr(default=None)
 
 
 class LiveSourceRemoveInput(BaseModel):
@@ -208,7 +218,7 @@ class LiveSourceRemoveInput(BaseModel):
     )
 
 
-class LiveSourceCheckInput(BaseModel):
+class LiveSourceCheckInput(PerItemInput):
     """Run a live source's checklist again with its stored credential, and store what it
     found: a passing run keeps the source serving for live_registration_check_max_age_s,
     a failing one refuses it until a run passes."""
@@ -276,6 +286,9 @@ class LiveSourceRow(ProjectedRow):
     # The approved spec's operations: in a list, those the caller may call; in the
     # answer to an add, rotate, check or approval, every one.
     operations: list[LiveOperationCard] = Field(default_factory=list)
+    # Whether a reader may send the source ad hoc SQL now: the deployment's switch and the
+    # source's are both on.
+    ad_hoc_sql: bool = False
     # The rest is shown to namespace admins only, and null for every other reader.
     checks: list[LiveCheckItem] | None = None
     host: str | None = None
@@ -288,9 +301,15 @@ class LiveSourceRow(ProjectedRow):
     attested_objects: list[str] | None = None
     value_columns: list[str] | None = None
     required_filters: dict[str, str] | None = None
+    # Whether the source's own ad hoc SQL switch is on at the role this deployment asks,
+    # whatever live_sql_enabled says.
+    ad_hoc_sql_stored: bool | None = None
+    # Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or
+    # role (it needs an org admin); null when the caller can.
+    ad_hoc_sql_off: Literal["deployment", "role"] | None = None
 
 
-class LiveSourceListInput(ReplyChars):
+class LiveSourceListInput(ReplyChars, PerItemInput):
     """List the namespace's live sources. Connection details and checks are shown to
     namespace admins only."""
 
@@ -383,7 +402,7 @@ class LiveSourceSetSpecOutput(BaseModel):
     hosts_added: list[str] = Field(default_factory=list)
 
 
-class LiveSourceApproveInput(BaseModel):
+class LiveSourceApproveInput(PerItemInput):
     """Approve a live source's pending spec by its digest. Loom runs each operation with
     its golden parameters on the source and checks it returns its declared columns; on a
     pass the spec serves and the source is ready once every other check passes."""

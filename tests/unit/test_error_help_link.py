@@ -130,6 +130,67 @@ def test_a_code_passed_to_a_helper_by_position_is_collected(
     }
 
 
+def test_a_code_named_by_a_module_constant_is_collected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A module that answers `"code": UNKNOWN_ROW` names its code through a constant: its
+    own or one it imports, under another name too, in a dict entry or a keyword, and
+    although the constant's module is read after it. A name bound to a number or to a
+    string that is no code, a name bound only inside a function and a parameter name
+    none, and neither does the operator CLI, whose codes are printed and not answered."""
+    from scripts.codegen import docs_reference as gen
+
+    plane = tmp_path / "server" / "plane"
+    plane.mkdir(parents=True)
+    (plane / "answers.py").write_text(
+        "from server.plane.words import LIMIT, RETRYING, UNKNOWN_ROW\n"
+        "from server.plane.words import ROW_SHUT as SHUT\n"
+        "\n"
+        "ROW_OWN = 'ROW_OWN'\n"
+        "\n"
+        "\n"
+        "def miss(row, emit):\n"
+        "    emit(row, error_code=UNKNOWN_ROW)\n"
+        "    return {'code': SHUT, 'limit': LIMIT}\n"
+        "\n"
+        "\n"
+        "def own(row, code):\n"
+        "    ROW_INNER = 'ROW_INNER'\n"
+        "    return [{'code': ROW_OWN}, {'code': ROW_INNER}, {'code': code}, {'code': LIMIT}]\n"
+        "\n"
+        "\n"
+        "def state(row):\n"
+        "    return {'code': RETRYING}\n",
+        encoding="utf-8",
+    )
+    (plane / "words.py").write_text(
+        "from typing import Final\n"
+        "\n"
+        "UNKNOWN_ROW = 'UNKNOWN_ROW'\n"
+        "ROW_SHUT: Final = 'ROW_SHUT'\n"
+        "ROW_UNUSED = 'ROW_UNUSED'\n"
+        "RETRYING = 'retrying'\n"
+        "LIMIT = 30\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "server" / "cli").mkdir()
+    (tmp_path / "server" / "cli" / "each.py").write_text(
+        "READ_HALF = 'READ_HALF'\n"
+        "\n"
+        "\n"
+        "def outcome(row):\n"
+        "    row.update(code=READ_HALF)\n"
+        "    return {'code': 'ROW_PRINTED'}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(gen, "ROOT", tmp_path)
+    assert gen._code_literals() == {
+        "UNKNOWN_ROW": {"server/plane/answers.py"},
+        "ROW_SHUT": {"server/plane/answers.py"},
+        "ROW_OWN": {"server/plane/answers.py"},
+    }
+
+
 def test_no_catalogue_line_holds_half_a_code_span() -> None:
     """Fails when an entry's shortened description ends inside a code span: the backtick
     left alone pairs with the next one, and the page after it reads as code."""

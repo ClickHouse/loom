@@ -329,6 +329,14 @@ External harnesses with loom plugged in live in their own folders:
   graded passes?
 - **`ask_cost_rollup.py`** — what a `memory.ask` outcome costs per consumer
   per day, joined to the `used` / `evidence` events.
+- **`assistant_cache_replay.py`** — what prompt caching saves the answer loop on the
+  `anthropic` and `bedrock` routes: 20 questions over a synthetic corpus
+  (`fixtures/assistant_cache_replay/`) asked through `assistant.ask` with
+  `assistant_prompt_cache` off, then on, priced from `cost.summary`, with each answer's
+  support and verified refs checked against its golden answer. `--pair` also reads from
+  the ledger that a question after a greeting reads the prefix the greeting cached.
+  Spends model money and changes two live settings while it runs, caching and its
+  lifetime (pinned to `5m`), putting both back at its end.
 - **`session_ab.py`** — cost per session on a consumer's own traffic, paired
   by PR / issue, from the agent's invocation ledger. `--metric` reads a series
   ledger instead (the Harbor corrections study): per-arm means, the paired
@@ -424,6 +432,16 @@ Access patterns where vector-only memory falls down.
   whether it answers why, supersession, abstention and feature questions correctly and
   cited, over a private task set read from a directory
   (`python -m bench.design_rationale --help`; synthetic set in `example/`).
+
+## Team vocabulary
+
+- **`vocabulary_delivery/`** — whether a team's terms reach a coding agent when its prompt
+  or the file it opens names them, within their token budgets and at no cost where a
+  namespace has none: the plugin's hook functions replay a synthetic service's prompts and
+  file reads in four arms, gated on zero overhead, budgets and reached share, with an
+  opt-in ref drift lane and a paid answer arm
+  (`python -m bench.vocabulary_delivery --help`; `--dry` offline;
+  [running](../docs/benchmarks/running.md#vocabulary-delivery)).
 
 ## Document parsing
 
@@ -882,6 +900,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Did the extractor write what the turns say, and every gold turn?               | `memory_integrity.py` (MI + FMR via `memory.evidence`)                        |
 | Does a corrected fact stay current when the question needs a second fact?      | `make bench-revision` (`make bench-revision-dry` for the offline check)       |
 | Does an agent answer as well from raw sessions as from extracted memory?       | `make bench-raw-vs-extracted` (and its cost; `DRY=1` for the free plan)       |
+| Are team terms told within budget, and free without terms?                     | `python -m bench.vocabulary_delivery` (free; `--dry` offline)                 |
 | Does aggregation still work?                                                   | `aggregate.py`                                                                |
 | Does a coding agent get the right answer and reuse prior fixes?                | `coding_agent_qa.py` (`--dry` for the offline gate)                           |
 | Does write/search latency degrade at scale?                                    | `locomo.py`                                                                   |

@@ -202,6 +202,7 @@ def _mark(
             term=claim.term,
             applies_to=dict(claim.applies_to),
             body=body,
+            source_class=claim.source_class,
         )
         other._recheck_due = recheck.read_fields(head, now)["recheck_due"]
         listed.append(other)

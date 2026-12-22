@@ -30,6 +30,7 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, 
 from server.knowledge.workers import source_governance
 from server.workers import pass_context
 from server.workers.registry import worker_spec
+from server.workers.status import public_counts_of
 from server.workers.supervisor import next_interval_seconds
 
 ORG, NS = "acme", "eng"
@@ -989,6 +990,62 @@ def _kept_in(leg: Leg, keys: Sequence[tuple[str, str]], version: int | None = No
             leg.versions[(org, ns)] = version
 
 
+def test_the_catalogue_index_lane_leaves_the_release_legs_cursor_as_it_wrote_it(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the catalogue leg's index lane, which runs after the release leg in the
+    same pass and shares its cursor, writes that cursor when it runs out of time: the next
+    pass's release leg would read a cursor it cannot parse and open a fresh round, so a
+    round longer than one pass never closes."""
+    from server.knowledge.app import catalog_leg, catalog_section
+    from server.knowledge.app.source_governance import PassReads
+    from server.knowledge.store import catalog as catalog_store
+    from server.knowledge.store import sources as source_store
+
+    refreshed: list[str] = []
+
+    async def indexed_namespaces() -> dict[tuple[str, str], catalog_store.IndexMarker]:
+        # Due whatever the clock: their last refreshes did not finish.
+        marker = catalog_store.IndexMarker(DEFERRED_AT, complete=False)
+        return dict.fromkeys([(ORG, "a"), (ORG, "b")], marker)
+
+    async def all_active_sources() -> list[KnowledgeSource]:
+        return []
+
+    async def inactive_namespaces(pairs: Any) -> set[tuple[str, str]]:
+        return set()
+
+    async def refresh_index(org: str, namespace: str, *, stop_at: float, retired: bool) -> bool:
+        refreshed.append(namespace)
+        return True
+
+    monkeypatch.setattr(catalog_store, "indexed_namespaces", indexed_namespaces)
+    monkeypatch.setattr(source_store, "all_active_sources", all_active_sources)
+    monkeypatch.setattr(source_store, "inactive_namespaces", inactive_namespaces)
+    monkeypatch.setattr(catalog_section, "refresh_index", refresh_index)
+    _kept_in(leg, _keys(60), 10**20)  # 60 changed keys: a round of two passes
+
+    def one_pass(cursor: str) -> str:
+        """The cursor the supervisor keeps after a pass that runs the release leg, then an
+        index lane out of time before its first namespace."""
+        ctx = pass_context.begin(hold_release.WORKER, resume_cursor=cursor)
+        try:
+            asyncio.run(hold_release.run_pass(stop_at=1e18))
+            released = ctx.cursor
+            tally = catalog_leg.Tally()
+            asyncio.run(catalog_leg.index_lane(PassReads(), [], stop_at=0.0, tally=tally))
+        finally:
+            pass_context.clear()
+        assert tally.behind and refreshed == [] and ctx.cursor == released
+        return ctx.cursor or cursor
+
+    first = one_pass("")
+    opened = hold_release.parse_cursor(first).round
+    assert opened != 0  # 50 of the 60 walked: the round stays open
+    closed = hold_release.parse_cursor(one_pass(first))
+    assert closed.round == 0 and closed.since == opened  # the same round closed
+
+
 def test_an_empty_cursor_walks_120_keys_50_50_20_then_moves_since(
     leg: Leg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1099,10 +1156,11 @@ def _sources_leg(
     catalog: Any = None,
     shared: list[Any] | None = None,
     optout: Any = None,
+    rolling: Any = None,
 ) -> None:
-    """The sources leg answers `tally`, the catalogue leg `catalog` and the opt-out leg
-    `optout` (empty tallies by default); each records its stop time in `seen`, and the
-    first two their pass reads in `shared`."""
+    """The sources leg answers `tally`, the rolling leg `rolling`, the catalogue leg
+    `catalog` and the opt-out leg `optout` (empty tallies by default); each records its
+    stop time in `seen`, and the first three their pass reads in `shared`."""
 
     def leg(answer: Any) -> Any:
         async def run_once(*, stop_at: float, reads: Any, **refresh: float) -> Any:
@@ -1115,6 +1173,8 @@ def _sources_leg(
         return run_once
 
     monkeypatch.setattr(source_governance.source_governance, "run_once", leg(tally))
+    rolling = rolling if rolling is not None else source_governance.rolling_sweep.Tally()
+    monkeypatch.setattr(source_governance.rolling_sweep, "run_once", leg(rolling))
     catalog = catalog if catalog is not None else source_governance.catalog_leg.Tally()
     monkeypatch.setattr(source_governance.catalog_leg, "run_once", leg(catalog))
     answer = optout if optout is not None else source_governance.attribution_optout.LegTally()
@@ -1148,19 +1208,20 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         counts = asyncio.run(source_governance.run_pass())
     finally:
         pass_context.clear()
-    # The sources leg first, then the catalogue leg over the same pass's reads, its
-    # refresh phase stopping at its own share before its retags'; the opt-out leg last,
-    # to the pass's deadline.
+    # The sources leg first, then the rolling leg, the release leg, and the catalogue leg
+    # over the same pass's reads, its refresh phase stopping at its own share before its
+    # retags'; the opt-out leg last, to the pass's deadline.
     assert seen == [
         100.0 + 600.0 * 0.5,
+        100.0 + 600.0 * 0.7,
         100.0 + 600.0 * 0.8,
         100.0 + 600.0 * 0.85,
         100.0 + 600.0 * 0.95,
         100.0 + 600.0,
     ]
-    sources_reads, catalog_reads = reads
+    sources_reads, rolling_reads, catalog_reads = reads
     assert isinstance(sources_reads, source_governance.source_governance.PassReads)
-    assert catalog_reads is sources_reads
+    assert rolling_reads is sources_reads and catalog_reads is sources_reads
     assert counts["released"] == 1000 and counts["removed"] == 3
     assert counts["tags_rewritten"] == 7
     assert ctx.behind and ctx.behind_despite_failures and not ctx.idle
@@ -1171,6 +1232,16 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         "candidates_cancelled": 0,
         "sources": 0,
         "blocked": 0,
+        "retired_links": 0,
+        "rolling_sources": 0,
+        "rolling_removed_sources": 0,
+        "rolling_purged_unrederived": 0,
+        "rolling_expired_retired": 0,
+        "rolling_versions_purged": 0,
+        "rolling_deferred": 0,
+        "rolling_decisions_marked": 0,
+        "rolling_decisions_held": 0,
+        "rolling_overdue": 0,
         "released": 1000,
         "cancelled": 0,
         "held_unreadable": 0,
@@ -1179,6 +1250,7 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         "tags_pending": 2,
         "cards_refreshed": 0,
         "cards_probed": 0,
+        "index_refreshed": 0,
         "optout_namespaces": 0,
         "optout_rewritten": 0,
     }
@@ -1199,6 +1271,57 @@ def test_the_sources_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyPat
     finally:
         pass_context.clear()
     assert ctx.behind and not ctx.idle
+
+
+@pytest.mark.parametrize(
+    ("rolling", "behind", "idle"),
+    [
+        ({"behind": True}, True, False),
+        ({"purged_unrederived": 2}, False, False),
+        ({"overdue": 1}, False, True),
+    ],
+)
+def test_the_rolling_leg_counts_and_alone_marks_a_pass_behind(
+    monkeypatch: pytest.MonkeyPatch, rolling: dict[str, Any], behind: bool, idle: bool
+) -> None:
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult()
+
+    tally = source_governance.rolling_sweep.Tally(**rolling)
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally(), rolling=tally)
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        counts = asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    # An overdue count alone is no work: the pass waits the worker's interval.
+    assert counts["rolling_overdue"] == rolling.get("overdue", 0)
+    assert ctx.public_counts["rolling_purged_unrederived"] == rolling.get("purged_unrederived", 0)
+    assert (ctx.behind, ctx.idle) == (behind, idle)
+
+
+def test_a_failed_rolling_leg_is_noted_and_the_release_leg_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run_once(*, stop_at: float, reads: Any) -> Any:
+        raise OverloadedError("the removed sources read failed")
+
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult(released=2)
+
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally())
+    monkeypatch.setattr(source_governance.rolling_sweep, "run_once", run_once)
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        counts = asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    assert counts["released"] == 2 and counts["rolling_sources"] == 0
+    assert ctx.failures[0][:2] == ("rolling sweep", "OverloadedError")
 
 
 @pytest.mark.parametrize("behind", [True, False])
@@ -1302,6 +1425,31 @@ def test_the_catalogue_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyP
     finally:
         pass_context.clear()
     assert ctx.behind and not ctx.idle
+
+
+def test_a_pass_whose_only_work_was_an_index_refresh_counts_it_and_is_not_idle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the catalogue leg leaves its index refreshes out of its counts or of
+    `any()`, or the status row drops their count: a pass that refreshed two namespaces
+    would report no work, and would mark itself idle (`pass_context.mark_idle`), which
+    says the pass found none."""
+
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult()
+
+    catalog = source_governance.catalog_leg.Tally(indexed=2)
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally(), catalog=catalog)
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        counts = asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    assert counts["index_refreshed"] == 2
+    assert public_counts_of(ctx)["index_refreshed"] == 2  # the status row keeps it
+    assert not ctx.idle and not ctx.behind
 
 
 def test_a_pass_that_did_nothing_is_idle(monkeypatch: pytest.MonkeyPatch) -> None:

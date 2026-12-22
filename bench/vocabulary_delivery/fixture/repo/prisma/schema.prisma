@@ -1,0 +1,42 @@
+// The order service's database as the admin tool reads it.
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Customer {
+  id     Int     @id
+  email  String  @unique
+  isTest Boolean @default(false)
+}
+
+model Coupon {
+  code    String @id
+  percent Int // whole percent off
+}
+
+model GiftCard {
+  code         String @id
+  balanceCents Int
+}
+
+model Warehouse {
+  id       Int    @id
+  city     String
+  capacity Int
+}
+
+model Carrier {
+  id   Int    @id
+  name String
+}
+
+model Region {
+  id   Int    @id
+  name String
+}
+
+model Locker {
+  id   Int    @id
+  site String
+}

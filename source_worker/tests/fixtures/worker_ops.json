@@ -15,6 +15,14 @@
           ],
           "default": null
         },
+        "features": {
+          "items": {
+            "pattern": "^[a-z0-9_]{1,32}$",
+            "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
         "org": {
           "type": "string"
         },
@@ -90,6 +98,25 @@
           ],
           "type": "object"
         },
+        "KnowledgeSourceWorkerCanary": {
+          "properties": {
+            "document_id": {
+              "type": "string"
+            },
+            "group": {
+              "type": "string"
+            },
+            "member": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "document_id",
+            "member",
+            "group"
+          ],
+          "type": "object"
+        },
         "KnowledgeSourceWorkerItem": {
           "properties": {
             "id": {
@@ -103,12 +130,29 @@
         },
         "KnowledgeSourceWorkerQualify": {
           "properties": {
+            "canary": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/KnowledgeSourceWorkerCanary"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "reason": {
               "enum": [
                 "first",
-                "retry"
+                "retry",
+                "request",
+                "nightly"
               ],
               "type": "string"
+            },
+            "revision": {
+              "default": false,
+              "type": "boolean"
             },
             "stage": {
               "const": "live",
@@ -274,6 +318,65 @@
   "knowledge.source.worker.commit": {
     "input": {
       "$defs": {
+        "DeclaredContract": {
+          "additionalProperties": false,
+          "properties": {
+            "credential_mode": {
+              "default": "service",
+              "enum": [
+                "service",
+                "connected",
+                "obo",
+                "none"
+              ],
+              "type": "string"
+            },
+            "data_sets": {
+              "items": {
+                "$ref": "#/$defs/DeclaredDataSet"
+              },
+              "maxItems": 16,
+              "type": "array"
+            },
+            "lag_bounds": {
+              "$ref": "#/$defs/LagBoundsInput"
+            },
+            "terms": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TermsInput"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "type": "object"
+        },
+        "DeclaredDataSet": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "words": {
+              "items": {
+                "pattern": "^[a-z_]{1,32}$",
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
         "KnowledgeSourceWorkerCheck": {
           "additionalProperties": false,
           "properties": {
@@ -385,6 +488,34 @@
               "type": "integer"
             }
           },
+          "type": "object"
+        },
+        "KnowledgeSourceWorkerLinkPatternCheck": {
+          "additionalProperties": false,
+          "properties": {
+            "fixture": {
+              "default": "",
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_./-]*$",
+              "type": "string"
+            },
+            "outcome": {
+              "enum": [
+                "passed",
+                "failed"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "default": "",
+              "maxLength": 64,
+              "pattern": "^[a-z0-9_:.-]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome"
+          ],
           "type": "object"
         },
         "KnowledgeSourceWorkerObservation": {
@@ -542,6 +673,99 @@
             "outcome"
           ],
           "type": "object"
+        },
+        "LagBoundsInput": {
+          "additionalProperties": false,
+          "properties": {
+            "content_s": {
+              "anyOf": [
+                {
+                  "maximum": 31536000,
+                  "minimum": 60,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "deletion_s": {
+              "anyOf": [
+                {
+                  "maximum": 31536000,
+                  "minimum": 60,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "discoverability_s": {
+              "anyOf": [
+                {
+                  "maximum": 31536000,
+                  "minimum": 60,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "permissions_s": {
+              "anyOf": [
+                {
+                  "maximum": 31536000,
+                  "minimum": 60,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "type": "object"
+        },
+        "TermsInput": {
+          "additionalProperties": false,
+          "properties": {
+            "bounded_days": {
+              "anyOf": [
+                {
+                  "maximum": 3650,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "note": {
+              "default": "",
+              "maxLength": 500,
+              "type": "string"
+            },
+            "storage": {
+              "enum": [
+                "allowed",
+                "bounded",
+                "forbidden"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "storage"
+          ],
+          "type": "object"
         }
       },
       "properties": {
@@ -566,6 +790,10 @@
           ],
           "default": null
         },
+        "canary_put": {
+          "default": false,
+          "type": "boolean"
+        },
         "checkpoint": {
           "default": "",
           "maxLength": 4096,
@@ -574,6 +802,17 @@
         "claim": {
           "maxLength": 256,
           "type": "string"
+        },
+        "contract": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeclaredContract"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "counts": {
           "$ref": "#/$defs/KnowledgeSourceWorkerCounts"
@@ -592,6 +831,29 @@
             {
               "pattern": "^([0-9a-f]{64})?$",
               "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "link_pattern": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "link_pattern_check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KnowledgeSourceWorkerLinkPatternCheck"
             },
             {
               "type": "null"
@@ -708,6 +970,17 @@
           ],
           "default": null
         },
+        "revision_contract": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeclaredContract"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "seq": {
           "minimum": 1,
           "type": "integer"
@@ -773,6 +1046,7 @@
           "enum": [
             "",
             "stored",
+            "stored_revision",
             "other_digest",
             "not_last_commit"
           ],

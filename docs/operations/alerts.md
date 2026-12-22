@@ -373,6 +373,74 @@ Causes and remedies:
   it finds nothing a mirror's access lists keep to their readers. Choose examples any
   reader of the namespace can find, or remove them.
 
+## LoomSourceRequalifyFailed
+
+One or more active worker sources lost a capability word: their last qualification run
+no longer proves a word an earlier run under the same spec proved (gauge
+`loom.source.requalify_sources`, read by the census holder from each source's newest
+catalogue `contract` row). The source's mode drops with the word at once, so its reads
+take the safer path; the alert says a person must look
+([requalify](../architecture/source-contract.md#requalify)).
+
+First step: `ops.incidents` names each source as a `source_contract` incident with the
+reason `requalify_failed` and the words it lost. `knowledge.source.inspect`, as a
+namespace admin, shows the stored report's reason for each word.
+
+Causes and remedies:
+
+- **The upstream changed.** A live check now fails, such as a removal the upstream no
+  longer reports. Fix the upstream or the reader's profile; a changed profile is another
+  spec and starts its own proof.
+- **The reader was refused.** A word reads `reader:<code>`, or `live:reader:<code>`:
+  `server_off` or `tool_not_allowed` says the reader's tool is turned off or no longer
+  allowed for the source, and `denied` says the upstream refused a read the credential
+  made. Turn the tool back on, allow it, or grant the read.
+- **The leak probe failed.** `document_permissions` reads `leak_probe:<case>`. Every copy
+  stays read through its own access list whatever the case:
+  - `non_member` or `unmapped`: the read path served the access probe to a reader its
+    list does not admit, as a reader of the member's domain or one named like its group;
+    `stale_served`: it served the probe past the source's bound on a list's age. Report
+    it as a defect with the case.
+  - `member`: the read path refused the one reader the list admits. The probe reads the
+    list at the turn's last commit, so a worker whose clock is behind by more than the
+    source's bound, less the time from the probe's put to that commit, puts a list the
+    server reads as too old, and one whose clock is ahead by more than that time puts a
+    list the server reads as from the future: check the worker host's clock, then
+    report it as a defect if it holds.
+  - `not_stored`: the worker said its put was stored, but at the last commit the
+    source's mirror held no probe copy, or the source names no mirror. Check that the
+    source is still assigned with mirrored access to the same mirror, and whether a
+    removal or an erasure of the mirror ran during the turn.
+  - `namespace_wide`: the source keeps its copies in the namespace, not in a mirror, so
+    no per-document list holds; assign it with mirrored access to prove the word.
+- **The worker did not store the access probe.** `document_permissions` reads
+  `leak_probe:not_put`: find why its put was refused; the worker logs
+  `source access probe not stored` with the server's code or status for each refused
+  put.
+
+A run that could not judge a word stores it unproven and owes nothing, so it raises no
+incident of its own: the upstream's rate limit, timeout or outage
+(`reader:rate_limited`, `reader:timeout`, `reader:upstream_unavailable`, each also under
+`live:`), a credential the upstream no longer takes (`reader:reconnect_required`,
+`reader:access_revoked`, each also under `live:`), which the source's sync status
+already asks a person to fix, the run's deadline (`deadline`, `live:deadline`), a
+harness or fixtures that could not run (`harness_error`, `fixtures_<rule>`), a probe
+that read nothing (`leak_probe:unread`: its copy, registry or plan read failed, or the
+plan bound no source or held no bound for it), and a run with no probe
+(`leak_probe_pending`: the source reads namespace-wide, its worker puts no probe, or a
+replica of the release before answered the claim). Any other reader error, such as
+`live:reader:protocol` or `live:reader:mapping_changed`, is the upstream's answer or a
+refusal a person must lift: like a live check's rule, it owes a word an earlier run
+proved. A source whose access is widened to the namespace owes `document_permissions` no
+longer, so the next report it stores clears an incident that word alone held. Each probe
+failure logs `source leak probe failed` with its case.
+
+Once fixed, run the qualification again with `knowledge.source.sync_now` and
+`qualify: true`. A run that proves every lost word clears the incident at the
+catalogue's next pass, and the alert within five minutes more. A removed source stops
+counting at once, and under the Postgres authority once its last contract row is two
+days old.
+
 ## LoomCodeTiersFailing
 
 Many entries of one code-index tier fail for a cause the operator owns or may own, across
@@ -424,6 +492,22 @@ of the tier.
 First step: in Postgres mode, raise `workers.replicaCount`; each workers pod runs the
 entries it owns ([entry shards](code-index-operations.md#entry-shards)). ClickHouse-only,
 one process runs every entry: lower the tier's work with its `LOOM_CODE_SCIP_*` settings.
+
+## LoomCodePathsApplyBehind
+
+The oldest index another Loom instance shipped that is ready to apply has waited more than
+15 minutes since its last part arrived, for 15 minutes: the apply does not keep up with
+what is shipped. A first index of a large repository spans several apply passes and holds
+the gauge up until it is applied. The batches of an org that takes no work on the cell
+(suspended or being deleted) or whose model calls are switched off are not counted: they
+wait for the org, and more workers would not apply them.
+
+First step: `loom.code.paths_apply_pending` says how many batches wait. Under the Postgres
+authority raise `workers.replicaCount`: every workers pod claims the batches of its shard
+group's namespaces. ClickHouse-only, the leader applies them. Check the embedder's rate
+limit, which paces each batch's new chunks, and `LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES`,
+which bounds what one org stages
+([the apply](code-index-operations.md#the-apply-of-a-shipped-index)).
 
 ## LoomCodeMirrorClaimFilling
 
@@ -581,6 +665,32 @@ A privacy removal has waited more than 12 hours for its purge, for 30 minutes: h
 the 24-hour bound is gone and the vector copies still have to leave. The causes and
 first steps are those of LoomDocumentPurgeBehind.
 
+## LoomRollingCopiesOverdue
+
+The governance pass's last rolling leg counted a rolling source with a copy past its
+re-derive age by more than two hours (or halfway to its expire age, where the two are less
+than four hours apart), and the count has held for two hours (gauge
+`loom.knowledge.rolling_overdue_sources`). A rolling source's sync turns derive each copy
+again before its window ends; a copy they do not reach is privacy-removed at its window
+less 24 hours, cause `rolling_expired`, so its document leaves search until a sync writes
+it again ([rolling sources](../architecture/source-governance.md#rolling-sources)). A strict
+source (`rolling_rederive` off) derives no copy again and is never counted.
+
+Causes: the sync worker cannot fetch the files, through a refused credential, an upstream
+rate limit or outage, or files past `knowledge_source_sync_max_file_bytes`; or the sync
+worker is off or behind.
+
+First steps: the alert carries no tenant label, so find the namespaces and sources in the
+WARNING lines `rolling copies of <namespace>/<source> overdue: oldest derived <n> s`, logged
+by the process that holds the workers' lease (the workers pod under the chart's
+`workers.enabled`), where the governance pass runs. For each namespace named,
+`loom knowledge source list --namespace <ns>` shows each source's `sync.status` and, for a
+shared Drive source in its namespace, its oldest copy (`sync.max_derived_age_s`); a
+connected, crawl or mirrored source shows no age, so the WARNING line is where its age is
+read. `loom workers status` shows the passes of `knowledge_source_sync` and
+`knowledge_source_governance`. Rotate a refused credential or wait out the rate limit;
+lower `rolling_days` only with the content owner's agreement.
+
 ## LoomErasureCompactionBehind
 
 No compaction pass without a failed mask has run for more than two hours past
@@ -613,6 +723,40 @@ pass](../features/memory/retention-and-erasure.md#the-compaction-pass)). Read it
 A mask still running when the pass stops waiting, 90 minutes in, is not a failed leg, and
 neither is a younger mask still running when a table's turn comes: the mask goes on after
 the pass, and the worker stamps the receipts it clears once it has finished.
+
+## LoomErasureBehind
+
+An erasure of the last 89 days has been recorded `failed` at every reading for 15
+minutes, or one has been in progress for more than a day: the requester has no completed
+receipt, and what the saga has not removed is still stored. The `erasure_recovery` worker
+reads the erasures at each pass on the process that holds the workers' lease, which alone
+reports the gauges (`loom.erasure.sagas`, `loom.erasure.saga_oldest_in_flight_seconds`).
+`erasure.list` with `status: failed` or `in_progress` names them; `erasure.status` of each
+gives its `failure_reason`, its `current_step` and its residue.
+
+The recovery pass resumes a failed erasure once its checkpoint is five minutes old. A run
+that waited on other work (another erasure's claim, a busy Postgres pool, a fence left to
+expire, unreadable legal holds, a worker-credential cleanup that deleted rows and left
+more) records `failed` until then without spending an attempt, and the resume clears it:
+the 15 minutes leave those out. One that stays failed across resumes, such as a long
+cleanup, is still behind and fires.
+
+- The failure reason says erased originals stay as earlier versions in the document
+  bucket: the bucket is versioned and no lifecycle rule expires its noncurrent versions.
+  Add a `NoncurrentVersionExpiration` rule (NoncurrentDays 1) covering the document
+  prefix, and check that `loom doctor` passes its `document_bucket_lifecycle` line. The
+  next recovery pass completes the erasure, or, once recovery has stopped retrying it,
+  `loom erasure-re-verify --id <id> --resume` does.
+- Any other failure: fix the cause the reason names (see
+  [troubleshooting](troubleshooting.md)), then run
+  `loom erasure-re-verify --id <id> --resume`, which runs the saga again from its
+  checkpoint.
+- In progress past a day: `erasure.status` gives the step it is on. The recovery worker
+  resumes a saga stranded in progress; when its passes fail, their errors are in
+  `workers.status`.
+
+The alert stops once every such erasure has completed, or its ledger row is older than 89
+days.
 
 ## LoomPostgresPoolSaturated
 

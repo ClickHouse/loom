@@ -69,11 +69,12 @@ MIRROR_LIMITS: Final = MirrorLimits(
 
 def prints_of(file: code.FileAt, d: Definition, def_kind: str) -> Prints:
     """`d`'s prints, as one repository file read gives them: the tree-sitter parse's where
-    the path's language has a grammar (members only for a container), else
+    the path's language has a grammar (its head without the fields or methods a Go type
+    lists, which its members print holds; members only for a container), else
     `symbol_prints` over the file's lines."""
     if has_grammar(d.path):
         members = d.members_sig if def_kind == "container" else ""
-        return Prints(d.sig_hash, d.doc_blind_hash, d.own_hash, d.body_hash, members)
+        return Prints(d.head_hash, d.doc_blind_hash, d.own_hash, d.body_hash, members)
     return symbol_prints(d, file.defs, file.lines, language(d.path))
 
 
@@ -87,6 +88,13 @@ def _stored(r: RefRow, prefix: str = "") -> Prints:
         body,
         r[f"{prefix}members_sig_hash"],  # type: ignore[literal-required]
     )
+
+
+def _held(r: RefRow) -> Prints | None:
+    """The baseline prints a row holds under this build's rules; None when it holds them
+    under other rules, or holds none (a flag kept over a baseline that cannot be printed
+    again, `_flag_kept`)."""
+    return _stored(r) if r["prints_version"] == PRINTS_VERSION and r["sig_hash"] else None
 
 
 def _kinds(d: Definition) -> dict[str, str]:
@@ -238,8 +246,12 @@ class OntologyRefs:
         return out
 
     async def _at(self, commit: str, path: str, name: str) -> tuple[code.FileAt, Definition] | None:
-        """The file at `commit` and the definition of `name` in it."""
-        file = await self.files.at(commit, path) if commit and path else None
+        """The file at `commit` and the definition of `name` in it; None when the file or
+        the definition is not there, or when the mirror no longer holds `commit` (a
+        history rewrite took it), where a read would raise."""
+        if not (commit and path) or not await self.files.has(commit):
+            return None
+        file = await self.files.at(commit, path)
         found = [d for d in file.defs if d.qualified_name == name] if file else []
         return (file, found[0]) if file is not None and found else None
 
@@ -254,6 +266,60 @@ class OntologyRefs:
         file, d = found
         return direct_members(d, file.defs, file.lines, language(path))
 
+    @staticmethod
+    def _material(r: RefRow, a: Prints, b: Prints) -> bool:
+        return material_change(r["symbol_kind"], r["def_kind"], a, b)
+
+    async def _last_checked(self, r: RefRow) -> Prints | None:
+        """What `r` was last checked against, under this build's rules: printed again at
+        its checked commit for a row printed under other rules. None when that cannot be
+        read (a kept flag whose checked text could not be read holds none, `_flag_kept`)."""
+        if r["prints_version"] == PRINTS_VERSION:
+            return _stored(r, "checked_") if r["checked_sig_hash"] else None
+        path = r["checked_path"] or r["path"]
+        return await self._prints_at(r["checked_commit"], path, r["qualified_name"], r["def_kind"])
+
+    async def _changed_again(self, r: RefRow, now: Prints | None) -> bool:
+        """Whether the code changed materially since `r`'s last check. Code not read at
+        head, or a check that cannot be read, counts as changed."""
+        if now is None:
+            return True
+        last = await self._last_checked(r)
+        return last is None or self._material(r, last, now)
+
+    async def _judged_base(
+        self, r: RefRow, link: Link, now: Prints | None, head: str
+    ) -> tuple[Prints | None, tuple[str, str, str] | None]:
+        """The baseline prints a change of `r` is judged against, under this build's rules,
+        None when they cannot be had; and the (commit, path, name) of their text when
+        that is no longer where `baseline_source` places it."""
+        at_head = (head, link.path, link.qualified_name)
+        if anchor_follow.baseline_moved(r, link, head):
+            # the baseline moves onto the renamed text at head, whose prints are `now`,
+            # read from the parse the engine found it in; the stored prints are the old
+            # text's, which hold the old name
+            return now, at_head
+        held = _held(r)
+        if held is not None or now is None:
+            return held, None
+        # printed under other rules, or none held: printed again where `baseline_source`
+        # places it
+        printed = await self._prints_at(*anchor_follow.baseline_source(r), r["def_kind"])
+        if printed is not None:
+            return printed, None
+        if link.state != "changed":
+            # read fresh or moved: the text at head has the baseline's fingerprint
+            return now, at_head
+        if r["shown_state"] in STALE_SHOWN and r["checked_hash"] == r["body_hash"]:
+            # flagged, and last checked at its baseline's text (a Renamed ref, or a Missing
+            # one removed unchanged): that check stands in for the baseline. An unflagged
+            # row is taken at head instead, as `settle_owed` takes it
+            last = await self._last_checked(r)
+            if last is not None:
+                path = r["checked_path"] or r["path"]
+                return last, (r["checked_commit"], path, r["qualified_name"])
+        return None, None
+
     async def _moved(
         self,
         r: RefRow,
@@ -265,30 +331,43 @@ class OntologyRefs:
     ) -> list[RefRow]:
         """The rows a move writes: the new version, which carries the follow state and the
         display state readers are told, and a tombstone of the old key when it moved. A
-        change that is not material moves the baseline, its head and members with it."""
+        change that is not material moves the baseline, its head and members with it. A
+        flagged row whose baseline cannot be had keeps its flag, and a changed one its
+        kind."""
         symbol = bool(link.qualified_name) and link.state not in anchor_follow.LOST_STATES
         now = (
             (await self._prints_at(head, link.path, link.qualified_name, r["def_kind"]))
             if symbol
             else None
         )
-        bc, bp, bn = anchor_follow.baseline_source(r)
-
-        def material(a: Prints, b: Prints) -> bool:
-            return material_change(r["symbol_kind"], r["def_kind"], a, b)
-
-        base = _stored(r)
-        # whether the baseline prints are under this build's rules; a row printed under
-        # other rules has its baseline printed again where `baseline_source` places it
-        current_rules = r["prints_version"] == PRINTS_VERSION
-        if symbol and not current_rules:
-            reprinted = await self._prints_at(bc, bp, bn, r["def_kind"])
-            if reprinted is not None:
-                base, current_rules = reprinted, True
+        judged_base, based_at = await self._judged_base(r, link, now, head)
+        bc, bp, bn = based_at or anchor_follow.baseline_source(r)
         changed = link.state == "changed"
-        quiet = changed and now is not None and not material(base, now)
-        # a change whose code cannot be read at head is shown as a change of its head
-        kind = (change_kind(r["symbol_kind"], base, now) if now else "signature") if changed else ""
+        # flagged and no baseline to judge against: there is no false flag to avoid, and
+        # a change read as quiet against nothing would clear it unconfirmed
+        kept = changed and judged_base is None and r["shown_state"] in STALE_SHOWN
+        # judged only against a baseline under this build's rules: one that cannot be
+        # printed again is taken at head, as `settle_owed` takes one that left the mirror
+        quiet = (
+            changed
+            and now is not None
+            and not kept
+            and (judged_base is None or not self._material(r, judged_base, now))
+        )
+        if quiet and judged_base is None:
+            self.result.baselined_at_head += 1
+            self.result.errors.append(
+                f"rehash {self.org}/{self.cns}: the baseline at {bc[:12]} cannot be printed "
+                "again; baselined at the pass head"
+            )
+        kind = ""
+        if changed and not quiet:
+            # a change whose code cannot be read at head, or that nothing can be judged
+            # against, is shown as a change of its head; a Changed ref keeps its kind
+            kind = r["change_kind"] if kept and r["change_kind"] else "signature"
+            if now is not None and judged_base is not None:
+                kind = change_kind(r["symbol_kind"], judged_base, now)
+        baseline = judged_base if judged_base is not None else _stored(r)
         relinked = (link.path, link.qualified_name) != (r["path"], r["qualified_name"])
         signature = signatures.get((link.path, link.qualified_name), r["checked_signature"])
         fields: dict[str, Any] = {
@@ -306,16 +385,17 @@ class OntologyRefs:
             "checked_path": link.checked_path,
             "checked_at": at,
             "checked_signature": signature,
-            "change_kind": "" if quiet else kind,
-            # the baseline the decision was made against: the stored one, or the one
-            # printed again under this build's rules
-            "sig_hash": base.sig,
-            "doc_blind_hash": base.doc_blind,
-            "own_hash": base.own,
-            "members_sig_hash": base.members_sig,
+            "change_kind": kind,
+            # the baseline the decision was made against; the stored one, under other
+            # rules, when none could be printed under these
+            "sig_hash": baseline.sig,
+            "doc_blind_hash": baseline.doc_blind,
+            "own_hash": baseline.own,
+            "members_sig_hash": baseline.members_sig,
             **anchor_follow.former_of(r, relinked and bool(r["path"] and r["qualified_name"])),
-            **anchor_follow.baseline_moved(r, link, head),
         }
+        if based_at:
+            fields |= {"baseline_commit": bc, "baseline_path": bp, "baseline_name": bn}
         if now is not None:
             fields |= {
                 "checked_sig_hash": now.sig,
@@ -325,7 +405,7 @@ class OntologyRefs:
             }
             # stamped only when every print the row keeps is under this build's rules;
             # else the row stays owed and `settle_owed` prints it again
-            if current_rules or quiet:
+            if judged_base is not None or quiet:
                 fields["prints_version"] = PRINTS_VERSION
         if quiet:
             assert now is not None
@@ -354,8 +434,11 @@ class OntologyRefs:
         fields["state_since"] = carried_since(r["shown_state"], shown, r["state_since"], at)
         if shown in STALE_SHOWN:
             # changed again since the last check: the newest change is the one to read
-            again = changed and not quiet and (now is None or material(_stored(r, "checked_"), now))
-            if shown != r["shown_state"] or again or not r["last_change_commit"]:
+            if (
+                shown != r["shown_state"]
+                or not r["last_change_commit"]
+                or (changed and not quiet and await self._changed_again(r, now))
+            ):
                 found = commits.get(r["checked_commit"], {})
                 ref = found.get(link.path) or found.get(r["checked_path"] or r["path"])
                 fields["last_change_commit"] = ref.sha if ref else head
@@ -409,14 +492,19 @@ async def _settled(subject: OntologyRefs, r: RefRow, version: str) -> list[RefRo
         fields = {}  # a file ref's print is constant: only the versions move
     elif not owed:
         fields = await _rehashed(subject, r, at)
-        if fields is None:  # the baseline left the mirror: baselined at head, where it is
-            subject.result.errors.append(
-                f"rehash {subject.org}/{subject.cns}: {at[:12]} is not in the mirror; "
-                "baselined at the pass head"
-            )
-            at = ""
-        else:
+        if fields is not None:
             subject.result.rehashed += 1
+        else:
+            # the baseline cannot be printed again: a flagged row keeps its flag, as there
+            # is no false flag to avoid; any other is baselined at head
+            kept = r["shown_state"] in STALE_SHOWN
+            outcome = "its flag is kept" if kept else "baselined at the pass head"
+            subject.result.errors.append(
+                f"rehash {subject.org}/{subject.cns}: the baseline at {at[:12]} cannot be "
+                f"printed again; {outcome}"
+            )
+            fields = await _flag_kept(subject, r) if kept else None
+            at = ""
     if fields is None:
         if not at or not await subject.files.has(at):
             subject.result.baselined_at_head += 1
@@ -516,23 +604,58 @@ async def _baseline(subject: OntologyRefs, r: RefRow, at: str, *, owed: bool) ->
     )
 
 
+async def _flag_kept(subject: OntologyRefs, r: RefRow) -> dict[str, Any]:
+    """The prints of a flagged row whose baseline cannot be printed again: no baseline
+    prints, and what it was last checked against printed again at its checked commit
+    (none when that cannot be read either). Its state, place, change commit and members
+    are kept. A check that found the baseline's text also gives the baseline's
+    fingerprint under this build's rules. The follow judges its next change against that
+    check, and else reads no change as quiet (`OntologyRefs._judged_base`)."""
+    no_baseline = {"sig_hash": "", "doc_blind_hash": "", "own_hash": "", "members_sig_hash": ""}
+    read_path = r["checked_path"] or r["path"]
+    found = await subject._at(r["checked_commit"], read_path, r["qualified_name"])
+    if found is None:
+        no_checked = {
+            "checked_sig_hash": "",
+            "checked_doc_blind_hash": "",
+            "checked_own_hash": "",
+            "checked_members_sig_hash": "",
+        }
+        return no_baseline | no_checked
+    file, checked = found
+    p = prints_of(file, checked, r["def_kind"])
+    fields = no_baseline | {
+        "checked_hash": checked.body_hash,
+        "checked_sig_hash": p.sig,
+        "checked_doc_blind_hash": p.doc_blind,
+        "checked_own_hash": p.own,
+        "checked_members_sig_hash": p.members_sig,
+    }
+    if r["checked_hash"] == r["body_hash"]:
+        # the checked text is the baseline's: after a fingerprint rule change the engine
+        # compares the code with this fingerprint, and `_judged_base` reads the two as
+        # equal, so neither sees a change that is only the rules'
+        fields["body_hash"] = checked.body_hash
+    return fields
+
+
 async def _rehashed(subject: OntologyRefs, r: RefRow, at: str) -> dict[str, Any] | None:
     """A symbol row printed again under this build's rules: the baseline at its source,
     what it was last checked against at its checked commit. Its state follows the new
     prints (a change they find not material reads fresh or moved, a material one
-    changed); its checked commit, signatures and members are kept, so the engine's retry
-    compares it against every change since. None when the baseline left the mirror."""
-    pair = await anchor_follow.rehashed_prints(subject.files, r, at)
-    if pair is None:
+    changed); its checked commit and signatures are kept, and its members while it reads
+    changed, so the engine's retry compares it against every change since. None when the
+    baseline cannot be read: its commit left the mirror, or holds no such definition. A
+    checked text that cannot be read, the same way, reads as the baseline."""
+    _, bp, bn = anchor_follow.baseline_source(r)
+    found = await subject._at(at, bp, bn)
+    if found is None:
         return None
-    base, checked = pair
-    _, bp, _ = anchor_follow.baseline_source(r)
-    base_file = await subject.files.at(at, bp)
-    checked_file = await subject.files.at(r["checked_commit"] or at, r["checked_path"] or r["path"])
-    if base_file is None:
-        return None
+    read_at, read_path = r["checked_commit"] or at, r["checked_path"] or r["path"]
+    checked_found = await subject._at(read_at, read_path, r["qualified_name"])
+    (base_file, base), (checked_file, checked) = found, checked_found or found
     base_p = prints_of(base_file, base, r["def_kind"])
-    now_p = prints_of(checked_file or base_file, checked, r["def_kind"])
+    now_p = prints_of(checked_file, checked, r["def_kind"])
     fields: dict[str, Any] = {
         **anchor_follow.baseline_prints(base),
         "checked_hash": checked.body_hash,
@@ -562,17 +685,15 @@ async def _rehashed(subject: OntologyRefs, r: RefRow, at: str) -> dict[str, Any]
         if kind in ("members", "columns") and not r["members_before"]:
             fields["members_before"] = await subject._members(at, bp, base.qualified_name)
             fields["members_now"] = await subject._members(
-                r["checked_commit"] or at, r["checked_path"] or r["path"], checked.qualified_name
+                read_at, read_path, checked.qualified_name
             )
-    elif shown in STALE_SHOWN:
-        fields |= {
-            "change_kind": "",
-            "last_change_commit": r["last_change_commit"] or r["checked_commit"],
-        }
     else:
+        # no change to show: a rename read as a change under other rules lists no members
+        # either, and stays flagged from the commit it was first flagged at
+        stale = shown in STALE_SHOWN
         fields |= {
             "change_kind": "",
-            "last_change_commit": "",
+            "last_change_commit": (r["last_change_commit"] or r["checked_commit"]) if stale else "",
             "members_before": [],
             "members_now": [],
         }

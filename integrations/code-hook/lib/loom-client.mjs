@@ -1371,9 +1371,19 @@ export function postFireAndForget(opName, body, { token, serverUrl, timeoutMs } 
  * exceed the default for a caller that runs rarely (the repository lookup).
  */
 export async function postBounded(opName, body, opts = {}) {
-  const res = await postBoundedResult(opName, body, opts);
-  return res.status >= 200 && res.status < 300 && res.body && typeof res.body === "object" ? res.body : null;
+  return okBody(await postBoundedResult(opName, body, opts));
 }
+
+/** The body of postBoundedResult's answer `res` when it is a 2xx object, else null. */
+export function okBody(res) {
+  return res && res.status >= 200 && res.status < 300 && res.body && typeof res.body === "object" ? res.body : null;
+}
+
+/** Whether postBoundedResult's answer `res` refuses the request's token for good: unknown,
+ *  expired or revoked (401), or without the op's role (403). A 403 whose grant or
+ *  namespace check could not read its store says `retryable`: the same request can pass
+ *  once the store answers. */
+export const refusedToken = (res) => res.status === 401 || (res.status === 403 && res.body?.detail?.retryable !== true);
 
 /** postBounded's answer with its status: 0 for no token (code NO_TOKEN), a
  *  timeout or a network error. `headers` are added to this one request (repoHeader). */

@@ -60,7 +60,8 @@ class ValidationError(LoomServerError):
     answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
     `proposed`. `erasure.request` answers it with `reason` `preview_mismatch` for a
     speaker scope whose `preview_sha256` is not the hash of its preview's record with its
-    selection, or whose selection names a document the preview did not list: build the
+    selection, whose selection names a document the preview did not list, or whose
+    `mirrors` names a mirror that is no live mirror of a namespace of the scope: build the
     request from the preview answer and send it unchanged. `erasure.speaker_preview`
     answers it with `reason` `preview_org_too_large` for `["*"]` over more namespaces with
     meetings or chats than `erasure_preview_org_max_namespaces` in the caller's view,
@@ -80,8 +81,15 @@ class ValidationError(LoomServerError):
     `alias_taken` or `name_taken` (with the `other` entry they name); or, for a code ref,
     `ref_syntax`, `ref_repository_required`, `ref_repository_unknown`,
     `ref_repository_ambiguous`, `ref_not_indexed`, `ref_path_missing`, `ref_symbol_missing`
-    or `ref_symbol_ambiguous`, with the ref's 1-based `index` and `text`; and nothing was
-    written. `facts.traverse` with `closure` answers it with `reason`
+    or `ref_symbol_ambiguous`, with the ref's 1-based `index` and `text`; or, for an entity
+    kind's spec (`entity`), `field_not_allowed` for one sent with another kind,
+    `kind_name_invalid` for a name no entity address holds, or the spec's first refusal
+    (`key_pattern_invalid`, `field_name_invalid`, `duplicate_name`, `contact_attribute`,
+    `tie_context_undeclared`, `contact_needs_person_kind` or `person_needs_contact_key`)
+    with its `field` and every refusal in `refusals`; and nothing was written.
+    `entity.decide` and `entity.history` answer it with `reason`
+    `entity_address_unsupported` and `field` for an `entity:` value on a build without
+    entity address decisions. `facts.traverse` with `closure` answers it with `reason`
     `closure_needs_one_relation`, or `relation_not_transitive` with `relation`.
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
@@ -149,7 +157,25 @@ class ValidationError(LoomServerError):
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or one character of its
-    text, or an answer that is never cut does not fit whole."""
+    text, or an answer that is never cut does not fit whole.
+    `search.query` and `knowledge.search` answer it with `reason` `limit_exceeded`
+    (`LimitExceededError`) and `field`, `setting`, `limit` and `sent` for a `top_k`, or a
+    count of `sources` or `kinds`, past the setting that bounds it (`search_top_k_max`,
+    `search_sources_max`), and with `reason` `unknown_source`, `field`, the 0-based `index`
+    of the first refused entry and `nearest` (up to five readable source names close to
+    it, which the message lists too) for a source name that is not one the caller can
+    read: the same answer whether the source does not exist or sits where the caller
+    cannot read. `search.query` answers it with `reason` `sources_without_section` and
+    `field` for `sources` or `kinds` sent with `sections` that hold no section they
+    filter (`knowledge`, or the live sources).
+    `insights.query` answers it with `reason` `limit_exceeded` (`field` `doc_sets`) for
+    more document sets than `insights_doc_sets_max`, and with a search's refusals of a
+    set's fields (its `limit_exceeded` and `unknown_source` for `sources` and `kinds`
+    among them) with the set's `name`; with `DocSetRefusedError` and `name`, `reason`
+    `doc_set_unsupplied` for a statement that reads `docs_<name>` after FROM or JOIN while
+    `doc_sets` names no such set, `doc_set_unreferenced` for a set the statement never
+    reads that way, and `doc_set_no_word` for a set whose `query` holds no letter or
+    digit."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -269,29 +295,75 @@ class PastTimeUnsupportedError(ValidationError):
     status_code = 422
 
 
-class OrderRecentNeedsLexicalError(ValidationError):
-    """422 — a `knowledge.search` asks for `order: "recent"` in a mode with a vector
-    leg: set `search_mode` to `"lexical"`."""
-
-    code = "ORDER_RECENT_NEEDS_LEXICAL"
-    status_code = 422
-
-
-class OrderRecentNoRerankError(ValidationError):
-    """422 — a `knowledge.search` asks for `order: "recent"` with a reranker or with
-    `narrow_spans`: leave both out, or send `order: "relevance"`."""
-
-    code = "ORDER_RECENT_NO_RERANK"
-    status_code = 422
-
-
 class OrderRecentNeedsAWordError(ValidationError):
-    """422 — a `knowledge.search` asks for `order: "recent"` with a query that holds no
-    word to match and no `contains`: add one, or read documents by date with
-    `knowledge.list`."""
+    """422 — a search ordered by date (`knowledge.search` with `order: "recent"`, or a
+    `search.query` whose query holds no word) names no word, no `contains` and no filter
+    that says which documents to list. `detail.admits` names the filters that count and
+    `detail.list_op` the op that reads documents by date without any: add a word or one
+    of them, or call `knowledge.list`."""
 
     code = "ORDER_RECENT_NEEDS_A_WORD"
     status_code = 422
+
+
+class LimitExceededError(ValidationError):
+    """422 `VALIDATION_FAILED`, `reason` `limit_exceeded` — a request names more of a list,
+    or a larger count, than the setting that bounds it: `field` is the request field,
+    `setting` the setting, `limit` its value and `sent` what the request named. Send at
+    most `limit`, or ask a platform admin to raise the setting."""
+
+    def __init__(self, *, field: str, setting: str, limit: int, sent: int) -> None:
+        super().__init__(
+            f"{field}: {sent} sent, at most {limit} (setting {setting}).",
+            reason="limit_exceeded",
+            field=field,
+            setting=setting,
+            limit=limit,
+            sent=sent,
+        )
+
+
+class DocSetRefusedError(ValidationError):
+    """422 `VALIDATION_FAILED` — an `insights.query` whose `doc_sets` and statement do not
+    match, or whose set cannot be read as sent: `reason` says which, `name` names the
+    set. Fix the set or the statement as the message says."""
+
+    def __init__(self, message: str, *, reason: str, name: str) -> None:
+        super().__init__(message, reason=reason, name=name)
+
+
+# The refusal of a source name a search cannot read. It never holds the name sent, so an
+# unknown name and one in a namespace the caller cannot read answer the same bytes.
+UNKNOWN_SOURCE: Final = (
+    "A source in `{field}` is not one this caller can read. {close} "
+    "knowledge.catalog lists the sources you can read."
+)
+NEAREST_SOME: Final = (
+    "Readable sources close to it: {names}; send one of them or leave `{field}` out."
+)
+NEAREST_NONE: Final = "No readable source name is close to it; leave `{field}` out."
+# The most readable names the refusal suggests.
+NEAREST_SOURCES_MAX: Final = 5  # not a setting: a hint's length, read by a model
+
+
+def unknown_source(field: str, index: int, nearest: Sequence[str]) -> ValidationError:
+    """The refusal of the source name at `index` of `field`, with `nearest`: readable names
+    only, chosen by the caller from the readable set. The message lists them too, since a
+    tool's text carries the message and never `detail`; the refusal is the same for a
+    name that does not exist and one the caller cannot read, because `nearest` is ranked
+    over readable names alone."""
+    close = (
+        NEAREST_SOME.format(names=", ".join(nearest), field=field)
+        if nearest
+        else NEAREST_NONE.format(field=field)
+    )
+    return ValidationError(
+        UNKNOWN_SOURCE.format(field=field, close=close),
+        reason="unknown_source",
+        field=field,
+        index=index,
+        nearest=list(nearest),
+    )
 
 
 class ReplyBudgetTooSmallError(ValidationError):
@@ -1428,7 +1500,8 @@ class OverloadedError(LoomServerError):
     query shares, used up; the lock or lease: a sibling held it past its wait; the matchers:
     the org's share of them stayed busy, and the write is refused rather than stored
     unchecked; a conversation compaction: writes to the thread's embeddings kept landing;
-    insights.query while its replica's probe has no answer from ClickHouse; a
+    insights.query while its replica's probe has no answer from ClickHouse, or, with
+    `doc_sets`, before the probe found the form a document set takes (`retry_after_s` 5); a
     document source a build without items cannot read, while such a build may still serve; a
     source another write changed during an update's or a rotate's probe;
     `knowledge.corrections.open` while a live replica lacks the corrections table
@@ -1442,9 +1515,11 @@ class OverloadedError(LoomServerError):
     review rule checks while the namespace's rule cannot be read (`retry_after_s` 1); a
     session erasure or `conversation.delete` while a live replica lacks the session scope
     (`retry_after_s` 30); a speaker erasure while a live replica lacks the speaker scope or
-    the read receipts' person columns and private store (`reason: "rollout_incomplete"`,
-    `retry_after_s` 30); an erasure request with a `reference` while
-    a live replica lacks the speaker scope (`retry_after_s` 30); a `conversation.delete`
+    the read receipts' person columns and private store, or, for one that names an upstream
+    id or a mirror line or accepts a passage removed since the preview, a build that strips
+    code rows, rewrites mirror copies and purges such a passage's copies (`reason:
+    "rollout_incomplete"`, `retry_after_s` 30); an erasure request with a `reference`
+    while a live replica lacks the speaker scope (`retry_after_s` 30); a `conversation.delete`
     while the caller has three session deletes unfinished (`retry_after_s` 60); a write of a
     knowledge document whose source's claim another write held past its 10 s wait (`reason:
     "source_busy"`, `retry_after_s` 2; nothing was written); a `knowledge.grep` call while
@@ -1479,7 +1554,8 @@ class OverloadedError(LoomServerError):
     them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
     `knowledge.source.update` with `secret_policy` or `secret_allow_patterns`, or a
     `knowledge.source.held` list, while a live replica runs a build that does not screen
-    documents (`reason: "rollout_incomplete"`, `retry_after_s` 30, the text
+    documents, or with `exclude_authors` while a live replica runs a build that stores no
+    author kinds (`reason: "rollout_incomplete"`, `retry_after_s` 30, the text
     `machines.ROLLOUT_INCOMPLETE`; nothing was written); a `knowledge.source.held` release
     or purge while a live replica runs a build whose purge of a document's older versions
     deletes the decision (the same reason, retry and text; nothing was written); a
@@ -1500,15 +1576,16 @@ class OverloadedError(LoomServerError):
     `collection.settings_set` that sets an archive field (`archived_on`,
     `preferred_namespaces`, `archived_down_rank_factor`) or changes the attribution
     opt-out list (its dry run too), a
-    `namespace.register_ontology` that sends a relation field,
+    `namespace.register_ontology` that sends a relation field or an entity kind's spec,
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
     `.update`), an assignment or its preview with `access: mirrored`, a
-    `knowledge.ingest` of an audio or video upload, and a live source's add, rotate
-    or remove while a live replica lacks the live source tables; a live source's add,
-    rotate or remove while another change of the namespace's live sources holds their
-    claim (`retry_after_s` 1; nothing was written); an archive import while the
+    `knowledge.ingest` of an audio or video upload, an explicit declaration of an item's
+    links or aliases before every live replica runs the link writers, and a live source's
+    add, rotate or remove while a live replica lacks the live source tables; a live
+    source's add, rotate or remove while another change of the namespace's live sources
+    holds their claim (`retry_after_s` 1; nothing was written); an archive import while the
     org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
     `retry_after_s` 60; nothing was written); a `cost.summary` grouped by `idp_group` under
     the Postgres authority while the process's `cost_group_reads_max_concurrent` slots for
@@ -1525,7 +1602,10 @@ class OverloadedError(LoomServerError):
     namespace holds `WAITING_BATCHES_MAX` batches that wait to be applied, or that would
     take the stored parts of its org's waiting batches past
     `code_paths_org_waiting_max_bytes` (`retry_after_s` 60; nothing was stored), or a part
-    whose start or part lease another upload holds (`retry_after_s` 1).
+    whose start or part lease another upload holds (`retry_after_s` 1); a result a code
+    op builds at one indexed head (a map, a drafted document, a bundle, a diagram, a rename
+    plan) while a shipped index is half applied to an entry another Loom instance indexes
+    (`reason: "shipment_unfinished"`, `retry_after_s` 60; nothing was built).
     Safe to resend on an idempotent op, when it came before the handler ran, or when the
     error says `retryable`; `retry_after_s` is the wait."""
 
@@ -1632,8 +1712,9 @@ class BackendUnavailableError(LoomServerError):
     session-protection proof was not read. The router's lookup and operator API send the
     code for their directory. `retry_after_s` is the wait: 1 s, unless the router named
     one, the mirror read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most
-    60 s either way), a credit retraction's mutation check or a session-protection proof
-    that was not read asks for 5 s, a brief save whose insert was not confirmed asks for
+    60 s either way), a credit retraction's mutation check, a session-protection proof
+    that was not read or a source removal whose links could not be retracted (the source
+    is not removed) asks for 5 s, a brief save whose insert was not confirmed asks for
     30 s, or a memory deletion met a write fence left to expire, when it is the seconds
     until that fence expires (1 to 60). A knowledge report or a correction answers it
     when the directory that names the token's person could not be read, or when its
@@ -1968,7 +2049,9 @@ class AnalysisUnavailableError(LoomServerError):
     replica's key or password. Only an operator's fix ends
     it, so it is not retried: `loom doctor` names the cause and the fix. A
     replica whose probe has no answer from ClickHouse, or a ClickHouse short
-    of memory, answers OVERLOADED instead."""
+    of memory, answers OVERLOADED instead. A call with `doc_sets` answers it
+    too where the analyst user reads neither form a document set takes
+    (health finding `analysis_doc_sets_unavailable`)."""
 
     code = "ANALYSIS_UNAVAILABLE"
     status_code = 503
