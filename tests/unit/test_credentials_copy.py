@@ -1,7 +1,8 @@
 """The credential inventory's words are one set: the generated op reference carries the line
-on uses byte for byte, the feature page each kind's removal sentence, and the dashboard's
-copy (`frontend/src/lib/credentialRemoval.ts`) the same sentence for every kind as the
-server's `REMOVAL_BY_KIND`."""
+on uses byte for byte, the feature page each kind's removal sentence as a page writes it
+(`prose`: a placeholder's `<` is `&lt;` there), and the dashboard's copy
+(`frontend/src/lib/credentialRemoval.ts`) the same sentence for every kind as the server's
+`REMOVAL_BY_KIND`."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import json
 import re
 from pathlib import Path
 
+from scripts.codegen.common import prose
 from server.core.sealed_columns import PROFILE_NOTE, REFERENCE_NOTE, REMOVAL_BY_KIND, USES_NOTE
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,7 +37,7 @@ def test_the_op_reference_carries_the_line_on_uses() -> None:
 def test_the_feature_page_carries_each_removal_and_the_line_on_uses() -> None:
     page = " ".join(FEATURE.read_text(encoding="utf-8").split())
     assert USES_NOTE in page
-    assert [k for k, sentence in REMOVAL_BY_KIND.items() if sentence not in page] == []
+    assert [k for k, sentence in REMOVAL_BY_KIND.items() if prose(sentence) not in page] == []
     assert " ".join(PROFILE_NOTE.split()) in page
 
 
