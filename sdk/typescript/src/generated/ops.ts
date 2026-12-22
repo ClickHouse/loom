@@ -12638,6 +12638,7 @@ export interface KnowledgeSourceInspectOutput {
   mine_decisions?: boolean;
   discover_org_wide?: boolean;
   reads_as?: Record<string, string[]> | null;
+  reads_as_person?: string[] | null;
   repo?: string;
   /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
   kind_options?: KnowledgeSourceKindOptions | null;
@@ -13421,7 +13422,21 @@ export interface KnowledgeSourceUpdateInput {
   discover_org_wide?: boolean | null;
   /** Namespace admins only, on a mirrored source shared or assigned to a worker subject: bot identity labels, each mapped to the principals its documents' lists name */
   reads_as?: Record<string, string[]> | null;
+  /** With reads_as: answer reads_as_preview and the preview_sha256 that confirms the mapping, and write nothing. */
+  dry_run?: boolean;
+  /** With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged. */
+  preview_sha256?: string;
   include_per_item?: boolean | "own" | null;
+}
+
+export interface ReadsAsLabel {
+  label: string;
+  targets: ReadsAsTarget[];
+}
+
+export interface ReadsAsTarget {
+  target: string;
+  items: number;
 }
 
 export interface KnowledgeSourceUpdateOutput {
@@ -13458,10 +13473,14 @@ export interface KnowledgeSourceUpdateOutput {
   card?: SourceCardSummary | null;
   /** The source's contract after the call; null when the call set no contract field. */
   contract?: ContractView | null;
-  /** The source's reads_as mapping as stored after a call that sent it; null for any other call. */
+  /** The source's reads_as mapping as stored after a call that sent it, or as a dry run would store it; null for any other call. */
   reads_as?: Record<string, string[]> | null;
   /** The labels of the reads_as mapping a call sent that no active bot of the org declares, sorted; null when the bots could not be read, and for any other call. */
   labels_without_bot?: string[] | null;
+  /** A reads_as dry run: each label of the mapping, each target with the source's copies whose access list names it; null for any other call. */
+  reads_as_preview?: ReadsAsLabel[] | null;
+  /** A reads_as dry run: send it with the same mapping to confirm it; '' otherwise. It covers the source and the mapping, never the counts. */
+  preview_sha256?: string;
 }
 
 export interface KnowledgeSourceWorkerClaimInput {

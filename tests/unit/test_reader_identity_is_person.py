@@ -1,0 +1,136 @@
+"""Whether an address a `reads_as` mapping names is a person's (`reader_identity.is_person`):
+an account's verified email or handle, or a verified alias, read through `resolve_reader`
+and kept per process under the org's alias generation for `grant_cache_ttl_seconds`. A
+link, an unlink or an alias change in this process misses the cache at once, the TTL bounds
+every other process's, and a read that fails answers True and is not kept. The directory
+reads are fakes."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from server.auth import alias_rows, aliases, reader_identity
+from server.auth.reader_identity import ReaderIdentity, is_person, names_person, persons_among
+from server.core import ttl_cache
+
+PERSON = "ann@example.com"
+
+
+class _Directory:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.persons = {PERSON}
+        self.down = False
+        self.reads: list[str] = []
+        monkeypatch.setattr(reader_identity, "resolve_reader", self.resolve)
+
+    async def resolve(self, org: str, subject: str, **_: Any) -> ReaderIdentity | None:
+        self.reads.append(subject)
+        if self.down:
+            raise ConnectionError("directory down")
+        emails = frozenset({subject.lower()}) if subject.lower() in self.persons else frozenset()
+        return ReaderIdentity(subject, emails, frozenset())
+
+
+@pytest.fixture
+def directory(monkeypatch: pytest.MonkeyPatch) -> _Directory:
+    return _Directory(monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("identity", "person"),
+    [
+        (ReaderIdentity("ann", frozenset({PERSON}), frozenset()), True),
+        (ReaderIdentity("svc@example.com", frozenset(), frozenset()), False),
+        # More rows than a read holds, or accounts of several people: not told apart.
+        (None, True),
+    ],
+)
+def test_a_person_is_an_address_the_directory_finds_a_contact_for(
+    identity: ReaderIdentity | None, person: bool
+) -> None:
+    assert names_person(identity) is person
+
+
+async def test_an_answer_is_kept_for_its_org_and_address_in_any_case(
+    directory: _Directory,
+) -> None:
+    assert await is_person("acme", PERSON) is True
+    assert await is_person("acme", "Ann@Example.com") is True
+    assert await is_person("acme", "svc@example.com") is False
+    assert await is_person("acme", "svc@example.com") is False
+    assert directory.reads == [PERSON, "svc@example.com"]
+    # Another org reads its own directory.
+    assert await is_person("other", PERSON) is True
+    assert directory.reads[-1] == PERSON and len(directory.reads) == 3
+
+
+async def test_an_alias_change_in_this_process_misses_the_kept_answer_at_once(
+    directory: _Directory,
+) -> None:
+    assert await is_person("acme", "desk@example.com") is False
+    directory.persons.add("desk@example.com")  # proved as a person's alias
+    assert await is_person("acme", "desk@example.com") is False  # kept
+    before = aliases.generation("acme")
+    aliases.invalidate_org("acme")
+    assert aliases.generation("acme") == before + 1
+    assert await is_person("acme", "desk@example.com") is True
+    # An invalidation of the org's spellings bumps it too; another org's keeps its own.
+    other = aliases.generation("other")
+    aliases.invalidate("acme", ["desk@example.com"])
+    assert aliases.generation("other") == other
+
+
+async def test_an_alias_write_bumps_the_orgs_generation(monkeypatch: pytest.MonkeyPatch) -> None:
+    inserted: list[Any] = []
+
+    class _CH:
+        async def insert(self, table: str, rows: list[Any], **_: Any) -> None:
+            inserted.extend(rows)
+
+    monkeypatch.setattr(alias_rows.pg, "enabled", lambda: False)
+    monkeypatch.setattr(alias_rows, "get_client", lambda: _CH())
+    before = aliases.generation("acme")
+    row = alias_rows.AliasRow(
+        org="acme",
+        person="ann",
+        address="desk@example.com",
+        origin="admin",
+        state="verified",
+        entered_by="",
+        proved_at=None,
+        version=1,
+    )
+    await alias_rows.write([row])
+    assert inserted and aliases.generation("acme") == before + 1
+
+
+async def test_a_kept_answer_expires_after_the_ttl(
+    directory: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr(ttl_cache.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(reader_identity.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(reader_identity.settings, "grant_cache_ttl_seconds", 30)
+    assert await is_person("acme", "desk@example.com") is False
+    directory.persons.add("desk@example.com")
+    clock[0] += 29
+    assert await is_person("acme", "desk@example.com") is False
+    clock[0] += 2
+    assert await is_person("acme", "desk@example.com") is True
+
+
+async def test_a_failed_read_answers_true_and_is_not_kept(directory: _Directory) -> None:
+    directory.down = True
+    assert await is_person("acme", "svc@example.com") is True
+    directory.down = False
+    assert await is_person("acme", "svc@example.com") is False
+    assert directory.reads == ["svc@example.com", "svc@example.com"]
+
+
+async def test_the_persons_among_addresses_are_read_once_each(directory: _Directory) -> None:
+    found = await persons_among("acme", [PERSON, "svc@example.com", PERSON])
+    assert found == frozenset({PERSON})
+    assert sorted(directory.reads) == [PERSON, "svc@example.com"]
+    assert await persons_among("acme", []) == frozenset()

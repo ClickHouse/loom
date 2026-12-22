@@ -161,6 +161,12 @@ def register_bot_cli(sub: Any) -> None:
         "identity.members_in; repeatable",
     )
     p_create.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Save nothing: print, for each --reads-as label, each source that maps it, the "
+        "principals it maps to there and how many of the source's copies each list names",
+    )
+    p_create.add_argument(
         "--replace",
         action="store_true",
         help="Replace a bot of the same name; its earlier tokens end",
@@ -188,6 +194,10 @@ def _fail(message: str, code: int = 2) -> int:
 
 
 def _cmd_create(args: argparse.Namespace) -> int:
+    return _dry_run(args) if args.dry_run else _create(args)
+
+
+def _create(args: argparse.Namespace) -> int:
     from server.auth import bot_flags, machines, revocation
     from server.auth.grant_claims import NotClaimed
     from server.core.errors import GrantBusyError
@@ -287,6 +297,35 @@ def _cmd_create(args: argparse.Namespace) -> int:
             print(
                 f"  ! acting_for strict: add {subject} to trusted_callers for it to act for people"
             )
+        return 0
+
+    return run_connected(_run, orgs=(args.org,))
+
+
+def _dry_run(args: argparse.Namespace) -> int:
+    """What the bot's --reads-as labels would read as, as `bots.create`'s dry run answers
+    it with no view to cut; nothing is saved."""
+    from server.identity.app import account_admin
+    from server.knowledge.app import source_reads_as
+
+    try:
+        labels = account_admin.labels_checked(args.reads_as)
+    except ValueError as e:
+        return _fail(str(e))
+    if not labels:
+        return _fail("--dry-run shows what --reads-as labels read as: name at least one")
+
+    async def _run(ch: Any) -> int:
+        mapped, complete = await source_reads_as.preview(args.org, labels, view=None)
+        for row in mapped:
+            print(f"  {row['label']}:" + ("" if row["sources"] else " mapped on no source"))
+            for src in row["sources"]:
+                print(f"    {src['namespace']}/{src['name']}")
+                for t in src["targets"]:
+                    said = "a person: admits nothing" if t.get("refused") else f"{t['items']} items"
+                    print(f"      {t['target']}  {said}")
+        if not complete:
+            print("  ! more sources map these labels than this lists")
         return 0
 
     return run_connected(_run, orgs=(args.org,))

@@ -569,7 +569,7 @@ read more:
 - **As a person who consented.** A bot registered with `--delegation consented` reads as
   each person who approves it, exactly what that person may read
   ([bots that read as a person](../architecture/delegation.md)). Use this for a bot that
-  works for one person at a time; mapping a person's email below is a poor substitute.
+  works for one person at a time; the mapping below refuses a person's email.
 - **As a service user or a group, through a mapping.** For a bot that serves a team, an
   operator declares an identity label on the bot and a namespace admin maps it on a
   source:
@@ -579,15 +579,35 @@ read more:
   loom bot create --name triage-bot --org acme --namespace-role support=viewer \
     --public-key bot.pub --reads-as support-desk --replace
 
-  # A namespace admin of `support`, on their own sign-in:
-  loom call knowledge.source.update org=acme namespace=support name=drive \
+  # A namespace admin of `support`, on their own sign-in. The dry run writes nothing:
+  loom call knowledge.source.update org=acme namespace=support name=drive dry_run:=true \
     reads_as:='{"support-desk": ["group:support-team@example.com", "user:desk@example.com"]}'
+  # The same mapping again, with the dry run's hash, stores it:
+  loom call knowledge.source.update org=acme namespace=support name=drive \
+    reads_as:='{"support-desk": ["group:support-team@example.com", "user:desk@example.com"]}' \
+    preview_sha256=<preview_sha256 of the dry run>
   ```
+
+  The dry run answers, in `reads_as_preview`, each label's targets with how many of the
+  source's copies each one's list names, and the `preview_sha256` that confirms the
+  mapping. A mapping that adds a target needs it: without one the call answers 409
+  `preview_required`, and with a hash of another mapping, or of a source added again
+  since, 409 `preview_changed`, so run the dry run again. A mapping that only removes
+  targets needs no dry run. Map a service user, a shared mailbox or a group: a `user:`
+  target that is a person's account email, login handle or verified alias is refused
+  with 422 `reads_as_person`.
 
   The answer names, in `labels_without_bot`, each label no active bot of the org
   declares, so a typo shows at once; the mapping is stored either way. Send `reads_as`
-  alone, and `{}` to clear it. `knowledge.source.inspect` shows the mapping to the
-  namespace's admins.
+  alone, with its `dry_run` or `preview_sha256`, and `{}` to clear it.
+  `knowledge.source.inspect` shows the mapping to the namespace's admins, and lists in
+  `reads_as_person` a target that has become a person since it was mapped, which admits
+  nothing.
+
+  The operator sees what a bot's labels read as before saving it:
+  `loom bot create --name triage-bot --org acme --reads-as support-desk --dry-run` prints
+  each source that maps the label, its targets and the copies each one's list names, and
+  saves nothing. Users → Bots in the dashboard shows the same counts to platform admins.
 
 The bot's own token then reads a copy of that source whose list names a mapped email or
 a mapped group, within the bot's roles: a namespace it holds no role on is never read. A

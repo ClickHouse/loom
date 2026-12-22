@@ -1,9 +1,10 @@
 """A bot reading mirrored copies on its own token reads a copy whose list names a
 principal a namespace administrator mapped one of the bot's labels to, on the copy's
 source, and nothing else, and so does the assistant's answer to a question asked on that
-token; a delegated or acting-for token, and a person's, reads no bot row, and only a bot
-whose row declares a label reads the registry's options. The registry, the mirrors, the
-copies, the memberships, the bot rows and the clock are fakes."""
+token; a mapped user Loom knows as a person admits nothing; a delegated or acting-for
+token, and a person's, reads no bot row, and only a bot whose row declares a label reads
+the registry's options. The registry, the mirrors, the copies, the memberships, the bot
+rows, the directory and the clock are fakes."""
 
 from __future__ import annotations
 
@@ -61,6 +62,9 @@ class _World:
         }
         self.groups: list[dict[str, Any]] = []
         self.groups_down = False
+        # The addresses the directory knows as a person's, and each set of addresses asked.
+        self.persons: set[str] = set()
+        self.persons_asked: list[list[str]] = []
         self.sources_asked: list[dict[str, Any]] = []
         self.reader = AsyncMock(
             return_value=ReaderIdentity("lee", frozenset({"lee@example.com"}), frozenset())
@@ -82,6 +86,12 @@ class _World:
         monkeypatch.setattr(app.store, "group_members", self.group_members)
         monkeypatch.setattr(app.store, "heads", AsyncMock(return_value={}))
         monkeypatch.setattr(machines, "get", self.bot_row)
+        monkeypatch.setattr(app, "persons_among", self.persons_among)
+
+    async def persons_among(self, org: str, addresses: Any) -> frozenset[str]:
+        asked = sorted(set(addresses))
+        self.persons_asked.append(asked)
+        return frozenset(a for a in asked if a in self.persons)
 
     async def bot_row(self, name: str, **_: Any) -> dict[str, Any] | None:
         self.bot_rows.append(name)
@@ -433,6 +443,28 @@ async def test_a_fresh_reread_admits_the_bot_as_its_read_plan_does(world):
     authz.forget_ended("bot", "triage")
     assert not await _fresh_admits(world, AccessList(emails=("ann@example.com",)))
     assert await _fresh_admits(world, AccessList(anyone=True))
+
+
+async def test_a_mapped_user_loom_knows_as_a_person_admits_nothing(world):
+    """Fails when a mapping that came to name a person, whose own delegation is the one way
+    a bot reads as them, still admits the bot through their list entries."""
+    world.mappings[SID] = {"support": ["user:ann@example.com", "user:desk@example.com"]}
+    world.lists[SID] = AccessList(emails=("ann@example.com",))
+    assert await _admitted(candidate()) == [candidate()["source_uri"]]
+    world.persons.add("ann@example.com")
+    assert await _admitted(candidate()) == []
+    # The other user the label maps to still admits, and the plan asked once per prepare.
+    world.lists[SID] = AccessList(emails=("desk@example.com",))
+    assert await _admitted(candidate()) == [candidate()["source_uri"]]
+    assert world.persons_asked[-1] == ["ann@example.com", "desk@example.com"]
+    plan = await app.prepare("acme", ["docs"])
+    assert plan.discovery_keys() == ["anyone", "email_unicode", "e:desk@example.com"]
+    # A mapping left with no principal but the person maps nothing at all.
+    world.mappings[SID] = {"support": ["user:ann@example.com"]}
+    plan = await app.prepare("acme", ["docs"])
+    assert plan.mappings == {} and plan.discovery_keys() == ["anyone"]
+    # The fresh re-read drops the person the same way.
+    assert not await _fresh_admits(world, AccessList(emails=("ann@example.com",)))
 
 
 def test_the_live_reach_names_the_bot_of_its_own_token_alone(world):

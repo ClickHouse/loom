@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -228,6 +229,54 @@ async def group_members(
         "LIMIT {limit:UInt32}",
         params={"org": org, "groups": sorted(set(groups)), "limit": len(set(groups))},
     )
+
+
+async def count_named(
+    org: str,
+    copies: Sequence[tuple[str, str]],
+    emails: Sequence[str],
+    groups: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], dict[str, int]]:
+    """For each (mirror, source id) of `copies`, how many of the source's live copies hold
+    an access list naming each of `emails` (`user:<email>`) or `groups` (`group:<name>`),
+    each named as a `reads_as` mapping names it; a pair or a principal no copy names is
+    absent. One statement over the mirrors' key ranges, whose `access_keys` keep the copies
+    whose list names one of the emails or any group before a list is read. A count for a
+    preview, from the rows ClickHouse holds under either authority."""
+    if not copies or not (emails or groups):
+        return {}
+    keys = [f"e:{e}" for e in sorted(set(emails))]
+    rows = await (ch or _default_client()).query_all(
+        "SELECT namespace, source_id, named, count() AS n FROM ("
+        "SELECT namespace, right(source_uri, 36) AS source_id, arrayJoin(arrayConcat("
+        "arrayMap(k -> concat('user:', substring(k, 3)), "
+        "arrayFilter(k -> has({emails:Array(String)}, k), access_keys)), "
+        "arrayMap(g -> concat('group:', g), arrayFilter(g -> has({groups:Array(String)}, g), "
+        "arrayDistinct(JSONExtract(access_json, 'groups', 'Array(String)')))))) AS named "
+        "FROM loom.documents FINAL WHERE org = {org:String} "
+        "AND namespace IN {mirrors:Array(String)} AND superseded_at IS NULL "
+        "AND length(source_uri) > 37 AND substring(source_uri, -37, 1) = '#' "
+        "AND (namespace, right(source_uri, 36)) IN {copies:Array(Tuple(String, String))} "
+        "AND hasAny(access_keys, {keys:Array(String)})"
+        ") GROUP BY namespace, source_id, named LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "mirrors": sorted({mirror for mirror, _ in copies}),
+            "copies": sorted(set(copies)),
+            "emails": keys,
+            "groups": sorted(set(groups)),
+            "keys": keys + ["group"] * bool(groups),
+            "limit": len(set(copies)) * (len(keys) + len(set(groups))),
+        },
+    )
+    counted: dict[tuple[str, str], dict[str, int]] = {}
+    for r in rows:
+        counted.setdefault((str(r["namespace"]), str(r["source_id"])), {})[str(r["named"])] = int(
+            r["n"]
+        )
+    return counted
 
 
 async def heads(org: str, pairs: list[tuple[str, str]]) -> dict[tuple[str, str], ReadHead]:

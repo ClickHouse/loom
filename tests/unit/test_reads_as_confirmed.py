@@ -1,0 +1,233 @@
+"""A `reads_as` mapping names no person, and one that adds a target is a confirmed widening:
+its dry run answers, per label and target, the copies whose list names the target and the
+hash that confirms the mapping, writing nothing; the change refuses without that hash or
+with a stale one, and a change that only removes targets needs none. The registry, the
+lease, the directory and the copies are fakes."""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+from collections.abc import AsyncIterator, Mapping, Sequence
+from typing import Any
+
+import pytest
+
+from server.auth.reader_identity import ReaderIdentity
+from server.core import request_work
+from server.core.errors import (
+    BadConfigError,
+    PreconditionFailedError,
+    ValidationError,
+)
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceUpdateInput,
+    ReadsAsLabel,
+    ReadsAsTarget,
+)
+from server.knowledge.app import sources as source_ops
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+
+SID = "11111111-2222-4333-8444-555555555555"
+PERSON = "ann@example.com"
+SERVICE = "svc-desk@example.com"
+
+
+def _source(**changes: Any) -> KnowledgeSource:
+    fields: dict[str, Any] = {"access": MIRRORED_ACCESS, "credential_mode": "shared"}
+    return KnowledgeSource(
+        org="acme",
+        namespace="docs",
+        name="drive",
+        kind="gdrive",
+        source_id=SID,
+        **{**fields, **changes},
+    )
+
+
+class _World:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.held = _source(reads_as={"desk": ("group:support",)})
+        self.written: list[KnowledgeSource] = []
+        self.counted: list[Mapping[tuple[str, str], Any]] = []
+        self.resolved: list[str] = []
+        self.directory_down = False
+
+        async def admin(org: str, namespace: str, **_: Any) -> None:
+            return None
+
+        @contextlib.asynccontextmanager
+        async def lease(org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
+            yield
+
+        async def fresh(src: KnowledgeSource, op: str) -> KnowledgeSource:
+            return self.held
+
+        async def insert(src: KnowledgeSource, **_: Any) -> None:
+            self.written.append(src)
+
+        async def resolve(org: str, subject: str, **_: Any) -> ReaderIdentity | None:
+            self.resolved.append(subject)
+            if self.directory_down:
+                raise ConnectionError("directory down")
+            if subject == PERSON:
+                return ReaderIdentity("ann", frozenset({PERSON}), frozenset())
+            return ReaderIdentity(subject, frozenset(), frozenset())
+
+        async def items_named(
+            org: str, targets_of: Mapping[tuple[str, str], Sequence[str]]
+        ) -> dict[tuple[str, str], dict[str, int]]:
+            self.counted.append(targets_of)
+            return {key: {t: 7 for t in named} for key, named in targets_of.items()}
+
+        async def without_bot(org: str, mapping: Mapping[str, Sequence[str]]) -> list[str]:
+            return []
+
+        monkeypatch.setattr(source_ops, "_require_source_admin", admin)
+        monkeypatch.setattr(source_ops, "sources_lease", lease)
+        monkeypatch.setattr(source_ops, "_fresh_under_lease", fresh)
+        monkeypatch.setattr(source_ops.store, "insert_source", insert)
+        monkeypatch.setattr(source_ops, "resolve_reader", resolve)
+        monkeypatch.setattr(source_ops, "items_named", items_named)
+        monkeypatch.setattr(source_ops, "_labels_without_bot", without_bot)
+
+    async def update(self, mapping: dict[str, list[str]], **sent: Any) -> Any:
+        input = KnowledgeSourceUpdateInput(
+            org="acme", namespace="docs", name="drive", reads_as=mapping, **sent
+        )
+        request_work.begin()
+        return await source_ops._set_reads_as(self.held, input, mapping)
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    return _World(monkeypatch)
+
+
+async def test_a_mapping_that_names_a_person_is_refused_and_writes_nothing(
+    world: _World,
+) -> None:
+    with pytest.raises(ValidationError) as refused:
+        await world.update({"desk": ["group:support", f"user:{PERSON}", f"user:{SERVICE}"]})
+    assert refused.value.code == "VALIDATION_FAILED" and refused.value.status_code == 422
+    assert refused.value.extra["reason"] == "reads_as_person"
+    assert refused.value.extra["targets"] == [f"user:{PERSON}"]
+    assert "consented delegation" in str(refused.value)
+    # Each user target is read; a group is never a person.
+    assert sorted(world.resolved) == [PERSON, SERVICE]
+    assert world.written == [] and world.counted == []
+    # The dry run refuses it the same way, before anything is counted.
+    with pytest.raises(ValidationError):
+        await world.update({"desk": [f"user:{PERSON}"]}, dry_run=True)
+    assert world.counted == []
+
+
+async def test_a_directory_that_cannot_be_read_refuses_the_mapping(world: _World) -> None:
+    world.directory_down = True
+    with pytest.raises(ConnectionError):
+        await world.update({"desk": [f"user:{SERVICE}"]}, preview_sha256="0" * 64)
+    assert world.written == []
+
+
+async def test_the_dry_run_counts_each_target_and_answers_the_hash_writing_nothing(
+    world: _World,
+) -> None:
+    mapping = {"desk": ["group:support", f"user:{SERVICE}"], "ops": ["group:oncall"]}
+    out = await world.update(mapping, dry_run=True)
+    assert world.written == []
+    assert world.counted == [{("docs", SID): {"group:support", f"user:{SERVICE}", "group:oncall"}}]
+    assert out.reads_as_preview == [
+        ReadsAsLabel(
+            label="desk",
+            targets=[
+                ReadsAsTarget(target="group:support", items=7),
+                ReadsAsTarget(target=f"user:{SERVICE}", items=7),
+            ],
+        ),
+        ReadsAsLabel(label="ops", targets=[ReadsAsTarget(target="group:oncall", items=7)]),
+    ]
+    assert out.reads_as == {"desk": ["group:support", f"user:{SERVICE}"], "ops": ["group:oncall"]}
+    assert len(out.preview_sha256) == 64
+    # The hash names the mapping: the same mapping sent in another order hashes the same.
+    again = await world.update(
+        {"ops": ["group:oncall"], "desk": [f"user:{SERVICE}", "group:support"]}, dry_run=True
+    )
+    assert again.preview_sha256 == out.preview_sha256
+    # The confirm with it writes the mapping.
+    confirmed = await world.update(mapping, preview_sha256=out.preview_sha256)
+    [written] = world.written
+    assert written.reads_as == {
+        "desk": ("group:support", f"user:{SERVICE}"),
+        "ops": ("group:oncall",),
+    }
+    assert confirmed.reads_as_preview is None and confirmed.preview_sha256 == ""
+
+
+async def test_a_dry_run_on_a_request_that_cannot_be_marked_counts_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(source_ops.request_work, "mark_mirrored", lambda: False)
+    with pytest.raises(source_ops.BackendUnavailableError):
+        await world.update({"desk": ["group:support"]}, dry_run=True)
+    assert world.counted == []
+
+
+async def test_a_widening_without_its_dry_run_is_refused(world: _World) -> None:
+    with pytest.raises(PreconditionFailedError) as refused:
+        await world.update({"desk": ["group:support", "group:eng"]})
+    assert refused.value.code == "PRECONDITION_FAILED" and refused.value.status_code == 409
+    assert refused.value.extra["reason"] == "preview_required"
+    assert world.written == []
+
+
+async def test_a_stale_hash_is_refused(world: _World) -> None:
+    previewed = await world.update({"desk": ["group:support", "group:eng"]}, dry_run=True)
+    # Another mapping than the one previewed.
+    with pytest.raises(PreconditionFailedError) as refused:
+        await world.update(
+            {"desk": ["group:support", "group:all"]}, preview_sha256=previewed.preview_sha256
+        )
+    assert refused.value.extra["reason"] == "preview_changed"
+    # The same mapping on a source added again under the name since the dry run.
+    world.held = dataclasses.replace(world.held, source_id="99999999-2222-4333-8444-555555555555")
+    with pytest.raises(PreconditionFailedError) as replaced:
+        await world.update(
+            {"desk": ["group:support", "group:eng"]}, preview_sha256=previewed.preview_sha256
+        )
+    assert replaced.value.extra["reason"] == "preview_changed"
+    assert world.written == []
+
+
+async def test_a_change_that_only_removes_targets_needs_no_dry_run(world: _World) -> None:
+    world.held = _source(reads_as={"desk": ("group:support", "group:eng")})
+    await world.update({"desk": ["group:support"]})
+    await world.update({})
+    assert [w.reads_as for w in world.written] == [{"desk": ("group:support",)}, {}]
+    # A hash sent with a narrowing must still be this mapping's.
+    with pytest.raises(PreconditionFailedError):
+        await world.update({}, preview_sha256="0" * 64)
+
+
+async def test_a_dry_run_sent_without_a_mapping_is_refused(world: _World) -> None:
+    for sent in ({"dry_run": True}, {"preview_sha256": "0" * 64}):
+        input = KnowledgeSourceUpdateInput(org="acme", namespace="docs", name="drive", **sent)
+        with pytest.raises(BadConfigError) as refused:
+            await source_ops._update(world.held, input)
+        assert refused.value.extra["reason"] == "nothing_to_preview"
+
+
+async def test_a_mapping_is_still_changed_alone(world: _World) -> None:
+    with pytest.raises(BadConfigError) as refused:
+        await world.update({"desk": ["group:support"]}, dry_run=True, paused=True)
+    assert refused.value.extra["reason"] == "reads_as_alone"
+    assert "paused" in str(refused.value) and "dry_run" not in str(refused.value)
+
+
+def test_the_audit_row_says_whether_the_mapping_was_a_dry_run() -> None:
+    sent = KnowledgeSourceUpdateInput(
+        org="acme", namespace="docs", name="drive", reads_as={"desk": ["group:eng"]}, dry_run=True
+    )
+    subject = source_ops.source_update_audit_subject(
+        sent, {"name": "drive", "reads_as": {"desk": ["group:eng"]}}
+    )
+    assert subject["dry_run"] is True and subject["reads_as"] == {"desk": 1}

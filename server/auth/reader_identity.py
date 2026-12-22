@@ -1,14 +1,27 @@
-"""The person a verified credential may read mirrored document lists as, and the bot that
-reads them through the identity labels its row declares."""
+"""The person a verified credential may read mirrored document lists as, the bot that
+reads them through the identity labels its row declares, and whether an address a
+mapping names is a person's."""
 
+import logging
+import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from server.auth import pg_sso_links
+from server.auth import aliases, pg_sso_links
 from server.auth.jwt import AuthInfo
 from server.core import pg
 from server.core.principals import SERVICE_ACCOUNT
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
+
+log = logging.getLogger(__name__)
+
+# (org, address lower-cased, the org's alias generation) -> whether the address is a
+# person's, kept grant_cache_ttl_seconds from the read's start.
+_PERSONS: TtlCache[tuple[str, str, int], bool] = TtlCache(
+    lambda: settings.grant_cache_ttl_seconds, name="auth.person_addresses", maxsize=10_000
+)
 
 
 def reader_subject(auth: AuthInfo | None) -> str:
@@ -194,3 +207,38 @@ async def resolve_reader(org: str, subject: str, *, ch: Any = None) -> ReaderIde
         if (domain := hosted_domain(r.get("hosted_domain")))
     )
     return ReaderIdentity(canonical, emails, domains)
+
+
+def names_person(identity: ReaderIdentity | None) -> bool:
+    """Whether `resolve_reader`'s answer for an address is a person: an account's
+    verified email or login handle, or a verified alias of one; a read that matched more
+    rows than it holds, or accounts of several people (None), counts as one."""
+    return identity is None or bool(identity.emails)
+
+
+async def is_person(org: str, address: str) -> bool:
+    """Whether `address` names a person of `org` (`names_person`), for a read that must
+    not admit through it. Cached per process for `grant_cache_ttl_seconds` under the
+    org's alias generation (`aliases.generation`), so a link, an unlink or an alias change
+    this process makes misses at once and another process's within the TTL. A failed read
+    answers True and is not kept: the address admits nothing until it reads."""
+    key = (org, address.lower(), aliases.generation(org))
+    hit = _PERSONS.get(key)
+    if hit is not None:
+        return hit
+    from server.core.ch import decision_reads
+
+    started = time.monotonic()
+    try:
+        with decision_reads():
+            found = names_person(await resolve_reader(org, address))
+    except Exception as e:  # noqa: BLE001 — an unread address must admit nothing
+        log.warning("reader identity: an address could not be read: %s", type(e).__name__)
+        return True
+    _PERSONS.put(key, found, started=started)
+    return found
+
+
+async def persons_among(org: str, addresses: Iterable[str]) -> frozenset[str]:
+    """Those of `addresses` that name a person of `org` (`is_person`), as given."""
+    return frozenset([a for a in sorted(set(addresses)) if await is_person(org, a)])

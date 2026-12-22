@@ -2265,8 +2265,17 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     `rate_budget` sets the source's declared upstream rate, for a namespace admin, and
     for a connected source its owner, sent with no other change but `paused` on a source
     assigned to a worker subject. `reads_as` maps bot identity labels to the principals a
-    mirrored source's lists name, for a namespace admin, sent with no other change; the
-    answer names each label no active bot of the org declares (`labels_without_bot`)."""
+    mirrored source's lists name, for a namespace admin, sent with no other change but
+    `dry_run` or `preview_sha256`; the answer names each label no active bot of the org
+    declares (`labels_without_bot`). A mapping names a service identity, a shared identity
+    or a group, never a person: a `user:` target Loom knows as a person (a verified email
+    or alias of an account) answers 422 VALIDATION_FAILED `reads_as_person`, since a bot
+    reads as a person only through that person's consented delegation. A mapping that adds
+    a target widens who reads the copies: `dry_run` answers, per label and target, the
+    copies whose list names it (`reads_as_preview`) and the `preview_sha256` that confirms
+    it; the change without that hash answers 409 PRECONDITION_FAILED `preview_required`, and
+    with one that no longer matches it `preview_changed`. A change that only removes
+    targets needs none."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -2464,6 +2473,33 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
             "as stored.",
         )
     )
+    dry_run: bool = Field(
+        False,
+        description="With reads_as: answer reads_as_preview and the preview_sha256 that "
+        "confirms the mapping, and write nothing.",
+    )
+    preview_sha256: str = Field(
+        "",
+        pattern=r"^([0-9a-f]{64})?$",
+        description="With reads_as: the preview_sha256 of the dry run of this mapping, "
+        "required when it adds a target; it holds while the source and the mapping sent are "
+        "unchanged.",
+    )
+
+
+class ReadsAsTarget(BaseModel):
+    # A principal the label maps to: user:<email> or group:<name>.
+    target: str
+    # The source's copies whose access list names the target, as of the dry run; a bot
+    # declaring the label reads those whose list is current.
+    items: int
+
+
+class ReadsAsLabel(BaseModel):
+    # A bot identity label of the mapping.
+    label: str
+    # Each principal it maps to, with the copies whose list names it.
+    targets: list[ReadsAsTarget]
 
 
 class KnowledgeSourceUpdateOutput(AudienceEcho):
@@ -2536,13 +2572,23 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     )
     reads_as: dict[str, list[str]] | None = Field(
         default=None,
-        description="The source's reads_as mapping as stored after a call that sent it; null "
-        "for any other call.",
+        description="The source's reads_as mapping as stored after a call that sent it, or "
+        "as a dry run would store it; null for any other call.",
     )
     labels_without_bot: list[str] | None = Field(
         default=None,
         description="The labels of the reads_as mapping a call sent that no active bot of the "
         "org declares, sorted; null when the bots could not be read, and for any other call.",
+    )
+    reads_as_preview: list[ReadsAsLabel] | None = Field(
+        default=None,
+        description="A reads_as dry run: each label of the mapping, each target with the "
+        "source's copies whose access list names it; null for any other call.",
+    )
+    preview_sha256: str = Field(
+        default="",
+        description="A reads_as dry run: send it with the same mapping to confirm it; '' "
+        "otherwise. It covers the source and the mapping, never the counts.",
     )
 
 
@@ -2760,6 +2806,10 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # answered to a namespace administrator alone; None for a source that maps none, and
     # to anyone else.
     reads_as: dict[str, list[str]] | None = None
+    # The `user:` targets of `reads_as` Loom now knows as a person, which admit no bot:
+    # a person is read as only through their own consented delegation. Answered with
+    # `reads_as`; None where it is.
+    reads_as_person: list[str] | None = None
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)

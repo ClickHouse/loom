@@ -12676,6 +12676,7 @@ type KnowledgeSourceInspectOutput struct {
 	MineDecisions           *bool                                `json:"mine_decisions,omitempty"`
 	DiscoverOrgWide         *bool                                `json:"discover_org_wide,omitempty"`
 	ReadsAs                 Optional[map[string][]string]        `json:"reads_as,omitempty"`
+	ReadsAsPerson           Optional[[]string]                   `json:"reads_as_person,omitempty"`
 	Repo                    *string                              `json:"repo,omitempty"`
 	KindOptions             Optional[KnowledgeSourceKindOptions] `json:"kind_options,omitempty"`
 	AuthorTagTypes          Optional[[]string]                   `json:"author_tag_types,omitempty"`
@@ -13208,6 +13209,8 @@ type KnowledgeSourceUpdateInput struct {
 	ExcludeAuthors       Optional[[]string]                    `json:"exclude_authors,omitempty"`
 	DiscoverOrgWide      Optional[bool]                        `json:"discover_org_wide,omitempty"`
 	ReadsAs              Optional[map[string][]string]         `json:"reads_as,omitempty"`
+	DryRun               *bool                                 `json:"dry_run,omitempty"`
+	PreviewSHA256        *string                               `json:"preview_sha256,omitempty"`
 	IncludePerItem       json.RawMessage                       `json:"include_per_item,omitempty"`
 }
 
@@ -13243,6 +13246,8 @@ type KnowledgeSourceUpdateOutput struct {
 	Contract         Optional[ContractView]               `json:"contract,omitempty"`
 	ReadsAs          Optional[map[string][]string]        `json:"reads_as,omitempty"`
 	LabelsWithoutBot Optional[[]string]                   `json:"labels_without_bot,omitempty"`
+	ReadsAsPreview   Optional[[]ReadsAsLabel]             `json:"reads_as_preview,omitempty"`
+	PreviewSHA256    *string                              `json:"preview_sha256,omitempty"`
 }
 
 // KnowledgeSourceWorker is a model used by Loom operations.
@@ -22704,6 +22709,18 @@ type Ratio struct {
 
 // ReaderPolicy is a model used by Loom operations.
 type ReaderPolicy = string
+
+// ReadsAsLabel is a model used by Loom operations.
+type ReadsAsLabel struct {
+	Label   string          `json:"label"`
+	Targets []ReadsAsTarget `json:"targets"`
+}
+
+// ReadsAsTarget is a model used by Loom operations.
+type ReadsAsTarget struct {
+	Target string `json:"target"`
+	Items  int64  `json:"items"`
+}
 
 // ReasonCount is a model used by Loom operations.
 type ReasonCount struct {

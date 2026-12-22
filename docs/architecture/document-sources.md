@@ -3106,6 +3106,31 @@ read of a cited copy checks the list it reads now for the bot the same way. Only
 mirrored source holds a mapping: an assignment that switches a source to namespace
 access drops it, and a retired row keeps none.
 
+A mapping never names a person: a bot reads as a person only through that person's
+consented delegation. `knowledge.source.update` refuses a `user:` target that is an
+account's verified email or login handle, or a verified alias of one, with 422
+`reads_as_person`, reading the directory as a decision read; an address it cannot
+resolve to one account counts as a person, and a directory it cannot read refuses the
+call. A target that becomes a person after it was mapped admits nothing: the read path
+asks `reader_identity.is_person` for each mapped email, cached per process for
+`LOOM_GRANT_CACHE_TTL_SECONDS` under the org's alias generation, which a link, an unlink
+or an alias change bumps; a failed lookup counts as a person and is not cached.
+`knowledge.source.inspect` lists such targets in `reads_as_person`.
+
+Each mapping that adds a target is a confirmed widening. A dry run (`dry_run`) writes
+nothing and answers, for each label, each target with the number of the source's copies
+in the namespace's live mirror whose list names it, counted in one statement over
+`loom.documents`, and a `preview_sha256` that hashes the source's identity (org,
+namespace, name and source id) with the mapping. The call that stores a mapping adding
+a target must carry that hash: without it it answers 409 `preview_required`, and with a
+hash of another mapping, or of a source removed and added again since, 409
+`preview_changed`. A change that only removes targets needs no dry run, though a hash
+sent with it is still checked. The governance journal records each `<label>:<target>`
+pair added as widening and each removed as restrictive. `bots.create` with `dry_run`
+(`loom bot create --dry-run`) answers the same counts for each source that maps the bot's
+labels within the caller's org-wide view, marking a person target as admitting nothing,
+and saves nothing; Users → Bots shows them to platform admins.
+
 The check fails closed. A stale listing, an `unread` list, an unexpanded or stale group,
 a link-only permission, a permission the store marks deleted (its address may now belong
 to someone else), a grant to one view of the file only (`view`), and a permission type

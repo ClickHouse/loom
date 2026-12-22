@@ -177,3 +177,180 @@ async def test_the_statement_reads_only_the_mapped_sources_the_reader_sees(tmp_p
     )
     rows = await sources_store.reads_as_rows("acme", ["support"], **CUT, limit=10, ch=ch)
     assert rows == [(COLLECTION, "notes", ("support",)), ("team", "wiki", ("support",))]
+
+
+# -- the dry run: what each principal a mapping names admits ---------------------------------
+
+MIRROR = "acl-" + "a" * 24
+OTHER_MIRROR = "acl-" + "b" * 24
+SID = "11111111-1111-4111-8111-111111111111"
+OTHER_SID = "22222222-2222-4222-8222-222222222222"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_count_reads_each_sources_live_copies_naming_each_principal(
+    tmp_path: Any,
+) -> None:
+    from server.knowledge.store import source_access as access_store
+
+    def doc(ns: str, uri: str, access: dict[str, Any], *, version: int = 1, gone: bool = False):
+        listed = json.dumps({"unread": False, **access})
+        return (
+            "INSERT INTO loom.documents (org, namespace, source_uri, content, version, "
+            f"access_json, superseded_at) VALUES ('acme', '{ns}', '{uri}', 'x', {version}, "
+            f"'{listed}', {'now()' if gone else 'NULL'})"
+        )
+
+    ch = KeptCH(
+        tmp_path,
+        ddl("documents"),
+        # A list's email reads in any case; a group named twice counts once.
+        doc(MIRROR, f"gdrive:a#{SID}", {"emails": ["Svc@Example.com"], "groups": ["support"]}),
+        doc(MIRROR, f"gdrive:b#{SID}", {"groups": ["support", "support", "eng"]}),
+        doc(MIRROR, f"gdrive:c#{SID}", {"emails": ["ann@example.com"]}),
+        # Open to anyone, it names nobody.
+        doc(MIRROR, f"gdrive:d#{SID}", {"anyone": True}),
+        doc(MIRROR, f"gdrive:e#{SID}", {"emails": ["svc@example.com"]}, gone=True),
+        # Its latest version names someone else.
+        doc(MIRROR, f"gdrive:f#{SID}", {"emails": ["svc@example.com"]}),
+        doc(MIRROR, f"gdrive:f#{SID}", {"emails": ["lee@example.com"]}, version=2),
+        doc(MIRROR, f"gdrive:a#{OTHER_SID}", {"emails": ["svc@example.com"]}),
+        doc(OTHER_MIRROR, f"gdrive:a#{SID}", {"emails": ["svc@example.com"]}),
+    )
+    counted = await access_store.count_named(
+        "acme", [(MIRROR, SID)], ["svc@example.com"], ["support", "ops"], ch=ch
+    )
+    assert counted == {(MIRROR, SID): {"user:svc@example.com": 1, "group:support": 2}}
+    every = await access_store.count_named(
+        "acme",
+        [(MIRROR, SID), (MIRROR, OTHER_SID), (OTHER_MIRROR, SID)],
+        ["svc@example.com"],
+        [],
+        ch=ch,
+    )
+    assert every == {
+        (MIRROR, SID): {"user:svc@example.com": 1},
+        (MIRROR, OTHER_SID): {"user:svc@example.com": 1},
+        (OTHER_MIRROR, SID): {"user:svc@example.com": 1},
+    }
+
+
+async def test_the_count_asks_nothing_without_a_copy_or_a_principal() -> None:
+    from server.knowledge.store import source_access as access_store
+
+    ch = RecordingCH()
+    assert await access_store.count_named("acme", [], ["svc@example.com"], [], ch=ch) == {}
+    assert await access_store.count_named("acme", [(MIRROR, SID)], [], [], ch=ch) == {}
+    assert ch.calls == []
+
+
+async def test_the_statement_keeps_the_copies_whose_keys_name_a_principal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.store import source_access as access_store
+
+    ch = RecordingCH().on("FROM loom.documents", [])
+    await access_store.count_named("acme", [(MIRROR, SID)], ["svc@example.com"], ["support"], ch=ch)
+    [statement] = ch.statements("FROM loom.documents")
+    sql = " ".join(statement.sql.split())
+    assert "FROM loom.documents FINAL WHERE org = {org:String}" in sql
+    assert "namespace IN {mirrors:Array(String)} AND superseded_at IS NULL" in sql
+    assert "hasAny(access_keys, {keys:Array(String)})" in sql
+    assert statement.params["keys"] == ["e:svc@example.com", "group"]
+    assert statement.params["limit"] == 2
+
+
+class _Counted:
+    """The mirrors the namespaces hold and the counts their copies give."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from server.knowledge.app import mirrors
+
+        self.homes = {"docs": MIRROR}
+        self.asked: list[tuple[Any, ...]] = []
+
+        async def live_mirrors(org: str, namespaces: Any) -> dict[str, str]:
+            return {ns: m for ns, m in self.homes.items() if ns in namespaces}
+
+        async def count_named(org: str, copies: Any, emails: Any, groups: Any) -> Any:
+            self.asked.append((copies, emails, groups))
+            return {(MIRROR, SID): {"user:svc@example.com": 4, "group:support": 9}}
+
+        monkeypatch.setattr(mirrors, "live_mirrors", live_mirrors)
+        monkeypatch.setattr(source_reads_as.access_store, "count_named", count_named)
+
+
+async def test_each_target_counts_in_its_namespaces_mirror_and_none_without_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    counted = _Counted(monkeypatch)
+    found = await source_reads_as.items_named(
+        "acme",
+        {
+            ("docs", SID): ["user:svc@example.com", "group:support", "group:ops"],
+            ("unmirrored", OTHER_SID): ["group:support"],
+        },
+    )
+    assert found == {
+        ("docs", SID): {"user:svc@example.com": 4, "group:support": 9, "group:ops": 0},
+        ("unmirrored", OTHER_SID): {"group:support": 0},
+    }
+    assert counted.asked == [([(MIRROR, SID)], ["svc@example.com"], ["ops", "support"])]
+
+
+async def test_the_dry_run_of_a_bots_labels_names_each_principal_and_marks_a_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+
+    counted = _Counted(monkeypatch)
+    mapping = {"support": ("group:support", "user:ann@example.com", "user:svc@example.com")}
+    held = KnowledgeSource(
+        org="acme",
+        namespace="docs",
+        name="drive",
+        kind="gdrive",
+        source_id=SID,
+        access=MIRRORED_ACCESS,
+        reads_as=mapping,
+    )
+
+    async def mapped(org: str, labels: Any, *, view: Any) -> MappedSources:
+        return MappedSources({"support": (("docs", "drive"),)}, complete=False)
+
+    async def active_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
+        assert namespaces == ["docs"]
+        return [held]
+
+    async def persons(org: str, addresses: Any) -> frozenset[str]:
+        return frozenset(a for a in addresses if a == "ann@example.com")
+
+    monkeypatch.setattr(source_reads_as, "mapped_sources", mapped)
+    monkeypatch.setattr(sources_store, "active_sources_in", active_in)
+    monkeypatch.setattr(source_reads_as, "persons_among", persons)
+    rows, complete = await source_reads_as.preview("acme", ["support", "ops"], view=VIEW)
+    assert complete is False
+    assert rows == [
+        {
+            "label": "support",
+            "sources": [
+                {
+                    "namespace": "docs",
+                    "name": "drive",
+                    "targets": [
+                        {"target": "group:support", "items": 9},
+                        {
+                            "target": "user:ann@example.com",
+                            "items": 0,
+                            "refused": "reads_as_person",
+                        },
+                        {"target": "user:svc@example.com", "items": 4},
+                    ],
+                }
+            ],
+        },
+        {"label": "ops", "sources": []},
+    ]
+    # The person is never counted.
+    [(copies, emails, groups)] = counted.asked
+    assert emails == ["svc@example.com"] and groups == ["support"]

@@ -9,10 +9,10 @@ import { axeViolations } from "../../test/axe";
 
 // Users → Bots lists each bot of the reader's view with its ceiling, the server's words for
 // its flags and its use, and opens a detail with what it acts as, its audience groups, key,
-// quota, mappings and delegations. Only a platform admin disables a bot, sets a quota or sees
-// the registration command.
+// quota, what it reads as and delegations. Only a platform admin disables a bot, sets a quota,
+// sees the registration command or reads the item counts of what a bot reads as.
 
-const api = vi.hoisted(() => ({ adminListBots: vi.fn(), adminDisableBot: vi.fn() }));
+const api = vi.hoisted(() => ({ adminListBots: vi.fn(), adminDisableBot: vi.fn(), previewBotReadsAs: vi.fn() }));
 vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api")>()), ...api }));
 const delegations = vi.hoisted(() => ({ listDelegations: vi.fn(), revokeDelegation: vi.fn() }));
 vi.mock("../../api/delegation", () => delegations);
@@ -131,7 +131,7 @@ describe("Bots rows", () => {
     await userEvent.keyboard("{Enter}");
     expect(details).toHaveAttribute("aria-expanded", "true");
     expect(region).not.toHaveAttribute("hidden");
-    for (const label of ["Acting for", "Audience groups", "Key", "Quota", "Mappings", "Delegations"]) {
+    for (const label of ["Acting for", "Audience groups", "Key", "Quota", "Reads as", "Delegations"]) {
       expect(within(region as HTMLElement).getByText(label, { selector: "dt" })).toBeInTheDocument();
     }
     await waitFor(() =>
@@ -241,10 +241,78 @@ describe("Bots detail", () => {
       ]),
     );
     render(<Bots />);
-    const mappings = field(await openDetail(), "Mappings");
+    const mappings = field(await openDetail(), "Reads as");
     expect(mappings).toHaveTextContent("support: team/handbook");
     expect(mappings).toHaveTextContent("ops: mapped on no source");
     expect(within(mappings).getByText("more mappings than this page shows")).toBeInTheDocument();
+    expect(api.previewBotReadsAs).not.toHaveBeenCalled();
+  });
+
+  it("counts for a platform admin the items each principal of each mapping admits, as the dry run does", async () => {
+    signIn("platform_admin");
+    api.adminListBots.mockResolvedValue(
+      page([
+        bot({
+          reads_as: [
+            { label: "support", sources: [{ namespace: "team", name: "handbook" }] },
+            { label: "ops", sources: [] },
+          ],
+        }),
+      ]),
+    );
+    api.previewBotReadsAs.mockResolvedValue({
+      reads_as: [
+        {
+          label: "support",
+          sources: [
+            {
+              namespace: "team",
+              name: "handbook",
+              targets: [
+                { target: "group:support", items: 12 },
+                { target: "user:ann@example.com", items: 0, refused: "reads_as_person" },
+              ],
+            },
+          ],
+        },
+        { label: "ops", sources: [] },
+      ],
+      reads_as_complete: true,
+    });
+    render(<Bots />);
+    const reads = field(await openDetail(), "Reads as");
+    expect(await within(reads).findByText(/group:support \(12 items\)/)).toBeInTheDocument();
+    expect(reads).toHaveTextContent("user:ann@example.com (a person: admits nothing)");
+    expect(reads).toHaveTextContent("ops: mapped on no source");
+    expect(api.previewBotReadsAs).toHaveBeenCalledWith(
+      { org: "acme", name: "b1", labels: ["support", "ops"] },
+      expect.anything(),
+    );
+  });
+
+  it("offers a platform admin a retry when the counts cannot be read", async () => {
+    signIn("platform_admin");
+    api.adminListBots.mockResolvedValue(
+      page([bot({ reads_as: [{ label: "support", sources: [{ namespace: "team", name: "handbook" }] }] })]),
+    );
+    api.previewBotReadsAs.mockRejectedValueOnce(
+      new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "down" }),
+    );
+    api.previewBotReadsAs.mockResolvedValue({
+      reads_as: [
+        {
+          label: "support",
+          sources: [{ namespace: "team", name: "handbook", targets: [{ target: "group:support", items: 3 }] }],
+        },
+      ],
+      reads_as_complete: false,
+    });
+    render(<Bots />);
+    const reads = field(await openDetail(), "Reads as");
+    const alert = await within(reads).findByRole("alert");
+    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await within(reads).findByText(/group:support \(3 items\)/)).toBeInTheDocument();
+    expect(within(reads).getByText("more mappings than this page shows")).toBeInTheDocument();
   });
 
   it("shows an org admin a read-only quota and no Disable", async () => {

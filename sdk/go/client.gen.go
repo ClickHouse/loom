@@ -5132,6 +5132,12 @@ type Ratio = wire.Ratio
 // ReaderPolicy is a model used by Loom operations.
 type ReaderPolicy = wire.ReaderPolicy
 
+// ReadsAsLabel is a model used by Loom operations.
+type ReadsAsLabel = wire.ReadsAsLabel
+
+// ReadsAsTarget is a model used by Loom operations.
+type ReadsAsTarget = wire.ReadsAsTarget
+
 // ReasonCount is a model used by Loom operations.
 type ReasonCount = wire.ReasonCount
 

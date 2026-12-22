@@ -290,6 +290,8 @@ class BotInput(_Input):
     reads_as: list[str] = Field([], max_length=READS_AS_MAX_LABELS)
     # The groups whose membership it may check with identity.members_in, as `group:<id>`.
     audience_groups: list[str] = Field([], max_length=account_admin.MAX_AUDIENCE_GROUPS)
+    # Save nothing: answer what `reads_as` would read as (`_reads_as_dry_run`).
+    dry_run: bool = False
     replace: bool = False
     # Over a saved bot (replace, or a disabled one of the name): drop the flags and
     # attributes it carries that this body leaves out, which a save over it otherwise
@@ -330,9 +332,14 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     answers 422. A save answers 422 while people's consents to the bot are not ended in
     an org it changes: the org of a delegating bot it moves, creates again after a
     disable or saves without delegation, and the org it turns delegation on in. A
-    disable there revokes them."""
+    disable there revokes them.
+
+    With `dry_run` nothing is saved and no other field is checked: the answer is what the
+    `reads_as` labels would read as (`_reads_as_dry_run`)."""
     set_query_tag("admin.bots_create")  # this route is not under the transports
     await admit_org(info, input.org, "register a bot in")
+    if input.dry_run:
+        return await _reads_as_dry_run(info, input)
     if input.platform_admin:
         # A token that carries platform_admin must not mint itself a lasting
         # successor: a leaked token would become a permanent one.
@@ -407,6 +414,31 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             f"the bot {state}: send this again with replace, or use the key it carries"
         )
     return answer
+
+
+async def _reads_as_dry_run(info: AuthInfo | None, input: BotInput) -> dict[str, Any]:
+    """Each of the bot's `reads_as` labels, in its order, with each source within the
+    caller's org-wide view that maps it, and there each principal it maps to with how many
+    of the source's copies hold an access list naming it; a principal Loom knows as a
+    person is marked `reads_as_person`, as it admits nothing. `reads_as_complete` is false
+    when more sources map the labels than the answer lists, as `bots.list` tells it.
+    Labels that are no identity labels answer 422, and nothing is saved either way."""
+    try:
+        labels = account_admin.labels_checked(input.reads_as)
+    except ValueError as e:
+        raise _invalid(e) from None
+    set_current_auth(info)  # the org-wide view reads the bound caller
+    view = await bot_view.view_for(info, input.org)
+    hidden, scope, scope_params = bot_view.cut_of(view)
+    mapped, complete = await source_reads_as.preview(
+        input.org, labels, hidden=hidden, scope=scope, scope_params=scope_params
+    )
+    return {
+        "client_id": input.name,
+        "dry_run": True,
+        "reads_as": mapped,
+        "reads_as_complete": complete,
+    }
 
 
 class BotsListInput(_Input):

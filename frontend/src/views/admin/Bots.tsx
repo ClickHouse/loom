@@ -1,18 +1,29 @@
 /**
  * Users → Bots: each registered bot with its ceiling (the namespaces and roles it is
  * registered with), its flags as the server words them, its use, and in its detail what it
- * acts as, its audience groups, key, quota, identity mappings and delegations. An org admin
- * reads its own org's bots and a platform admin every org's. The server cuts the mappings,
- * use and delegations to every reader's view, and the roles to an org admin's (a platform
- * admin's list every role the bot is registered with), with no mark of what it leaves out,
- * so the column of use reads "Use within your view" for every reader. Only a platform admin
- * sets a quota or disables a bot.
+ * acts as, its audience groups, key, quota, what it reads as and its delegations. An org
+ * admin reads its own org's bots and a platform admin every org's. The server cuts the
+ * mappings, use and delegations to every reader's view, and the roles to an org admin's (a
+ * platform admin's list every role the bot is registered with), with no mark of what it
+ * leaves out, so the column of use reads "Use within your view" for every reader. Only a
+ * platform admin sets a quota or disables a bot, and reads, for each source that maps one
+ * of its identity labels, the principals it maps to and how many of the source's copies
+ * each admits.
  */
 import { Fragment, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
-import { adminDisableBot, adminListBots, type AdminBotRow, type AdminBotsPage, type WhoAmI } from "../../api";
+import {
+  adminDisableBot,
+  adminListBots,
+  previewBotReadsAs,
+  type AdminBotRow,
+  type AdminBotsPage,
+  type BotReadsAsPreview,
+  type WhoAmI,
+} from "../../api";
 import { ApiError } from "../../lib/errors";
+import { humanizeError } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
 import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import { useStore } from "../../lib/state";
@@ -282,9 +293,9 @@ function BotDetail({
           DASH
         )}
       </dd>
-      <dt className="text-text-muted">Mappings</dt>
+      <dt className="text-text-muted">Reads as</dt>
       <dd>
-        <Mappings bot={bot} page={page} />
+        <ReadsAs bot={bot} page={page} platform={platform} />
       </dd>
       <dt className="text-text-muted">Delegations</dt>
       <dd>
@@ -295,11 +306,13 @@ function BotDetail({
 }
 
 /** Each identity label the bot declares, with the sources within the reader's view that
- *  map it; a dash from a server a release behind, which lists the labels alone. */
-function Mappings({ bot, page }: { bot: AdminBotRow; page: AdminBotsPage }) {
+ *  map it; a dash from a server a release behind, which lists the labels alone. A platform
+ *  admin reads the dry run of the labels instead (`ReadsAsCounts`). */
+function ReadsAs({ bot, page, platform }: { bot: AdminBotRow; page: AdminBotsPage; platform: boolean }) {
   const mappings = bot.reads_as;
   if (page.use_window_s === undefined || mappings === undefined) return <>{DASH}</>;
   if (mappings.length === 0) return <>none</>;
+  if (platform) return <ReadsAsCounts bot={bot} labels={mappings.map((m) => m.label)} />;
   return (
     <div className="space-y-1">
       <ul className="space-y-1">
@@ -311,6 +324,69 @@ function Mappings({ bot, page }: { bot: AdminBotRow; page: AdminBotsPage }) {
         ))}
       </ul>
       {bot.reads_as_complete === false && <p className="text-xs text-text-muted">more mappings than this page shows</p>}
+    </div>
+  );
+}
+
+/** Each label with each source that maps it, and there each principal with how many of the
+ *  source's copies hold a list naming it: the dry run `loom bot create --reads-as … --dry-run`
+ *  prints, read when the detail opens. A principal Loom knows as a person admits nothing. */
+function ReadsAsCounts({ bot, labels }: { bot: AdminBotRow; labels: string[] }) {
+  const [preview, setPreview] = useState<BotReadsAsPreview | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [reads, setReads] = useState(0);
+  const asked = labels.join(",");
+  useAbortableEffect(
+    (signal, live) => {
+      setError(null);
+      previewBotReadsAs({ org: bot.org, name: bot.name, labels: asked.split(",") }, { signal })
+        .then((p) => {
+          if (live()) setPreview(p);
+        })
+        .catch((e) => {
+          if (live()) setError(e);
+        });
+    },
+    [bot.org, bot.name, asked, reads],
+  );
+  if (error)
+    return (
+      <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-danger">
+        <span>
+          Couldn't count what {bot.name} reads as: {humanizeError(error, { read: true })}
+        </span>
+        <Button type="secondary" htmlType="button" onClick={() => setReads((n) => n + 1)}>
+          Retry
+        </Button>
+      </div>
+    );
+  if (preview === null) return <span className="text-text-muted">Counting…</span>;
+  return (
+    <div className="space-y-1">
+      <ul className="space-y-1">
+        {preview.reads_as.map((m) => (
+          <li key={m.label}>
+            <span className="font-mono text-xs">{m.label}</span>
+            {m.sources.length ? (
+              <ul className="ml-4 space-y-1">
+                {m.sources.map((s) => (
+                  <li key={`${s.namespace}/${s.name}`}>
+                    {s.namespace}/{s.name}:{" "}
+                    {s.targets
+                      .map((t) =>
+                        t.refused ? `${t.target} (a person: admits nothing)` : `${t.target} (${t.items} items)`,
+                      )
+                      .join(", ")}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              ": mapped on no source"
+            )}
+          </li>
+        ))}
+      </ul>
+      {!preview.reads_as_complete && <p className="text-xs text-text-muted">more mappings than this page shows</p>}
     </div>
   );
 }

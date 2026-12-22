@@ -197,6 +197,48 @@ def test_a_bots_flags_are_registered_and_answered_as_the_listing_shows_them(
     assert len(saved) == 3
 
 
+def test_a_bot_dry_run_answers_what_its_labels_read_as_and_saves_nothing(
+    calls, monkeypatch
+) -> None:
+    """Fails when `bots.create` with `dry_run` saves a bot, checks the fields a save
+    needs, or answers its labels other than as the dry run counts them in the caller's
+    view."""
+    from server.knowledge.app import source_reads_as
+
+    asked: list[tuple[str, list[str], Any]] = []
+    rows = [{"label": "support-desk", "sources": []}]
+
+    async def view_for(info: Any, org: str) -> str:
+        return "the-view"
+
+    async def preview(org: str, labels: list[str], *, view: Any) -> tuple[list[Any], bool]:
+        asked.append((org, list(labels), view))
+        return rows, False
+
+    monkeypatch.setattr(bot_view, "view_for", view_for)
+    monkeypatch.setattr(source_reads_as, "preview", preview)
+    c = _client()
+    # No key, trust or role: a dry run saves nothing, so needs none of them.
+    body = {
+        "name": "desk",
+        "org": "acme",
+        "namespace_roles": [],
+        "reads_as": ["support-desk"],
+        "dry_run": True,
+    }
+    out = c.post("/v1/admin/bots.create", json=body).json()
+    assert out == {
+        "client_id": "desk",
+        "dry_run": True,
+        "reads_as": rows,
+        "reads_as_complete": False,
+    }
+    assert asked == [("acme", ["support-desk"], "the-view")]
+    r = c.post("/v1/admin/bots.create", json={**body, "reads_as": ["Support"]})
+    assert r.status_code == 422 and len(asked) == 1
+    assert not calls
+
+
 def test_a_dry_run_adopt_writes_nothing(calls) -> None:
     body = {"domain": "acme.io", "skip": ["ci-bot@acme.io"]}
     out = _client().post("/v1/admin/sso.adopt", json=body).json()
