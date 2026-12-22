@@ -289,7 +289,7 @@ def absorb(request: Request, say: Say = print, stop: Callable[[], bool] = lambda
     done = cc.recorded(dst, target.database, absorb_id)
     if not done:
         _refuse_unheld(request.orgs, held_there, source)
-    fence = _Fence((src, source.database), (dst, target.database), held_there, say)
+    fence = _Fence((src, source.database), (dst, target.database), held_there, pg_side is None, say)
     landed = _move_row(dst, target.database, absorb_id, "target")
     if landed and landed["state"] == "moved":
         # The cutover ran: copying again would bring the source's fence along with it. An
@@ -805,13 +805,13 @@ class _PgSide:
     def mode_state(self) -> tuple[list[str], list[str], bool]:
         """The first Postgres-mode boot's one-time steps open on the source's Postgres and on
         this deployment's (`_ch.open_mode_steps`), and whether a boot sealed the source's
-        memory rows stored plain (`content_keys.MARKED`)."""
+        memory rows stored plain (`content_keys.SEALED_MARK`)."""
         from server.cli._ch import open_mode_steps
-        from server.core.content_keys import MARKED
+        from server.core.content_keys import SEALED_MARK
 
         async def both(there: Any, here: Any) -> tuple[list[str], list[str], bool]:
             steps = await open_mode_steps(there), await open_mode_steps(here)
-            return (*steps, bool(await there.fetchval(MARKED)))
+            return (*steps, bool(await there.fetchval(SEALED_MARK)))
 
         got: tuple[list[str], list[str], bool] = self._run(both)
         return got
@@ -1302,6 +1302,9 @@ class _Fence:
     there: tuple[Any, str]  # the source's client, its database
     here: tuple[Any, str]  # this deployment's
     held_there: list[str]  # every org the source holds
+    # Whether the source keeps its own org directory, as under the ClickHouse authority
+    # (`org_admins.local`): under the Postgres authority nothing reads its ClickHouse copy.
+    directory: bool
     say: Say = print
 
     def write(self, landed: dict[str, Any], orgs: list[str]) -> None:
@@ -1309,11 +1312,12 @@ class _Fence:
         absorbed org, which the source's own org directory suspends. An org left counts
         unless it is suspended there and held here, given by an earlier absorb: one
         suspended for another reason keeps its rows where they are served from, and an
-        active one in its directory with no namespace yet counts too. A rerun after a crash
-        between the target's record and this finishes it. A rerun after the source was
-        recorded `copied` judges the absorbed orgs as well, so one reactivated there keeps
-        it serving, and fences it whole once no org is left, unless it was released since;
-        a source fenced whole or released stays as it is."""
+        active one in its directory with no namespace yet counts too; under the Postgres
+        authority the source has no directory, and every org it holds is absorbed. A rerun
+        after a crash between the target's record and this finishes it. A rerun after the
+        source was recorded `copied` judges the absorbed orgs as well, so one reactivated
+        there keeps it serving, and fences it whole once no org is left, unless it was
+        released since; a source fenced whole or released stays as it is."""
         from server.cli import consolidate_ch as cc
 
         (src, database), (dst, here_db), say = self.there, self.here, self.say
@@ -1322,7 +1326,7 @@ class _Fence:
             written["state"] != "copied" or _released_since(src, database, written["updated_at"])
         ):
             return
-        states = _directory_states(src, database)
+        states = _directory_states(src, database) if self.directory else {}
         active = [o for o, row in states.items() if row["state"] == "active"]
         judged = [
             o

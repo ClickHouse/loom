@@ -466,9 +466,11 @@ instead of replacing:
   partition worker's statements, and keeps the drops off until it commits. Each sequence
   is raised to the source's value, never lowered. The security mirror's deliveries hold
   the last pass back whatever org they name. A source of this shape is absorbed whole:
-  off a cell it keeps no org directory, so it could not refuse the orgs it gave away. A
-  ClickHouse-only source moves up to this shape first: building an org's Postgres rows
-  from ClickHouse is the authority switch's work, not the absorb's.
+  off a cell it keeps no org directory, so it could not refuse the orgs it gave away,
+  and the fence reads none: nothing under this authority reads the ClickHouse
+  `loom.org_directory` a move copied. A ClickHouse-only source moves up to this shape
+  first: building an org's Postgres rows from ClickHouse is the authority switch's work,
+  not the absorb's.
 - **The caches.** The landing ends as a write of the orgs' grants does
   (`grant_cache.changed` for each kind, and under the Postgres authority a bump of the
   orgs' cache generations with its notices), so this deployment's processes serve the

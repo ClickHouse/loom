@@ -8,6 +8,7 @@ import dataclasses
 import json
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from server.cli import consolidate_ch as cc
 from server.cli import consolidate_pg as cp
 from server.cli.secrets import SEALED
 from server.identity.store.deployment_moves import MOVE_COLUMNS
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, migration_client
 
 SCHEMA = Path(__file__).resolve().parents[2] / "schemas" / "schema.sql"
 # Org tables keyed across orgs whose rows an absorb may still append: why each is safe.
@@ -421,13 +423,13 @@ class _Source:
         orgs: list[str],
         directory: dict[str, str],
         moved: str | None = None,
-        released: bool = False,
+        released_at: datetime | None = None,
     ) -> None:
         from server.auth.local_orgs import COLUMNS
 
         self.orgs = orgs
         self.moved = moved  # the state of the absorb's source row, if it has one
-        self.released = released  # a source row released since that row
+        self.released_at = released_at  # when a source row of it was released, if one was
         self.rows = {
             o: {c: None for c in COLUMNS}
             | {"org": o, "state": state, "version": 3, "origin": "admin", "display_name": o}
@@ -439,9 +441,10 @@ class _Source:
         from server.auth.local_orgs import COLUMNS
 
         if "deployment_moves" in sql and "'released'" in sql:
-            found = [(int(self.released),)]
+            since = (parameters or {})["since"]
+            found = [(int(self.released_at is not None and self.released_at >= since),)]
         elif "deployment_moves" in sql:
-            row = {**_LANDED, "state": self.moved}
+            row = {**_LANDED, "state": self.moved, "updated_at": _RECORDED}
             found = [tuple(row[c] for c in MOVE_COLUMNS)] if self.moved else []
         elif "org_directory" in sql:
             found = [tuple(r[c] for c in COLUMNS) for r in self.rows.values()]
@@ -458,6 +461,8 @@ class _Source:
         )
 
 
+# When the absorb's source row was written.
+_RECORDED = datetime(2030, 1, 1, tzinfo=UTC)
 _LANDED = {
     "move_id": "absorb:d1:initech",
     "role": "target",
@@ -484,8 +489,12 @@ class _Here:
         return argparse.Namespace(result_rows=held)
 
 
-def _fence(src: _Source, orgs: list[str], here: tuple[str, ...] = ()) -> None:
-    fence = instance_absorb._Fence((src, "loom"), (_Here(list(here)), "loom"), src.orgs)
+def _fence(
+    src: _Source, orgs: list[str], here: tuple[str, ...] = (), postgres: bool = False
+) -> None:
+    fence = instance_absorb._Fence(
+        (src, "loom"), (_Here(list(here)), "loom"), src.orgs, directory=not postgres
+    )
     fence.write(_LANDED, orgs)
 
 
@@ -520,7 +529,7 @@ def test_a_source_that_keeps_an_org_suspends_only_the_orgs_it_gave_away() -> Non
 def test_a_source_fenced_or_released_once_is_not_fenced_again(state: str) -> None:
     src = _Source(["initech"], {}, moved=state)
     row = instance_absorb._move_row(src, "loom", _LANDED["move_id"], "source")
-    assert row == {**_LANDED, "state": state}
+    assert row == {**_LANDED, "state": state, "updated_at": _RECORDED}
     _fence(src, ["initech"])
     assert src.inserts == {}
 
@@ -560,9 +569,20 @@ def test_an_absorbed_org_reactivated_there_keeps_the_source_serving_on_a_rerun()
 def test_a_source_released_since_it_was_recorded_copied_is_not_fenced_by_a_rerun() -> None:
     """Another absorb fenced the source whole and the operator released it: a rerun of
     this absorb, with no org left there, keeps it serving."""
-    src = _Source(["initech"], {"initech": "suspended"}, moved="copied", released=True)
+    released_at = _RECORDED + timedelta(minutes=5)
+    src = _Source(["initech"], {"initech": "suspended"}, moved="copied", released_at=released_at)
     _fence(src, ["initech"], here=("initech",))
     assert src.inserts == {}
+
+
+def test_a_release_before_the_source_was_recorded_copied_leaves_a_rerun_to_fence_it() -> None:
+    """The source was released once before this absorb, by an earlier move: that release
+    gave nothing back after this absorb, so a rerun with no org left fences it whole."""
+    released_at = _RECORDED - timedelta(days=1)
+    src = _Source(["initech"], {"initech": "suspended"}, moved="copied", released_at=released_at)
+    _fence(src, ["initech"], here=("initech",))
+    (moved,) = src.inserts["deployment_moves"]
+    assert (moved["role"], moved["state"]) == ("source", "moved")
 
 
 def test_an_org_in_the_source_s_directory_with_no_namespace_keeps_it_serving() -> None:
@@ -572,6 +592,42 @@ def test_an_org_in_the_source_s_directory_with_no_namespace_keeps_it_serving() -
     _fence(src, ["initech"])
     (row,) = src.inserts["deployment_moves"]
     assert row["state"] == "copied"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_a_release_counts_from_when_the_source_was_recorded_copied_on_the_table() -> None:
+    """`_released_since` on the table's own definition: a source row released before the
+    absorb's `copied` record leaves a rerun to fence the source, one released since, at the
+    same key as a later version, keeps it serving."""
+
+    def released(*rows: str) -> bool:
+        insert = (
+            "INSERT INTO loom.deployment_moves (move_id, role, state, updated_at) VALUES "
+            + ", ".join(rows)
+        )
+        client = migration_client(LocalCH(ddl("deployment_moves"), insert))
+        return instance_absorb._released_since(client, "loom", _RECORDED)
+
+    assert not released("('m1', 'source', 'released', '2029-12-31 00:00:00')")
+    assert released("('m1', 'source', 'released', '2030-01-01 00:05:00')")
+    # Fenced again after the release: the later version is the row.
+    assert not released(
+        "('m1', 'source', 'released', '2030-01-01 00:05:00')",
+        "('m1', 'source', 'moved', '2030-01-01 00:06:00')",
+    )
+
+
+def test_under_the_postgres_authority_the_source_s_clickhouse_directory_keeps_nothing_serving() -> (
+    None
+):
+    """Under the Postgres authority nothing reads the source's ClickHouse org directory,
+    which a move copied: an org active only there serves nothing, so the absorb of every
+    org the source holds fences it whole and suspends nothing."""
+    src = _Source(["initech"], {"newco": "active"})
+    _fence(src, ["initech"], postgres=True)
+    (moved,) = src.inserts["deployment_moves"]
+    assert (moved["role"], moved["state"]) == ("source", "moved")
+    assert "org_directory" not in src.inserts
 
 
 def test_the_bot_filter_binds_any_number_of_names_held_here() -> None:
