@@ -422,6 +422,121 @@ async def test_a_retried_module_whose_pass_stops_after_its_apply_runs_whole_next
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("second", ["skips", "applies", "fails"])
+async def test_a_module_an_overlapping_pass_left_owed_in_full_stays_owed_past_a_move(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, second: str
+) -> None:
+    """`b` changes `svc/go.mod` and `svc` fails, owed a retry from `a` with the watermark at
+    `b`. Two passes then run at once, as where no lease keeps them apart (the ClickHouse
+    authority): one retries `svc` at `b`, the other targets `d`, which puts `a`'s `go.mod`
+    back (and adds `svc/new.go` where its run of `svc` applies or fails), and reads the key
+    while the first builds. The first owes `svc` in full, applies `b`'s build of
+    `svc/old.go` at the watermark's own commit, an apply no claim marks, and stops before
+    its move. The second runs `svc` from `a`, which finds nothing to build, applies
+    `new.go` alone, or fails, and its claim finds `svc` owed in full: no run of it built
+    `svc` in full, so its move leaves `svc` owed so, and `old.go`, whose rows hold `b`'s
+    build, marked stale. The next pass runs `svc` in full, and the file reads current."""
+    from server.code.app.index.entry_lock import tier_rows
+
+    org, ns = unique_org("scip-go-overlap"), "code-go-overlap"
+    repo = await _repo()
+    a, b, d = (n * 40 for n in "abd")
+    mod, old, new = "svc/go.mod", "svc/old.go", "svc/new.go"
+    added = [] if second == "skips" else [new]
+    windows = {(a, b): [mod], (a, d): added, (b, d): [mod, *added]}
+    files_at = {b: [old], d: [old, *added]}
+    _fast_tier_writes(ch_client, org, ns, [old], _ago(180))
+    await apply_delta(
+        repo, org, ns, ScipDelta(commit=a, files=[_symbol_file(old, "old.a")]), tier="go"
+    )
+    key = go_worker.WATERMARK
+    await _tiers_ran(repo, org, ns, _ago(120), [key], monkeypatch, commit=a)
+    failing = {b}  # the heads at which `svc` fails to build
+    first_built, second_built, first_stopped = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    overlap = False
+    runs: list[tuple[str, str, list[str]]] = []
+
+    async def harness(co: Path, base: str, head: str, out: Path, modules: list[str], cfg: Any):
+        runs.append((base, head, list(modules)))
+        if overlap and head == b:  # the first pass, until the second has read the key
+            first_built.set()
+            await asyncio.wait_for(second_built.wait(), 30)
+        elif overlap and head == d:  # the second, until the first has stopped
+            second_built.set()
+            await asyncio.wait_for(first_stopped.wait(), 30)
+        whole = base == "--full" or mod in windows[base, head]
+        paths = files_at[head] if whole else [p for p in windows[base, head] if p != mod]
+        if not paths:
+            (out / "svc.skip").touch()
+            return Unmasked(b"skip svc (no Go change in window)\n")
+        if head in failing:
+            return Unmasked(b"skip svc: scip-go failed: x\n")
+        files = [_symbol_file(p, f"{Path(p).stem}.{head[0]}").model_dump() for p in paths]
+        (out / "svc.json").write_text(
+            json.dumps({"delta_version": 1, "commit": head, "files": files})
+        )
+        return Unmasked(b"done svc\n")
+
+    async def changed(co: Path, base: str, head: str, *, deleted_only: bool = False) -> list[str]:
+        return [] if deleted_only else windows[base, head]
+
+    monkeypatch.setattr(go_worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
+    monkeypatch.setattr(go_worker, "git", AsyncMock())
+    monkeypatch.setattr(go_worker, "_run_harness", harness)
+    monkeypatch.setattr(go_worker, "_module_dirs", AsyncMock(return_value=["svc"]))
+    monkeypatch.setattr(go_worker, "_workspace_dirs", AsyncMock(return_value=[]))
+    monkeypatch.setattr(go_worker, "_changed_paths", changed)
+    monkeypatch.setattr(go_worker, "_tracked_files", AsyncMock(return_value=[mod, old]))
+    cfg = repo_config(org=org, namespace=ns, scip_producer="go")
+
+    async def native_pass(head: str) -> bool:
+        await repo.set_state(org, ns, "git_head", head)
+        async with tier_rows(key, org, ns):  # as `run_tier` runs each entry
+            return await go_worker._run_repo(repo, cfg, go_worker.CodeScipGoDeltaResult())
+
+    with pytest.raises(TierDegraded):
+        await native_pass(b)
+    assert await repo.get_state(org, ns, go_worker.RETRY) == json.dumps({"svc": a})
+    failing, overlap = ({d} if second == "fails" else set()), True
+    if added:
+        _fast_tier_writes(ch_client, org, ns, added, _ago(30))  # `d` adds `new.go`
+    move = go_worker._move_watermark
+
+    async def stopped(repo: CodeRepo, cfg: Any, target: str, *args: Any) -> None:
+        if target == b:  # the first pass stops after its apply
+            raise TimeoutError("move")
+        await move(repo, cfg, target, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(go_worker, "_move_watermark", stopped)
+        first = asyncio.create_task(native_pass(b))
+        await asyncio.wait_for(first_built.wait(), 30)  # it read its target and the key
+        later = asyncio.create_task(native_pass(d))
+        with pytest.raises(TimeoutError, match="move"):
+            await first
+        assert await repo.get_state(org, ns, go_worker.RETRY) == json.dumps({"svc": ""})
+        assert await _names(repo, org, ns, old) == {"old.b"}
+        first_stopped.set()
+        if second == "fails":
+            with pytest.raises(TierDegraded):
+                await later
+        else:
+            assert await later
+    assert (a, d, ["svc"]) in runs
+    assert await repo.get_state(org, ns, key) == d
+    assert await repo.get_state(org, ns, go_worker.RETRY) == json.dumps({"svc": ""})
+    assert await _names(repo, org, ns, old) == {"old.b"}
+    assert await repo.scip_stale_paths(org, ns, [old]) == {old}
+    failing, overlap = set(), False
+    assert await native_pass(d)
+    assert ("--full", d, ["svc"]) in runs
+    assert await _names(repo, org, ns, old) == {"old.d"}
+    assert await repo.get_state(org, ns, go_worker.RETRY) == ""
+    assert await repo.scip_stale_marks(org, ns, "go") == set()
+    assert await repo.scip_stale_paths(org, ns, [old, *added]) == set()
+
+
+@pytest.mark.asyncio
 async def test_a_retry_that_skips_the_document_of_a_marked_file_keeps_it_stale(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

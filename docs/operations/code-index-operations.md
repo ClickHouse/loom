@@ -3433,7 +3433,11 @@ applied, whose run the refusal holds. A pass writes the key only once it holds t
 rows, so one that another pass superseded while it built writes none, and it keeps a full
 run's base the key holds for a module it would run from a commit: the pass that wrote it
 may have stopped after an apply no claim marks, as a retry's at the watermark's own
-commit is.
+commit is, and a run from the commit this pass read for the module does not answer for
+the rows that apply wrote. Unless a run of the pass builds that module in full, the pass
+marks the module's files with rows stale before its move, as a full run marks a module
+it did not build, and leaves the module owed in full after it: the next pass builds it
+whole and ends the marks.
 A batch whose apply or move fails marks each file its delta names stale at its commit
 and gives the key up before it is recorded failed, so a later native move does not read
 those rows current; a later delta that applies a file ends its mark. While the key still

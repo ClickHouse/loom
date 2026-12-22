@@ -4291,8 +4291,10 @@ async def test_a_pass_keeps_the_full_run_base_a_stopped_pass_left_in_the_key(
     """`svc` and `lib` are owed from `a`, the branch at the watermark `b`. While `p` builds,
     `q` runs both at `b`, owes both in full, applies their deltas and stops before its
     move: an apply of the watermark's commit, which no claim marks (`name_pass_apply`).
-    `p`'s claim finds the watermark unmoved; `svc` fails in `p` and `lib` builds. `svc`'s
-    rows hold `q`'s build, so the key `p` leaves owes it in full, not from `a`."""
+    `p`'s claim finds the watermark unmoved; `svc` fails in `p` and `lib` builds from `a`.
+    The rows of both hold `q`'s build, and the key does not say at which commit `q` applied
+    them, so the key `p` leaves owes both in full: `svc` not from `a`, and `lib` past `p`'s
+    move too (`_keep_taken`)."""
     import asyncio
 
     from server.code.app.index.scip_delta import ScipApplyStats
@@ -4327,4 +4329,4 @@ async def test_a_pass_keeps_the_full_run_base_a_stopped_pass_left_in_the_key(
         "server.code.app.index.scip_delta.apply_delta", AsyncMock(return_value=ScipApplyStats())
     )
     assert await _native_pass(repo, cfg) == "TierDegraded"  # `svc` failed in `p`
-    assert json.loads(state[w.RETRY]) == {"svc": ""} and state[w.WATERMARK] == b
+    assert json.loads(state[w.RETRY]) == {"svc": "", "lib": ""} and state[w.WATERMARK] == b
