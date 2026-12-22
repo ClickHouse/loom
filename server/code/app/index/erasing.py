@@ -99,8 +99,10 @@ async def _pass_begun_before(recorded: datetime) -> str:
     process: there, the pass a restarted supervisor is running may be on a pod this
     process cannot see, and only a deployment that runs every worker in this process can
     rule it out, so the row keeps the deadline hold until that deadline is past.
-    A worker held for an LLM (`needs_llm` under LOOM_LLM_PROVIDER=none) holds nothing,
-    row or no row: its supervisor starts no pass of it.
+    A worker held for an LLM (`needs_llm` under LOOM_LLM_PROVIDER=none, as this process
+    reads it) holds nothing, row or no row: no supervisor that reads `none` starts a pass
+    of it. A pass begun before `none`, or one another process starts once it has applied
+    an LLM configuration this process has not, is left to `verify.residue`.
     A status store that cannot be read refuses, retryably, since nothing is then known."""
     from server.workers import registry, status_store
 

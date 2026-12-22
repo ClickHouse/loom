@@ -2869,8 +2869,9 @@ has a gold question set; it is never run in CI, whose embedder is fake
   the erasure; once it has given up, repeat the request. This is best effort: a statement
   already sent, a writer of an older build, or a `code_summary` pass begun before `none`
   was in force on the process that runs the purge (on a server, also one on a workers
-  pod that has not applied it yet) can still write the namespace, and `verify.residue`
-  then fails the saga so it is repeated.
+  pod that has not applied it yet, or one a workers pod starts once it has applied an
+  LLM configuration that process has not) can still write the namespace, and
+  `verify.residue` then fails the saga so it is repeated.
 
 ## When a tier fails
 

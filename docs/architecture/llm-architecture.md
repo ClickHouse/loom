@@ -1115,8 +1115,9 @@ effect writes what it extracted without the durability check, which fails open, 
 verifier model.
 
 A code-index purge does not wait on `code_summary` while it is held: a card or tombstone
-that a pass begun before `none` took effect still writes to the namespace being erased
-fails `verify.residue`, and the saga is repeated
+that a pass begun before `none` took effect, or one another process starts once it has
+applied an LLM configuration the purge's process has not, still writes to the namespace
+being erased fails `verify.residue`, and the saga is repeated
 ([code-index operations](../operations/code-index-operations.md)).
 
 A held worker runs no pass that could end the failure streak its last passes left, so
