@@ -9,10 +9,11 @@ once expiry covers its window; its TTL, past the longest receipt retention the s
 accepts, is the outer bound, so expiry covers its window first whatever the retention is
 later raised to. Each insert goes without a deduplication token
 (`CHClient.execute(dedup=False)`), and the delete runs only once a read finds each month's
-receipts all marked."""
+receipts, those stamped before its first insert, all marked."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from server.core.ch import (
@@ -22,6 +23,7 @@ from server.core.ch import (
     sequential_reads,
     statement_timeout,
 )
+from server.core.datetimes import naive_utc_now_seconds as _now
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import current_saga
 from server.insights.domain.audit_chain import (
@@ -33,6 +35,13 @@ from server.insights.domain.audit_chain import (
 )
 from server.settings.catalog import receipt_retention_cap_days
 
+# A month's markers are written and checked up to this many times, the later runs a second
+# and then two seconds apart: a run marks a receipt that an async insert landed after the
+# insert before it, and a self-hosted replica that had not fetched the markers' part when
+# the check read it has fetched it by then.
+MARK_ATTEMPTS = 3  # not a setting: covers inserts in flight and replica lag, not a load
+MARK_RETRY_S = 1.0
+
 
 class ReceiptStreamUnknown(RuntimeError):
     """The migration ledger names no start for the receipt stream: no receipt is deleted
@@ -40,8 +49,8 @@ class ReceiptStreamUnknown(RuntimeError):
 
 
 class MarkersShort(RuntimeError):
-    """A month's receipts that the delete removes include one no erased marker names: no
-    receipt is deleted while one of them has no marker."""
+    """A month's receipts that the delete removes include one no erased marker names after
+    the month's last attempt: no receipt is deleted while one of them has no marker."""
 
 
 def _months_sql(table: str, where: str) -> str:
@@ -72,14 +81,44 @@ def _insert_sql(table: str, where: str) -> str:
     )
 
 
+def _key(record_hash: str) -> str:
+    """A record hash's first 128 bits, the key the check's sets hold: 16 bytes where the hex
+    text takes 64, and two receipts' keys match only by a collision of SHA-256 cut to 128
+    bits."""
+    return f"reinterpretAsUInt128(unhex(substring({record_hash}, 1, 32)))"
+
+
 def _unmarked_sql(table: str, where: str) -> str:
-    """How many receipts of one month of `table` that `where` takes no erased marker of
-    that month (the markers' partition) names, whatever duplicates a retried step wrote."""
+    """How many receipts of one month of `table` that `where` takes, stamped before the
+    month's first insert (`marker_to`), no erased marker of that month (the markers'
+    partition) names, whatever duplicates a retried step wrote. The markers read are
+    those of the scope's receipts, so the sets the check holds are bounded by the scope's
+    month, not by every erasure's markers of that month."""
+    scope = f"{_month_sql(table, where)} AND ts < {{marker_to:DateTime}}"
     return (
-        f"SELECT count() AS unmarked {_month_sql(table, where)} AND {RECEIPT_HASH_SQL} "
-        f"NOT IN (SELECT record_hash FROM {MARKERS} WHERE stream = 'receipts' "
-        "AND reason = 'erased' AND toYYYYMM(record_ts) = {marker_month:UInt32})"
+        f"SELECT count() AS unmarked {scope} AND {_key(RECEIPT_HASH_SQL)} NOT IN ("
+        f"SELECT {_key('record_hash')} FROM {MARKERS} WHERE stream = 'receipts' "
+        "AND reason = 'erased' AND toYYYYMM(record_ts) = {marker_month:UInt32} "
+        f"AND {_key('record_hash')} IN (SELECT {_key(RECEIPT_HASH_SQL)} {scope}))"
     )
+
+
+async def _mark_month(ch: _CHClient, table: str, where: str, month: dict[str, Any]) -> int:
+    """Writes one month's markers and counts the receipts its check finds unmarked, up to
+    `MARK_ATTEMPTS` times while one is: the count after the last attempt."""
+    for attempt in range(MARK_ATTEMPTS):
+        if attempt:
+            await asyncio.sleep(MARK_RETRY_S * attempt)
+        await ch.execute(
+            _insert_sql(table, where), params=month, settings=QUORUM_SETTINGS, dedup=False
+        )
+        # A read, not the insert's rows written: chDB's summary of a command has none.
+        checked = await ch.query_one(_unmarked_sql(table, where), params=month)
+        assert checked is not None  # an aggregate with no GROUP BY answers one row
+        unmarked = int(checked["unmarked"])
+        if not unmarked:
+            break
+    return unmarked
 
 
 async def mark_erased(
@@ -90,10 +129,13 @@ async def mark_erased(
     before it: one quorum insert per month that holds such a receipt, each under the
     delete's deadline class, so the marking of a large scope is bounded by its largest
     month. Each statement decides which receipts are marked, so none reads the query
-    condition cache, and every read is sequentially consistent, so a month's check sees
-    the quorum insert it follows whichever replica answers it. Raises when the stream's
-    start cannot be read, an insert fails or the check after it finds a receipt of its
-    month unmarked (`MarkersShort`), so the delete never runs unmarked."""
+    condition cache. After each insert, a sequentially consistent read checks the month's
+    receipts: on SharedMergeTree and a single server it sees the insert it follows, while
+    on a self-hosted ReplicatedMergeTree it waits only for inserts sent with
+    `insert_quorum_parallel = 0`, so it can reach a replica that lacks the markers; the
+    month's later attempts (`_mark_month`) wait that out. Raises when the stream's start
+    cannot be read, an insert fails or the month's last check still finds a receipt
+    unmarked (`MarkersShort`), so the delete never runs unmarked."""
     ch = ch or _default_client()
     with statement_timeout(class_timeout_s("ddl")), decision_reads(), sequential_reads():
         start = stream_start(await ch.query_one(RECEIPTS_FROM_SQL))
@@ -107,12 +149,11 @@ async def mark_erased(
         }
         months = await ch.query_all(_months_sql(table, where), params=bound)
         for row in months:
-            month = {**bound, "marker_month": int(row["m"])}
-            await ch.execute(
-                _insert_sql(table, where), params=month, settings=QUORUM_SETTINGS, dedup=False
-            )
-            # A read, not the insert's rows written: chDB's summary of a command has none.
-            checked = await ch.query_one(_unmarked_sql(table, where), params=month)
-            unmarked = int(checked["unmarked"]) if checked else None  # no row: not checked
-            if unmarked != 0:
+            # The check takes the receipts stamped before the month's first insert. One
+            # written later lies in a window no seal holds yet, as a window is sealed
+            # `audit_checkpoint_grace_seconds` after it closes, so the delete may take it
+            # unmarked; a reader still active cannot keep the step from finishing.
+            month = {**bound, "marker_month": int(row["m"]), "marker_to": _now()}
+            unmarked = await _mark_month(ch, table, where, month)
+            if unmarked:
                 raise MarkersShort(f"unmarked receipts of {table} in {row['m']}: {unmarked}")

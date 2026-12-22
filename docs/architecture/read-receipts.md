@@ -1830,19 +1830,30 @@ receipt removed, altered or moved across windows after its window closed is a br
   re-verify that finds none reads nothing more. The markers are one quorum insert per
   month that holds such receipts, each under the delete's deadline class, so marking a
   large scope is bounded by its largest month; the predicates compare lower-cased columns
-  with `IN`, so the marker's select uses the same `_lc` indexes as the delete. Each
-  insert goes without a deduplication token: a token names each block by its index, so a
-  retry after a cut attempt would drop as many of its own blocks, whatever rows they
-  hold, while without one the retry writes every marker again and the recount's distinct
-  set absorbs the duplicates. After each insert a sequentially consistent read counts
-  the month's receipts in the scope whose hash no `erased` marker of that month holds;
-  it reads the tables, not the insert's rows written, which Loom Lite's engine does not
-  report. A failed insert, a count above zero, or a ledger that names no start for the
-  receipt stream fails the step before the delete. Only receipts from the receipt
-  stream's start (migration 345's apply time, bound as a value) are marked. The verifier
-  deletes a marker once the `expired` marker covers its window; its TTL, two days past
-  the longest retention `retention_read_receipts_days` accepts, is the outer bound, so
-  the `expired` marker covers its window first whatever the retention is later raised to.
+  with `IN`, so the marker's select uses the same `_lc` indexes as the delete. Each insert
+  goes without a deduplication token: a token names each block by its index, so a retry
+  after a cut attempt would drop as many of its own blocks, whatever rows they hold, while
+  without one the retry writes every marker again and the recount's distinct set absorbs
+  the duplicates. After each insert a read counts the month's receipts in the scope,
+  stamped before the month's first insert, whose hash no `erased` marker of that month
+  holds. It reads the tables, not the insert's rows written, which Loom Lite's engine does
+  not report, and only the markers of the scope's receipts, keyed by each hash's first 128
+  bits, so the sets it holds grow with the scope's month, not with what other erasures
+  marked that month. A receipt stamped later lies in a window no seal holds yet (a window
+  is sealed `audit_checkpoint_grace_seconds` after it closes), and the delete may take it
+  unmarked, so a reader still active cannot keep the step from finishing. The read is
+  sequentially consistent: on SharedMergeTree and a single server it sees the insert it
+  follows, while a self-hosted ReplicatedMergeTree replica may not have fetched the
+  markers yet ([read-your-writes](clickhouse.md#read-your-writes)). So a month's insert
+  and check run up to three times, a second and then two seconds apart: a later run marks
+  a receipt an async insert landed after the insert before it, and finds the markers on
+  such a replica. A failed insert, a count above zero after the month's last run, or a
+  ledger that names no start for the receipt stream fails the step before the delete. Only
+  receipts from the receipt stream's start (migration 345's apply time, bound as a value)
+  are marked. The verifier deletes a marker once the `expired` marker covers its window;
+  its TTL, two days past the longest retention `retention_read_receipts_days` accepts, is
+  the outer bound, so the `expired` marker covers its window first whatever the retention
+  is later raised to.
 
 ## Rolling upgrades
 
