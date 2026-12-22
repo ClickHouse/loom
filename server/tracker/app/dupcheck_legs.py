@@ -6,7 +6,7 @@ HTTP status, an open breaker, a refused statement). The vector leg's model call 
 be held for its endpoint (`ModelEndpointInsecure`) or refused by the deployment's
 configuration: a Loom error of category `configuration`, such as `GATEWAY_REQUIRED`, or
 the embedder's refused key or unknown model, which the transports answer as
-PROVIDER_REFUSED. `classify` turns the failure into a short reason code, a fixed message
+`PROVIDER_REFUSED`. `classify` turns the failure into a short reason code, a fixed message
 (never the upstream text, which may carry SQL or a URL) and whether the failure is
 transient. The deadline is the op's latency budget, started when the call arrives; a
 retry runs only inside it.
@@ -114,7 +114,7 @@ def _configuration_code(x: BaseException) -> str:
     """The code of an error only an operator's change ends, else '': a Loom error that says
     it is category `configuration` and not retryable (the class the errors reference
     prints, or the error's own), or a provider's 401 or 404 as the embedder raises it
-    (`ConfigurationRefused`), which the transports answer as PROVIDER_REFUSED."""
+    (`ConfigurationRefused`), which the transports answer as `PROVIDER_REFUSED`."""
     if isinstance(x, ConfigurationRefused):
         if x.response.status_code not in _PROVIDER_CONFIGURATION_STATUS:
             return ""

@@ -20,7 +20,7 @@ import pytest
 
 import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
-from server.clients._http_errors import configuration_refusal
+from server.clients._http_errors import configuration_refusal, raise_for_status_with_detail
 from server.core.errors import (
     AssistantUpstreamError,
     EgressRefused,
@@ -1574,23 +1574,11 @@ async def test_a_vector_leg_held_for_its_endpoint_degrades_the_check_unretried(
     from its other legs, the leg degraded with the hold's own reason and not retried (a
     second try is held again), and `epistemic` says `degraded`. The hold is logged where
     it is held, once a minute, not as the leg's outage on every request."""
-    from server.tracker.app.embed_index import CatchUp
-
     s = _Src()
     _wire(monkeypatch, s)
-    monkeypatch.setattr(settings, "tracker_similar_vector_leg", True, raising=False)
-    monkeypatch.setattr(settings, "tracker_dupcheck_leg_retry_delay_ms", 0, raising=False)
-    tries = {"n": 0}
-
-    async def held(repo, input, q, item):
-        tries["n"] += 1
-        raise ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0)
-
-    async def no_catch_up(*a, **k):
-        return CatchUp(status="skipped")
-
-    monkeypatch.setattr(tsim, "_vector_query", held)
-    monkeypatch.setattr(tsim, "_vector_catch_up", no_catch_up)
+    tries = _refusing_vector_leg(
+        monkeypatch, ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0)
+    )
     degradations.begin()
     with caplog.at_level(logging.INFO, logger="server.tracker.app.common"):
         out = await hd.handle_tracker_duplicate_check(
@@ -1618,10 +1606,11 @@ def _provider_refusal(status: int) -> BaseException:
     request = httpx.Request("POST", "https://embed.example/v1/embeddings")
     body = {"error": {"message": "Incorrect API key provided: sk-embed-example"}}
     response = httpx.Response(status, request=request, json=body)
-    error = httpx.HTTPStatusError(
-        f"{status} from embed.example", request=request, response=response
-    )
-    return configuration_refusal(error, "openai", "text-embedding-3-small")
+    with pytest.raises(httpx.HTTPStatusError) as raised:
+        raise_for_status_with_detail(response, "openai")
+    # the client's error quotes the provider's message, key and all
+    assert "sk-embed-example" in str(raised.value)
+    return configuration_refusal(raised.value, "openai", "text-embedding-3-small")
 
 
 # The embedder's failures that only an operator's change ends, with the code the leg's
@@ -1673,7 +1662,7 @@ async def test_a_vector_leg_the_configuration_refuses_is_tried_once(
 ) -> None:
     """A failure only an operator's change ends (a Loom error the errors reference classes
     `configuration`, or the embedder's refused key or unknown model, which the transports
-    answer PROVIDER_REFUSED) is not an upstream's outage: the leg is degraded with the
+    answer `PROVIDER_REFUSED`) is not an upstream's outage: the leg is degraded with the
     `configuration` reason, its message names the code and not the refusal's text, and it
     is not retried."""
     s = _Src()
@@ -1879,7 +1868,7 @@ def test_classify_reads_a_configuration_failure_from_the_errors_class() -> None:
         EgressRefused("embed.example is not on the outbound host allowlist"),
     ]
     listed = [
-        type("Refusal", (LoomServerError,), {"code": code, "status_code": 503})("embed.example")
+        type("Refusal", (LoomServerError,), {"code": code, "status_code": 403})("embed.example")
         for code, (category, _) in ce.CLASS_BY_CODE.items()
         if category == "configuration" and code != "MODEL_ENDPOINT_INSECURE"
     ]
