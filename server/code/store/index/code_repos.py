@@ -20,6 +20,13 @@ from server.core.cell_ch import WHOLE_SQL
 from server.core.ch import decision_reads, own_write_reads
 
 
+def _param_type(column: str) -> str:
+    """The ClickHouse query-parameter type of a registry column (a LowCardinality column
+    is bound as its plain type)."""
+    t = pg_code_repos.TYPES[column]
+    return t[len("LowCardinality(") : -1] if t.startswith("LowCardinality(") else t
+
+
 class CodeReposMixin(CodeRepoBase):
     """The self-service repository registry."""
 
@@ -36,7 +43,7 @@ class CodeReposMixin(CodeRepoBase):
             rows: list[dict[str, Any]] = await self._ch.query_all(
                 """
                 -- A removed row's repository, remote, branch, paths, token, git proxy
-                -- identity, base namespace and name stem read empty.
+                -- identity, base namespace, name stem and directories read empty.
                 SELECT org, namespace, if(active, repo, '') AS repo,
                        if(active, git_remote, '') AS git_remote,
                        if(active, git_branch, '') AS git_branch,
@@ -56,7 +63,9 @@ class CodeReposMixin(CodeRepoBase):
                        if(active, scip_ts_projects, []) AS scip_ts_projects,
                        include_contrib,
                        if(active, include_contrib_paths, []) AS include_contrib_paths,
-                       ignore_file, indexer, row_kind, active, inherits_trunk_access, created_at
+                       ignore_file, indexer, row_kind, active, inherits_trunk_access, created_at,
+                       org_readable, if(active, git_dir, '') AS git_dir,
+                       if(active, scip_checkout_dir, '') AS scip_checkout_dir
                 FROM loom.code_repos FINAL
                 WHERE active OR row_kind = 'page'
                 ORDER BY org, namespace
@@ -187,6 +196,56 @@ class CodeReposMixin(CodeRepoBase):
                 WHERE org = {org:String} AND namespace = {ns:String} AND version = {v:UInt64}
                 """,
                 params,
+            )
+        return bool(landed and int(landed.get("n") or 0))
+
+    async def change_code_repo_fields(
+        self, row: Mapping[str, Any], changes: Mapping[str, Any]
+    ) -> bool:
+        """`changes` (column -> value) written onto `row`, an active repository's registry
+        row read under the account claim every writer of the whole row holds
+        (`account_change`) with sequential reads, every other column as stored; False when
+        the namespace holds no row of that version by then (it changed, or was removed,
+        since `row` was read), which writes nothing and records nothing."""
+        org, ns = str(row["org"]), str(row["namespace"])
+        return await governance_journal.governed_write(
+            "loom.code_repos",
+            [{"org": org, "namespace": ns}],
+            lambda: self._change_fields(row, changes),
+            stored=[row],
+            sets={c: v for c, v in changes.items() if c != pg_code_repos.TOKEN},
+            wrote=bool,
+        )
+
+    async def _change_fields(self, row: Mapping[str, Any], changes: Mapping[str, Any]) -> bool:
+        org, ns, seen = str(row["org"]), str(row["namespace"]), int(row["version"])
+        if pg.enabled():
+            return await pg_code_repos.change_fields(org, ns, changes, version=seen)
+        now = time.time_ns()
+        params: dict[str, Any] = {"org": org, "ns": ns, "seen": seen, "v": now, **changes}
+        replaced = ", ".join(f"{{{c}:{_param_type(c)}}} AS {c}" for c in changes)
+        # Filtered in a subquery: a REPLACE alias is visible to the WHERE of its own SELECT.
+        await self._ch.execute(
+            f"""
+            INSERT INTO loom.code_repos
+            SELECT * REPLACE ({replaced}, now() AS updated_at, toUInt64({{v:UInt64}}) AS version)
+            FROM (
+                SELECT * FROM loom.code_repos FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND version = {{seen:UInt64}} AND active AND row_kind != 'access'
+            )
+            """,
+            params,
+        )
+        # The insert answers no row count, and a retry of it lands once: it wrote when its
+        # version is there.
+        with own_write_reads():
+            landed = await self._ch.query_one(
+                """
+                SELECT count() AS n FROM loom.code_repos
+                WHERE org = {org:String} AND namespace = {ns:String} AND version = {v:UInt64}
+                """,
+                {"org": org, "ns": ns, "v": now},
             )
         return bool(landed and int(landed.get("n") or 0))
 

@@ -126,9 +126,12 @@ def _row_remote(r: Mapping[str, Any], repo: str) -> str:
 
 
 def row_git_dir(r: Mapping[str, Any]) -> str:
-    """`git_dir_for` of a registry row, with the remote its entry is fetched from."""
+    """The mirror of a registry row: the directory a platform admin named for it, else
+    `git_dir_for` with the remote its entry is fetched from."""
     repo = str(r.get("repo") or "")
-    return git_dir_for(str(r.get("org") or ""), repo, _row_remote(r, repo))
+    return str(r.get("git_dir") or "") or git_dir_for(
+        str(r.get("org") or ""), repo, _row_remote(r, repo)
+    )
 
 
 def checkout_dir_for(org: str, namespace: str) -> str:
@@ -137,6 +140,14 @@ def checkout_dir_for(org: str, namespace: str) -> str:
     without one would fall back to `code_scip_checkout_dir`, the operator entry's
     checkout, and a tier pass would check this repository out over it."""
     return os.path.join(settings.code_repos_root, _named(f"checkout-{namespace}", org, namespace))
+
+
+def row_checkout_dir(r: Mapping[str, Any]) -> str:
+    """The compiler-tier checkout of a registry row: the directory a platform admin named
+    for it, else `checkout_dir_for`."""
+    return str(r.get("scip_checkout_dir") or "") or checkout_dir_for(
+        str(r.get("org") or ""), str(r.get("namespace") or "")
+    )
 
 
 def remote_for(repo: str) -> str:
@@ -218,8 +229,9 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         path_prefixes=_strings(r.get("path_prefixes")) or WHOLE_TREE,
         github_token=decrypt_token(str(r.get("github_token_enc") or "")),
         git_proxy_identity=str(r.get("git_proxy_identity") or ""),
-        org_readable=False,
-        scip_checkout_dir=checkout_dir_for(org, namespace),
+        # A restricted entry is never org-readable, whatever its row says.
+        org_readable=bool(r.get("org_readable")) and not restricted,
+        scip_checkout_dir=row_checkout_dir(r),
         exclude=_strings(r.get("exclude")),
         classification=classification,
         public=(policy == "open") and not restricted,

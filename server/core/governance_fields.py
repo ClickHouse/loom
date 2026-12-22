@@ -133,6 +133,8 @@ _CONSENT_REDO = "delegation.grant"
 _CONSENTS_SINCE: Final = 335
 # schemas/migrations/339_branch_inheritance.sql, which adds a branch's inheritance column.
 _INHERITANCE_SINCE: Final = 339
+# schemas/migrations/344_code_repo_reach_and_paths.sql, which adds a repository's `org_readable`.
+_ORG_READABLE_SINCE: Final = 344
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -351,6 +353,15 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         values={0: "restrictive", 1: "widening", 2: None},
         default=2,
         since=_INHERITANCE_SINCE,
+    ),
+    # Whether every member of the org reads the index (1): a platform admin's to set.
+    ("loom.code_repos", "org_readable"): FieldRule(
+        "per_value",
+        "namespace",
+        "code.repo.update",
+        values={0: "restrictive", 1: "widening"},
+        default=0,
+        since=_ORG_READABLE_SINCE,
     ),
     ("loom.code_repo_groups", "members"): FieldRule("set_diff", "org", "code.repo_group.set"),
     ("loom.code_repo_groups", "is_deleted"): FieldRule(
@@ -775,6 +786,8 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "include_contrib_paths",
         "ignore_file",
         "name_stem",
+        "git_dir",
+        "scip_checkout_dir",
     ),
     **_ordinary("loom.code_repos", _SECRET, "github_token_enc"),
     **_ordinary("loom.code_repos", _BOOK, "created_by", "created_at", "updated_at", "version"),
