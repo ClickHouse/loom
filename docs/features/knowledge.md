@@ -2492,7 +2492,8 @@ every replica runs the release that adds them.
   part percent-encoded, and `namespace`. A card of another type than a source's is
   addressed under its type, such as `catalog://<namespace>/registration/<live source>`,
   so a source and a live source of one name each keep their own. An item's hit reads its
-  source's card, and an operation's `source_uri` is its live source's card. The card comes
+  source's card, and an operation's `source_uri` is its live source's card's address. The
+  card comes
   back as Markdown: its description, kind, engine, mode with its ceilings, tier, clocks,
   facets, items, data sets, examples and last probe, as `knowledge.catalog` shows it to
   that reader, and a long card pages by `chars` as a document does. On the address of a
