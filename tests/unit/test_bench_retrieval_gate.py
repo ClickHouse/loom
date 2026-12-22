@@ -140,22 +140,23 @@ def test_an_arm_field_pair_differs_in_that_field_alone() -> None:
         ),
     ],
 )
-@pytest.mark.parametrize("side", ["baseline", "treatment"])
+@pytest.mark.parametrize("side", ["baseline", "treatment", "baseline and treatment"])
 def test_a_report_that_names_no_value_for_the_field_arm_is_refused(
     side: str, arm: str, named: dict[str, Any], unnamed: dict[str, Any]
 ) -> None:
-    """Fails when a report that left the arm's knob out, or sent it blank or null, pairs
-    with one that named a value: on `search.query` a left-out `literal`, a blank `rerank`
-    and a null `min_similarity` run at the default, which may be the value the other arm
-    named, so a treatment that changed nothing could pass."""
-    pair = [_report(_scores(300, 0.5), params=p) for p in (unnamed, named)]
-    if side == "treatment":
-        pair.reverse()
+    """Fails when a report that left the arm's knob out, or sent it blank or null, is
+    judged: on `search.query` a left-out `literal`, a blank `rerank` and a null
+    `min_similarity` run at the default, which may be the value the other arm named, so a
+    treatment that changed nothing could pass. The refusal names each such report, so only
+    its run is repeated."""
+    sides = {
+        "baseline": (unnamed, named),
+        "treatment": (named, unnamed),
+        "baseline and treatment": (unnamed, unnamed),
+    }
+    pair = [_report(_scores(300, 0.5), params=p) for p in sides[side]]
     with pytest.raises(SystemExit, match=f"^{side}: no {arm} value; run again with --param"):
         gate(*pair, arm_field=arm)
-    report = _report(_scores(300, 0.5), params=unnamed)
-    with pytest.raises(SystemExit, match=f"^baseline and treatment: no {arm} value"):
-        gate(report, report, arm_field=arm)
 
 
 @pytest.mark.parametrize(
