@@ -127,6 +127,7 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
         "SCIM users keyed by a uuid of the email, so no row says which org it belongs to.",
     ),
     "loom.signing_keys": ("deployment", "the deployment's token signing keys."),
+    "loom.audit_keys": ("deployment", "the deployment's audit note signing keys."),
     "loom.storage_authority": ("deployment", "the deployment's memory authority and epoch."),
     "loom.worker_status": ("deployment", "each worker pass's outcome and counts."),
     "loom.namespace_write_keys": (

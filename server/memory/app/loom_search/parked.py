@@ -1,6 +1,6 @@
 """Parked reference lists: the hits a reply budget cut from a relevance search
-(`search.query`, `knowledge.search`, `conversation.search`), kept by reference and served
-on a later page.
+(`search.query`, `knowledge.search`, `conversation.search`) or the candidates it cut from
+a `code.bisect_candidates` answer, kept by reference and served on a later page.
 
 A cut reply's continuation names a page, `page/<sha>@<offset>`, of one parked list: a
 version 3 blob in `loom.context_blobs` under the request's org, namespace and identity
@@ -14,12 +14,13 @@ under the caller's current access and the scope the fresh search would read with
 document chunk at its parked version (`knowledge.app.parked_reads`), a memory row under
 `memory.search`'s own page checks (`output.serve_parked_rows`), a conversation turn by its
 ref, a tracker record by its number (`tracker.app.parked_reads`) and a catalogue card by
-its key, as the caller is shown it now (`catalog_section.serve_parked`). A ref that fails is
-counted `withheld.changed_since_page`; the others are served in parked order. A section
-whose read raises is listed `unavailable`, or `refused` when the caller may not read it,
-and its refs are not counted. Under a reply budget a page reads its refs in two bounded
-windows (`serve_page`), and names the refs after them as the rest of its list. A handle
-that is unknown, expired, of another version or another op, or parked for another
+its key, as the caller is shown it now (`catalog_section.serve_parked`), and a bisect's
+candidate by its PR number where the bisect read it (`code.app.parked_reads`). A ref that
+fails is counted `withheld.changed_since_page`; the others are served in parked order. A
+section whose read raises is listed `unavailable`, or `refused` when the caller may not
+read it, and its refs are not counted. Under a reply budget a page reads its refs in two
+bounded windows (`serve_page`), and names the refs after them as the rest of its list. A
+handle that is unknown, expired, of another version or another op, or parked for another
 principal gets one expired answer, so none tells whether a page exists.
 
 A dumped knowledge hit has lost a mirrored copy's stored address, and a tracker record
@@ -61,6 +62,10 @@ from pydantic import BaseModel
 
 from server.auth.context import current_auth, principal_of
 from server.auth.fanout import named_scope
+from server.code.api.models_history import (
+    CodeBisectCandidatesInput,
+    CodeBisectCandidatesOutput,
+)
 from server.core.ch import get_client, query_step_tag
 from server.core.errors import AuthInsufficientError, error_code
 from server.core.read_envelope import (
@@ -120,9 +125,9 @@ PAGE_VERSION_REFS: Final = 3
 PAGE_VERSION_RECENT: Final = 4
 # Ends the query tag of each statement a page runs (`query_step_tag`).
 PAGE_TAG: Final = "search.page"
-# The sections whose hits a cut parks, in the order a `search.query` reply serves them.
-# Live hits are never parked.
-PARKABLE: Final = ("memory", "knowledge", "conversations", "tracker", "catalog")
+# The sections whose hits a cut parks, in the order a `search.query` reply serves them,
+# then a bisect's candidates. Live hits are never parked.
+PARKABLE: Final = ("memory", "knowledge", "conversations", "tracker", "catalog", "code")
 # The call arguments a parked list leaves out: the page itself, and the budget, which each
 # page call sends again.
 _NOT_CONTINUED: Final = frozenset({"page", "reply_chars"})
@@ -167,12 +172,18 @@ class ParkedRef(TypedDict, total=False):
     glossary_name: str  # knowledge: the definition's name that brought the hit in
     alternates: list[ParkedRef]  # knowledge: the refs of the copies folded into the hit
     why: str  # knowledge: why an alternate folded into its hit
-    item: str  # conversations: the turn's ref; tracker: the record's number
+    item: str  # conversations: the turn's ref; tracker: the record's number; code: the PR number
     msg: str  # conversations: the turn's msg_id ('' for evidence)
-    kind: str  # tracker: issue or pr
+    kind: str  # tracker: issue or pr; code: pr
     org: str  # tracker: the org the record was read in
     verdict: str  # tracker: the verdict of the duplicate check that served the record
-    reading: dict[str, Any]  # tracker: that check's reading of the record (`_READING`)
+    # tracker: that check's reading of the record (`_READING`); code: the candidate as the
+    # bisect served it
+    reading: dict[str, Any]
+    tracker: str  # code: the tracker namespace the candidate was read from, '' for the ledger
+    # code: the tracker the bisect read the candidate's `named_cause_by` from, the one bound
+    # to the code namespace
+    causes_in: str
     matched_by: list[str]
 
 
@@ -322,6 +333,10 @@ def _served_items(op: str, result: Any) -> list[tuple[str, Any]]:
         if not isinstance(result, ConversationSearchOutput):
             return []
         return [("conversations", hit) for hit in result.hits]
+    if op == "code.bisect_candidates":
+        if not isinstance(result, CodeBisectCandidatesOutput):
+            return []
+        return [("code", hit) for hit in result.candidates]
     if not isinstance(result, SearchOutput):
         return []
     rows = (result.memory or {}).get("results") or []
@@ -329,16 +344,21 @@ def _served_items(op: str, result: Any) -> list[tuple[str, Any]]:
     out: list[tuple[str, Any]] = [
         ("memory", models[i] if i < len(models) else None) for i in range(len(rows))
     ]
-    for section in PARKABLE[1:]:
+    for section in PARKABLE[1:-1]:
         value = getattr(result, section, None) or {}
         out += [(section, hit) for hit in value.get("results") or []]
     return out
 
 
-def _ref_of(section: str, hit: Any, input: BaseModel, book: RefBook | None) -> ParkedRef | None:
-    """The ref a dropped hit parks as; None for one that cannot be read again by key."""
+def _ref_of(
+    section: str, hit: Any, input: BaseModel, book: RefBook | None, result: Any = None
+) -> ParkedRef | None:
+    """The ref a dropped hit of `result`, the answer cut, parks as; None for one that
+    cannot be read again by key."""
     if hit is None:
         return None
+    if section == "code":
+        return _candidate_ref(hit, result)
     if section == "memory":
         return ParkedRef(section="memory", row=search_pages.parked_row(hit))
     if section == "conversations":
@@ -365,6 +385,23 @@ def _ref_of(section: str, hit: Any, input: BaseModel, book: RefBook | None) -> P
             ref["alternates"] = alternates
     elif section == "catalog":
         ref["matched_by"] = [str(m) for m in _field(hit, "matched_by") or ()]
+    return ref
+
+
+def _candidate_ref(hit: Any, result: Any) -> ParkedRef | None:
+    """The ref of a bisect's candidate: its PR number and the place it was read from
+    (`_read_in`), with the candidate as served, whose ranking and marks a page cannot
+    compute again, and for one a later PR names as the cause, the tracker that named it.
+    None for one with no number, or of an answer that names no place for it."""
+    number = int(_field(hit, "pr_number") or 0)
+    read_in: Mapping[int, str] = getattr(result, "_read_in", None) or {}
+    if not number or number not in read_in:
+        return None
+    ref = ParkedRef(
+        section="code", item=str(number), kind="pr", tracker=read_in[number], reading=dict(hit)
+    )
+    if _field(hit, "named_cause_by"):
+        ref["causes_in"] = str(getattr(result, "tracker_namespace", "") or "")
     return ref
 
 
@@ -492,7 +529,7 @@ def _dropped_refs(
     return [
         ref
         for section, hit in items[kept:]
-        if (ref := _ref_of(section, hit, input, book)) is not None
+        if (ref := _ref_of(section, hit, input, book, result)) is not None
     ]
 
 
@@ -587,12 +624,13 @@ def parker(op: str) -> Callable[[Any, AuthInfo | None, BaseModel], Any]:
 
 
 # The first call a parked list continues, as its op validates it.
-Asked = SearchInput | KnowledgeSearchInput | ConversationSearchInput
+Asked = SearchInput | KnowledgeSearchInput | ConversationSearchInput | CodeBisectCandidatesInput
 # Each op whose cut parks references, with the input its first call is validated as.
 _ASKED: Final[Mapping[str, type[Asked]]] = {
     "search.query": SearchInput,
     "knowledge.search": KnowledgeSearchInput,
     "conversation.search": ConversationSearchInput,
+    "code.bisect_candidates": CodeBisectCandidatesInput,
 }
 # What a section's read of its refs gives: each surviving hit with its ref's index, in
 # parked order, how many of the refs failed, and the request options it served otherwise
@@ -753,6 +791,14 @@ def _asked(op: str, args: Mapping[str, Any]) -> Asked:
 async def _serve_section(
     section: str, asked: Asked, blob: Mapping[str, Any], refs: list[tuple[int, ParkedRef]]
 ) -> SectionPage:
+    if section == "code":
+        # Only a bisect's list parks a candidate, and it parks nothing else.
+        assert isinstance(asked, CodeBisectCandidatesInput)
+        from server.code.app import parked_reads as code_reads
+
+        hits, missed = await code_reads.serve_parked_candidates(asked.org, asked.namespace, refs)
+        return hits, missed, []
+    assert not isinstance(asked, CodeBisectCandidatesInput)
     if section == "knowledge":
         from server.knowledge.app import parked_reads
 

@@ -75,6 +75,7 @@ from server.knowledge.store import (
     held_items,
     ingestions,
     item_links,
+    legal_holds,
     source_controls,
     source_governance,
     source_retirements,
@@ -85,6 +86,10 @@ from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
+
+# Imported before the unit suite's stand-in replaces the module's function for every read
+# of a namespace's active holds (`_no_legal_holds`).
+from server.knowledge.store.legal_holds import active_count as _active_count
 
 # Imported before the unit suite's stand-in replaces the module's function for every read
 # of copy stamps (`_no_assigned_sources`).
@@ -352,6 +357,24 @@ async def _hold_release_residue(client: _SettingsRecorder) -> None:
     assert doc_filter is not None
     keys = ReleaseKeys(doc_filter, versions={11: "doc://a"})
     await census.document_residue("acme", "namespace", "docs", keys, ch=client)  # type: ignore[arg-type]
+
+
+async def _held_originals(client: _SettingsRecorder) -> None:
+    """A document purge's hold read: the count of the namespace's active holds, sent and
+    then answered as one hold, and the originals the stored versions of its held
+    documents name. Both statements read at sequential consistency."""
+
+    async def one_hold(org: str, namespace: str, *, ch: Any = None) -> int:
+        await _active_count(org, namespace, ch=ch)
+        return 1
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(legal_holds, "active_count", one_hold)
+        await legal_holds.held_originals("acme", "docs", ["a" * 64], ch=client)  # type: ignore[arg-type]
+    count, originals = (sql for sql, _ in client.sent)
+    assert "count() AS n FROM loom.legal_holds" in count
+    assert "arrayJoin([blob_path, artifact_sha256])" in originals
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
 async def _org_deletion_count(client: _SettingsRecorder) -> None:
@@ -689,6 +712,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "hold release residue": _hold_release_residue,
+    # The originals a document purge keeps beside a hold, read next to its delete.
+    "purge held originals": _held_originals,
     "erasure catalog walk": _catalog_walk,
     "erasure wait rows": lambda c: hold_waits.waiting_addresses(
         "acme",
@@ -881,6 +906,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "source document count": lambda c: source_store.count_documents(
         "acme", "docs", "source:notes", ch=c
     ),  # type: ignore[arg-type]
+    "source container counts": lambda c: source_store.container_counts(
+        "acme", "docs", "source:tracker", ch=c
+    ),  # type: ignore[arg-type]
+    "source addresses in containers": lambda c: source_store.addresses_in(
+        "acme",
+        "docs",
+        "source:tracker",
+        ["team-1"],
+        limit=1000,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "keyed revision replay": lambda c: history.revision_by_client_op(_HEAD, "key-1", since=0, ch=c),  # type: ignore[arg-type]
     "live source head": lambda c: live_sources.head("acme", "team", "events", ch=c),  # type: ignore[arg-type]
     "live source count": lambda c: live_sources.count_namespace("acme", "team", ch=c),  # type: ignore[arg-type]

@@ -114,24 +114,31 @@ def _head(record: IssueRecord) -> str:
 
 
 def _participants(
-    said: Sequence[IssueComment],
+    said: Sequence[IssueComment], store_kind: str
 ) -> tuple[tuple[Participant, ...], dict[str, int]]:
     """One participant per distinct author of `said`, keyed by the tracker's id or else
-    the name, in the order they first write, with each key's index."""
+    the name, in the order they first write, with each key's index; each carries
+    `store_kind`, the source kind its id is an upstream author id of."""
     index: dict[str, int] = {}
     people: list[Participant] = []
     for c in said:
         key = c.author_id or c.author
         if key and key not in index:
             index[key] = len(people)
-            people.append(Participant(c.author, "", c.author_id, c.non_human))
+            people.append(Participant(c.author, "", c.author_id, c.non_human, store_kind))
     return tuple(people), index
 
 
 def compose_issue(
-    record: IssueRecord, ignore: IgnoreLists, *, max_bytes: int = DOCUMENT_MAX_BYTES
+    record: IssueRecord,
+    ignore: IgnoreLists,
+    *,
+    store_kind: str = "",
+    max_bytes: int = DOCUMENT_MAX_BYTES,
 ) -> ComposedIssue | None:
     """The issue's document, or None when its author or one of its labels is ignored.
+    Each participant carries `store_kind`: the source kind whose upstream author ids the
+    record's ids are (a source's sync names its kind), '' for none (the tracker feed).
 
     The text is the head lines, the cleaned body when it holds text, then, oldest first,
     each comment that is not hidden, not by an ignored author and not empty once cleaned,
@@ -168,7 +175,7 @@ def compose_issue(
     if body.strip():
         fixed.append((body, opener))
     parts, cut = fit_blocks(fixed, said, _omitted, max_bytes)
-    people, index = _participants([opener, *(c for _, c in said[cut:])])
+    people, index = _participants([opener, *(c for _, c in said[cut:])], store_kind)
     turns = tuple(
         Turn(
             n,

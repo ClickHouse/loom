@@ -18,6 +18,7 @@ from server.memory.api.models_common import IdentityName
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
+from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars, ReplyResume
 
 
@@ -100,6 +101,11 @@ class ProcedureMatchInput(ReplyChars, PerItemInput):
     # goal match with the wrong precondition cannot win. Omitted, matching
     # is by situation alone.
     goal: str | None = Field(default=None, max_length=2048)
+    # A page an earlier answer's `cut.next` names: the procedures a reply budget left out
+    # of it, each matched again from its row read by key under the caller's access now,
+    # with no search. Empty searches. An unknown or expired page answers no procedures,
+    # with `procedure.match: page_expired` in `degraded`.
+    page: str = Field(default="", max_length=120, json_schema_extra=MCP_HIDDEN)
     # Not on the wire: the line of work context.pack or memory.stack serves
     # (`serve_line.current_serve_line`); a procedure kept for one session, branch or person
     # off it is not matched. None (procedure.match itself) matches every one.
@@ -164,6 +170,12 @@ class ProcedureMatchOutput(BaseModel):
     procedure_key: str = ""
     # Fused score of the top match; 0 when nothing matched.
     score: float = 0.0
+    # The memory search hit each match was read from, in the same order: a reply budget's
+    # cut parks those of the matches it leaves out (`search_pages.hit_list_parker`).
+    _hits: list[Any] = PrivateAttr(default_factory=list)
+    # On a page, the notes the page carried from the answer its hits were ranked in, which
+    # a cut of the page parks again in place of the request's own; None for a first answer.
+    _page_notes: list[str] | None = PrivateAttr(default=None)
 
 
 class ProcedureListInput(ReplyResume, PerItemInput):

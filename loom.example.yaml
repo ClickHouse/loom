@@ -937,6 +937,11 @@ settings:
   # and signing key sets it keeps. [restart]
   # org_identity_cache_orgs: 10000
 
+  # JSON array: the argv that unwraps LOOM_SEALING_KMS_KEY, which it reads on stdin,
+  # writing the root to stdout and exiting 0. Run once per process, then on a backoff
+  # after a failure. "" = none. [restart]
+  # sealing_kms_command: ""
+
   # Seconds between re-reads of loom.signing_keys in every process (at least 1); `loom
   # signing-key rotate` waits out two of the slowest process's. [restart]
   # jwt_keyring_refresh_seconds: 30.0
@@ -1416,6 +1421,21 @@ settings:
   # most the idempotency store's 24 h row lifetime, so its marker expires with the row.
   # [live]
   # assistant_turn_key_window_s: 3600
+
+  # Characters of the source catalogue in a corpus answer's system block; past it, item
+  # descriptions, then item names, then counts and dates are left out, and a line says
+  # so. [live]
+  # assistant_catalog_chars: 12000
+
+  # Characters of the namespace guide in a corpus answer's system block, its heading and
+  # fence included, cut at a line break with a note when longer; 0, or a bound too small
+  # to hold the heading and the fence, leaves the guide out. [live]
+  # assistant_guide_chars: 8000
+
+  # Share of each hard answer budget (model steps, tool calls, tokens, context, cost,
+  # time) past which the answer is asked to finish from the evidence it holds; the
+  # budgets themselves still end it. [live]
+  # assistant_wrap_up_share: 0.8
 
   # The online answer judge's input token budget, which its fingerprint names
   # (`answer_judge.fingerprint_in_force`). [live]

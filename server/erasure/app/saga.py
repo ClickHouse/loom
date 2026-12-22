@@ -244,7 +244,7 @@ SESSION_CARRIED_STEPS = frozenset(
 # The first schema whose builds write every saga's receipt before its completed row, and
 # a session saga's start before its ledger rows, failing the request, or the saga, when
 # one is not written (`begin_erasure`, `audit.receipt`).
-RECEIPTS_MIGRATION = 344  # tests/unit/test_erasure_session_scope.py ties it to the file
+RECEIPTS_MIGRATION = 347  # tests/unit/test_erasure_session_scope.py ties it to the file
 
 
 def audit_actor(row: Mapping[str, Any]) -> str:
@@ -350,6 +350,14 @@ def _erasure_change(
         filed_on="org" if namespace == "-" else "namespace",
         record_id=governance_journal.stable_record_id("erasure", erasure_id),
     )
+
+
+async def record_erasure_again(input: ErasureRequestInput, erasure_id: str, actor: str) -> None:
+    """Write the record of erasure `erasure_id` for a run outside its saga (`loom
+    reconcile` running or requeuing it), before that run's first write: the record
+    `begin_erasure` writes, under the same record id, so an outbox that holds it keeps
+    its one row. GovernanceOutboxUnavailable when it cannot be written."""
+    await governance_journal.record(_erasure_change(input, erasure_id, actor))
 
 
 async def begin_erasure(

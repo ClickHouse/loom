@@ -446,32 +446,19 @@ def test_initialize_keeps_established_session_id(_mcp_client) -> None:
 
 def test_loom_search_output_schema_declares_all_returned_sections() -> None:
     from server.memory.api.models_loom_search import SearchOutput
-    from tests.unit.loom_op_marks import synthetic_descriptors
 
-    descriptors = synthetic_descriptors("core")
-    loom_search = next(d for d in descriptors if d["name"] == "loom_search")
-    schema = loom_search["outputSchema"]
+    schema = mcp_tools.search_output_schema()
     sections = {"memory", "knowledge", "profile", "conversations"}
-    # Strict clients must also accept the optional connected-source section; `tracker`,
-    # the issue and PR matches, absent when its leg did not answer; `applied`, sent only
-    # when a request option was served other than as asked; `abstain_code`, sent only when
-    # a page is no longer served; `set_changed`, sent only on a later page of a search
-    # ordered by date; the `catalog` section of catalogue card hits; and
-    # `namespaces_unread_count`, sent only when the request names namespaces.
-    assert set(schema["properties"]) == sections | {
-        "live",
-        "tracker",
-        "coverage",
-        "applied",
-        "abstain_code",
-        "set_changed",
-        "catalog",
-        "namespaces_unread_count",
-    }
-    # None of these is required. Every answer of this build carries its coverage, but a
-    # strict client must still accept a previous build's answer, which has none during a
-    # rolling upgrade.
-    assert not set(schema.get("required", [])) - sections
+    # Strict clients must also accept the optional connected-source section, `applied`,
+    # sent only when a request option was served other than as asked, `abstain_code`,
+    # sent only when a page is no longer served, `set_changed`, sent only on a later
+    # page of a search ordered by date, `catalog`, sent only when catalogue cards were
+    # searched, and `namespaces_unread_count`, sent only when the request names namespaces.
+    optional = {"applied", "abstain_code", "set_changed", "catalog", "namespaces_unread_count"}
+    assert set(schema["properties"]) == sections | {"live", "tracker", "coverage"} | optional
+    # No key is required: a lean answer leaves out its empty sections, and a previous
+    # build's answer has no coverage during a rolling upgrade.
+    assert "required" not in schema
     assert schema["properties"]["live"]["type"] == "object"
 
     payload = SearchOutput.model_validate(

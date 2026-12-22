@@ -36,6 +36,7 @@ from server.core.errors import (
     caller_text,
 )
 from server.core.listed_names import quoted_name
+from server.core.secrets_at_rest import SealingUnavailable, root_names
 from server.identity.api.models import NamespaceDeleteInput
 from server.identity.app import namespace as namespace_ops
 from server.observability import degradations
@@ -1553,20 +1554,24 @@ async def _authority(org: str, name: str, need: Need) -> tuple[str, DbSource]:
 
 
 def _unopened_refusal(name: str) -> ValidationError:
-    """The refusal of a call that would use a source's stored password while no secret
-    of this process opens it: the call would sign in with none and answer the source's
-    own authentication error."""
+    """The refusal of a call that would use a source's stored password while no root of
+    this process opens it: the call would sign in with none and answer the source's own
+    authentication error."""
     return ValidationError(
-        f"the password stored for tracker source {quoted_name(name)} opens with neither "
-        "this deployment's root secret nor its previous one; enter the credential again with "
-        "tracker.source.rotate, or ask the operator to set LOOM_JWT_SECRET_PREVIOUS to the "
-        "secret that sealed it and run `loom secrets reseal`",
+        f"the password stored for tracker source {quoted_name(name)} does not open with "
+        f"{root_names()}; enter the credential again with tracker.source.rotate, or ask the "
+        "operator to set the previous root to the one that sealed it and run "
+        "`loom secrets reseal`",
         code="CREDENTIAL_REFUSED",
     )
 
 
 def _stored_password(src: DbSource) -> str:
-    """`src`'s stored password, opened; refuses one that does not open."""
+    """`src`'s stored password, opened, for a probe that connects with it: a probe with
+    the empty one fails at the source. SealingUnavailable (503) while it waits for the key
+    manager; refuses one that does not open."""
+    if src.password_waits:
+        raise SealingUnavailable()
     if src.password_unopened:
         raise _unopened_refusal(src.name)
     return src.password
@@ -1782,6 +1787,8 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
         )
     if sources.credential_unopened(key):
         raise _unopened_refusal(name)
+    if sources.credential_waits(key):
+        raise SealingUnavailable()
     # One deadline for the contract read and every audience check after it
     deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
     entries = [e for e in sources.namespace_entries_for(input.org).values() if e.source == key]

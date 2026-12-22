@@ -237,9 +237,15 @@ def test_an_org_free_write_or_revocation_checks_its_clickhouse_against_its_postg
 # A command whose kind depends on its flags: the picker, the flags of its read-only mode,
 # and the kind each mode gets.
 _MODE_PICKED = [
-    ("secrets", "_reseal_org_free", {"dry_run": True, "check": False}, "read"),
-    ("secrets", "_reseal_org_free", {"dry_run": False, "check": True}, "read"),
-    ("secrets", "_reseal_org_free", {"dry_run": False, "check": False}, "write"),
+    ("secrets", "_reseal_org_free", {"dry_run": True, "check": False, "check_open": False}, "read"),
+    ("secrets", "_reseal_org_free", {"dry_run": False, "check": True, "check_open": False}, "read"),
+    ("secrets", "_reseal_org_free", {"dry_run": False, "check": False, "check_open": True}, "read"),
+    (
+        "secrets",
+        "_reseal_org_free",
+        {"dry_run": False, "check": False, "check_open": False},
+        "write",
+    ),
     ("restore", "_reconcile_org_free", {"dry_run": True}, "read"),
     ("restore", "_reconcile_org_free", {"dry_run": False}, "write"),
     ("restore", "_restore_cleanup_org_free", {"dry_run": True}, "read"),

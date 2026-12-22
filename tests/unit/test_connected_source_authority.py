@@ -19,7 +19,7 @@ from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.clients import _vendor, connected_oauth
 from server.clients._checked_access import CheckedAccess
-from server.core import ch, grant_cache
+from server.core import ch, grant_cache, secrets_at_rest
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.secrets_at_rest import seal, unseal
 from server.erasure.app import ledger_reads
@@ -86,7 +86,6 @@ class _World:
             "identity_provider": "gateway",
             "cell": "",
             "jwt_secret": "connected-source-authority-test-root",
-            "jwt_secret_previous": "",
             "public_base_url": "https://app.example/prefix",
             "connect_gdrive_client_id": "document-client",
             "connect_gdrive_client_secret": "document-client-secret",
@@ -406,6 +405,30 @@ async def test_source_metadata_and_keeper_fence_are_required_before_refresh(worl
         with pytest.raises(ValidationError):
             await accounts.token_for(source, deadline=time.monotonic() + 60)
     assert state.refresh_requests == [] and state.writes == []
+
+
+async def test_a_refresh_whose_successor_cannot_be_sealed_spends_nothing(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the provider rotates the refresh token while the key manager has not
+    unwrapped the sealing root: the successor could not be kept, and the account would
+    stop, its owner having to connect again."""
+    state, _http = world
+    source = state.source
+    assert source is not None
+    # The stored token opens under the root it was sealed with, now the previous one.
+    monkeypatch.setattr(
+        accounts.settings, "sealing_secret_previous", accounts.settings.sealing_secret
+    )
+    monkeypatch.setattr(accounts.settings, "sealing_secret", "")
+    monkeypatch.setattr(accounts.settings, "sealing_kms_key", "wrapped-root")
+    monkeypatch.setattr(secrets_at_rest, "_unwrapped", "")
+    with acting_as(_auth()), pytest.raises(secrets_at_rest.SealingUnavailable):
+        await accounts.token_for(source, deadline=time.monotonic() + 60)
+    assert state.refresh_requests == [] and state.writes == []
+    current = state.rows[_KEY]
+    assert current.active and not current.refresh_id
+    assert unseal(CREDENTIAL_PURPOSE, current.credential_enc) == _REFRESH
 
 
 async def test_owner_account_scim_and_outright_revocation_are_live_before_refresh(world) -> None:
