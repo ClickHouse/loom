@@ -524,7 +524,7 @@ def test_the_first_install_prints_what_the_hook_does_and_records(
         "  Stop recording: LOOM_SHUNT_REPORT=off (in the environment GitHub Copilot CLI "
         "starts in)\n"
         "  Check: loom doctor --client\n"
-        "  Remove: loom install --remove --client copilot\n"
+        "  Remove: loom install --remove --client copilot --name loom\n"
     )
     assert block in out
 

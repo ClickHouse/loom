@@ -344,9 +344,11 @@ def _wrappers(text: str) -> list[Path]:
     return sorted({bundles_dir() / m.group(1) / _WRAPPER for m in _CAPTURE.finditer(text)})
 
 
-def _drop_wrappers(before: str, *, dry_run: bool) -> None:
+def _drop_wrappers(before: str, *, dry_run: bool, preview: InstallPreview | None = None) -> None:
     """Remove each capture wrapper `before` (hooks.json's text) names: capture is off."""
     for wrapper in _wrappers(before):
+        if preview is not None:
+            preview.add(wrapper, preview.read(wrapper), None, "cursor capture")
         if dry_run:
             print(f"would remove transcript capture {tilde(wrapper)}")
         else:
@@ -762,7 +764,7 @@ class _Install:
         if self.dry_run:
             print(_preview(client, path, ours, after, pattern))
         if not _wrappers(after):
-            _drop_wrappers(before, dry_run=self.dry_run)
+            _drop_wrappers(before, dry_run=self.dry_run, preview=self.preview)
 
     def _cursor_capture(self, path: Path) -> tuple[Path, str, list[str]] | None:
         """Cursor's transcript capture when the person keeps it after the record-sessions
@@ -905,7 +907,7 @@ def _report(
         else f"{node} {tilde(bundle / _SHUNT)}"
     )
     # `--remove` reads `--name` alone: the entry it deletes.
-    named = [] if name == "loom" else option("--name", name)
+    named = option("--name", name)
     remove = printed_command(["loom", "install", "--remove", "--client", client], named)
     for line in (
         f"runs {runs}",
