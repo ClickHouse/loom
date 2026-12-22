@@ -24257,7 +24257,7 @@ class KnowledgeLiveResults(TypedDict, total=False):
 
 
 class KnowledgeLiveHit(TypedDict, total=False):
-    "One result a named source returned for this request, kept only in a cut's live handle."
+    "One result a named source returned for this request; stored only if a budget cut drops it."
 
     id: Required[str]
     title: Required[str]

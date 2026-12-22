@@ -1205,10 +1205,38 @@ async def test_a_cut_of_live_items_alone_names_no_stored_page():
     kept_live = len(fitted.payload["live"]["results"])
     assert kept_live < 3
     assert parkers.stored == []
-    assert parkers.live[-1] == ([f"l{i}" for i in range(kept_live, 3)], kept_live)
+    assert parkers.live == [([f"l{i}" for i in range(kept_live, 3)], kept_live)]
     cut = fitted.payload["cut"]
     assert "next" not in cut and cut["next_live"]["op"] == "live.query"
     assert cut["dropped"] == 3 - kept_live == fitted.live_dropped
+    assert HTTP_MEASURE.whole(fitted.payload) <= budget
+
+
+async def test_the_live_handle_is_stored_once_for_the_cut_the_fit_settles_on():
+    """A stored page longer than its placeholder steps the cut back, parking the stored
+    items again at each step; the live handle is stored once, for the cut the fit settles
+    on, since every step measured the live placeholder, which is at least as long."""
+    parkers = _Parkers(_NEXT_LIVE)
+    long_page = NextCall(op="search.query", arguments={"page": "p" * 600})
+
+    async def park(dropped: list[Any], kept: int) -> NextCall:
+        parkers.stored.append(([item["key"] for item in dropped], kept))
+        return long_page
+
+    payload = {"results": _hits(10, 100), "live": {"results": _live(3)}}
+    budget = HTTP_MEASURE.whole({"results": _hits(8, 100), "live": {"results": []}}) + 300
+    fitted = await _fit(
+        payload, budget, LIVE, op="search.query", park=park, park_live=parkers.park_live
+    )
+    assert len({kept for _, kept in parkers.stored}) > 1, "the cut stepped back"
+    kept = len(fitted.payload["results"])
+    assert parkers.stored[-1][1] == kept < 8
+    assert parkers.live == [(["l0", "l1", "l2"], 0)]
+    assert fitted.payload["cut"]["next_live"] == {
+        "op": "live.query",
+        "arguments": _NEXT_LIVE.arguments,
+    }
+    assert (fitted.live_dropped, fitted.live_handle) == (3, True)
     assert HTTP_MEASURE.whole(fitted.payload) <= budget
 
 

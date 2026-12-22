@@ -141,6 +141,8 @@ LIVE_HIT_COLUMNS: Final = (
     "source_namespace",
     "source_name",
 )
+# The arguments of a cut search that the read of its live handle repeats (`live_next`).
+_LIVE_CONTINUED: Final = frozenset({"org", "reply_chars", "format"})
 # The call arguments a parked list leaves out: the page itself, and the budget, which each
 # page call sends again.
 _NOT_CONTINUED: Final = frozenset({"page", "reply_chars"})
@@ -674,13 +676,8 @@ async def park_live(
         return None
     if ref is None:
         return None
-    return live_next(
-        org,
-        ref.handle_id,
-        ref.rows_total,
-        table=getattr(input, "format", None) == "table",
-        reply_chars=getattr(input, "reply_chars", None),
-    )
+    sent = input.model_dump(mode="json", include=set(_LIVE_CONTINUED), exclude_unset=True)
+    return live_next(sent, ref.handle_id, ref.rows_total)
 
 
 def _live_namespace(auth: AuthInfo | None, org: str, named: str) -> str:
@@ -692,23 +689,17 @@ def _live_namespace(auth: AuthInfo | None, org: str, named: str) -> str:
         return ""
 
 
-def live_next(
-    org: str | None,
-    handle: str,
-    rows: int,
-    *,
-    table: bool = False,
-    reply_chars: int | None = None,
-) -> NextCall:
-    """The `live.query` call that reads the `rows` rows of the live handle `handle`, in
-    `org`: all of them, within the search's `reply_chars` when it sent one, and as a table
-    when it asked for tables."""
+def live_next(call: Mapping[str, Any], handle: str, rows: int) -> NextCall:
+    """The `live.query` call that reads the `rows` rows of the live handle `handle`, for the
+    search whose arguments as sent are `call`: all of them, in its org, within its
+    `reply_chars` when it sent one, and as a table when it asked for tables. The parker and
+    the transport's placeholder (`reply_budget`) both build it here."""
     arguments: dict[str, Any] = {"handle": handle, "offset": 0, "limit": rows}
-    if org:
+    if org := call.get("org"):
         arguments = {"org": org, **arguments}
-    if reply_chars is not None:
+    if (reply_chars := call.get("reply_chars")) is not None:
         arguments["reply_chars"] = reply_chars
-    if table:
+    if call.get("format") == "table":
         arguments["format"] = "table"
     return NextCall(op="live.query", arguments=arguments)
 

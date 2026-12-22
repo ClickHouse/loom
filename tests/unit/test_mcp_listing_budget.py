@@ -790,31 +790,32 @@ CORE_CODE_CEILING = 8_769
 
 # The `context` listing: `loom_search`, `loom_fetch` and `loom_query`, each with its fixed
 # set of options, and `loom_op`. It may reach 3,500 tokens, with `loom_search` at most
-# 1,550, `loom_fetch` 650, `loom_query` 950 (its call item keeps every field of a live
-# call, an ad hoc statement's `source` and `sql` among them) and `loom_op` 350. On a
-# connection that joins it to another roster, `loom_search` carries the union of both
-# schemas, at most 1,800, and the listing may reach its parent's ceiling less the parent's
-# own `loom_search` and `loom_op` (1,242 and 223 tokens on core, 877 and 216 on coding),
-# plus the whole context listing and 200 for the union.
+# 1,600, `loom_fetch` 650, `loom_query` 900 and `loom_op` 350. On a connection that joins
+# it to another roster, `loom_search` carries the union of both schemas, at most 1,800,
+# and the listing may reach its parent's ceiling less the parent's own `loom_search` and
+# `loom_op` (1,242 and 223 tokens on core, 877 and 216 on coding), plus the whole context
+# listing and 200 for the union.
 CONTEXT_CEILING_END = 3_500
-CONTEXT_SEARCH_END = 1_550
+CONTEXT_SEARCH_END = 1_600
 CONTEXT_FETCH_END = 650
-CONTEXT_QUERY_END = 950
+CONTEXT_QUERY_END = 900
 CONTEXT_OP_END = 350
 UNION_SEARCH_END = 1_800
 CORE_CONTEXT_END = CORE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CORE_CODE_CONTEXT_END = CORE_CODE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
-CONTEXT_CEILING = 3_180
-CORE_CONTEXT_CEILING = 7_290
-CORE_CODE_CONTEXT_CEILING = 10_750
-CODING_CONTEXT_CEILING = 12_760
+CONTEXT_CEILING = 3_130
+CORE_CONTEXT_CEILING = 7_230
+CORE_CODE_CONTEXT_CEILING = 10_700
+CODING_CONTEXT_CEILING = 12_710
 
 
 def test_the_working_ceilings_stay_within_the_end_state():
     assert CODING_CEILING <= CODING_CEILING_END
     assert COMPACT_CEILING <= COMPACT_CEILING_END
     assert CONTEXT_CEILING <= CONTEXT_CEILING_END
+    tool_ends = CONTEXT_SEARCH_END + CONTEXT_FETCH_END + CONTEXT_QUERY_END + CONTEXT_OP_END
+    assert tool_ends == CONTEXT_CEILING_END
     assert CORE_CONTEXT_CEILING <= CORE_CONTEXT_END
     assert CORE_CODE_CONTEXT_CEILING <= CORE_CODE_CONTEXT_END
     assert CODING_CONTEXT_CEILING <= CODING_CONTEXT_END

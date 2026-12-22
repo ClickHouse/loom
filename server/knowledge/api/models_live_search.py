@@ -49,7 +49,9 @@ class LiveSourceOutcome(BaseModel):
 
 
 class KnowledgeLiveHit(BaseModel):
-    """One result a named source returned for this request, kept only in a cut's live handle."""
+    """One result a named source returned for this request; stored only if a budget cut drops it.
+
+    A dropped hit is kept in that cut's live handle, for the caller alone, until it expires."""
 
     model_config = ConfigDict(extra="forbid")
 
