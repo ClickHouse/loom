@@ -5,13 +5,18 @@ This process supervises two children: the server (`loom serve` on loopback with
 `LOOM_STORAGE=chdb`) and, unless the settings name an extractor, the reference
 extractor (`python -m loom_extractor`) on a free loopback port with a token made for
 this start, restarted if it exits. It holds `LOCK_FILE` for its life, so one start at
-a time runs on a data directory. Before the server starts, the data directory gets
-its secret (`SECRET_FILE`) and the local embedding model is fetched once. While the
-server serves, `RUNNING_FILE` names it, so a second `loom lite` or `loom.lite.start()`
-on the same directory finds it. `--ready-file` names a second copy of it, for a start
-whose directory the caller does not know: `--ephemeral` serves a new temporary
-directory, on a free port unless one is named, and removes it on the way out.
-`--stop-on-stdin-close` ties a start to the caller that holds a pipe to it.
+a time runs on a data directory. Before it takes the lock, it writes the local-LLM
+preset (`server.cli.local_llm_preset`) into the directory's `SETTINGS_FILE` when
+`--local-llm ollama` asks; on the first start of a new directory with no LLM chosen,
+when `LOOM_LOCAL_MODELS=ollama` asks or, on a terminal that finds Ollama answering, the
+person says yes; an ephemeral start, and one that stops on stdin close, never ask.
+Before the server starts, the data directory gets its secret (`SECRET_FILE`) and the
+local embedding model is fetched once. While the server serves, `RUNNING_FILE` names
+it, so a second `loom lite` or `loom.lite.start()` on the same directory finds it.
+`--ready-file` names a second copy of it, for a start whose directory the caller does
+not know: `--ephemeral` serves a new temporary directory, on a free port unless one is
+named, and removes it on the way out. `--stop-on-stdin-close` ties a start to the
+caller that holds a pipe to it.
 """
 
 from __future__ import annotations
@@ -32,10 +37,18 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
+from server.cli import local_llm_preset
+from server.cli._client import server_shown
 from server.cli._paths import write_private
 from server.cli.up import _http_get_json, print_connect
 from server.core.document_formats import serves_documents
+from server.core.env_file import env_file_path
 from server.core.file_lock import lock_exclusive
+from server.core.llm_provider import (
+    DEFAULT_MODEL_BY_PROVIDER,
+    KEY_ENV_BY_PROVIDER,
+    resolve_llm_provider,
+)
 
 # Under the data directory: the root secret the server signs with and, with auth off,
 # seals the keys saved in the dashboard with (kept with the data it decrypts); the
@@ -462,10 +475,10 @@ def _data(args: argparse.Namespace) -> Path:
 
 
 def _env_file(data: Path) -> str | None:
-    """The dotenv file Lite reads: LOOM_ENV_FILE when set (empty reads none), else the
-    data directory's own, wherever Lite is started."""
-    named = os.environ.get("LOOM_ENV_FILE")
-    return (named or None) if named is not None else str(data / SETTINGS_FILE)
+    """The dotenv file Lite reads: LOOM_ENV_FILE when set, a `~` expanded as the settings
+    expand it (empty reads none), else the data directory's own, wherever Lite is
+    started."""
+    return env_file_path() if "LOOM_ENV_FILE" in os.environ else str(data / SETTINGS_FILE)
 
 
 def _running_file(data: Path) -> dict[str, Any] | None:
@@ -622,6 +635,349 @@ def _prepare_data(data: Path) -> None:
         os.chmod(data, 0o700)  # an existing directory too: it holds the data and its key
 
 
+def _on_terminal() -> bool:
+    """Whether a person at a terminal can answer: stdin and stdout are each a terminal,
+    and on POSIX this process is in its foreground group, since a read from a background
+    job (`clickhouse-loom-lite &`) stops it until `fg`. pythonw, which the Windows login
+    service runs, starts with neither stream."""
+    if not all(stream is not None and stream.isatty() for stream in (sys.stdin, sys.stdout)):
+        return False
+    if _WINDOWS:
+        return True
+    try:
+        return os.tcgetpgrp(sys.stdin.fileno()) == os.getpgrp()
+    except OSError:  # no controlling terminal: nobody to answer
+        return False
+
+
+def _llm_chosen(settings: Any, env_file: str | None) -> bool:
+    """Whether Lite's settings choose an LLM that the server Lite starts chooses as well: a
+    provider or a model, or a provider's key in the environment or in `env_file`, Lite's
+    settings file, whose keys the server copies into its environment before it chooses."""
+    from dotenv import dotenv_values
+
+    if settings.llm_provider_source() != "nothing set":
+        return True
+    read = dotenv_values(env_file) if env_file and os.path.isfile(env_file) else {}
+    if any(read.get(key) for key in KEY_ENV_BY_PROVIDER.values()):
+        return True
+    # With nothing else set, an empty LOOM_LLM_MODEL loads as the fake provider's model,
+    # so any other model is one the settings name.
+    return bool(settings.llm_model != DEFAULT_MODEL_BY_PROVIDER["fake"])
+
+
+def _local_chosen(settings: Any) -> bool:
+    """Whether Lite's settings run the local provider with the preset's lines, edits made
+    since included: every preset key set, whatever its value, in Lite's environment, the
+    dotenv file it reads or the YAML file LOOM_SETTINGS_FILE names, as the settings' load
+    recorded them. A bare LOOM_LLM_PROVIDER=local, in any of them, runs without the
+    preset's other lines."""
+    if settings.llm_provider != "local":
+        return False
+    supplied = frozenset().union(
+        *(settings.loaded_from(source) for source in ("env", "env_file", "settings_file"))
+    )
+    # A key present, whatever its value: the user's edits to the lines count as theirs.
+    # The provider those keys set is the one the settings resolved to `local` above.
+    return all(
+        key.removeprefix("LOOM_").lower() in supplied for key in local_llm_preset.lite_preset()
+    )
+
+
+def _environ(key: str) -> tuple[str, str] | None:
+    """`key`'s spelling and value in Lite's environment, found as the server's settings
+    find it: in any letter case, the last spelling winning. None when unset."""
+    # The server Lite starts finds them so too: its copy of loom.env into its environment
+    # skips a LOOM_* name the environment sets in any letter case.
+    found = None
+    for name, value in os.environ.items():
+        if name.upper() == key:
+            found = (name, value)
+    return found
+
+
+def _reads_as_preset(key: str, value: str) -> bool:
+    """Whether the server's settings read `value`, set for the preset key `key` over the
+    preset's other lines, as the preset's own value. LOOM_LLM_PROVIDER and LOOM_LLM_MODEL
+    count as the server resolves the pair: an empty provider is another LLM, while an
+    empty model or `Local` is the preset's own. Any other key is validated as its settings
+    field is, so `False` or `0` reads as false and `1800.0` as 1800."""
+    from server.settings import Settings
+    from server.settings._live import coerce
+
+    values = local_llm_preset.lite_preset()
+
+    def runs(pair: dict[str, str]) -> tuple[str, str]:
+        resolved = resolve_llm_provider(pair["LOOM_LLM_PROVIDER"], pair["LOOM_LLM_MODEL"])
+        return resolved.provider, resolved.model
+
+    if key in ("LOOM_LLM_PROVIDER", "LOOM_LLM_MODEL"):
+        return runs({**values, key: value}) == runs(values)
+    name = key.removeprefix("LOOM_").lower()
+    # Lite's start has loaded its settings from this environment, so `value` parses.
+    return bool(coerce(Settings, name, value) == coerce(Settings, name, values[key]))
+
+
+def _llm_shadowing() -> list[str]:
+    """The spellings of LOOM_LLM_PROVIDER and LOOM_LLM_MODEL that Lite's environment, which
+    wins over every settings file, sets, when over the preset's lines the server resolves
+    them to a provider other than the preset's `local`: the preset would not choose the
+    server's provider. Empty otherwise; a model the local provider runs in place of the
+    preset's is named by the write's warning (`_reads_as_preset`)."""
+
+    found = [hit for key in ("LOOM_LLM_PROVIDER", "LOOM_LLM_MODEL") if (hit := _environ(key))]
+    pair = {**local_llm_preset.lite_preset(), **{name.upper(): value for name, value in found}}
+    if resolve_llm_provider(pair["LOOM_LLM_PROVIDER"], pair["LOOM_LLM_MODEL"]).provider == "local":
+        return []
+    return [name for name, _ in found]
+
+
+def _shadowed(names: list[str]) -> tuple[str, str]:
+    """Why the preset would not choose the server's LLM, said of `names` (`_llm_shadowing`),
+    and the pronoun of what to unset."""
+    one = len(names) == 1
+    why = (
+        f"{' and '.join(names)} in Lite's environment {'wins' if one else 'win'} over every "
+        "settings file, so the local-LLM preset would not choose the LLM"
+    )
+    return why, "it" if one else "them"
+
+
+def _llm_kept(
+    settings: Any, named: str | None, data: Path, elsewhere: bool, ephemeral: bool
+) -> list[str] | None:
+    """The sentences saying why LOOM_LOCAL_MODELS=ollama and the question leave Lite's LLM
+    as it is, each with its fix; None while they may write it. A directory Lite has
+    served (every start leaves metadata/) can hold an LLM saved in Models & keys, which
+    its store keeps and a start does not read. With `elsewhere`, Lite's settings come
+    from `named`, a file it does not write, or from no file: the option refuses there, so
+    the LOOM_ENV_FILE sentence (`_writes_only`), said last, replaces its fix."""
+    option = "the `--local-llm ollama` option writes the local-LLM preset"
+    if names := _llm_shadowing():
+        why, them = _shadowed(names)  # the option refuses until it is unset
+        then = "" if elsewhere else ", then start with the `--local-llm ollama` option"
+        said = [f"{why} (unset {them}{then})"]
+    elif elsewhere and (_llm_chosen(settings, named) or (data / "metadata").is_dir()):
+        said = []  # their fix is the option, which refuses there
+    elif _llm_chosen(settings, named):
+        # The YAML file is named where it sets the provider or the model, which the
+        # environment and loom.env may leave to it.
+        where = f"the environment or {SETTINGS_FILE}"
+        if {"llm_provider", "llm_model"} & settings.loaded_from("settings_file"):
+            where = f"the environment, {SETTINGS_FILE} or the file LOOM_SETTINGS_FILE names"
+        said = [f"{where} chooses an LLM ({option} over it)"]
+    elif (data / "metadata").is_dir():
+        said = [
+            "Lite has served this directory, which can hold an LLM saved in Models & keys "
+            f"({option})"
+        ]
+    else:
+        return None
+    if elsewhere:
+        said.append(_writes_only(named, data / SETTINGS_FILE, ephemeral))
+    return said
+
+
+def _writes_only(named: str | None, target: Path, ephemeral: bool) -> str:
+    """Why Lite writes no preset while its settings come from `named`, a file other than
+    `target`, the directory's own, or from no file."""
+    where = f"LOOM_ENV_FILE names {named}" if named else "LOOM_ENV_FILE is empty"
+    # Not an ephemeral directory's path, which is gone once the start exits.
+    own = f"its temporary directory's {SETTINGS_FILE}" if ephemeral else str(target)
+    return f"{where}, and Lite writes the local-LLM preset only into {own}"
+
+
+def _offered_local_llm(args: argparse.Namespace, data: Path, target: Path) -> bool:
+    """Whether the person takes the local-LLM preset, asked only on a terminal while
+    Ollama answers. Enter or an answer starting with y takes it, the blanks around it
+    dropped as install.sh's `read` drops them; end of input declines. Never asked of an
+    ephemeral start, whose answer would go with its directory and be asked again at the
+    next, or of one that stops on stdin close, whose standard input is its caller's, nor
+    where Lite's settings would refuse the preset or their check cannot write its temp
+    file (`_preset_refused`): a yes would end the start, and the next would ask again."""
+    if getattr(args, "ephemeral", False) or getattr(args, "stop_on_stdin_close", False):
+        return False
+    if not _on_terminal() or not local_llm_preset.ollama_answers():
+        return False
+    if _preset_refused(data, target):
+        return False
+    try:
+        answer = input(local_llm_preset.OFFER.format(model=local_llm_preset.model()))
+    except EOFError:
+        print()
+        return False
+    return answer.strip()[:1] in ("", "y", "Y")
+
+
+def _preset_refused(data: Path, target: Path) -> bool:
+    """Whether Lite's settings would refuse `target` with the preset's lines set, as
+    `_write_local_llm` would write it, or their check cannot write its temp file in `data`,
+    as that write's own check could not (`_refused_with`). A file that cannot be read is
+    left to that write to report."""
+    try:
+        _, text, _ = _preset_edit(data, target.resolve(), rewritten=False)
+    except (OSError, ValueError):
+        return False
+    return _refused_with(text, data) is not None
+
+
+def _preset_edit(data: Path, path: Path, *, rewritten: bool) -> tuple[str, str, list[str]]:
+    """The text of the settings file at `path` ('' while it is missing), that text with
+    the preset's lines set, and the keys whose lines the preset replaces. The data
+    directory must be private, and with `rewritten`, as the file is to be replaced, the
+    directory it is written in too: one that is not ends the start (SystemExit).
+    Otherwise raises what a read that fails raises."""
+    # The file can hold keys. The settings check copies its text into the data directory,
+    # and on Windows a rewrite takes the access list of the directory it is written in,
+    # which a symlink can put outside the data directory: each is checked before the read.
+    for directory in dict.fromkeys((data, path.parent) if rewritten else (data,)):
+        _check_private(directory)
+    try:
+        with path.open(encoding="utf-8", newline="") as f:
+            old = f.read()
+    except FileNotFoundError:
+        old = ""
+    text, changed = local_llm_preset.updated(old, local_llm_preset.lite_preset())
+    return old, text, changed
+
+
+def _refused_with(text: str, data: Path) -> str | None:
+    """Why Lite's settings refuse to load with `text` as its settings file, from a temp
+    file in `data`, or why that file cannot be written (a full disk: a write of the
+    preset would fail too); None when they load."""
+    from pydantic import ValidationError
+
+    from server.settings import Settings
+
+    check = None
+    try:
+        fd, check = tempfile.mkstemp(prefix=f".{SETTINGS_FILE}.", suffix=".check", dir=data)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        Settings(_env_file=check, storage="chdb", chdb_path=str(data))
+    except ValidationError as e:
+        return str(e.errors()[0]["msg"])
+    except OSError as e:
+        return str(e)
+    finally:
+        if check is not None:
+            Path(check).unlink(missing_ok=True)
+    return None
+
+
+def _write_local_llm(data: Path, target: Path) -> bool | None:
+    """Set the preset's lines in `target` and keep every other line as it is, a symlink
+    followed rather than replaced. Whether the file changed; None once a failure is
+    said."""
+
+    path = target.resolve()
+    values = local_llm_preset.lite_preset()
+    # Read again after a question's answer, which can wait while the file changes.
+    try:
+        old, text, changed = _preset_edit(data, path, rewritten=True)
+    except (OSError, ValueError) as e:
+        print(f"✗ cannot read {path}: {e}", file=sys.stderr)
+        return None
+    for key in values:
+        if (binding := _environ(key)) and not _reads_as_preset(key, binding[1]):
+            print(f"! {binding[0]} in Lite's environment wins over {SETTINGS_FILE}")
+    if text == old:
+        return False
+    # Checked before the write: a file Lite's settings refuse would stop every later
+    # start, `--local-llm off` included, before the option is read.
+    if (why := _refused_with(text, data)) is not None:
+        print(f"✗ the local-LLM preset is not written to {path}: {why}", file=sys.stderr)
+        return None
+    try:
+        write_private(path, text, newline="")
+    except OSError as e:
+        print(f"✗ cannot write {path}: {e}", file=sys.stderr)
+        return None
+    # The model the server runs: the environment's, which wins over loom.env and which
+    # the preset's local provider runs (`_llm_shadowing`), else the preset's.
+    env_model = _environ("LOOM_LLM_MODEL")
+    model = (
+        resolve_llm_provider("local", env_model[1]).model if env_model else values["LOOM_LLM_MODEL"]
+    )
+    print(local_llm_preset.CHOSEN.format(model=model))
+    # Key names alone: an old base URL can carry a credential.
+    print(f"  Written to {path}" + (f", replacing {', '.join(changed)}" if changed else ""))
+    print(local_llm_preset.JOBS_OFF)
+    if (data / "metadata").is_dir():
+        print(local_llm_preset.SAVED_WINS.format(file=SETTINGS_FILE))
+    # The model server the server calls unless an override or a saved setup holds another
+    # (`SAVED_WINS`): the environment's, which wins over loom.env, else the preset's.
+    env_base_url = _environ("LOOM_LOCAL_LLM_BASE_URL")
+    base_url = env_base_url[1] if env_base_url else values["LOOM_LOCAL_LLM_BASE_URL"]
+    if model not in (local_llm_preset.served_models(base_url) or ()):
+        print(local_llm_preset.PULL.format(model=model))
+    print(local_llm_preset.CONTEXT)
+    return True
+
+
+def _local_llm(args: argparse.Namespace, settings: Any, data: Path) -> bool | None:
+    """Write the local-LLM preset into the directory's settings file: on `--local-llm
+    ollama`, over any LLM the file or a provider key chooses, refused while Lite's
+    environment chooses another provider; on LOOM_LOCAL_MODELS=ollama (which
+    `loom.lite.start(local_llm=...)` sets at each start it makes) or the person's yes, only
+    on the first start of a new directory with no LLM chosen, so a repeated start keeps the
+    file's edits and the model it names. `off` never asks. Whether the file changed; None
+    once a refusal is said."""
+    flag = args.local_llm
+    choice = flag or os.environ.get("LOOM_LOCAL_MODELS") or ""
+    if choice not in ("", *local_llm_preset.CHOICES):
+        print(f"✗ LOOM_LOCAL_MODELS takes ollama or off: {choice}", file=sys.stderr)
+        return None
+    if choice == "off":
+        return False
+    # Before LOOM_ENV_FILE's refusal: the environment wins over every settings file, so
+    # the fix that refusal gives, the preset's lines in another file, would lose to it too.
+    if flag and (names := _llm_shadowing()):
+        why, them = _shadowed(names)
+        print(f"✗ {why}: unset {them}, then start again", file=sys.stderr)
+        return None
+    target = data / SETTINGS_FILE
+    named = _env_file(data)
+    # Whether Lite's settings come from another file, or from no file.
+    elsewhere = named is None or Path(named).resolve() != target.resolve()
+    ephemeral = getattr(args, "ephemeral", False)
+    if not flag and (said := _llm_kept(settings, named, data, elsewhere, ephemeral)) is not None:
+        # Quiet once the environment and the settings file hold every preset line, as
+        # after the preset's write: a bare local provider runs without the others.
+        if choice and not _local_chosen(settings):
+            print(f"! LOOM_LOCAL_MODELS=ollama writes nothing: {'; '.join(said)}")
+        return False
+    if elsewhere:
+        if not choice:
+            return False  # its settings come from a file this command does not edit
+        there = "in the file it names" if named else "in Lite's environment"
+        # The option refuses here whatever that place holds; a start without it reads them.
+        if flag:
+            there += " and start without the `--local-llm` option"
+        lines = local_llm_preset.lite_preset().items()
+        print(
+            f"✗ {_writes_only(named, target, ephemeral)}: unset LOOM_ENV_FILE, or set these "
+            f"lines {there}:\n" + "\n".join(f"  {k}={v}" for k, v in lines),
+            file=sys.stderr,
+        )
+        return None
+    if not choice and not _offered_local_llm(args, data, target):
+        return False
+    return _write_local_llm(data, target)
+
+
+def _restart_hint(changed: bool) -> None:
+    """A Lite that already holds the directory read its settings file when it started.
+    The hint names the subcommand alone: Lite starts as `loom lite`, `clickhouse-loom-lite`
+    or `npx @clickhouse/loom-lite`, which runs a `clickhouse-loom-lite` off PATH, so no
+    command name this process sees is sure to run."""
+    if changed:
+        print(
+            f"{SETTINGS_FILE} changed: restart that Lite to read it (the `service restart` "
+            "subcommand restarts the user service)"
+        )
+
+
 def _configure_output() -> None:
     if _WINDOWS:
         # Piped output from an SDK launch can have a legacy Windows encoding.
@@ -679,20 +1035,29 @@ def _start(args: argparse.Namespace) -> int:
     service_stop = getattr(args, "service_stop", None)
     stop_on_stdin_close = getattr(args, "stop_on_stdin_close", False)
     try:
+        # Before the lock, so a Lite that holds the directory gets the preset too.
+        changed = _local_llm(args, settings, data)
+        if changed is None:
+            return 2
+        if changed and (settings := _settings(args)) is None:
+            return 2
         lock, known = _held_by_another_start(data, service_stop, stop_on_stdin_close)
-    except KeyboardInterrupt:  # Ctrl-C while another start held the directory
+    except KeyboardInterrupt:  # Ctrl-C at the question, or while another start held it
         return 130
     if lock is None:
         if known:
             print(f"Loom Lite on {data} is already running at {known}")
+            _restart_hint(changed)
             return 0
         print(f"✗ another loom lite holds {data} and does not serve it", file=sys.stderr)
+        _restart_hint(changed)
         return 1
     previous = {s: signal.getsignal(s) for s in (signal.SIGINT, *_TERMINATION)}
     try:
         # Its supervisor is gone, but the server it started may still serve.
         if known := _already_running(data):
             print(f"Loom Lite on {data} is already running at {known}")
+            _restart_hint(changed)
             return 0
         if port and _running(f"http://127.0.0.1:{port}") is not None:
             print(
@@ -964,23 +1329,33 @@ def _banner(settings: Any, url: str, health: dict[str, Any], *, ephemeral: bool 
     for problem in health.get("problems") or []:
         if isinstance(problem, dict) and problem.get("severity") == "error":
             print(f"\n! {problem.get('message')}: {problem.get('fix')}")
-    # A change in the dashboard outlives a restart in the server, not in this start's view.
-    live = settings if settings.auth_actually_required() else _held_assistant(settings, url)
-    if live.assistant_enabled and live.assistant_provider == "local":
-        print(_ask_ai(live.local_llm_base_url, live.assistant_model))
+    # With sign-in on, this start holds no token to ask the server what its model-server
+    # lines need, so none prints (`_local_models` says why).
+    if not settings.auth_actually_required():
+        for line in _local_models(_held_assistant(settings, url), health, url):
+            print(line)
     data = Path(settings.chdb_path)
-    # A directory made for this start holds no settings file of its own.
-    named = (os.environ.get("LOOM_ENV_FILE") or None) if ephemeral else _env_file(data)
+    named = _env_file(data)
+    # A directory made for this start holds a settings file only once the local-LLM
+    # preset wrote one there.
+    if ephemeral and named == str(data / SETTINGS_FILE) and not Path(named).is_file():
+        named = None
     print(f"\n  Settings:   {named or 'no settings file'} (read at start)")
     if ephemeral:
         print(f"  Data:       {data} (removed when Loom Lite stops)")
     print("\n  Press Ctrl-C to stop.", flush=True)
 
 
-def _held_assistant(settings: Any, url: str) -> Any:
-    """`settings` with Ask AI's live settings as the server at `url` holds them, which this
-    process never reads; `settings` as they are when the server does not say."""
+def _held_assistant(settings: Any, url: str) -> Any | None:
+    """`settings` with Ask AI's live settings as the server at `url` holds them; None when
+    the server does not say (a model change in progress answers 503). The server lists a
+    URL with its credential as `***` (`settings_display.shown`), so a held value equal to
+    this start's as the server lists it is taken as this start's own, credential included;
+    a masked one that differs hides a credential this start does not know, and
+    `_local_models` leaves it out."""
     import urllib.request
+
+    from server.core import settings_display
 
     held: dict[str, Any] = {}
     for prefix in ("assistant_", "local_llm_"):
@@ -993,30 +1368,80 @@ def _held_assistant(settings: Any, url: str) -> Any:
             with urllib.request.urlopen(request, timeout=5) as response:
                 rows = json.loads(response.read()).get("settings", [])
         except (OSError, ValueError, AttributeError):
-            return settings
+            return None
         held |= {
             r["name"]: r["value"]
             for r in rows
             if isinstance(r, dict)
             and r.get("live")
             and r.get("name") in type(settings).model_fields
+            and r.get("value") != settings_display.shown(r["name"], getattr(settings, r["name"]))
         }
     return settings.model_copy(update=held)
 
 
-def _ask_ai(base_url: str, model: str) -> str:
-    """Whether the local model server Ask AI calls serves its model, and if not, the fix."""
+def _local_models(live: Any | None, health: dict[str, Any], url: str) -> list[str]:
+    """The banner's lines on the models a local model server runs: Ask AI's, on the live
+    settings' base URL, and the model jobs', from the server's health, on the root the
+    server at `url` says they call (`_jobs_root`). Admin → Settings changes Ask AI's
+    settings and a setup saved in Models & keys the jobs' model and root, and both outlive
+    a restart in the server but not in this start's settings, so a line the server does not
+    answer for (`live` None, for Ask AI's) is left out rather than name a server or model
+    no longer used."""
+    from server.core import settings_display
+
+    runs: list[tuple[str, str, str]] = []
+    if live is not None and live.assistant_enabled and live.assistant_provider == "local":
+        runs.append(("Ask AI runs", live.assistant_model, live.local_llm_base_url))
+    jobs = str(health.get("llm_model") or "") if health.get("llm_provider") == "local" else ""
+    if jobs and (root := _jobs_root(live, url)):
+        runs.append(("The model jobs run", jobs, root))
+    # A root still masked hides a credential this start does not know (`_held_assistant`):
+    # probed with the mask, it would be refused, and the line would say no server answers.
+    runs = [run for run in runs if not settings_display.holds_masked_url(run[2])]
+    lines = [""] if runs else []
+    listed: dict[str, set[str] | None] = {}
+    for what, model, base_url in runs:
+        root = base_url.rstrip("/")
+        if root not in listed:  # one probe per model server
+            listed[root] = local_llm_preset.served_models(root)
+        # Printed without its `user:password@`: a base URL can carry a credential.
+        lines.append(_served(what, model, server_shown(root), listed[root]))
+    return lines
+
+
+def _jobs_root(live: Any | None, url: str) -> str | None:
+    """The API root the model jobs call, as `settings.local_llm_root()` picks it: the root the
+    server at `url` reports, for a local server saved in Models & keys or the environment's.
+    The live settings' base URL is taken only for an environment root the report leaves out
+    because it carries a credential; `_held_assistant` gives that credential where it is
+    this start's. None when the server does not say, or when that environment root is
+    needed and the server did not list its live settings."""
     import urllib.request
 
-    root = base_url.rstrip("/")
     try:
-        with urllib.request.urlopen(f"{root}/models", timeout=2) as r:
-            served = {m.get("id") for m in json.load(r).get("data", [])}
+        with urllib.request.urlopen(f"{url}/v1/admin/models", timeout=5) as response:
+            status = json.loads(response.read())
+        provider, source = status.get("llm_provider"), status.get("llm_source")
+        reported = str(status.get("llm_base_url") or "")
     except (OSError, ValueError, AttributeError):
+        return None
+    if provider != "local":
+        return None
+    if reported:
+        return reported
+    return str(live.local_llm_base_url) if source == "environment" and live is not None else None
+
+
+def _served(subject: str, model: str, root: str, listed: set[str] | None) -> str:
+    """Whether the model server at `root`, which lists `listed` (None when none answers),
+    serves `model`: the line that says so, or the fix. `subject` is what runs the model,
+    its verb included (`Ask AI runs`)."""
+    if listed is None:
         return (
-            f"\n! Ask AI runs {model} on a local model server, and none answers at {root}: "
+            f"! {subject} {model} on a local model server, and none answers at {root}: "
             f"install Ollama (https://ollama.com), then run: ollama pull {model}"
         )
-    if model not in served:
-        return f"\n! Ask AI runs {model}, which {root} does not serve: ollama pull {model}"
-    return f"\n  Ask AI answers with {model} at {root}"
+    if model not in listed:
+        return f"! {subject} {model}, which {root} does not serve: ollama pull {model}"
+    return f"  {subject} {model} at {root}"

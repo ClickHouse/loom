@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 
 from server.core.env_file import env_file_path
@@ -13,16 +14,20 @@ def _load_dotenv_like_the_container() -> None:
     straight from os.environ (OPENAI_API_KEY, COHERE_API_KEY, ...) would
     otherwise be unset on the host, and an embedding command would run on
     the fake embedder and write unusable vectors. The shell's own exports
-    win. The file is the one `Settings` reads: LOOM_ENV_FILE, else `.env` in
-    the working directory (not python-dotenv's upward search from this
-    module); empty for none."""
+    win, a LOOM_* one in any letter case, as `Settings` matches those names.
+    The file is the one `Settings` reads: LOOM_ENV_FILE, else `.env` in the
+    working directory (not python-dotenv's upward search from this module);
+    empty for none."""
     env_file = env_file_path()
     if env_file is None:
         return
     try:
-        from dotenv import load_dotenv
+        from dotenv import dotenv_values
 
-        load_dotenv(env_file, override=False)
+        held = {name.upper() for name in os.environ if name.upper().startswith("LOOM_")}
+        for name, value in dotenv_values(env_file).items():
+            if value is not None and name not in os.environ and name.upper() not in held:
+                os.environ[name] = value
     except Exception:  # noqa: BLE001 — best effort; pydantic still reads LOOM_*
         pass
 

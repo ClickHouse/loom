@@ -99,8 +99,11 @@ def test_a_memory_is_found(loom_url):
 pipe from it. A caller in another language gets the same with `--stop-on-stdin-close`
 and a pipe to Loom's standard input, which stops Loom when the pipe closes.
 
-An ephemeral start reads its settings from the environment, not from a `loom.env`, and
-sends no adoption report unless `LOOM_ADOPTION_TELEMETRY_ENABLED` is set (or
+An ephemeral start reads its settings from the environment. Its directory holds a
+`loom.env` only when `--local-llm ollama`, or `LOOM_LOCAL_MODELS=ollama` with no LLM
+chosen, writes the local-LLM preset there, for that run alone
+(`lite.ephemeral(local_llm="ollama")` passes the option). It sends no adoption
+report unless `LOOM_ADOPTION_TELEMETRY_ENABLED` is set (or
 `adoption_telemetry_enabled`, in a settings file). The embedding
 model stays in `~/.loom/models` (`LOOM_LOCAL_EMBEDDING_MODEL_DIR`), so only the first
 start downloads it.
@@ -171,6 +174,38 @@ Ask AI, the dashboard's chat, runs `qwen3:8b` on [Ollama](https://ollama.com) on
 machine, free: install Ollama and run `ollama pull qwen3:8b` (a 5.2 GB download, about
 9.5 GB of memory while it answers). `LOOM_ASSISTANT_PROVIDER` and `LOOM_ASSISTANT_MODEL`
 choose another model, hosted or local.
+
+To run extraction and Loom's other model jobs on Ollama too, with no key, start Lite
+with `--local-llm ollama`: it writes the local-LLM preset, the one `install.sh` writes
+for the Docker stack, into `loom.env`, and names the model to pull.
+`LOOM_LOCAL_MODELS=ollama` writes it too, but only on the first start of a new data
+directory with no LLM chosen: no `LOOM_LLM_PROVIDER` in Lite's environment, not even an
+empty one, and no provider, model or key as Lite's settings resolve them, so a start that
+repeats it keeps your edits. A key alone chooses its provider:
+with one in Lite's environment or in `loom.env`, it writes nothing and extraction runs
+on that provider ([what to
+set](https://github.com/ClickHouse/loom/blob/main/docs/getting-started/models-and-keys.md#on-loom-lite)).
+A `LOOM_LLM_PROVIDER` that names a provider other than `local`, or is empty, in Lite's
+environment wins over `loom.env`, so it stops a `--local-llm ollama` start with exit 2,
+and `LOOM_LOCAL_MODELS=ollama` writes nothing and says to unset it, then start with the
+option. A `LOOM_LLM_MODEL` there alone runs on the preset's provider: the option writes
+the preset and says that the model's variable wins over `loom.env`.
+
+The first start of a new data directory, run from a terminal, asks when Ollama is
+running and no LLM is set; a start from the SDK, the user service or the background of
+a shell never asks, nor does `--local-llm off`, `--ephemeral` or `--stop-on-stdin-close`.
+
+Run Ollama with `OLLAMA_CONTEXT_LENGTH=32768`, since extraction prompts are longer than
+its default window. Ask AI keeps `qwen3:8b`, so Ollama loads both models, about 18 GB
+of memory at that window; `LOOM_LLM_MODEL=qwen3:8b` in `loom.env` runs one model for
+both.
+
+With the user service running, run Lite once more with `--local-llm ollama` and with
+`--path` set to the `Data:` directory that `service status` prints, then
+`service restart`; with the service stopped, that command starts Lite in the foreground.
+[Models and keys](https://github.com/ClickHouse/loom/blob/main/docs/getting-started/models-and-keys.md#on-loom-lite)
+says when Lite writes the preset or asks, including with `LOOM_ENV_FILE` set, and how
+its lines differ from the installer's.
 
 ## Index a checkout
 

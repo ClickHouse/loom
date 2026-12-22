@@ -64368,7 +64368,8 @@
         "ready_file",
         "stop_on_stdin_close",
         "restore_cleanup",
-        "apply"
+        "apply",
+        "local_llm"
        ]
       }
      ],
@@ -64508,6 +64509,24 @@
        "type": null,
        "required": false,
        "help": "With --restore-cleanup: apply the cleanup",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--local-llm"
+       ],
+       "dest": "local_llm",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": [
+        "ollama",
+        "off"
+       ],
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Run Loom's model jobs on the Ollama of this machine: ollama writes the local-LLM preset into the data directory's loom.env over any LLM it chooses; off never offers it (without the option: LOOM_LOCAL_MODELS, whose ollama writes only on a new directory's first start with no LLM chosen)",
        "metavar": null
       },
       {

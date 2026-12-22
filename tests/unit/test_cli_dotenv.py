@@ -244,3 +244,20 @@ def test_no_env_in_the_working_directory_reads_nothing(
     monkeypatch.chdir(cwd / "sub")
     _load_dotenv_like_the_container()
     assert "ZZ_DOTENV_A" not in os.environ
+
+
+def test_an_export_in_another_letter_case_wins_over_the_file(
+    cwd: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Settings matches a LOOM_* name in any letter case, so a lower-case export holds it:
+    fails when the file's line is copied beside the export, where the file's would win."""
+    import os
+
+    for k in ("LOOM_ZZ_DOTENV", "loom_zz_dotenv"):
+        monkeypatch.setenv(k, "")
+        monkeypatch.delenv(k)
+    (cwd / ".env").write_text("LOOM_ZZ_DOTENV=file\nZZ_DOTENV_A=file\n")
+    monkeypatch.setenv("loom_zz_dotenv", "shell")
+    _load_dotenv_like_the_container()
+    held = [v for k, v in os.environ.items() if k.upper() == "LOOM_ZZ_DOTENV"]
+    assert held == ["shell"] and os.environ["ZZ_DOTENV_A"] == "file"
