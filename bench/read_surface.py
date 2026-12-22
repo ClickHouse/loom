@@ -63,7 +63,7 @@ from typing import Any, Final, Literal
 import httpx
 
 from bench._gate import GATE_REPEATS, judged_set_size
-from bench.ablation_proofs import prove_lever
+from bench.ablation_proofs import ledger_count, prove_lever
 from bench.agent_arms import (
     ABLATIONS,
     EMPTY_INPUT_SCHEMA,
@@ -2001,9 +2001,9 @@ def build_row(
     reach, selection_error = in_reach(trial, cohort)
     offered = [len(h.offered) for h in r.heads]
     live_calls = sum(
-        int(n)
+        ledger_count(row.args.get("out_upstream_calls")) or 0
         for row in ledger
-        if row.operation == "live.query" and (n := row.args.get("out_upstream_calls", "")).isdigit()
+        if row.operation == "live.query"
     )
     return Row(
         arm=r.arm,
@@ -2299,7 +2299,7 @@ async def _ledger(p: _Paid, trials: Sequence[Trial]) -> tuple[list[LedgerRow], b
     """The run's ledger rows once every forwarded call's row landed or the wait ended,
     written to the run folder, and whether the read hit its cap."""
     expected = sum(c.forwarded for t in trials for c in t.record.calls)
-    cap = ledger_cap([t.record for t in trials], p.limits.tool_calls)
+    cap = ledger_cap([t.record for t in trials], p.plan.tool_calls)
     since = p.started - timedelta(seconds=LEDGER_LOOKBACK_S)
     rows = await await_ledger(
         lambda: ledger_rows(p.ch, org=p.org, since=since, run_id=p.run_id, cap=cap),

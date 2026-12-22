@@ -17,7 +17,7 @@ import json
 from collections.abc import Collection, Mapping, Sequence
 from typing import Final
 
-from bench.agent_arms import ABLATIONS, MINIMAL_FIELDS, Ablation, switch_value
+from bench.agent_arms import ABLATIONS, MINIMAL_FIELDS, SWITCHED_OPS, Ablation, switch_value
 from bench.goal_records import (
     JUDGE_FAILURE,
     CallTrace,
@@ -28,8 +28,8 @@ from bench.goal_records import (
 )
 from bench.goal_report import RULES
 
-# The searches a switch reaches: `search_mode`, `format` and live legs are theirs.
-SWITCHED_SEARCH_OPS: Final = frozenset({"search.query", "knowledge.search"})
+# The read surface's searches: `format` shapes their hits and live legs fan them out.
+SEARCH_OPS: Final = frozenset({"search.query", "knowledge.search"})
 # Where a build records the vector legs a search ran: a JSON array of `|`-joined leg
 # notes, the fifth field the reason the leg was skipped, `-` for a leg that ran.
 VECTOR_LEGS: Final = "out_vector_legs"
@@ -131,11 +131,11 @@ def _call_failures(
 def _row_failures(arm: str, r: LedgerRow) -> list[str]:
     """The arm's predicate over one successful row of its call's op."""
     args, op = r.args, r.operation
-    if arm == "b_rank" and op in SWITCHED_SEARCH_OPS:
+    if arm == "b_rank" and op in SWITCHED_OPS["search_mode"]:
         return _expect(args, "search_mode", ("lexical",)) + [
             f"a vector leg not skipped: {entry}" for entry in _vector_legs_run(args)
         ]
-    if arm == "b_table" and op in SWITCHED_SEARCH_OPS:
+    if arm == "b_table" and op in SEARCH_OPS:
         return _expect(args, "format", ("table",))
     if arm == "b_table" and op == "live.query":
         # "" is a live query none of whose calls returned rows.
@@ -145,7 +145,7 @@ def _row_failures(arm: str, r: LedgerRow) -> list[str]:
             return [_lacks("fields")]
         kept = set(args["fields"].split(","))
         return [] if kept == set(sent) else [f"fields {args['fields']}, not {','.join(sent)}"]
-    if arm == "b_fanout" and op in SWITCHED_SEARCH_OPS:
+    if arm == "b_fanout" and op in SEARCH_OPS:
         found = [
             f"a live leg ran: {entry}"
             for entry in filter(None, args.get("out_coverage_legs", "").split(","))
@@ -160,7 +160,8 @@ def _row_failures(arm: str, r: LedgerRow) -> list[str]:
     if arm == "b_fanout" and op == "live.query":
         if "out_calls" not in args:
             return [_lacks("out_calls")]
-        return [] if _count(args["out_calls"]) in (0, 1) else [f"{args['out_calls']} calls in one"]
+        calls = ledger_count(args["out_calls"])
+        return [] if calls in (0, 1) else [f"{args['out_calls']} calls in one"]
     return []
 
 
@@ -181,9 +182,10 @@ def _chain_failures(
         end, last = 0, None
         for page in ids:
             last = by_call[page][0].args
-            start, stop = _count(last.get("out_char_start")), _count(last.get("out_char_end"))
+            start = ledger_count(last.get("out_char_start"))
+            stop = ledger_count(last.get("out_char_end"))
             if start is None or stop is None:
-                found.append(_lacks("out_char_start and out_char_end"))
+                found.append(f"{where}: page {page}: {_lacks('out_char_start and out_char_end')}")
                 break
             if start != end:
                 found.append(f"{where}: page {page} starts at {start}, not {end}")
@@ -194,7 +196,7 @@ def _chain_failures(
             if last is None or last.get("out_complete") != "true":
                 found.append(f"{where}: its last page is not complete")
             if last is None or "out_body_total" not in last:
-                found.append(_lacks("out_body_total"))
+                found.append(f"{where}: {_lacks('out_body_total')}")
             elif last["out_body_total"] != str(total):
                 found.append(
                     f"{where}: its rows' body_total is {last['out_body_total']}, not {total}"
@@ -238,5 +240,7 @@ def _lacks(key: str) -> str:
     return f"row lacks {key}: written by a build that does not record it"
 
 
-def _count(text: str | None) -> int | None:
-    return int(text) if text is not None and text.isdigit() else None
+def ledger_count(text: str | None) -> int | None:
+    """A count a ledger row's `args` holds as decimal digits; None for a value that is
+    absent or no count."""
+    return int(text) if text is not None and text.isdecimal() else None

@@ -672,7 +672,7 @@ lookup), and the recordings that serve them. The arms:
 | `a5`         | `a0` with the client's techniques: tool search over at most 5 main tools, a parallel-call instruction and a programmatic reduce path, each recorded or named omitted with a reason |
 | `b`          | The cohort's recorded Loom listing plus the per-system write and lookup tools it keeps (its residual tools), with the same techniques as `a5`                                      |
 | `aa`         | `b` again on 20% of the items, to measure the noise band                                                                                                                           |
-| `b_rank`     | `b` with every search ranked lexically (`search_mode: lexical`)                                                                                                                    |
+| `b_rank`     | `b` with every search and ask ranked lexically (`search_mode: lexical`)                                                                                                            |
 | `b_table`    | `b` with every search and live query answered as a table (`format: table`)                                                                                                         |
 | `b_evidence` | `b` with each read keeping only the title and content of its answers (`fields`)                                                                                                    |
 | `b_snippet`  | `b` with each document hit's snippet replaced by the whole record                                                                                                                  |
@@ -790,9 +790,13 @@ Residual write and lookup calls, Loom writes the dispatcher refused before sendi
 tool searches are counted apart beside the proof; none of them fails it.
 
 **Treatment proofs of the ablation arms.** An ablation arm's dispatcher sets the arm's
-switch on every Loom call it forwards, over any value the model sent, wherever the op
-takes the field: `format` on each call of a `loom_query`, and at its top level only beside
-a `handle`; `fields` only with names the op serves, so a live query keeps its own.
+switch on every Loom call it forwards, over any value the model sent: `search_mode` on
+every op that takes it, the conversation searches and `memory.ask` as well as
+`loom_search` and the document search; `format` on the two searches and on each call of a
+`loom_query`, and at a `loom_query`'s top level only beside a `handle`; `fields` on the
+two searches and `knowledge.get`, with only the names the op serves. A field of the same
+name on another op, a render's `format` or a live query's `fields`, is another lever, and
+the call goes as the model sent it.
 `b_snippet` replaces each document hit's snippet by the whole record, in a list of hits
 or a table's rows alike, which the runner reads page by page through `knowledge.get` and
 its `next`: once per record however many hits name it, the records of one answer
@@ -812,7 +816,7 @@ when:
 
 | Arm          | Every row shows                                                                                                                                                                                                                                    |
 | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `b_rank`     | `search_mode` `lexical` on each search. Where the build records vector legs (`out_vector_legs`), each one is skipped and every row that read documents records them; where no row does, the proof notes it                                         |
+| `b_rank`     | `search_mode` `lexical` on each call of an op that takes it. Where the build records vector legs (`out_vector_legs`), each one is skipped and every row that read documents records them; where no row does, the proof notes it                    |
 | `b_table`    | `format` `table` on each search, and `out_format` `table` on each live query, or empty when no call returned rows                                                                                                                                  |
 | `b_evidence` | `fields` holding the names the runner sent for the op                                                                                                                                                                                              |
 | `b_snippet`  | For each record read whole: one runner call and one row per page, page spans that run on from 0 without a gap (`out_char_start`, `out_char_end`), a last page that is `out_complete` at the record's `out_body_total`, and as many characters read |

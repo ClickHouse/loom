@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
 from server.core.operation_privacy import PRIVATE_STATUSES
-from server.observability.event_args import redact_args
+from server.observability.event_args import is_count, redact_args
 from server.observability.events import AgentEvent, get_emitter
 
 if TYPE_CHECKING:
@@ -247,13 +247,13 @@ def _live_query_measures(result: Any) -> dict[str, str]:
     formats = {
         fmt
         for call in calls
-        if type(count := _read(call, "row_count")) is int and count > 0
+        if is_count(count := _read(call, "row_count")) and count > 0
         if (fmt := _rows_format(_read(call, "rows")))
     }
     upstream = sum(
         sent
         for call in calls
-        if type(sent := _read(_read(call, "stats"), "upstream_calls")) is int and sent > 0
+        if is_count(sent := _read(_read(call, "stats"), "upstream_calls")) and sent > 0
     )
     return {
         "out_calls": str(len(calls)),

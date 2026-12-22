@@ -1237,20 +1237,21 @@ def _fetch_range_columns(result: dict[str, Any]) -> dict[str, str]:
     Numbers and a flag only; nothing for an answer without `body_total`, such as a read of
     several documents."""
     total = result.get("body_total")
-    if not _is_count(total):
+    if not is_count(total):
         return {}
     out = {RESULT_PREFIX + "body_total": str(total)}
     span = result.get("range")
     if isinstance(span, dict):
         for key in ("char_start", "char_end"):
-            if _is_count(span.get(key)):
+            if is_count(span.get(key)):
                 out[RESULT_PREFIX + key] = str(span[key])
     if isinstance(complete := result.get("complete"), bool):
         out[RESULT_PREFIX + "complete"] = "true" if complete else "false"
     return out
 
 
-def _is_count(value: Any) -> bool:
+def is_count(value: Any) -> bool:
+    """Whether `value` is a count a row may hold: an int of 0 or more, never a bool."""
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
@@ -1474,6 +1475,7 @@ __all__ = [
     "coverage_columns",
     "declared_args",
     "held_args",
+    "is_count",
     "marked_request_args",
     "project_args",
     "project_result",

@@ -170,15 +170,31 @@ def _call(
 # ---------------------------------------------------------------- the switches
 
 
-def test_the_rank_switch_reaches_both_search_ops_and_no_other() -> None:
+@pytest.mark.parametrize(
+    "op",
+    ["knowledge.search", "conversation.search", "conversation.search_saved_messages", "memory.ask"],
+)
+def test_the_rank_switch_reaches_every_op_that_ranks_by_search_mode(op: str) -> None:
     server = Server()
     dispatcher = _dispatcher("b_rank", server)
     _call(dispatcher, "loom_search", {"query": "export owner"})
     assert server.sent()["search_mode"] == "lexical"
-    _call(dispatcher, "loom_op", {"op": "knowledge.search", "arguments": {"query": "export"}})
+    # An op the model names through `loom_op` takes it too, over the mode the model sent.
+    arguments = {"query": "export", "search_mode": "hybrid"}
+    outcome = _call(dispatcher, "loom_op", {"op": op, "arguments": arguments})
     assert server.calls[-1][0]["arguments"]["arguments"]["search_mode"] == "lexical"
+    assert outcome.trace["switch_overrode"] == ["search_mode"]
     _call(dispatcher, "loom_fetch", {"source_uri": DOC})
     assert "search_mode" not in server.sent()
+
+
+def test_a_field_of_the_same_name_on_another_op_is_not_switched() -> None:
+    server = Server()
+    sent = {"op": "working_memory.render", "arguments": {"format": "markdown"}}
+    outcome = _call(_dispatcher("b_table", server), "loom_op", sent)
+    # A render's `format` picks its markup, no table form: the call goes as the model sent it.
+    assert server.sent() == {"format": "markdown", "namespace": CORPUS}
+    assert "switch_overrode" not in outcome.trace
 
 
 def test_the_table_switch_sets_each_live_call_and_the_page_of_a_handle() -> None:
@@ -621,6 +637,7 @@ def _prove(
 
 SEARCH = ("loom_search", {"query": "export owner"})
 KSEARCH = ("loom_op", {"op": "knowledge.search", "arguments": {"query": "export owner"}})
+CSEARCH = ("loom_op", {"op": "conversation.search", "arguments": {"query": "export owner"}})
 LIVE = ("loom_query", {"calls": [{"op": "acme/tickets/open"}]})
 FETCH = ("loom_fetch", {"source_uri": DOC})
 
@@ -628,7 +645,7 @@ FETCH = ("loom_fetch", {"source_uri": DOC})
 @pytest.mark.parametrize(
     ("arm", "calls"),
     [
-        ("b_rank", [SEARCH]),
+        ("b_rank", [SEARCH, CSEARCH]),
         ("b_table", [SEARCH, LIVE]),
         ("b_evidence", [SEARCH, FETCH]),
         ("b_snippet", [SEARCH]),
@@ -676,6 +693,12 @@ LACKS = "written by a build that does not record it"
             [SEARCH],
             lambda t, ledger: (t, _edit_row(ledger, 0, drop="search_mode")),
             f"row lacks search_mode: {LACKS}",
+        ),
+        (
+            "b_rank",
+            [SEARCH, CSEARCH],
+            lambda t, ledger: (t, _edit_row(ledger, 1, search_mode="hybrid")),
+            "search_mode hybrid, not lexical",
         ),
         (
             "b_table",
@@ -728,6 +751,18 @@ LACKS = "written by a build that does not record it"
             [SEARCH],
             lambda t, ledger: (t, _edit_row(ledger, 2, out_char_start="1001")),
             "record 1: page toolu_1.x1.p2 starts at 1001, not 1000",
+        ),
+        (
+            "b_snippet",
+            [SEARCH],
+            lambda t, ledger: (t, _edit_row(ledger, 2, drop="out_char_start")),
+            f"record 1: page toolu_1.x1.p2: row lacks out_char_start and out_char_end: {LACKS}",
+        ),
+        (
+            "b_snippet",
+            [SEARCH],
+            lambda t, ledger: (t, _edit_row(ledger, 3, drop="out_body_total")),
+            f"record 1: row lacks out_body_total: {LACKS}",
         ),
         (
             "b_snippet",

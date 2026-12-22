@@ -689,9 +689,6 @@ ABLATIONS: Final[Mapping[str, Ablation]] = {
     "b_snippet": Ablation({}, whole_records=True),
     "b_fanout": Ablation({}, fanout_guard=True),
 }
-# The read surface's ops: a switch reaches these alone, and any other op a `loom_op` call
-# routes goes as the model sent it.
-SWITCHED_OPS: Final = frozenset({"search.query", "knowledge.search", "knowledge.get", "live.query"})
 # The names `fields` takes on each op that keeps answer fields: a search's hit fields and
 # a document read's answer fields. A `live.query` call's `fields` names its operation's
 # columns, which no switch knows, so it keeps the model's.
@@ -699,6 +696,20 @@ ANSWER_FIELDS: Final[Mapping[str, frozenset[str]]] = {
     "search.query": SEARCH_HIT_FIELDS,
     "knowledge.search": KNOWLEDGE_HIT_FIELDS,
     "knowledge.get": frozenset(DocumentAnswer.model_fields),
+}
+# The ops each switched field reaches. Every op that takes `search_mode` ranks by it, the
+# conversation searches and an ask as well as the read surface's searches. `format` and
+# `fields` are the read surface's levers on its searches, live queries and document
+# reads alone: a render's `format` or a listing's `fields` is another lever of the same
+# name, and any op a field does not reach goes as the model sent it.
+SWITCHED_OPS: Final[Mapping[str, frozenset[str]]] = {
+    "search_mode": frozenset(
+        name
+        for name, op in OPERATIONS_BY_NAME.items()
+        if "search_mode" in op.input_model.model_fields
+    ),
+    "format": frozenset({"search.query", "knowledge.search", "live.query"}),
+    "fields": frozenset(ANSWER_FIELDS),
 }
 
 
@@ -717,14 +728,12 @@ def apply_switch(
 ) -> tuple[dict[str, Any], list[tuple[str, ...]]]:
     """`target` with the arm's switch set for a call of `op`, and the path of each field
     it set: `("format",)` at the top level, `("calls", "format")` on each item of
-    `calls`. A field is set only on the read surface's ops and only where the op takes
-    it: on each item of a list the call sends whose item model declares the field (each
-    of `live.query`'s `calls`), else at the top level, so `live.query` takes `format`
-    there only to page a `handle`. A value the model sent is replaced, and the field is
-    listed in trace["switch_overrode"]."""
+    `calls`. A field is set only on the ops it reaches (`SWITCHED_OPS`) and only where the
+    op takes it: on each item of a list the call sends whose item model declares the
+    field (each of `live.query`'s `calls`), else at the top level, so `live.query` takes
+    `format` there only to page a `handle`. A value the model sent is replaced, and the
+    field is listed in trace["switch_overrode"]."""
     switched = dict(target)
-    if op.name not in SWITCHED_OPS:
-        return switched, []
     declared = op.input_model.model_fields
     overrode: list[str] = []
     paths: list[tuple[str, ...]] = []
@@ -736,7 +745,7 @@ def apply_switch(
 
     for field, wanted in ablation.switch.items():
         value = switch_value(op.name, field, wanted)
-        if value is None:
+        if value is None or op.name not in SWITCHED_OPS[field]:
             continue
         lists = [
             name
@@ -832,7 +841,7 @@ class WholeRecord:
     call_ids: list[str]
     pages: list[dict[str, Any]]
     text: str = ""
-    body_total: Any = None
+    body_total: int | None = None
     broken: str = ""
 
 
