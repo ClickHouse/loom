@@ -14,6 +14,7 @@ import sys
 import uuid
 import zipfile
 from collections import Counter
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -26,7 +27,6 @@ sys.path.insert(0, str(ROOT / "sdk" / "python"))
 
 from loom.compliance_verify import verify_pack  # noqa: E402
 
-from server.auth.jwt import mint_token  # noqa: E402
 from server.insights.app.compliance_sections import project  # noqa: E402
 from tests.integration._eventually import acl_change_adopted, wait_until  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
@@ -54,20 +54,23 @@ _RECEIPT_COLUMNS = [
 # How long the server's first audit key may take to sign: the credential upkeep worker
 # makes it on its first pass.
 KEY_WAIT_S = 90.0
+Mint = Callable[..., str]
+# The org of `org_shape`, made once per server: `mint_test_token` and `ch_client` are
+# function-scoped.
+_SHAPES: dict[str, dict[str, str]] = {}
 
 
-def _mint(org: str, namespaces: list[str], roles: list[str], subject: str) -> str:
-    return mint_token(subject=subject, org=org, namespaces=namespaces, roles=roles, ttl_seconds=900)
+@pytest.fixture
+def tokens(mint_test_token: Mint) -> dict[str, str]:
+    def mint(org: str, namespaces: list[str], role: str, subject: str) -> str:
+        return mint_test_token(org=org, namespaces=namespaces, roles=[role], subject=subject)
 
-
-@pytest.fixture(scope="module")
-def tokens() -> dict[str, str]:
     return {
-        "org_admin": _mint(ORG, ["*"], ["org_admin"], "evidence-admin@example.com"),
-        "platform": _mint(ORG, ["*"], ["platform_admin"], "evidence-platform@example.com"),
-        "other_org": _mint(OTHER_ORG, ["*"], ["org_admin"], "other-admin@example.com"),
-        "ns_admin": _mint(ORG, ["team"], ["admin"], "ns-admin@example.com"),
-        "viewer": _mint(ORG, ["team"], ["viewer"], "viewer@example.com"),
+        "org_admin": mint(ORG, ["*"], "org_admin", "evidence-admin@example.com"),
+        "platform": mint(ORG, ["*"], "platform_admin", "evidence-platform@example.com"),
+        "other_org": mint(OTHER_ORG, ["*"], "org_admin", "other-admin@example.com"),
+        "ns_admin": mint(ORG, ["team"], "admin", "ns-admin@example.com"),
+        "viewer": mint(ORG, ["team"], "viewer", "viewer@example.com"),
     }
 
 
@@ -191,11 +194,11 @@ def _at(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_the_audit_file_holds_the_audit_list_pages_of_the_window(
-    control_plane_url: str, ch_client: Any, tmp_path: Path
+    control_plane_url: str, ch_client: Any, mint_test_token: Mint, tmp_path: Path
 ) -> None:
     """`audit.jsonl` is what `audit.list` pages answer the same caller over the pack's
     window, in the same order, each row projected through the audit allowlist."""
-    token = _mint(AUDIT_ORG, ["*"], ["org_admin"], "audit-admin@example.com")
+    token = mint_test_token(org=AUDIT_ORG, roles=["org_admin"], subject="audit-admin@example.com")
     now = datetime.now(UTC).replace(tzinfo=None)
     columns = ["ts", "event_type", "org", "namespace", "actor", "subject", "request_id"]
     seeded = [
@@ -251,19 +254,25 @@ def _receipt(namespace: str, n: int, **values: Any) -> list[Any]:
     return [row[c] for c in _RECEIPT_COLUMNS]
 
 
-@pytest.fixture(scope="module")
-def org_shape(control_plane_url: str, ch_client: Any) -> dict[str, str]:
+@pytest.fixture
+def org_shape(control_plane_url: str, ch_client: Any, mint_test_token: Mint) -> dict[str, str]:
     """An org whose admin holds only a viewer grant on collection c1, which another admin
     made; c1 and an ordinary namespace each hold read receipts of the last minutes."""
+    if control_plane_url in _SHAPES:
+        return _SHAPES[control_plane_url]
     tag = uuid.uuid4().hex[:6]
     admin = f"shape-admin-{tag}"
     shape = {
         "c1": f"col-c1-{tag}",
         "team": f"team-{tag}",
-        "org_admin": _mint(SHAPE_ORG, ["*"], ["org_admin"], admin),
-        "platform": _mint(SHAPE_ORG, ["*"], ["platform_admin"], f"shape-platform-{tag}"),
+        "org_admin": mint_test_token(org=SHAPE_ORG, roles=["org_admin"], subject=admin),
+        "platform": mint_test_token(
+            org=SHAPE_ORG, roles=["platform_admin"], subject=f"shape-platform-{tag}"
+        ),
     }
-    owner = _mint(SHAPE_ORG, ["*"], ["writer", "admin", "org_admin"], f"shape-owner-{tag}")
+    owner = mint_test_token(
+        org=SHAPE_ORG, roles=["writer", "admin", "org_admin"], subject=f"shape-owner-{tag}"
+    )
     for op, body in (
         ("collection.create", {"namespace": shape["c1"]}),
         ("grants.create", {"namespace": shape["c1"], "subject": admin, "role": "viewer"}),
@@ -279,6 +288,7 @@ def org_shape(control_plane_url: str, ch_client: Any) -> dict[str, str]:
         _receipt(shape["c1"], 4, leg="live"),
     ]
     ch_client.insert("loom.read_receipts", receipts, column_names=_RECEIPT_COLUMNS)
+    _SHAPES[control_plane_url] = shape
     return shape
 
 

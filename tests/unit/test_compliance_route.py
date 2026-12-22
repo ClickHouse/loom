@@ -1,9 +1,10 @@
 """`POST /v1/compliance/pack` around the pack itself: the org's lease (409 while another
 export holds it, given back on every refusal, and neither read nor told to a caller the
 org refuses or to a fleet short of the export table), the probe of every section before
-the first byte, the lease renewed once the steps before the stream are done, a client that
-leaves mid-stream recorded as `client_gone`, and the org's exports left `running` by a
-stopped process written `failed` with a version above their own."""
+the first byte, the lease renewed once the steps before the stream are done, a pack sent
+whole counted `ok` once with the bytes sent, a client that leaves mid-stream recorded as
+`client_gone`, and the org's exports left `running` by a stopped process written `failed`
+with a version above their own."""
 
 from __future__ import annotations
 
@@ -298,6 +299,26 @@ async def test_a_lease_taken_long_before_the_stream_starts_it_with_a_whole_half_
     left = lease.renewed_at + lease.ttl_s / 2 - time.monotonic()
     assert left > lease.ttl_s / 2 - 5
     await response.hold.close_reads()
+
+
+async def test_a_pack_sent_whole_is_counted_ok_once_with_the_bytes_sent(monkeypatch) -> None:
+    world = World(monkeypatch, ["audit"])
+    counted: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        routes, "record_compliance_export", lambda result, sent, _s: counted.append((result, sent))
+    )
+    response = await world.post()
+    body = bytearray()
+
+    async def send(message: dict[str, Any]) -> None:
+        body.extend(message.get("body", b""))
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+    assert body and counted == [("ok", len(body))]
+    assert [r["state"] for r in world.got.rows] == ["running", "done"]
 
 
 async def test_a_client_that_leaves_mid_stream_leaves_the_export_failed(monkeypatch) -> None:

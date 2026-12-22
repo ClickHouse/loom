@@ -32,6 +32,8 @@ SIGNATURE: Final = "manifest.sig"
 _SIG_PREFIX: Final = "\u2014 "  # an em dash and a space open each signature line
 _ED25519: Final = b"\x01"
 _CHUNK: Final = 1 << 20  # a member is hashed a MiB at a time, never read whole
+# manifest.json and manifest.sig are read whole, up to this: an export writes a few KiB.
+MANIFEST_MAX: Final = 4 << 20
 NEEDS_CRYPTOGRAPHY: Final = (
     "loom compliance verify needs the cryptography package: install clickhouse-loom[compliance]"
 )
@@ -161,8 +163,12 @@ def _member(pack: zipfile.ZipFile, name: str) -> Iterator[IO[bytes]]:
 
 
 def _read(pack: zipfile.ZipFile, name: str) -> bytes:
+    """A member an export writes small, inflated no further than `MANIFEST_MAX`."""
     with _member(pack, name) as member:
-        return member.read()
+        data = member.read(MANIFEST_MAX + 1)
+    if len(data) > MANIFEST_MAX:
+        raise _Unchecked(Result(EXIT_INVALID, f"{name} is longer than an export writes", name))
+    return data
 
 
 def _digest(pack: zipfile.ZipFile, name: str) -> tuple[str, int]:
@@ -176,12 +182,22 @@ def _digest(pack: zipfile.ZipFile, name: str) -> tuple[str, int]:
     return digest.hexdigest(), size
 
 
-def _history(manifest: dict[str, Any]) -> list[tuple[str, str]]:
-    out: list[tuple[str, str]] = []
-    for entry in manifest.get("key_history") or []:
-        if isinstance(entry, dict):
-            out.append((str(entry.get("kid", "")), str(entry.get("vkey", ""))))
-    return out
+def _typed(entry: Any, **types: type) -> bool:
+    return isinstance(entry, dict) and all(isinstance(entry.get(k), t) for k, t in types.items())
+
+
+def _well_formed(manifest: dict[str, Any]) -> bool:
+    """Whether every field the check reads has the type an export writes it with. The key
+    history is read before any signature is checked, and anyone can sign a pack with a key
+    they put in it."""
+    history, files = manifest.get("key_history"), manifest.get("files")
+    return (
+        isinstance(history, list)
+        and all(_typed(e, kid=str, vkey=str) for e in history)
+        and isinstance(files, list)
+        and all(_typed(e, name=str, bytes=int, sha256=str) for e in files)
+        and isinstance(manifest.get("window"), dict)
+    )
 
 
 def verify_pack(path: str, *, trusted_keys: Sequence[str] = ()) -> Result:
@@ -214,10 +230,16 @@ def _verify(pack: zipfile.ZipFile, trusted_keys: Sequence[str]) -> Result:
     manifest_bytes = _read(pack, MANIFEST)
     try:
         manifest = json.loads(manifest_bytes)
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: nested deeper than the parser goes
         return Result(EXIT_INVALID, "manifest.json is not JSON", file=MANIFEST)
     if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
         return Result(EXIT_UNREADABLE, f"not an evidence pack of format {FORMAT}", file=MANIFEST)
+    if not _well_formed(manifest):
+        return Result(
+            EXIT_INVALID,
+            "manifest.json is malformed: a field is missing or of another type",
+            MANIFEST,
+        )
     try:
         note = _read(pack, SIGNATURE).decode()
     except UnicodeDecodeError:
@@ -231,7 +253,8 @@ def _verify(pack: zipfile.ZipFile, trusted_keys: Sequence[str]) -> Result:
             EXIT_INVALID, "manifest.json was changed: its digest is not the one signed", MANIFEST
         )
     # The import that needs `cryptography`; ImportError is answered by the caller.
-    signer = _signer(body, lines, _history(manifest))
+    history = [(entry["kid"], entry["vkey"]) for entry in manifest["key_history"]]
+    signer = _signer(body, lines, history)
     if signer is None:
         return Result(
             EXIT_INVALID,
@@ -248,18 +271,18 @@ def _verify(pack: zipfile.ZipFile, trusted_keys: Sequence[str]) -> Result:
             vkey=vkey,
         )
     listed: set[str] = set()
-    for entry in manifest.get("files") or []:
-        name = str(entry.get("name", "")) if isinstance(entry, dict) else ""
+    for entry in manifest["files"]:
+        name = entry["name"]
         listed.add(name)
         if name not in names:
             return Result(EXIT_INVALID, f"{name} is listed in the manifest but missing", name)
         sha256, size = _digest(pack, name)
-        if size != entry.get("bytes") or sha256 != entry.get("sha256"):
+        if size != entry["bytes"] or sha256 != entry["sha256"]:
             return Result(EXIT_INVALID, f"{name} was changed: its digest or size differs", name)
     for name in names:
         if name not in listed and name not in (MANIFEST, SIGNATURE):
             return Result(EXIT_INVALID, f"{name} is not listed in the manifest", name)
-    window = manifest.get("window") or {}
+    window = manifest["window"]
     return Result(
         EXIT_VERIFIED,
         f"verified: {len(listed)} files, window {window.get('since')}..{window.get('until')},"

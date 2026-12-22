@@ -13,12 +13,13 @@ import socket
 import sys
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from loom import cli as sdk_cli
-from loom.compliance_verify import NEEDS_CRYPTOGRAPHY, verify_pack
+from loom.compliance_verify import MANIFEST_MAX, NEEDS_CRYPTOGRAPHY, note_body, verify_pack
 
 from tests.unit._audit_key_fake import FakeAuditKeys, fake_audit_key
 from tests.unit._evidence_pack import capture, pack_bytes, plan_of
@@ -68,6 +69,14 @@ def _zip(members: dict[str, bytes]) -> bytes:
         for name, data in members.items():
             z.writestr(name, data)
     return out.getvalue()
+
+
+def _resigned(members: dict[str, bytes], manifest: dict[str, Any], keys: FakeAuditKeys) -> bytes:
+    """The pack with `manifest` in place of its own, signed by `keys`' first key, as anyone
+    holding a key can make one."""
+    raw = (json.dumps(manifest, sort_keys=True) + "\n").encode()
+    note = keys.sign_with(note_body(hashlib.sha256(raw).hexdigest()), 0)
+    return _zip({**members, "manifest.json": raw, "manifest.sig": note.encode()})
 
 
 def _check(tmp_path: Path, data: bytes, *trusted: str) -> tuple[int, str]:
@@ -130,7 +139,7 @@ async def test_a_section_file_is_hashed_in_chunks_never_read_whole(monkeypatch, 
     read = zipfile.ZipExtFile.read
 
     def chunked(self: zipfile.ZipExtFile, n: int | None = -1) -> bytes:
-        assert (n or -1) > 0 or self.name in ("manifest.json", "manifest.sig"), self.name
+        assert 0 < (n or -1) <= MANIFEST_MAX + 1, self.name
         return read(self, n)
 
     monkeypatch.setattr(zipfile.ZipExtFile, "read", chunked)
@@ -210,6 +219,60 @@ async def test_an_altered_manifest_exits_1(monkeypatch, tmp_path):
     assert code == 1 and message.startswith("manifest.json was changed")
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"key_history": 5},
+        {"key_history": [{"kid": "ak-other", "vkey": 5}]},
+        {"files": 5},
+        {"files": [{"name": "audit.jsonl", "bytes": "61", "sha256": ""}]},
+        {"window": "x"},
+    ],
+    ids=["history", "history entry", "files", "file entry", "window"],
+)
+async def test_a_manifest_of_another_shape_exits_1_naming_it(monkeypatch, tmp_path, fields):
+    """A pack someone hands over may hold any JSON its own key signs: a field of another
+    type gives the one-line result, never a traceback."""
+    members = _members(await _pack(monkeypatch))
+    other = FakeAuditKeys(1)
+    manifest = json.loads(members["manifest.json"])
+    manifest |= {"key_history": [{"kid": "ak-other", "vkey": other.vkey(0)}], **fields}
+    assert _check(tmp_path, _resigned(members, manifest, other)) == (
+        1,
+        "manifest.json is malformed: a field is missing or of another type",
+    )
+
+
+@pytest.mark.parametrize("raw", [b"not json", b"[" * 100_000], ids=["text", "nested"])
+async def test_a_manifest_that_is_not_json_exits_1(monkeypatch, tmp_path, raw):
+    members = _members(await _pack(monkeypatch))
+    assert _check(tmp_path, _zip({**members, "manifest.json": raw})) == (
+        1,
+        "manifest.json is not JSON",
+    )
+
+
+@pytest.mark.parametrize("name", ["manifest.json", "manifest.sig"])
+async def test_a_manifest_longer_than_an_export_writes_is_never_inflated_whole(
+    monkeypatch, tmp_path, name
+):
+    """A few KiB that inflate past the bound: refused once the bound is read, so a pack
+    built to inflate to gigabytes never fills the verifier's memory."""
+    members = _members(await _pack(monkeypatch))
+    data = _zip({**members, name: b" " * (MANIFEST_MAX * 4)})
+    read = zipfile.ZipExtFile.read
+    sizes: list[int] = []
+
+    def counted(self: zipfile.ZipExtFile, n: int | None = -1) -> bytes:
+        out = read(self, n)
+        sizes.append(len(out))
+        return out
+
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", counted)
+    assert _check(tmp_path, data) == (1, f"{name} is longer than an export writes")
+    assert max(sizes) == MANIFEST_MAX + 1
+
+
 async def test_a_file_the_manifest_does_not_list_exits_1(monkeypatch, tmp_path):
     members = _members(await _pack(monkeypatch))
     members["extra.jsonl"] = b"{}\n"
@@ -235,12 +298,7 @@ async def test_a_history_rewritten_to_another_key_fails_only_the_pinned_check(
     other = FakeAuditKeys(1)
     manifest = json.loads(members["manifest.json"])
     manifest["key_history"] = [{"kid": "ak-other", "vkey": other.vkey(0)}]
-    members["manifest.json"] = (json.dumps(manifest, sort_keys=True) + "\n").encode()
-    digest = hashlib.sha256(members["manifest.json"]).hexdigest()
-    members["manifest.sig"] = other.sign_with(
-        f"loom-evidence-pack/1\nsha256:{digest}\n", 0
-    ).encode()
-    forged = _zip(members)
+    forged = _resigned(members, manifest, other)
     assert _check(tmp_path, forged)[0] == 0
     code, message = _check(tmp_path, forged, keys.vkey(0))
     assert code == 1 and "not among the keys you pinned" in message
