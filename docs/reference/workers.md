@@ -105,8 +105,12 @@ entries it owns: `code_ingest`, the five compiler tiers, `memory_code_links`,
 `code_doc_anchors`, `code_pr_history`, `code_backport_gaps` and `code_coverage_notify`
 ([entry shards](../operations/code-index-operations.md#entry-shards)). Of
 `code_pr_history`, only the history walk stays with the leader, over every entry, since
-its hourly share of GitHub reads is one process's. Every other worker runs on the leader
-alone. An operator command run in a workers pod is not sharded.
+its hourly share of GitHub reads is one process's. Such a pod also runs
+`knowledge_source_sync`, up to `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY` turns at once, each
+under its source's turn lease; the retirements of removed sources and the mirrored sources
+stay with the leader
+([document sources](../architecture/document-sources.md#any-namespace)). Every other
+worker runs on the leader alone. An operator command run in a workers pod is not sharded.
 
 The shipped compose files split the two roles into containers from one image.
 `dev/docker-compose.cloud.yml` runs the `loom` service (container
@@ -304,6 +308,7 @@ adding its row.
 | `context_offload_gc` | Deletes the context offload objects no head names, once a day old, under the Postgres authority. | `LOOM_DOCUMENT_BLOB_GC_ENABLED` under the Postgres memory authority | True | `LOOM_DOCUMENT_BLOB_GC_INTERVAL_SECONDS` | 3600 |
 | `conversation_titler` | Conversation-titler worker. | `LOOM_CONVERSATION_TITLER_ENABLED` | True | `LOOM_CONVERSATION_TITLER_INTERVAL_SECONDS` | 1800 |
 | `copy_rule_runs` | The copy rule schedule worker: every 15 minutes, one pass that runs each copy rule whose schedule is live and due (`copy_rule_unattended.run_unattended`, the run a service account asks for). | always on |  | fixed | 900 |
+| `credential_upkeep` | credential_upkeep — counts, each hour, the deployment's stored credentials older than `credential_max_age_days`, by kind, for `loom.credentials.overdue` and the alert `LoomCredentialRotationDue`… | always on |  | fixed | 3600 |
 | `curator` | The curator's scheduled pass and its stored requests for opinions: once a cadence, in each namespace whose mode is not `off`, count what `curator.status` reports, store the namespace's finding counts… | `LOOM_CURATOR_ENABLED` | False | fixed | 300 |
 | `decision_cascade` | Lineage backfill, decision cascade and review reconcile: gives each standing mined decision with no lineage edge of its own the edge its citation names, retires, deletes or keeps the decisions whose… | always on |  | fixed | 300 |
 | `delete_version_check` | Finish the checks memory.delete_version owes after its tombstone. | `LOOM_DELETE_VERSION_CHECK_ENABLED` | True | `LOOM_DELETE_VERSION_CHECK_INTERVAL_SECONDS` | 60 |

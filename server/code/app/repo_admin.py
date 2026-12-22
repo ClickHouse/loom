@@ -17,8 +17,8 @@ import asyncio
 import hmac
 import json
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -68,6 +68,8 @@ from server.code.domain.index.remote import (
     parse_remote,
     repo_key,
     require_local_file_url,
+    server_path,
+    written_as_path,
 )
 from server.code.domain.index.repos import registry_repos
 from server.core import (
@@ -186,6 +188,141 @@ def _require_reachable(git_remote: str) -> None:
         raise ValidationError(refusal, code="REMOTE_REFUSED")
 
 
+# What the one user of a single-user server is told beside the refusal of a path while no
+# directory is listed. Every other caller gets the refusal alone.
+_LIST_A_DIRECTORY = (
+    "; to add a path on this machine, list its directory in LOOM_CODE_LOCAL_ROOTS and "
+    "restart the server"
+)
+
+
+def _a_server_path(repo: str) -> bool:
+    """Whether `repo` is written as a path `code.repo.add` takes once a directory is
+    listed (`server_path`). Nothing is read from the disk."""
+    try:
+        server_path(repo)
+    except ValueError:
+        return False
+    return True
+
+
+async def _named_remote(
+    repo: str, access_token: str, proxy_identity: str
+) -> tuple[str, str, str, bool]:
+    """(name, remote, provider, whether it was named by its path) of the repository a
+    caller of `code.repo.add` or `code.repo.remote_branches` named, `BAD_REPO` for one
+    neither op takes.
+
+    A path on the server is taken from one caller alone: the one user of a single-user
+    server that only this machine reaches (`single_user_person`), and only while
+    LOOM_CODE_LOCAL_ROOTS lists a directory. Any process that reaches the HTTP port over
+    loopback decides as that user, so the list is what bounds the paths it can name.
+    Every other caller's value is parsed as a remote, which refuses every path in one
+    sentence before anything is read from the disk: the answer tells no one whether a
+    path exists, or that this server takes paths. With no directory listed the one user
+    reads, beside that sentence, what to set, for a value written as a path the op would
+    then take.
+
+    A path then holds no credential and reaches no proxy, needs the sandbox whatever
+    LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED says (a plain process would read any path,
+    with no mount to confine it), and is admitted off the event loop
+    (`local_paths.admit`). What is returned as its remote is the path as written, which
+    the admission walked through no link."""
+    from server.auth.single_user import single_user_person
+    from server.code.app.index import local_paths
+    from server.code.app.index.sandbox import sandbox_available
+
+    the_user = bool(single_user_person()) and written_as_path(repo)
+    if not (the_user and settings.code_local_root_dirs()):
+        hint = _LIST_A_DIRECTORY if the_user and _a_server_path(repo) else ""
+        return (*_remote_of(repo, hint), False)
+    try:
+        path = server_path(repo)
+        if access_token or proxy_identity:
+            raise ValidationError(
+                "a repository added by path takes no access_token and no git_proxy_identity",
+                code="BAD_REPO",
+            )
+        if not await asyncio.to_thread(sandbox_available):
+            raise ValidationError(
+                "adding a repository by path needs the repository-job sandbox, which this "
+                "host cannot run (`loom doctor` says why)",
+                code="SANDBOX_UNAVAILABLE",
+            )
+        name, stored = await asyncio.to_thread(local_paths.admit, path)
+    except ValueError as e:
+        # `server_path`'s or `admit`'s sentence: Loom's words, and of the disk only what
+        # is under a listed directory.
+        raise ValidationError(str(e), code="BAD_REPO") from None
+    return name, stored, "git", True
+
+
+# What `code.repo.add_branch` answers for an operator's entry over a path whose name
+# has the form of an entry added by path. It holds no path.
+_NAME_KEPT_FOR_A_PATH = (
+    "the name form local/<10 hex>/<name> is kept for repositories added by path, so an "
+    "operator entry named so takes no added branch; rename it in LOOM_CODE_REPOS_JSON"
+)
+
+
+async def _require_path_entry_read(src: Any) -> None:
+    """Before any read of an entry added by path: a branch of it is read at the path a
+    caller named, so it asks what the add asked. The caller first: for one that is not
+    the one user (a call with a token, or one from another machine) the settings alone
+    answer, so nothing of the disk is read for it and no answer tells it what a job
+    mounts. For the one user, the entry's own rule (`local_paths.path_entry_skip`: the
+    sandbox, a single-user server only this machine reaches, a listed directory a job
+    mounts), asked off the event loop since it can probe the sandbox. `REMOTE_REFUSED`
+    in a fixed sentence that holds no path: with sign-in on the caller is an admin of
+    the namespace, who is not the one who named the path.
+
+    The name form of such an entry is kept for it: an operator's entry over a path
+    that is named so takes no added branch, since the branch's row would read as an
+    entry added by path. Any other entry passes."""
+    from server.auth.single_user import single_user_person
+    from server.code.app.index import gitrepo, local_paths
+    from server.code.domain.index.remote import is_path_repo
+
+    if not gitrepo.is_path_entry(src):
+        if is_path_repo(src.repo) and gitrepo.is_local_remote(src.git_remote):
+            raise ValidationError(_NAME_KEPT_FOR_A_PATH, code="REMOTE_REFUSED")
+        return
+    if single_user_person():
+        reason = await asyncio.to_thread(local_paths.path_entry_skip, src)
+    elif local_paths.single_user_only():
+        reason = local_paths.NOT_THE_USER
+    else:
+        reason = local_paths.SINGLE_USER_SKIP
+    if reason:
+        raise ValidationError(
+            f"{reason}; add the repository by its remote to index another branch",
+            code="REMOTE_REFUSED",
+        )
+
+
+# What an add by path, and a branch of an entry added by path, answers when another
+# entry holds the name the path gets. It holds no path.
+_NAME_HELD = "another entry already holds the name this checkout gets; rename the checkout's folder"
+
+
+def _require_name_of_one_checkout(org: str, repo: str, git_remote: str) -> None:
+    """An entry added by path is its name to all that keys on a repository: the mirror,
+    the branches listed as indexed, the trunk whose readers a branch takes, the group of
+    its maintainers. The name is ten hex digits of a digest of the stored path and the
+    last folder's name (`path_repo_name`), so two stored paths can get one name. `BAD_REPO`
+    where an entry of the org, an operator's included, holds the name or its key over
+    another path or remote; the same path on another branch passes. The maintainers
+    group by the name as written and the rest by the key, and an operator's entry of
+    that name over a network remote has a key of its own, so both are asked."""
+    from server.code.app.index.gitrepo import local_path
+
+    want, path = repo_key(repo, git_remote), local_path(git_remote)
+    for c in code_repos.configured_repos():
+        if c.org == org and (c.repo == repo or repo_key(c.repo, c.git_remote) == want):
+            if local_path(c.git_remote) != path:
+                raise ValidationError(_NAME_HELD, code="BAD_REPO")
+
+
 def _require_remote_a_row_holds(namespace: str, git_remote: str, *, of_registry: bool) -> None:
     """The last check before the remote job: a branch's row and its answer would copy
     the remote of the entry it is added from as written, so it is one the registry can
@@ -290,6 +427,36 @@ def _branch_claim_key(repo: str, git_remote: str, branch: str) -> str:
     return "branch:" + json.dumps([repo_key(repo, git_remote), branch])
 
 
+@asynccontextmanager
+async def _branch_claimed(
+    org: str, repo: str, git_remote: str, branch: str, by_path: bool
+) -> AsyncIterator[None]:
+    """Hold the claim of the repository's branch, with the branch found free under it.
+    One add of a repository's branch at a time, whatever namespace each would get: the
+    claim on the namespace alone lets two names for one branch both pass the duplicate
+    check. Taken before the namespace's own claim in every add path, so none waits on
+    another. An entry added by path (`by_path`) first claims its name with no branch,
+    which no branch's claim is: two paths can get one name, and of two such adds at
+    once, on whatever branches, one finds the name free."""
+    named = (
+        account_change(org, _branch_claim_key(repo, git_remote, "")) if by_path else nullcontext()
+    )
+    async with named, account_change(org, _branch_claim_key(repo, git_remote, branch)):
+        # A failed refresh keeps the old snapshot, which can miss a competing add.
+        if not await reg.read_registry():
+            raise GrantBusyError("the self-service registry cannot be read; retry shortly")
+        if by_path:
+            _require_name_of_one_checkout(org, repo, git_remote)
+        if _indexed(org, repo, git_remote, branch):
+            # The namespace that holds it may be restricted: it is not named.
+            raise ValidationError(
+                f"{quoted_name(repo)} @ {quoted_name(branch)} is already indexed here; "
+                "join it instead",
+                code="REPO_EXISTS",
+            )
+        yield
+
+
 @pg_registry.landing()
 async def _register(
     *,
@@ -313,6 +480,7 @@ async def _register(
     name_stem: str = "",
     inherits_trunk_access: int = inheritance.UNDECIDED,
     columns: Mapping[str, Any] | None = None,
+    by_path: bool = False,
 ) -> CodeRepoAddOutput:
     from server.auth.default_namespace import auth_off_subject
     from server.code.app.index import erasing
@@ -322,21 +490,7 @@ async def _register(
     from server.core.ch import get_client
 
     subject = current_caller()[0] or auth_off_subject()
-    # One add of a repository's branch at a time, whatever namespace each would get: the
-    # claim on the namespace alone lets two names for one branch both pass the duplicate
-    # check. Taken before the namespace's own claim in every add path, so none waits on
-    # another.
-    async with account_change(org, _branch_claim_key(repo, git_remote, branch)):
-        # A failed refresh keeps the old snapshot, which can miss a competing add.
-        if not await reg.read_registry():
-            raise GrantBusyError("the self-service registry cannot be read; retry shortly")
-        if _indexed(org, repo, git_remote, branch):
-            # The namespace that holds it may be restricted: it is not named.
-            raise ValidationError(
-                f"{quoted_name(repo)} @ {quoted_name(branch)} is already indexed here; "
-                "join it instead",
-                code="REPO_EXISTS",
-            )
+    async with _branch_claimed(org, repo, git_remote, branch, by_path):
         # Checked again under the account claim sign-up and register hold: the probe took time.
         async with account_change(org, namespace):
             if await _namespace_taken(org, namespace):
@@ -465,19 +619,18 @@ async def handle_code_repo_remote_branches(input: Any) -> Any:
     _require_same_org(input.org)
     proxy_identity = str(getattr(input, "git_proxy_identity", "") or "")
     _require_git_proxy_admin(proxy_identity, _NAMES_GIT_PROXY_IDENTITY)
-    try:
-        repo, git_remote, provider = reg.normalize_remote(input.repo)
-    except ValueError as e:
-        raise ValidationError(str(e), code="BAD_REPO") from None
-    _require_reachable(git_remote)
     token = input.access_token
+    repo, git_remote, provider, by_path = await _named_remote(input.repo, token, proxy_identity)
+    _require_reachable(git_remote)
     try:
         remote = await reg.remote_branches(
-            repo, token, git_remote=git_remote, proxy_identity=proxy_identity
+            repo, token, git_remote=git_remote, proxy_identity=proxy_identity, by_path=by_path
         )
     except ValueError as e:
         raise ValidationError(str(e), code="REMOTE_REFUSED") from None
     await reg.refresh_db_repos()
+    if by_path:  # the branches listed as indexed below are another checkout's
+        _require_name_of_one_checkout(input.org, repo, git_remote)
     indexed = await _indexed_branches(input.org, repo, git_remote)
     taken = {x["branch"] for x in indexed}
     ordered = remote["branches"]  # default, release newest-first, the rest
@@ -547,6 +700,7 @@ async def _add_extra_branches(
     primary: str,
     classification: str,
     join_policy: str,
+    by_path: bool,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     """The other branches chosen at add time, each its own
     index sharing the mirror. Refusals are per branch and never undo the
@@ -571,6 +725,7 @@ async def _add_extra_branches(
                 input.access_token,
                 git_remote=git_remote,
                 proxy_identity=input.git_proxy_identity,
+                by_path=by_path,
             )
         except ValueError as e:
             skipped.append({"branch": branch, "reason": str(e)})
@@ -602,6 +757,7 @@ async def _add_extra_branches(
                 git_proxy_identity=input.git_proxy_identity,
                 columns=_indexing_columns(input),
                 name_stem=input.name,
+                by_path=by_path,
             )
         except ValidationError as e:  # taken meanwhile, before any write: its own sentence
             skipped.append({"branch": branch, "reason": e.message})
@@ -636,6 +792,13 @@ async def _require_repo_room(org: str) -> None:
         raise RepoQuotaError(org_quota.limit(org, org_quota.CODE_REPOS))
 
 
+# What a blank `branch` answers when the read names no default: for a remote, and for a
+# repository named by its path, whose HEAD can name a commit and no branch.
+_NO_DEFAULT_BRANCH = "the remote did not advertise a default branch"
+# A person reads the second as written, whatever sent the call: it names no argument.
+_HEAD_NAMES_NO_BRANCH = "the repository's HEAD names no branch that has a commit; name a branch"
+
+
 def _skipped_branches(out: CodeRepoAddOutput) -> bool:
     # A replay is refused before any write, so the answer is the only record of the
     # branches this add did not add, and why.
@@ -660,12 +823,13 @@ def _indexing_columns(input: CodeRepoAddInput) -> dict[str, Any]:
     return columns
 
 
-def _remote_of(repo: str) -> tuple[str, str, str]:
-    """The repository, remote and provider `repo` names, or BAD_REPO."""
+def _remote_of(repo: str, hint: str = "") -> tuple[str, str, str]:
+    """The repository, remote and provider `repo` names, or BAD_REPO with the parse's
+    sentence and then `hint`."""
     try:
         return reg.normalize_remote(repo)
     except ValueError as e:
-        raise ValidationError(str(e), code="BAD_REPO") from None
+        raise ValidationError(f"{e}{hint}", code="BAD_REPO") from None
 
 
 def _require_branch_name(branch: str) -> None:
@@ -673,10 +837,16 @@ def _require_branch_name(branch: str) -> None:
         raise ValidationError(f"{branch!r} is not a branch name git accepts", code="BAD_BRANCH")
 
 
-async def _require_unindexed(org: str, repo: str, git_remote: str, branch: str) -> None:
-    """REPO_EXISTS when the org already indexes the branch of the repository."""
+async def _require_unindexed(
+    org: str, repo: str, git_remote: str, branch: str, *, by_path: bool = False
+) -> None:
+    """REPO_EXISTS when the org already indexes the branch of the repository. For a path
+    (`by_path`), first `BAD_REPO` where another entry holds the name it gets: that entry's
+    branch is no index of this checkout to join."""
     # Another replica's entry counts too: the duplicate check reads a fresh registry.
     await reg.refresh_db_repos(force=True)
+    if by_path:
+        _require_name_of_one_checkout(org, repo, git_remote)
     if _indexed(org, repo, git_remote, branch):
         # The namespace that holds it may be restricted: it is not named.
         raise ValidationError(
@@ -793,37 +963,45 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     _require_same_org(input.org)
     _require_git_proxy_admin(input.git_proxy_identity, _NAMES_GIT_PROXY_IDENTITY)
     await _require_branch_claim_fleet(input.name)
-    repo, git_remote, provider = _remote_of(input.repo)
+    token, proxy_identity = input.access_token, input.git_proxy_identity
+    repo, git_remote, provider, by_path = await _named_remote(input.repo, token, proxy_identity)
     _require_reachable(git_remote)
     # Before any remote job: a full org spends none.
     await _require_repo_room(input.org)
-    token, proxy_identity = input.access_token, input.git_proxy_identity
     branch = input.branch.strip()
     if not branch:
         try:
             discovered = await reg.remote_branches(
-                repo, token, git_remote=git_remote, proxy_identity=proxy_identity
+                repo, token, git_remote=git_remote, proxy_identity=proxy_identity, by_path=by_path
             )
         except ValueError as e:
             raise ValidationError(str(e), code="REMOTE_REFUSED") from None
         branch = str(discovered.get("default_branch") or "")
         if not branch:
             raise ValidationError(
-                "the remote did not advertise a default branch", code="BAD_BRANCH"
+                _HEAD_NAMES_NO_BRANCH if by_path else _NO_DEFAULT_BRANCH, code="BAD_BRANCH"
             )
     _require_branch_name(branch)
     classification = input.classification
-    # code.repo.add never registers a restricted repository open: a maintainer approves each reader.
-    join_policy = "approval" if classification == "restricted" else input.join_policy
+    # code.repo.add never registers a restricted repository open: a maintainer approves each
+    # reader. Nor one added by path: an open namespace admits every member of the org at
+    # once, and after sign-in is turned on they would read what the checkout held.
+    restricted = classification == "restricted"
+    join_policy = "approval" if restricted or by_path else input.join_policy
     # The remote first: what is indexed here is told only to a caller who reads it.
     try:
         head = await reg.remote_has_branch(
-            repo, branch, token, git_remote=git_remote, proxy_identity=proxy_identity
+            repo,
+            branch,
+            token,
+            git_remote=git_remote,
+            proxy_identity=proxy_identity,
+            by_path=by_path,
         )
     except ValueError as e:
         raise ValidationError(str(e), code="REMOTE_REFUSED") from None
     namespace = reg.namespace_for(repo, branch, input.name)
-    await _require_unindexed(input.org, repo, git_remote, branch)
+    await _require_unindexed(input.org, repo, git_remote, branch, by_path=by_path)
     if await _namespace_taken(input.org, namespace):
         raise ValidationError(
             f"the namespace {namespace} that {repo} @ {branch} would get is taken in this org",
@@ -850,6 +1028,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         git_proxy_identity=proxy_identity,
         columns=_indexing_columns(input),
         name_stem=input.name,
+        by_path=by_path,
     )
     if input.branches:
         out.also, out.skipped = await _add_extra_branches(
@@ -861,6 +1040,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             # As registered: a name taken back restricted makes the others restricted too.
             classification=out.classification,
             join_policy=out.join_policy,
+            by_path=by_path,
         )
     return out
 
@@ -1359,8 +1539,10 @@ async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, str]:
     """The entry a branch is added from (`reg.branch_base`: as its row reads now, not as
     this process's snapshot holds it), with the stem the branch inherits from it, once the
     entry can be added from at all: a repository index whose stored token opens, one this
-    deployment fetches, every build taking the branch claim when a stem is inherited, a
-    sandbox, and the platform admin a git proxy identity asks for."""
+    deployment fetches, the rule of an entry added by path (`_require_path_entry_read`,
+    asked of the row as read; such an entry stores no token, so none is opened and none
+    is missed), every build taking the branch claim when a stem is inherited, a sandbox,
+    and the platform admin a git proxy identity asks for."""
     from server.code.domain.index.repos import repo_for_namespace
 
     await reg.refresh_db_repos(force=True)
@@ -1376,6 +1558,7 @@ async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, str]:
             "fetch a branch of it; add the branch with code.repo.add and indexer external",
             code="INDEXED_ELSEWHERE",
         )
+    await _require_path_entry_read(src)
     stem = reg.inherited_stem(src)
     await _require_branch_claim_fleet(stem)
     await _require_sandbox()
@@ -1431,6 +1614,12 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     else:
         join_policy = "approval"
     namespace = reg.namespace_for(src.repo, branch, stem)
+    from server.code.app.index.gitrepo import is_path_entry
+
+    if by_path := is_path_entry(src):
+        # Before the answer that the branch is indexed, which would name the index of
+        # another checkout that holds this entry's name.
+        _require_name_of_one_checkout(input.org, src.repo, src.git_remote)
     if _indexed(input.org, src.repo, src.git_remote, branch):
         raise ValidationError(f"{src.repo} @ {branch} is already indexed here", code="REPO_EXISTS")
     if await _namespace_taken(input.org, namespace):
@@ -1447,6 +1636,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             src.github_token,
             git_remote=src.git_remote,
             proxy_identity=src.git_proxy_identity,
+            by_path=by_path,
         )
     except ValueError as e:
         raise ValidationError(str(e), code="REMOTE_REFUSED") from None
@@ -1468,6 +1658,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         base_namespace=src.namespace,
         name_stem=stem,
         inherits_trunk_access=_branch_inheritance(src, input.inherits_trunk_access),
+        by_path=by_path,
     )
     await _inherit_tracker_links(input.org, input.namespace, namespace)
     return out

@@ -21,7 +21,9 @@ through the gate), a collection's `parent` (`collection.create` / `move`, checke
 WRITER by `server/identity/app/collections.py`), `scope_value` (`erasure.request` /
 `erasure.export`, whose target `scope_type` decides; checked for an org-wide or
 namespace ADMIN by `server.erasure.app.handlers.handle_erasure_request` and
-`handle_erasure_export`), and fields of nested models.
+`handle_erasure_export`), and fields of nested models, among them `knowledge.get`'s
+`items[].namespace`, each of which `server.knowledge.app.fetch_items.authorize_items`
+checks for VIEWER before the item is read.
 """
 
 from __future__ import annotations

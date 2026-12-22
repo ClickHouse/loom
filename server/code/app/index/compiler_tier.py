@@ -35,6 +35,7 @@ from server.code.app.index.entry_lock import (
 )
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
+from server.code.app.index.local_paths import path_entry_skip
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.pass_budget import cut_key, rotate_to
 from server.code.app.index.producer_inference import worker_owns
@@ -45,7 +46,7 @@ from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
 from server.code.domain.index.repos import checkout_for, entry_checkout, externally_indexed
 from server.code.domain.index.tier_health import REFUSAL_HELD
-from server.core import governance_journal, org_registry, pg
+from server.core import org_registry, pg
 from server.core.errors import EgressRefused, caller_text
 from server.core.ttl_cache import TtlCache
 from server.observability import metrics_gauges
@@ -182,7 +183,7 @@ async def run_tier[R: TierResult](
 
     # Recorded so /v1/admin/workers.status shows last_run_at / outcome and a
     # stalled tier is diagnosable.
-    with record_pass(worker) as rec, governance_journal.not_journalled("code.reindex"):
+    with record_pass(worker) as rec:
         repo = CodeRepo()
         # A repo whose org is not active on this cell waits.
         entries = list(
@@ -447,27 +448,31 @@ def unsandboxed_skip(
     cfg: RepoConfig, worker: str, *, runs_repo_code: bool = False, git_only: bool = False
 ) -> str:
     """Why `worker` must not run this entry's repository jobs, '' when it may.
-    Only a host without the sandbox refuses, and only an entry added through
-    `code.repo.add` or `code.repo.add_branch` (`source == "registry"`): a job
-    running its own build, or any job of an entry whose remote is reached over
+    An entry added by path is asked its own rule first, on every host
+    (`local_paths.path_entry_skip`): it is read only inside the sandbox, on a
+    single-user server only this machine reaches, under a listed directory.
+    Otherwise only a host without the sandbox refuses, and only an entry added
+    through `code.repo.add` or `code.repo.add_branch` (`source == "registry"`): a
+    job running its own build, or any job of an entry whose remote is reached over
     the network, since the plain-process fallback has no egress proxy. An
-    operator's entry, and a self-registered local mirror's non-build jobs, run
-    either way, unless LOOM_CODE_SANDBOX_REQUIRED says every entry waits for the
-    sandbox. `git_only` marks a caller that only clones or fetches the entry:
-    with LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED those jobs reach a network remote
-    as plain processes. Every other caller keeps the skip, so no compiler tier of
-    that entry (dependency installs, module downloads, submodules) runs.
-    Logged once per entry and worker."""
-    if cfg.source != "registry" and not settings.code_sandbox_required:
-        return ""  # no probe for an operator's entry
-    reason = unsandboxed_reason(
-        cfg, runs_repo_code=runs_repo_code, git_only=git_only, sandbox=sandbox_available()
-    )
-    if reason:
-        key = (worker, cfg.org, cfg.namespace)
-        if key not in _unsandboxed_logged:
-            _unsandboxed_logged.put(key, True)
-            logger.warning("%s: %s/%s skipped: %s", worker, cfg.org, cfg.namespace, reason)
+    operator's entry, and the non-build jobs of any other registry entry with a
+    local remote (a branch added to an operator entry over a path), run either
+    way, unless LOOM_CODE_SANDBOX_REQUIRED says every entry waits for the
+    sandbox. `git_only` marks a caller that only clones or fetches
+    the entry: with LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED those jobs reach a
+    network remote as plain processes. Every other caller keeps the skip, so no
+    compiler tier of that entry (dependency installs, module downloads, submodules)
+    runs. Logged once per entry and worker."""
+    reason = path_entry_skip(cfg)
+    # no probe for an operator's entry
+    if not reason and (cfg.source == "registry" or settings.code_sandbox_required):
+        reason = unsandboxed_reason(
+            cfg, runs_repo_code=runs_repo_code, git_only=git_only, sandbox=sandbox_available()
+        )
+    key = (worker, cfg.org, cfg.namespace)
+    if reason and key not in _unsandboxed_logged:
+        _unsandboxed_logged.put(key, True)
+        logger.warning("%s: %s/%s skipped: %s", worker, cfg.org, cfg.namespace, reason)
     return reason
 
 

@@ -49,7 +49,7 @@ def world(monkeypatch):
         discoverable=lambda _item: True,
     )
 
-    def add(uri, stamp, *, source=SID, allowed=True, tags=("wanted",), title=None):
+    def add(uri, stamp, *, source=SID, allowed=True, tags=("wanted",), title=None, source_class=""):
         namespace, sid = NS, source
         stored = uri + "#" + sid
         row = {
@@ -60,6 +60,7 @@ def world(monkeypatch):
             "content_sha256": "",
             "revision": 0,
             "title": title or stored,
+            "source_class": source_class,
             "description": "Description",
             "tags": ["source-id:" + sid, *tags],
             "ingested_at": NOW + timedelta(seconds=stamp),
@@ -259,6 +260,20 @@ async def test_family_winner_is_chosen_before_tags_without_mixing_copy_fields(wo
     assert await collect(world, tags=["wanted"]) == []
     [row] = await collect(world)
     assert row["title"] == "new copy" and row["tags"] == ["other"] and row["chunk_count"] == 100
+
+
+async def test_a_copy_names_the_class_its_source_wrote_it_with(world):
+    """Fails when a mirrored source's copy is listed with no class, so the MCP fence cannot
+    reach its title and preview, or with another copy's class."""
+    _state, _plan, add = world
+    add("gdrive:a", 100, source_class="external")
+    add("gdrive:a", 80, source=OTHER_SID, source_class="imported")
+    add("gdrive:b", 90)
+    rows = await collect(world)
+    assert [(r["source_uri"], r["source_class"]) for r in rows] == [
+        ("gdrive:a", "external"),
+        ("gdrive:b", ""),
+    ]
 
 
 async def test_denied_newest_copy_has_no_effect_on_admitted_copy_or_position(world):
