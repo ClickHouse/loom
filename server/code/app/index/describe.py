@@ -63,10 +63,14 @@ async def _describe_new_chunks(
     card_source: tuple[Any, str, str, str, str] | None = None,
 ) -> dict[int, str]:
     """LLM descriptions for the function/class chunks about to be inserted (index ->
-    description); nothing without a client. `card_source` is (repo, org, ns, model,
-    path): the file's orientation card is read for the `questions` prompt."""
+    description); nothing without a client or under LOOM_LLM_PROVIDER=none. `card_source`
+    is (repo, org, ns, model, path): the file's orientation card is read for the
+    `questions` prompt."""
+    from server.settings import settings
+
     descriptions: dict[int, str] = {}
-    if llm is None:
+    # A pass builds its client once, so a `none` applied mid-pass is read here, per file.
+    if llm is None or settings.llm_disabled():
         return descriptions
     card = await _card_for(*card_source, True) if card_source else ""
     targets = [(i, c) for i, c in enumerate(to_insert) if c.kind in _DESCRIBE_KINDS]

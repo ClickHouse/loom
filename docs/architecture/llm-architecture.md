@@ -1083,9 +1083,10 @@ theirs:
   `disabled_reason: "llm_disabled"`.
 
 A pass already running when `none` takes effect (a reset that keeps the embedding applies
-it at once, with no drain) takes no further item, since a client it built before then
-still sends. An item already started finishes with that client, and the pass leaves the
-item whose model step was refused as it was:
+it at once, with no drain) takes no further item, or for `code_ingest` makes no further
+model call, since a client it built before then still sends. An item already started
+finishes with that client, and the pass leaves the item whose model step was refused as it
+was:
 
 | Worker                  | What the pass leaves                                                                                                                                                                                                                                                                                                                                                                            |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1099,6 +1100,7 @@ item whose model step was refused as it was:
 | `profile_consolidation` | No failure is recorded.                                                                                                                                                                                                                                                                                                                                                                         |
 | `query_history`         | No failure is recorded, and the definition draft keeps no claim.                                                                                                                                                                                                                                                                                                                                |
 | `entity_extractor`      | No further group starts, and the rows no call answered wait for a later pass, counted as deferred, not failed.                                                                                                                                                                                                                                                                                  |
+| `code_ingest`           | The pass goes on indexing, and a file whose descriptions had not started gets structural context in place of a description, as in a pass begun under `none`.                                                                                                                                                                                                                                    |
 
 A code-index purge does not wait on `code_summary` while it is held: a card or tombstone
 that a pass begun before `none` took effect still writes to the namespace being erased

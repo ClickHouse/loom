@@ -985,8 +985,9 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
 | `none`                    | nothing; no server-side LLM job runs (see below)               | no model; leave it unset        |
 
 - **No server-side LLM.** `none` turns off fact extraction, entity tagging, conflict
-  resolution, summaries and generated answers; a `LOOM_LLM_MODEL` beside it refuses to
-  start ([no server-side LLM](../getting-started/models-and-keys.md#no-server-side-llm)).
+  resolution, summaries and generated answers, and the server refuses to start with a
+  `LOOM_LLM_MODEL` beside it ([no server-side
+  LLM](../getting-started/models-and-keys.md#no-server-side-llm)).
 - **Width.** `LOOM_EMBEDDING_DIM` must equal the model's width. It is fixed when the
   tables are created. The server probes the embedder at boot; a mismatch shows as the
   `embedding_dim_mismatch` problem.

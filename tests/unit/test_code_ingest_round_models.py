@@ -174,6 +174,22 @@ def test_a_failed_prefetch_call_is_retried_by_the_file(monkeypatch: pytest.Monke
     assert by_scope["f"]["context_description"] == "describes f"
 
 
+def test_a_round_under_none_makes_no_call_with_the_pass_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pass builds its client once, so under a `none` applied mid-pass a later round
+    calls no model, in the prefetch or in a file, and its chunks keep structural context."""
+    monkeypatch.setattr(settings, "llm_provider", "none")
+    llm, repo = _LLM(), _Repo()
+    asyncio.run(_round(repo, llm, _Emb()))
+    assert llm.calls == []
+    chunk_rows = [r for t, rows in repo.inserts if t == "code_chunks" for r in rows]
+    by_scope = {r["scope"]: r for r in chunk_rows}
+    assert {"f", "g"} <= set(by_scope)
+    assert {by_scope[s]["context_source"] for s in ("f", "g")} == {"structural"}
+    assert not any(r["context_description"] for r in chunk_rows)
+
+
 def test_a_text_the_round_did_not_embed_is_embedded_by_the_file() -> None:
     emb = _Emb()
     asyncio.run(_round(_Repo(), _LLM(), emb, embed=False))

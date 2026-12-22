@@ -584,9 +584,9 @@ async def _run_calls(
 
     async def take_calls() -> None:
         for who, group in calls:
-            # Under a `none` applied mid-pass, a group no call has taken reads no model-call
-            # switch and builds no client: either could only refuse it, and an unread switch
-            # would end the pass.
+            # Under a `none` applied mid-pass, a group no call has taken builds no client,
+            # which would refuse, and reads no model-call switch, whose failed read would
+            # end the pass.
             if time.monotonic() >= stop_at or settings.llm_disabled():
                 _defer(group, result)
             else:

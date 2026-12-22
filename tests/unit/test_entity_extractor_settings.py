@@ -185,11 +185,12 @@ async def test_rows_that_none_reaches_mid_pass_are_deferred_not_failed(
     settings_override: Callable[..., None],
     when: str,
 ) -> None:
-    """LOOM_LLM_PROVIDER=none applied while a pass runs: after the first group's call, inside
-    it (the values its answer left out go alone), or as the first group reads the model-call
-    switch. Every row no call answered waits for a later pass, counted as deferred, with no
-    failure, and no later group reads the switch; the client refuses under none, as the real
-    factory does."""
+    """LOOM_LLM_PROVIDER=none applied while a pass runs: inside the first group's call, before
+    it answers, so the call finishes with its client and only later groups see `none`; there
+    too, with the values its answer left out going alone; or as the first group reads the
+    model-call switch. Every row no call answered waits for a later pass, counted as
+    deferred, with no failure, and no later group reads the switch; the client refuses under
+    none, as the real factory does."""
     from server.core.errors import LLMDisabledError
 
     wired["rows"] = [_row(i, namespace=f"ns{i // 10}") for i in range(30)]
@@ -198,7 +199,7 @@ async def test_rows_that_none_reaches_mid_pass_are_deferred_not_failed(
     def switch_to_none() -> None:
         settings_override(llm_provider="none", llm_model="")
 
-    class _SwitchedOff(_Model):
+    class _AppliesNone(_Model):
         async def complete(self, system: str, user: str, **kw: Any) -> Any:
             if when != "during the switch read":
                 switch_to_none()
@@ -206,7 +207,7 @@ async def test_rows_that_none_reaches_mid_pass_are_deferred_not_failed(
 
     # The answer to the first call leaves out its first five values.
     left_out = {str(i) for i in range(1, 6)} if when == "during a call" else set()
-    model = _SwitchedOff(
+    model = _AppliesNone(
         answer=lambda reply: json.dumps({k: v for k, v in reply.items() if k not in left_out})
     )
 
@@ -233,6 +234,9 @@ async def test_rows_that_none_reaches_mid_pass_are_deferred_not_failed(
     assert len(model.calls) == (0 if when == "during the switch read" else 1)
     assert result.deferred == 30 - answered and not result.failures
     assert len(wired["applied"]) == answered and len(reads) == 1
+    assert {it["memory_key"] for it in wired["applied"]} == {
+        f"k{i}" for i in range(10 - answered, 10)
+    }
 
 
 class _Stalls(_Model):

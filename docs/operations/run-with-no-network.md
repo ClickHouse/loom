@@ -106,7 +106,7 @@ LOOM_LLM_PROVIDER=fake
 `LOOM_LLM_PROVIDER=none` in place of `fake` runs no server-side LLM job at all, and Health
 then reports `llm_jobs_enabled: false` and no `fake_llm` problem. Delete the
 `LOOM_LLM_MODEL` line with it (the stack's `env.example` and the checkout's `.env.example`
-set one), since a model beside `none` refuses to start ([no server-side
+set one), since the server refuses to start with a model beside `none` ([no server-side
 LLM](../getting-started/models-and-keys.md#no-server-side-llm)).
 
 **A saved model setup wins over these lines.** A setup saved in **Settings → Models &
