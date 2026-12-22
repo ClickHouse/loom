@@ -25,7 +25,7 @@ from server.auth.jwt import (
     _read_ahead,
     authenticate_token,
 )
-from server.core import hosts, pg, webhooks
+from server.core import hosts, idempotency, pg, webhooks
 from server.core.errors import NotFoundError, OverloadedError, PreconditionFailedError
 from server.identity.api.models_org_issuers import (
     OrgIssuersDeleteInput,
@@ -208,6 +208,41 @@ async def test_an_issuer_is_registered_read_changed_and_removed(table: _Table) -
     assert not (await handlers.handle_get(OrgIssuersGetInput(org="acme"))).issuers
     again = await handlers.handle_delete(OrgIssuersDeleteInput(org="acme", issuer=ISSUER))
     assert not again.deleted
+
+
+async def test_a_sets_audit_row_holds_what_that_set_wrote_whatever_its_answer_lists(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two sets of one issuer, the second committed before the first's answer is read: the
+    first's row is the create at version 1, though its answer lists the second's change."""
+    subject = OPERATIONS_BY_NAME["org.issuers.set"].audit_subject
+    assert subject is handlers.set_audit_subject
+    first = _set(audiences=["chat"])
+    second = OrgIssuersSetInput(org="acme", issuer=ISSUER, enabled=False)
+    answers: list[dict[str, Any]] = []
+
+    async def after_the_second_set(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if sql == org_issuers._ROWS and not answers:
+            answers.append({})  # the second set's own read goes to the table
+            answers[0] = (await handlers.handle_set(second)).model_dump(mode="json")
+        return await table.fetch(sql, *args)
+
+    monkeypatch.setattr(pg, "fetch", after_the_second_set)
+    answer = (await handlers.handle_set(first)).model_dump(mode="json")
+    assert answer == answers[0] and answer["issuers"][0]["version"] == 2
+    row = {
+        "org": "acme",
+        "issuer": ISSUER,
+        "jwks_url": JWKS,
+        "audiences": ["chat"],
+        "required_claims": None,
+    }
+    assert subject(first, answer) == row | {"enabled": True, "version": 1, "created": True}
+    assert subject(second, answer) == row | {"enabled": False, "version": 2, "created": False}
+    # The row a set keeps for its subject is on no wire: not in the input's dump, which the
+    # replay hash is taken of.
+    assert first.model_dump() == _set(audiences=["chat"]).model_dump()
+    assert idempotency.request_hash(first) == idempotency.request_hash(_set(audiences=["chat"]))
 
 
 @pytest.mark.parametrize(

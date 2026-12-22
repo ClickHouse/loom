@@ -268,12 +268,14 @@ from loom import (
     credentials,
     ops,
 )
+from loom._not_applied import AUDIENCE_HEADER
 from loom.cli_declaration import agent_options, answer_hint, scope
 from loom.cli_default_namespace import take_identity
 from loom.cli_docs import _escaped
 from loom.errors import BackendUnavailable
 from loom.ops import OPS
 from loom.run import run_header
+from loom.transport import HEADER_VALUE_RULE, is_header_value
 
 
 class _Family(Protocol):
@@ -361,6 +363,13 @@ def _field(pair: str) -> tuple[str, Any]:
 def _run_id(value: str) -> str:
     if not run_header(value):
         raise argparse.ArgumentTypeError("a run id is printable ASCII and not blank")
+    return value
+
+
+def _header_value(value: str) -> str:
+    """A flag's value that goes as a header, refused here so the refusal names the flag."""
+    if not is_header_value(value):
+        raise argparse.ArgumentTypeError(HEADER_VALUE_RULE)
     return value
 
 
@@ -698,6 +707,28 @@ namespace save (`saves_to`).
 """
 
 
+def _whoami_parser(sub: Any) -> None:
+    p = sub.add_parser(
+        "whoami",
+        help="show who the server verifies you as, with the credential a call sends",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("--profile", help="credentials profile (default: the credential a call sends)")
+    p.add_argument("--server", help=credentials.SERVER_HELP)
+    p.add_argument(
+        "--on-behalf-of",
+        type=_header_value,
+        metavar="SUBJECT",
+        help=f"ask as a trusted caller acting for SUBJECT ({credentials.ON_BEHALF_OF_HEADER})",
+    )
+    p.add_argument(
+        "--audience",
+        type=_header_value,
+        metavar="PRINCIPAL",
+        help=f"ask for a content read answered for PRINCIPAL ({AUDIENCE_HEADER})",
+    )
+
+
 def _token_parser(sub: Any) -> None:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
@@ -832,7 +863,6 @@ def build_parser(prog: str = "loom") -> argparse.ArgumentParser:
     for name, help_text in (
         ("login", "sign in on any browser with a one-time code"),
         ("logout", "end the session on the server and forget it here"),
-        ("whoami", "show who the server verifies you as, with the credential a call sends"),
     ):
         p = sub.add_parser(
             name, help=help_text, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -848,6 +878,7 @@ def build_parser(prog: str = "loom") -> argparse.ArgumentParser:
                 help=f"seconds to wait out the router's rate limit for --org "
                 f"(default {credentials.ORG_LOOKUP_WAIT_S:g})",
             )
+    _whoami_parser(sub)
     _call_parser(sub)
     _token_parser(sub)
     _connect_parser(sub)
@@ -1119,7 +1150,13 @@ def _run(args: argparse.Namespace) -> int:
             confirmed = credentials.logout(args.profile)
             print("Signed out." if confirmed else "Signed out here; the server did not confirm.")
         elif args.cmd == "whoami":
-            print(json.dumps(credentials.whoami(args.profile), indent=2))
+            answer = credentials.whoami(
+                args.profile,
+                args.server,
+                on_behalf_of=args.on_behalf_of or "",
+                audience=args.audience or "",
+            )
+            print(json.dumps(answer, indent=2))
         elif args.cmd == "token":
             print(json.dumps(asyncio.run(_token(args)), indent=2, default=str))
         elif args.cmd == "connect":

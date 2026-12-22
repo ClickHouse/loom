@@ -2941,27 +2941,36 @@ async def assigned_copies(
     return [str(r["source_uri"]) for r in rows]
 
 
-async def deleted_copies(
+async def sync_copies(
     org: str,
     namespace: str,
     *,
     tag: str = "",
     prefix: str = "",
     since: datetime,
+    live: bool = False,
     after: str,
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str]]:
     """One page, in address order past `after`, of the (address, doc_id) of one source's
-    own copies, as `copies_named` names them, deleted since `since`: those a restore can
-    still bring back. A decision statement: a short page leaves one restorable."""
+    own copies, as `copies_named` names them: those deleted since `since`, which a restore
+    can still bring back, and with `live` the live ones too, every copy a purge reaches.
+    Read from each address's newest version, whose writer decides: a document a member
+    wrote, at a copy's address or not, is the member's. A decision statement: a short page
+    leaves a copy restorable or unpurged. ValueError with neither a tag nor a prefix, which
+    would reach every source's copies in the namespace."""
+    if not (tag or prefix):
+        raise ValueError("a source's copies are named by a tag or an address prefix")
+    deleted = "superseded_at >= {since:DateTime}"
+    kept = f"(superseded_at IS NULL OR {deleted})" if live else deleted
     with decision_reads():
         rows = await (ch or _default_client()).query_all(
             "SELECT source_uri, toString(doc_id) AS doc_id FROM loom.documents FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} "
             "AND source_uri > {after:String} AND startsWith(source_uri, {prefix:String}) "
             "AND ({tag:String} = '' OR has(tags, {tag:String})) "
-            "AND actor = {actor:String} AND superseded_at >= {since:DateTime} "
+            f"AND actor = {{actor:String}} AND {kept} "
             "ORDER BY source_uri LIMIT {limit:UInt32}",
             params={
                 "org": org,
@@ -3268,7 +3277,6 @@ __all__ = [
     "count_stale_lists",
     "count_copies_by_source",
     "count_documents",
-    "deleted_copies",
     "directory_row",
     "document_at",
     "every_copy",
@@ -3299,6 +3307,7 @@ __all__ = [
     "sources_with_gap_above",
     "spliced",
     "state_row",
+    "sync_copies",
     "trust_made",
     "worker_history_owners",
     "write_backfill_state",

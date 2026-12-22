@@ -510,9 +510,8 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
 
 - **Name.** `loom_` plus the op name with dots as underscores (`memory.set` →
   `loom_memory_set`), except where the op's `Operation.mcp_tool` names its tool:
-  `search.query` is `loom_search` and `knowledge.get` is `loom_fetch`. A call to
-  `loom_fetch`'s former name `loom_knowledge_get` is answered as `loom_fetch` and is
-  not listed.
+  `search.query` is `loom_search`, `knowledge.get` is `loom_fetch` and `live.query` is
+  `loom_query`.
 - **Description.** The curated text in `TOOL_DESCRIPTIONS`
   (`server/transport/mcp_descriptions.py`) when there is one, else a one-line
   fallback with the op's latency budget, idempotency and minimum role. The
@@ -708,7 +707,7 @@ only and a tool whose op is not a read is refused when called by name too
 | `tasks`     | `task.pull/create/complete/fail/wont_do/defer/heartbeat/updates/list/get`, `inbox.list`, `run.active`, `question.ask`.                                                                                                                                                                                                                                                                                                                                                                               | a session acting as an agent with a task inbox |
 | `atomic`    | `memory.set/get/delete/ask`, `working_memory.set/append`, `run.begin/complete`.                                                                                                                                                                                                                                                                                                                                                                                                                      | minimal, policy-shaped agents                  |
 | `readonly`  | The `all` listing minus every tool whose `readOnlyHint` is false; `loom_op` routes read ops only.                                                                                                                                                                                                                                                                                                                                                                                                    | read-only registrations                        |
-| `context`   | The typed read tools `loom_search` (`search.query`) and `loom_fetch` (`knowledge.get`), each with its fixed set of options, then `loom_op`, which routes read ops only; no `loom_activate`. Any op whose `readOnlyHint` is false, `assistant.ask` included, is refused, through `loom_op` or called by its tool name, whatever the token's role. Joins any curated roster: `core+context` and `coding+context` keep the other roster's tools and route writes by role.                               | agents that read a team's content              |
+| `context`   | The typed read tools `loom_search` (`search.query`), `loom_fetch` (`knowledge.get`) and `loom_query` (`live.query`), each with its fixed set of options, then `loom_op`, which routes read ops only; no `loom_activate`. Any op whose `readOnlyHint` is false, `assistant.ask` included, is refused, through `loom_op` or called by its tool name, whatever the token's role. Joins any curated roster: `core+context` and `coding+context` keep the other roster's tools and route writes by role.  | agents that read a team's content              |
 | `assistant` | A fixed set of reads for investigating Loom on a person's behalf: `namespace.get/summary/inventory/worklist/tune/taxonomy/audit/validate/guide_get/guide_history/list_categories`, `mentor.brief/guide`, `help.search/get`, `grants.list`, `memory.inspect/search/ask/get/list/history/provenance/aggregate`, `facts.traverse/path`, `knowledge.search/get/list/grep/inspect`, `code.search/symbol`, `insights.catalog/query`, and `search.query` as `loom_search`. No `loom_activate` or `loom_op`. | a chat client acting for a signed-in person    |
 | `all`       | Every non-hidden op whose `maturity` is `stable`, plus the `experimental` ops the core or atomic roster lists. An experimental op that neither roster lists is left out; it is still callable by name or through `loom_op`. Code tools only with `LOOM_MCP_CODE_TOOLS=true`.                                                                                                                                                                                                                         | operators                                      |
 
@@ -730,14 +729,17 @@ when and how to list one.
 
 ### The `context` toolset
 
-`?toolset=context` lists `loom_search`, `loom_fetch` and `loom_op`, in that order. Each
-typed tool lists a fixed set of options, each with one sentence (`CONTEXT_FIXED_SETS` in
-`server/transport/mcp_context.py`, `CONTEXT_FIELD_DESCRIPTIONS` in
+`?toolset=context` lists `loom_search`, `loom_fetch`, `loom_query` and `loom_op`, in that
+order. Each typed tool lists a fixed set of options, each with one sentence
+(`CONTEXT_FIXED_SETS` in `server/transport/mcp_context.py`, `CONTEXT_FIELD_DESCRIPTIONS` in
 `server/transport/mcp_descriptions.py`). Every other option of its op is hidden from the
-listing and served when sent, under its own rules. The listing is built from the op
-models alone, so it is the same bytes for every org, namespace and caller, whatever
-sources or live registrations exist. `tests/unit/test_context_fixed_sets.py` fails on an
-option in neither list, and on a hidden option missing from the tables below.
+listing and served when sent, under its own rules, and so is each item field
+`CONTEXT_HIDDEN_ITEM_FIELDS` names: a `loom_query` call lists the approved operation form,
+not the `source` and `sql` of an ad hoc statement. A tool's description names none of its
+hidden options. The listing is built from the op models alone, so it is the same bytes for
+every org, namespace and caller, whatever sources or live registrations exist.
+`tests/unit/test_context_fixed_sets.py` fails on an option in neither list, and on a hidden
+option or item field missing from the tables below.
 
 `loom_op` routes read ops only. Any op whose `readOnlyHint` is false (a write, a read
 that is audited or needs more than the viewer role, and `assistant.ask`, which is not
@@ -749,9 +751,9 @@ the call names: the read-only rule binds the connection, whatever the token's ro
 has no toolset and serves each op by role. `readonly` keeps its own rule: every op that
 is not hidden stays callable by tool name there.
 
-`core+context` and `coding+context` list the other roster's tools and `loom_fetch` with
-its fixed set, and their `loom_search` lists the fixed set followed by every other field
-the other roster's `loom_search` lists. Both route writes by role. `context` alone makes
+`core+context` and `coding+context` list the other roster's tools, and `loom_fetch` and
+`loom_query` with their fixed sets, and their `loom_search` lists the fixed set followed by
+every other field the other roster's `loom_search` lists. Both route writes by role. `context` alone makes
 no startup recall in the `initialize` instructions, and `core+context` recalls as `core`
 does.
 
@@ -844,21 +846,43 @@ does.
 | `include_per_item`   | hidden | Per-item content: `false` serves none, `own` the rows you wrote, `true` all your access admits. |
 | `audience`           | hidden | Who will read the answer; serves only what both you and they may read.                          |
 
+#### `loom_query` on `context`
+
+| Option             | Listed | Does                                                                                                                                                      |
+| ------------------ | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `calls`            | yes    | Operations to run at once, each as a catalogue hit names it, with its `id`, `op`, `params`, `fields`, `max_rows`, `format`, `estimate_only` and `reduce`. |
+| `handle`           | yes    | A stored result to page, as a call's `next` or a search's `cut.next_live` names it.                                                                       |
+| `offset`           | yes    | With `handle`, the page's first row.                                                                                                                      |
+| `limit`            | yes    | With `handle`, the most rows of the page.                                                                                                                 |
+| `format`           | yes    | With `handle`, `objects`, `table` or `csv`.                                                                                                               |
+| `reduce`           | yes    | With `handle`, groups and aggregates over every stored row.                                                                                               |
+| `calls[].source`   | hidden | The live source an ad hoc statement runs on, sent with `sql` instead of `op`.                                                                             |
+| `calls[].sql`      | hidden | One read-only statement, where the live source's admin turned ad hoc SQL on.                                                                              |
+| `reply_chars`      | hidden | At most this many characters in the reply.                                                                                                                |
+| `handle_ttl_s`     | hidden | Seconds the result a call stores stays readable.                                                                                                          |
+| `deadline_ms`      | hidden | Most milliseconds the request waits for its calls.                                                                                                        |
+| `max_age_s`        | hidden | The oldest cached result a call may be answered from.                                                                                                     |
+| `include_per_item` | hidden | Per-item content: `false` serves none, `own` the rows you wrote, `true` all your access admits.                                                           |
+| `audience`         | hidden | Who will read the answer; serves only what both you and they may read.                                                                                    |
+
 #### Descriptions on `context`
 
-On a listing with a `context` part, its unions included, `loom_search` and `loom_fetch`
-each carry one text in six lines: `WHAT` (the purpose and the empty-result sentence),
-`WHEN`, `WHEN NOT` (the other tool, or the op `loom_op` routes), `RETURNS`, `LIMITS` and
-`EXAMPLE` (`CONTEXT_TOOL_DESCRIPTIONS` in `server/transport/mcp_descriptions.py`).
-`loom_search`'s `RETURNS` line says that a document hit without `next` is read whole by
-`loom_fetch` of its `source_uri` and `namespace`, as every `loom_search` text does past its
-first paragraph ([results](#results)). The `WHAT` and `WHEN` lines fit in the 280
-characters the `compact` and `plugin` profiles keep, so the sentence that an empty result
-is not evidence of absence is there on every profile. `loom_search` sends the reader to
-`coverage.summary`; `loom_fetch` says that `found: false` means missing or not readable by
-the caller, since a document read's `coverage` is its extraction report. The `LIMITS` line
-names the live values of `search_top_k_max` and `knowledge_fetch_max_items` as numbers,
-never the settings' names. The other tools of a union keep their own roster's texts.
+On a listing with a `context` part, its unions included, `loom_search`, `loom_fetch` and
+`loom_query` each carry one text in six lines: `WHAT` (the purpose and the empty-result
+sentence), `WHEN`, `WHEN NOT` (the other tool, or the op `loom_op` routes), `RETURNS`,
+`LIMITS` and `EXAMPLE` (`CONTEXT_TOOL_DESCRIPTIONS` in
+`server/transport/mcp_descriptions.py`). `loom_search`'s `RETURNS` line says that a
+document hit without `next` is read whole by `loom_fetch` of its `source_uri` and
+`namespace`, as every `loom_search` text does past its first paragraph
+([results](#results)). The `WHAT` and `WHEN` lines fit in the 280 characters the `compact`
+and `plugin` profiles keep, so the sentence that an empty result is not evidence of
+absence is there on every profile. `loom_search` sends the reader to `coverage.summary`;
+`loom_fetch` says that `found: false` means missing or not readable by the caller, since a
+document read's `coverage` is its extraction report; `loom_query` says that a call holds
+every row only with `status: ok` and `truncated: false`. The `LIMITS` line names the live
+values of `search_top_k_max`, `knowledge_fetch_max_items`, `live_query_max_calls`,
+`live_result_max_bytes` (in whole MiB) and `live_handle_ttl_s` as numbers, never the
+settings' names. The other tools of a union keep their own roster's texts.
 
 `loom_op` there names the help call, routes a count of documents matching text to
 `insights.query` with `doc_sets`, says issues and releases are read with `loom_search`
@@ -886,6 +910,14 @@ Lines 1 to 40 of one document:
 
 ```json
 { "source_uri": "docs/runbook.md", "lines": { "start": 1, "end": 40 } }
+```
+
+One approved live operation, named as a catalogue hit shows it:
+
+<!-- example: tool=loom_query toolset=context -->
+
+```json
+{ "calls": [{ "op": "analytics/events/errors_by_service", "params": { "start": "now-1d" } }] }
 ```
 
 On a union an option that neither roster's `loom_search` lists stays hidden, and is
@@ -927,7 +959,7 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 | ---------------------------------------------- | ----: | ------: | ----: | -----: |
 | Default: `core`, `standard`                    |     9 |  21,026 |  21.0 |  5,256 |
 | `core`, `compact`                              |     9 |  12,764 |  12.8 |  3,191 |
-| `core`, `full`                                 |     9 |  96,376 |  96.4 | 24,094 |
+| `core`, `full`                                 |     9 |  96,737 |  96.7 | 24,184 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` |    17 |  34,891 |  34.9 |  8,722 |
 | `coding`, `standard`                           |    24 |  41,908 |  41.9 | 10,477 |
 | `coding`, `compact`                            |    24 |  29,306 |  29.3 |  7,326 |
@@ -941,15 +973,15 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 | `readonly`, `standard`                         |    47 |  54,388 |  54.4 | 13,597 |
 | `assistant`, `standard`                        |    36 |  57,130 |  57.1 | 14,282 |
 | `all`, `standard`                              |    80 | 114,562 | 114.6 | 28,640 |
-| `context`, `standard`                          |     3 |   8,380 |   8.4 |  2,095 |
-| `core+context`, `standard`                     |    10 |  24,749 |  24.7 |  6,187 |
-| `coding+context`, `standard`                   |    25 |  46,683 |  46.7 | 11,670 |
+| `context`, `standard`                          |     4 |  11,886 |  11.9 |  2,971 |
+| `core+context`, `standard`                     |    11 |  28,255 |  28.3 |  7,063 |
+| `coding+context`, `standard`                   |    26 |  50,189 |  50.2 | 12,547 |
 
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
 without a `compact` row, `compact` is `atomic` 17,832 bytes, `tasks` 14,129,
-`tracker` 14,275, `readonly` 41,918, `assistant` 45,528, `all` 84,602, `context` 7,091,
-`core+context` 16,933 and `coding+context` 35,350. `full` on `all` is 486,346 bytes
-(121,586 tokens).
+`tracker` 14,275, `readonly` 41,918, `assistant` 45,528, `all` 84,602, `context` 10,036,
+`core+context` 19,878 and `coding+context` 38,295. `full` on `all` is 486,813 bytes
+(121,703 tokens).
 
 What selects the array:
 
@@ -969,7 +1001,7 @@ What selects the array:
   `loom_code_symbol`, `loom_code_callers`, `loom_code_grep`, `loom_code_enclosing`,
   `loom_code_outline` and `loom_code_context_pack` to `core`. `all` becomes 97 tools,
   137,326 bytes, 34,331 tokens, `readonly` 64 tools, 77,152 bytes, 19,288 tokens, and
-  `core+context` 18 tools, 38,614 bytes, 9,653 tokens. `coding` and `tracker` already
+  `core+context` 19 tools, 42,120 bytes, 10,530 tokens. `coding` and `tracker` already
   list their code tools, and `context` alone lists none.
 - `LOOM_MCP_CODE_UPLOAD_TOOLS=true` adds `loom_code_scip_ingest` and
   `loom_code_scip_status` to `all` when code tools are listed (99 tools, 138,361

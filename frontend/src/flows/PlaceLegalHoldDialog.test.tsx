@@ -143,6 +143,28 @@ describe("PlaceLegalHoldDialog", () => {
     ).toBeInTheDocument();
   });
 
+  // Fails when the dry run's warning that a target covers a rolling source is not shown
+  // before the hold is placed, or when a later change of the targets keeps it.
+  it("shows the warning that the hold covers a rolling source", async () => {
+    const warning =
+      "This hold covers rolling source 'weekly-planning'. Its copies stay past the terms bound, and a credential revocation's purge waits until the hold is released.";
+    vi.mocked(placeLegalHold).mockResolvedValueOnce({
+      hold: { ...DRAFT, conflicts: { past_retention: 0, revocation_purge: 2 } },
+      placed: false,
+      warnings: [warning],
+    });
+    const { user, dialog } = await fillIn();
+    await user.click(within(dialog).getByRole("button", { name: "Check coverage" }));
+    expect(await within(dialog).findByText(warning)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        "2 of these documents wait for a credential revocation's purge. The hold keeps them until it is released; then they are deleted.",
+      ),
+    ).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText("Matter or reason"), " B");
+    expect(within(dialog).queryByText(warning)).toBeNull();
+  });
+
   it.each([
     [refusal(409, "PRECONDITION_FAILED", { reason: "holds_not_in_release" }), NOT_IN_RELEASE],
     [refusal(503, "OVERLOADED", { reason: "holds_not_ready", retry_after_s: 30 }), NOT_READY],

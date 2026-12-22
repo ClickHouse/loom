@@ -13,7 +13,7 @@ from server.core.errors import OverloadedError, ValidationError
 from server.erasure.app import connected_accounts as erasure_accounts
 from server.erasure.store import census
 from server.knowledge.app import connected_accounts as connections
-from server.knowledge.app import source_push, sources
+from server.knowledge.app import revocation_purge, source_push, sources
 from server.knowledge.domain.connected_accounts import ConnectedAccount
 from server.knowledge.domain.sources import KnowledgeSource, WorkerSourceHistory
 
@@ -27,6 +27,7 @@ class _World:
         self.depth = 0
         self.fail_next_account_write = False
         self.stale_sources: list[KnowledgeSource] | None = None
+        self.purges: list[tuple[str, str, datetime]] = []
         for i, kind in enumerate(kinds):
             account = ConnectedAccount(
                 "team",
@@ -64,6 +65,7 @@ class _World:
         monkeypatch.setattr(connections.source_store, "latest_source", self.latest_source)
         monkeypatch.setattr(connections.source_store, "insert_source", self.insert_source)
         monkeypatch.setattr(sources, "_queue_retirement", self.queue)
+        monkeypatch.setattr(revocation_purge, "queue", self.queue_purge)
         monkeypatch.setattr(source_push, "retire", self.retire_push)
         monkeypatch.setattr(connections, "_revoke", self.revoke)
         monkeypatch.setattr(connections.audit, "emit", self.audit)
@@ -150,6 +152,11 @@ class _World:
         self.events.append(("retire", source.source_id))
         return True
 
+    async def queue_purge(self, source: KnowledgeSource, *, cause: str, learned_at: datetime):
+        self.events.append(("purge", source.source_id))
+        self.purges.append((source.source_id, cause, learned_at))
+        return True
+
     async def retire_push(self, source: KnowledgeSource):
         self.events.append(("push", source.source_id))
 
@@ -178,6 +185,34 @@ async def test_disconnect_queues_source_retirement_before_inactivation_and_remot
     )
     assert world.events[-1] == ("provider", "gdrive")
     assert world.sources["gdrive"].credential_enc == world.sources["gdrive"].secret_enc == ""
+    # A rolling source's purge is queued with the retirement, before the row stops.
+    order = [kind for kind, _ in world.events if kind in ("retire", "purge", "source")]
+    assert order == ["retire", "purge", "source"]
+    ((_, cause, learned_at),) = world.purges
+    assert cause == "credential_revoked" and learned_at.tzinfo is not None
+
+
+@pytest.mark.asyncio
+async def test_a_second_stop_queues_no_second_revocation_purge(monkeypatch: pytest.MonkeyPatch):
+    """Fails when a stop of an account whose sources stopped already queues their
+    revocation purge again, which would write over a finished entry and file a second
+    receipt: a reconnect stops the old account first."""
+    world = _World(monkeypatch)
+    await connections.disconnect("team", "person", "gdrive")
+    await connections.disconnect("team", "person", "gdrive")
+    assert [source_id for source_id, _, _ in world.purges] == ["source-gdrive"]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_for_a_reconnect_retires_without_a_revocation_purge(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Fails when a reconnect, whose owner still grants the credential, queues the purge
+    of its rolling sources' copies for good rather than their restorable retirement."""
+    world = _World(monkeypatch)
+    await connections._stop_locked(world.accounts["team", "person", "gdrive"], revoked=False)
+    assert ("retire", "source-gdrive") in world.events and world.purges == []
+    assert not world.sources["gdrive"].active
 
 
 @pytest.mark.asyncio
@@ -194,7 +229,7 @@ async def test_native_stop_rechecks_worker_marker_under_source_lease(monkeypatch
     world.sources[worker.name] = worker
     world.stale_sources = [listed, native]
 
-    await connections._stop_locked(account)
+    await connections._stop_locked(account, revoked=True)
 
     assert world.sources[worker.name] == worker
     assert not world.sources[native.name].active
