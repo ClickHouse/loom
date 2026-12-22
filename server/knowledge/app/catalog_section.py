@@ -89,6 +89,7 @@ from server.memory.app.loom_search.sections import (
     SectionResult,
     filter_skip,
     order_skip,
+    time_skip,
 )
 from server.memory.app.search import date_window
 from server.memory.domain.read_receipts import card_receipt_key
@@ -252,14 +253,17 @@ class CatalogSection:
     section's scope (`scope`). It needs words, and a request that filters by literal
     text, tags, dates or review, or orders by date, is left out: a card holds none of them
     and is ranked by relevance alone. A source filter keeps the selected sources' cards.
-    It runs beside the other sections (`run_sections`), and
-    `mcp_loom_search_catalog_enabled` turns it off."""
+    A request at another time is left out too, since a card is read as it is now. It runs
+    beside the other sections (`run_sections`), and `mcp_loom_search_catalog_enabled`
+    turns it off."""
 
     name = SECTION
 
     def applies(self, plan: SearchPlan) -> LegCoverage | None:
         if not settings.mcp_loom_search_catalog_enabled:
             return LegCoverage(leg=self.name, state="skipped", reason="not_configured")
+        if (skipped := time_skip(self.name, plan)) is not None:
+            return skipped
         asked = plan.input
         if asked.reviewed_only or asked.tags or asked.exclude_tags or date_window.asked(asked):
             return LegCoverage(leg=self.name, state="skipped", reason="filtered_out")

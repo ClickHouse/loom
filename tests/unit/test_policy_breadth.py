@@ -339,6 +339,7 @@ class _Judged:
                 input=payload,
                 parked=None,
                 exclude=Seen(),
+                named=None,
             )
             return fanout._memory_input(plan)
         return payload

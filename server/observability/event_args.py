@@ -561,8 +561,9 @@ TEXT_KEYS: frozenset[str] = frozenset(
 )
 
 # Stored as their count: the names a search filters by may name a customer or a team,
-# and the refs it excludes name memory keys.
-COUNTED_KEYS: frozenset[str] = frozenset({"sources", "kinds", "exclude"})
+# the refs it excludes name memory keys, and the namespaces a search names may be ones the
+# caller cannot read, which no row names.
+COUNTED_KEYS: frozenset[str] = frozenset({"sources", "kinds", "exclude", "namespaces"})
 
 _MAX_IDENT_CHARS = 200
 _MAX_LIST_ITEMS = 20
@@ -1028,6 +1029,32 @@ def coverage_columns(result: Mapping[str, Any]) -> dict[str, str]:
     return out
 
 
+# The ops whose knowledge leg names its reranker (`coverage.legs[].rerank`).
+_RERANK_OPS: frozenset[str] = frozenset({"search.query", "knowledge.search"})
+
+
+def _rerank_columns(result: Mapping[str, Any]) -> dict[str, str]:
+    """The knowledge leg's reranker on the ledger: `out_rerank_endpoint` (its configured
+    name or a builtin, never a URL), `out_rerank_state` (`applied` or `skipped`) and, for a
+    skip, `out_rerank_reason`. {} when the leg names none."""
+    coverage = result.get("coverage")
+    legs = coverage.get("legs") if isinstance(coverage, Mapping) else None
+    for leg in legs or ():
+        if not isinstance(leg, Mapping) or leg.get("leg") != "knowledge":
+            continue
+        rerank = leg.get("rerank")
+        if not isinstance(rerank, Mapping) or not rerank.get("state"):
+            return {}
+        out = {
+            RESULT_PREFIX + "rerank_endpoint": str(rerank.get("endpoint") or "")[:_MAX_MAP_CHARS],
+            RESULT_PREFIX + "rerank_state": str(rerank["state"]),
+        }
+        if rerank.get("reason"):
+            out[RESULT_PREFIX + "rerank_reason"] = str(rerank["reason"])
+        return out
+    return {}
+
+
 # The ops whose document hits fold copies (`dedupe`), and where their answer counts them.
 _FOLDING_OPS: Mapping[str, str] = MappingProxyType(
     {"knowledge.search": "dedupe_collapsed", "search.query": "knowledge.dedupe_collapsed"}
@@ -1172,6 +1199,8 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
         # Before the identifier loop, so the map's entry cap never drops these keys.
         if op_name in COVERAGE_OPS:
             out.update(coverage_columns(result))
+        if op_name in _RERANK_OPS:
+            out.update(_rerank_columns(result))
         if op_name in _FOLDING_OPS:
             out.update(_folded_column(op_name, result))
         if op_name == "search.query":

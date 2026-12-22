@@ -422,6 +422,7 @@ UNTIMED_CACHES: dict[str, str] = {
     "code.mirror_heads": "none: whether a mirror holds a commit",
     "code.refresh_locks": "none: a lock per namespace",
     "code.registered": "none: the branches registered",
+    "code.unknown_indexer_logged": "none: a registry row read as external, logged once",
     "code.unsandboxed_logged": "none: a skip logged once",
     "identity.autoregistered": "none: the namespaces registered",
     "identity.vocabulary_generations": "none: a generation count per namespace",

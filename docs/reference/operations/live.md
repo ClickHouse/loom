@@ -36,7 +36,7 @@ Run approved live operations and get current rows from a namespace's live source
 | `truncated` | `bool` |  |
 | `cut` | `Cut \| None` |  |
 | `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
-| `namespaces_unread_count` | `int \| None` | How many namespaces the caller may read that the read did not. |
+| `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
 | `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
 | `request_id` | `str` | The request's id, which every statement's query id and log comment carry. |
 | `calls` | `list[LiveCallResult]` | Each call's answer, in the request's order. |

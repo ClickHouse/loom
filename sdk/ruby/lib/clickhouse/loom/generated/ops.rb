@@ -145,6 +145,8 @@ module ClickHouse
         "decision.record" => OpSpec.new("decision.record", "decision", "record", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id category scenario reasoning outcome alternatives confidence stage decision_maker caused_by influenced_by depends_on tags valid_at files source_class source_resource_id answered_via supersedes include_per_item].freeze, %w[org namespace agent category scenario reasoning outcome].freeze),
         "decision.review" => OpSpec.new("decision.review", "decision", "review", true, false, "viewer", "experimental", %w[org namespace memory_id action if_match_sha256 fields reason note].freeze, %w[org namespace memory_id action].freeze),
         "decision.review_queue" => OpSpec.new("decision.review_queue", "decision", "review_queue", true, true, "viewer", "experimental", %w[reply_chars org namespace origin source has_check_flags needs_evidence participant_mine window_days source_uri memory_key marked_wrong include_quotes limit cursor include_per_item].freeze, %w[org namespace].freeze),
+        "delegation.consent_link" => OpSpec.new("delegation.consent_link", "delegation", "consent_link", true, false, "viewer", "experimental", %w[org platform_user_hint return_url client_state code_challenge].freeze, %w[platform_user_hint return_url code_challenge].freeze, false),
+        "delegation.grant" => OpSpec.new("delegation.grant", "delegation", "grant", false, false, "viewer", "experimental", %w[state].freeze, %w[state].freeze, false),
         "entity.decide" => OpSpec.new("entity.decide", "entity", "decide", true, false, "admin", "experimental", %w[org namespace decision entity other keep decision_id reason dry_run allow_identifier_mismatch allow_unknown include_per_item].freeze, %w[org namespace decision].freeze),
         "entity.history" => OpSpec.new("entity.history", "entity", "history", true, true, "viewer", "experimental", %w[reply_chars org namespace entity prefix decided_by gate_reason exclude_restored exclude_decided include_revoked only limit cursor include_per_item].freeze, %w[org namespace].freeze),
         "erasure.export" => OpSpec.new("erasure.export", "erasure", "export", true, false, "admin", "stable", %w[org scope_type scope_value requester include_tombstoned section_limit include_per_item].freeze, %w[org scope_type scope_value requester].freeze),
@@ -517,7 +519,7 @@ module ClickHouse
         "run.reliance" => OpSpec.new("run.reliance", "run", "reliance", true, true, "viewer", "experimental", %w[reply_chars org namespace run_id request_id namespaces include_content keys include_per_item].freeze, %w[org namespace].freeze),
         "run.retract_credit" => OpSpec.new("run.retract_credit", "run", "retract_credit", true, false, "writer", "experimental", %w[org namespace run_id since until dry_run].freeze, %w[org namespace].freeze),
         "run.revision_runs" => OpSpec.new("run.revision_runs", "run", "revision_runs", true, true, "viewer", "experimental", %w[reply_chars org namespace kind key report_id since until limit run_namespaces].freeze, %w[org namespace].freeze),
-        "search.query" => OpSpec.new("search.query", "search", "query", true, true, "viewer", "experimental", %w[reply_chars org namespace agent query contains contains_whole match uri_prefix literal min_similarity top_k tags tags_every exclude_tags kinds_first namespace_scope known_as_of as_of since until date sources kinds order recipe bodies explain live live_deadline_ms reviewed_only include_scoped page include_turns sections coverage lifecycle exclude dedupe collapse_documents prefer rewrite include_per_item].freeze, %w[org namespace query].freeze),
+        "search.query" => OpSpec.new("search.query", "search", "query", true, true, "viewer", "experimental", %w[reply_chars org namespace agent query contains contains_whole match uri_prefix literal min_similarity top_k tags tags_every exclude_tags kinds_first namespace_scope namespaces known_as_of as_of since until date sources kinds order recipe bodies explain live live_deadline_ms reviewed_only include_scoped page include_turns sections coverage lifecycle exclude dedupe collapse_documents prefer rewrite search_mode lexical_weight narrow_spans collapse_sections session_ids source_classes formats block_types brute_force rerank include_per_item].freeze, %w[org namespace query].freeze),
         "session.brief_close" => OpSpec.new("session.brief_close", "session", "brief_close", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id brief_key state].freeze, %w[org namespace agent brief_key state].freeze),
         "session.brief_delete" => OpSpec.new("session.brief_delete", "session", "brief_delete", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id brief_key].freeze, %w[org namespace agent brief_key].freeze),
         "session.brief_get" => OpSpec.new("session.brief_get", "session", "brief_get", true, true, "viewer", "experimental", %w[reply_chars org namespace agent user_id session_id run_id brief_key from_session project revision snapshot_id include_sections full include_per_item].freeze, %w[org namespace agent].freeze),
@@ -664,7 +666,7 @@ module ClickHouse
         "namespace.worklist" => { "upstream_key" => "" }.freeze,
         "ops.capabilities" => { "cursor" => "" }.freeze,
         "run.active" => { "my_repos" => "", "pr_number" => "" }.freeze,
-        "search.query" => { "collapse_documents" => "", "contains" => "", "contains_whole" => "", "date" => "", "exclude" => "", "exclude_tags" => "", "include_turns" => "", "kinds" => "", "lifecycle" => "", "live_deadline_ms" => "", "match" => "", "order" => "", "reply_chars" => "", "since" => "", "sources" => "", "tags_every" => "", "until" => "", "uri_prefix" => "" }.freeze,
+        "search.query" => { "block_types" => "", "collapse_documents" => "", "contains" => "", "contains_whole" => "", "date" => "", "exclude" => "", "exclude_tags" => "", "formats" => "", "include_turns" => "", "kinds" => "", "lifecycle" => "", "live_deadline_ms" => "", "match" => "", "namespaces" => "", "order" => "", "reply_chars" => "", "session_ids" => "", "since" => "", "source_classes" => "", "sources" => "", "tags_every" => "", "until" => "", "uri_prefix" => "" }.freeze,
         "session.brief_list" => { "branch" => "", "key_prefixes" => "", "repo" => "", "saved_within_days" => "", "state" => "" }.freeze,
         "skill.decide" => { "dry_run" => "dry_run" }.freeze,
         "task.counts" => { "question_namespaces" => "" }.freeze,
@@ -1608,6 +1610,23 @@ module ClickHouse
         # Required: org, namespace.
         def review_queue(body = nil, request_options: nil, **fields)
           call_op("decision.review_queue", body, fields, request_options)
+        end
+      end
+
+      # The `delegation.*` operations.
+      class DelegationOps < OpGroup
+        # `delegation.consent_link` (viewer, Idempotency-Key, no replay, experimental).
+        # Ask for a link a person opens to approve this bot reading as them. Called by the bot
+        # Required: platform_user_hint, return_url, code_challenge.
+        def consent_link(body = nil, request_options: nil, **fields)
+          call_op("delegation.consent_link", body, fields, request_options)
+        end
+
+        # `delegation.grant` (viewer, no replay, experimental).
+        # Approve the consent a bot's link asks for, from the person's own sign-in session.
+        # Required: state.
+        def grant(body = nil, request_options: nil, **fields)
+          call_op("delegation.grant", body, fields, request_options)
         end
       end
 
@@ -4703,6 +4722,7 @@ module ClickHouse
         "cost" => CostOps,
         "curator" => CuratorOps,
         "decision" => DecisionOps,
+        "delegation" => DelegationOps,
         "entity" => EntityOps,
         "erasure" => ErasureOps,
         "experiment" => ExperimentOps,
@@ -4808,6 +4828,10 @@ module ClickHouse
 
         def decision
           op_group("decision")
+        end
+
+        def delegation
+          op_group("delegation")
         end
 
         def entity

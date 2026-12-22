@@ -183,6 +183,8 @@ OpName = Literal[
     "decision.record",
     "decision.review",
     "decision.review_queue",
+    "delegation.consent_link",
+    "delegation.grant",
     "entity.decide",
     "entity.history",
     "erasure.export",
@@ -760,6 +762,8 @@ OP_NAMES: tuple[str, ...] = (
     "decision.record",
     "decision.review",
     "decision.review_queue",
+    "delegation.consent_link",
+    "delegation.grant",
     "entity.decide",
     "entity.history",
     "erasure.export",
@@ -2784,6 +2788,32 @@ OPS: dict[str, OpSpec] = {
         2000,
         False,
         True,
+    ),
+    "delegation.consent_link": OpSpec(
+        "delegation.consent_link",
+        "DelegationConsentLinkInput",
+        "DelegationConsentLinkBody",
+        "DelegationConsentLinkOutput",
+        True,
+        "viewer",
+        "experimental",
+        100,
+        True,
+        False,
+        replays=False,
+    ),
+    "delegation.grant": OpSpec(
+        "delegation.grant",
+        "DelegationGrantInput",
+        "DelegationGrantBody",
+        "DelegationGrantOutput",
+        False,
+        "viewer",
+        "experimental",
+        300,
+        True,
+        False,
+        replays=False,
     ),
     "entity.decide": OpSpec(
         "entity.decide",
@@ -8443,20 +8473,25 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "ops.capabilities": {"cursor": ""},
     "run.active": {"my_repos": "", "pr_number": ""},
     "search.query": {
+        "block_types": "",
         "collapse_documents": "",
         "contains": "",
         "contains_whole": "",
         "date": "",
         "exclude": "",
         "exclude_tags": "",
+        "formats": "",
         "include_turns": "",
         "kinds": "",
         "lifecycle": "",
         "live_deadline_ms": "",
         "match": "",
+        "namespaces": "",
         "order": "",
         "reply_chars": "",
+        "session_ids": "",
         "since": "",
+        "source_classes": "",
         "sources": "",
         "tags_every": "",
         "until": "",
@@ -8746,6 +8781,7 @@ class RerankLeg(TypedDict, total=False):
     endpoint: Required[str]
     state: Required[Literal["applied", "skipped"]]
     reason: NotRequired[Optional[str]]
+    words: NotRequired[Optional[str]]
 
 
 class SourceCoverage(TypedDict, total=False):
@@ -16428,6 +16464,50 @@ class QueueQuote(TypedDict, total=False):
     low_confidence_spans: NotRequired[list["LowConfidenceSpan"]]
     turn_before: NotRequired[str]
     turn_after: NotRequired[str]
+
+
+class DelegationConsentLinkInput(TypedDict, total=False):
+    "Ask for a link a person opens to approve this bot reading as them. Called by the bot"
+
+    org: NotRequired[Optional[str]]
+    platform_user_hint: Required[str]
+    return_url: Required[str]
+    client_state: NotRequired[str]
+    code_challenge: Required[str]
+
+
+class DelegationConsentLinkBody(TypedDict, total=False):
+    "Ask for a link a person opens to approve this bot reading as them. Called by the bot"
+
+    org: NotRequired[Optional[str]]
+    platform_user_hint: Required[str]
+    return_url: Required[str]
+    client_state: NotRequired[str]
+    code_challenge: Required[str]
+
+
+class DelegationConsentLinkOutput(TypedDict, total=False):
+    url: Required[str]
+    expires_at: Required[str]  # date-time as ISO-8601 text
+
+
+class DelegationGrantInput(TypedDict, total=False):
+    "Approve the consent a bot's link asks for, from the person's own sign-in session."
+
+    state: Required[str]
+
+
+class DelegationGrantBody(TypedDict, total=False):
+    "Approve the consent a bot's link asks for, from the person's own sign-in session."
+
+    state: Required[str]
+
+
+class DelegationGrantOutput(TypedDict, total=False):
+    redirect_url: Required[str]
+    consent_id: Required[str]
+    expires_at: Required[str]  # date-time as ISO-8601 text
+    ns_roles: Required[list[tuple[str, str]]]
 
 
 class EntityDecideInput(TypedDict, total=False):
@@ -37944,6 +38024,7 @@ class SearchQueryInput(TypedDict, total=False):
     exclude_tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
+    namespaces: NotRequired[list[str]]
     known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
     since: NotRequired[Optional[str]]
@@ -37975,6 +38056,16 @@ class SearchQueryInput(TypedDict, total=False):
     collapse_documents: NotRequired[bool]
     prefer: NotRequired[list[Literal["recent", "current", "authoritative"]]]
     rewrite: NotRequired[Literal["off", "on"]]
+    search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
+    lexical_weight: NotRequired[float]
+    narrow_spans: NotRequired[bool]
+    collapse_sections: NotRequired[bool]
+    session_ids: NotRequired[list[str]]
+    source_classes: NotRequired[list[str]]
+    formats: NotRequired[list[str]]
+    block_types: NotRequired[list[str]]
+    brute_force: NotRequired[bool]
+    rerank: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37998,6 +38089,7 @@ class SearchQueryBody(TypedDict, total=False):
     exclude_tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
+    namespaces: NotRequired[list[str]]
     known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
     since: NotRequired[Optional[str]]
@@ -38029,6 +38121,16 @@ class SearchQueryBody(TypedDict, total=False):
     collapse_documents: NotRequired[bool]
     prefer: NotRequired[list[Literal["recent", "current", "authoritative"]]]
     rewrite: NotRequired[Literal["off", "on"]]
+    search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
+    lexical_weight: NotRequired[float]
+    narrow_spans: NotRequired[bool]
+    collapse_sections: NotRequired[bool]
+    session_ids: NotRequired[list[str]]
+    source_classes: NotRequired[list[str]]
+    formats: NotRequired[list[str]]
+    block_types: NotRequired[list[str]]
+    brute_force: NotRequired[bool]
+    rerank: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -38036,6 +38138,7 @@ class SearchQueryOutput(TypedDict, total=False):
     'The sections, each `{"results": [...], ...}` as its plane\'s search'
 
     coverage: NotRequired[Optional["Coverage"]]
+    namespaces_unread_count: NotRequired[Optional[int]]
     tracker: NotRequired[Optional[dict[str, Any]]]
     live: NotRequired[Optional["LiveSearchResults"]]
     applied: NotRequired[list["Applied"]]

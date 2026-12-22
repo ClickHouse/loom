@@ -1922,6 +1922,7 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
         "namespace_ontology": ("name", "'x'", ""),
         "entity_types": ("memory_id", held, gone),
         "dataset_approvals": ("approved_at", "now64(3)", "NULL"),
+        "entity_records": ("state", "'live'", "'retired'"),
     }
 
     def create(name: str) -> str:  # an empty embedding fits no Quantized column's size
@@ -2776,7 +2777,8 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
     """Two source namespaces merged into one target both hold an address: the first copy
     lands and the second is counted as present, as a key both hold would be. An address
     the target's owners write while the run goes on is read just before its write. A
-    document committed with its publication owed counts as written, and the run goes on."""
+    document committed with its publication owed counts as written, and the run goes on.
+    Each write carries its document's writer kind, '' for one from a build before it."""
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -2792,20 +2794,26 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
             ("notes", "own.md"),
             ("notes", "new.md"),
         ):
-            sink.write({"org": "acme", "namespace": ns, "source_uri": uri, "content": ns})
+            kind = {"author_kind": "agent"} if uri == "new.md" else {}
+            sink.write({"org": "acme", "namespace": ns, "source_uri": uri, "content": ns} | kind)
     _finish(w, {"source": {"deployment_id": SOURCE}})
-    landed: list[str] = []
+    landed: list[tuple[str, str | None]] = []
     counted: list[str] = []
 
     async def held(ch: Any, org: str, ns: str, uri: str) -> bool:
         return bool(landed) and uri == "own.md"  # the owners wrote it since; not one asked
 
     async def upsert(
-        body: Any, *, review_route: str = "", hidden: Any = None, rewrite: bool = False
+        body: Any,
+        *,
+        review_route: str = "",
+        hidden: Any = None,
+        rewrite: bool = False,
+        author_kind: str | None = None,
     ) -> None:
         # a stored text: screened under its source's policy, masked where it refuses
         assert review_route == "instance.import" and rewrite
-        landed.append(body.content)
+        landed.append((body.content, author_kind))
         if body.source_uri == "runbook.md":
             raise PublicationPending()  # committed; the worker publishes it
 
@@ -2822,7 +2830,7 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
         count=lambda d, what, n=1: counted.append(what),
     )
     await imp._documents(run)
-    assert landed == ["notes", "notes"]
+    assert landed == [("notes", ""), ("notes", "agent")]
     assert counted == ["documents", "documents_present", "documents_present", "documents"]
 
 
@@ -3903,7 +3911,12 @@ async def test_a_document_a_required_suite_holds_is_counted_and_the_import_goes_
         return False
 
     async def upsert(
-        body: Any, *, review_route: str = "", hidden: Any = None, rewrite: bool = False
+        body: Any,
+        *,
+        review_route: str = "",
+        hidden: Any = None,
+        rewrite: bool = False,
+        author_kind: str | None = None,
     ) -> None:
         assert review_route == "instance.import"
         if body.source_uri == "policy.md":
@@ -3952,7 +3965,12 @@ async def test_a_held_document_leaves_its_address_to_a_later_copy(
         return bool(landed)
 
     async def upsert(
-        body: Any, *, review_route: str = "", hidden: Any = None, rewrite: bool = False
+        body: Any,
+        *,
+        review_route: str = "",
+        hidden: Any = None,
+        rewrite: bool = False,
+        author_kind: str | None = None,
     ) -> None:
         assert review_route == "instance.import"
         if body.content == "notes":

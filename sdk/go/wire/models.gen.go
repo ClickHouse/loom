@@ -7216,6 +7216,42 @@ type DefinitionException struct {
 	Current    bool   `json:"current"`
 }
 
+// DelegationConsentLinkInput is the request to delegation.consent_link.
+type DelegationConsentLinkInput struct {
+	Org              Optional[string] `json:"org,omitempty"`
+	PlatformUserHint string           `json:"platform_user_hint"`
+	ReturnURL        string           `json:"return_url"`
+	ClientState      *string          `json:"client_state,omitempty"`
+	CodeChallenge    string           `json:"code_challenge"`
+}
+
+// DelegationConsentLinkOutput is the response from delegation.consent_link.
+type DelegationConsentLinkOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	URL         string             `json:"url"`
+	ExpiresAt   string             `json:"expires_at"`
+}
+
+// DelegationGrantInput is the request to delegation.grant.
+type DelegationGrantInput struct {
+	State string `json:"state"`
+}
+
+// DelegationGrantOutput is the response from delegation.grant.
+type DelegationGrantOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	RedirectURL string             `json:"redirect_url"`
+	ConsentID   string             `json:"consent_id"`
+	ExpiresAt   string             `json:"expires_at"`
+	NsRoles     [][2]string        `json:"ns_roles"`
+}
+
 // DemonstrationRow is a model used by Loom operations.
 type DemonstrationRow struct {
 	MemoryKey  string  `json:"memory_key"`
@@ -21388,6 +21424,7 @@ type RerankLeg struct {
 	Endpoint string           `json:"endpoint"`
 	State    string           `json:"state"`
 	Reason   Optional[string] `json:"reason,omitempty"`
+	Words    Optional[string] `json:"words,omitempty"`
 }
 
 // ResolutionActionWire is a model used by Loom operations.
@@ -22573,6 +22610,7 @@ type SearchInput struct {
 	ExcludeTags       *[]string          `json:"exclude_tags,omitempty"`
 	KindsFirst        *[]string          `json:"kinds_first,omitempty"`
 	NamespaceScope    Optional[string]   `json:"namespace_scope,omitempty"`
+	Namespaces        *[]string          `json:"namespaces,omitempty"`
 	KnownAsOf         Optional[string]   `json:"known_as_of,omitempty"`
 	AsOf              Optional[string]   `json:"as_of,omitempty"`
 	Since             Optional[string]   `json:"since,omitempty"`
@@ -22598,26 +22636,37 @@ type SearchInput struct {
 	CollapseDocuments *bool              `json:"collapse_documents,omitempty"`
 	Prefer            *[]string          `json:"prefer,omitempty"`
 	Rewrite           *string            `json:"rewrite,omitempty"`
+	SearchMode        *string            `json:"search_mode,omitempty"`
+	LexicalWeight     *float64           `json:"lexical_weight,omitempty"`
+	NarrowSpans       *bool              `json:"narrow_spans,omitempty"`
+	CollapseSections  *bool              `json:"collapse_sections,omitempty"`
+	SessionIds        *[]string          `json:"session_ids,omitempty"`
+	SourceClasses     *[]string          `json:"source_classes,omitempty"`
+	Formats           *[]string          `json:"formats,omitempty"`
+	BlockTypes        *[]string          `json:"block_types,omitempty"`
+	BruteForce        *bool              `json:"brute_force,omitempty"`
+	Rerank            *string            `json:"rerank,omitempty"`
 	IncludePerItem    json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // SearchOutput is a model used by Loom operations.
 type SearchOutput struct {
-	IgnoredArgs   *[]string                            `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string                   `json:"did_you_mean,omitempty"`
-	Mirrored      *bool                                `json:"mirrored,omitempty"`
-	Degraded      *[]string                            `json:"degraded,omitempty"`
-	Coverage      Optional[Coverage]                   `json:"coverage,omitempty"`
-	Tracker       Optional[map[string]json.RawMessage] `json:"tracker,omitempty"`
-	Live          Optional[LiveSearchResults]          `json:"live,omitempty"`
-	Applied       *[]Applied                           `json:"applied,omitempty"`
-	AbstainCode   Optional[string]                     `json:"abstain_code,omitempty"`
-	SetChanged    Optional[bool]                       `json:"set_changed,omitempty"`
-	Memory        *SearchSection                       `json:"memory,omitempty"`
-	Knowledge     *SearchSection                       `json:"knowledge,omitempty"`
-	Profile       *map[string]json.RawMessage          `json:"profile,omitempty"`
-	Conversations *map[string]json.RawMessage          `json:"conversations,omitempty"`
-	Catalog       Optional[CatalogSearchSection]       `json:"catalog,omitempty"`
+	IgnoredArgs           *[]string                            `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string                   `json:"did_you_mean,omitempty"`
+	Mirrored              *bool                                `json:"mirrored,omitempty"`
+	Degraded              *[]string                            `json:"degraded,omitempty"`
+	Coverage              Optional[Coverage]                   `json:"coverage,omitempty"`
+	NamespacesUnreadCount Optional[int64]                      `json:"namespaces_unread_count,omitempty"`
+	Tracker               Optional[map[string]json.RawMessage] `json:"tracker,omitempty"`
+	Live                  Optional[LiveSearchResults]          `json:"live,omitempty"`
+	Applied               *[]Applied                           `json:"applied,omitempty"`
+	AbstainCode           Optional[string]                     `json:"abstain_code,omitempty"`
+	SetChanged            Optional[bool]                       `json:"set_changed,omitempty"`
+	Memory                *SearchSection                       `json:"memory,omitempty"`
+	Knowledge             *SearchSection                       `json:"knowledge,omitempty"`
+	Profile               *map[string]json.RawMessage          `json:"profile,omitempty"`
+	Conversations         *map[string]json.RawMessage          `json:"conversations,omitempty"`
+	Catalog               Optional[CatalogSearchSection]       `json:"catalog,omitempty"`
 }
 
 // SearchQueryInput is the request to search.query.

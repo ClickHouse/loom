@@ -309,7 +309,7 @@ async def prm_metadata(request: Request) -> JSONResponse:
     return JSONResponse(protected_resource_metadata(issuer(request), resource))
 
 
-_MAX_REDIRECT_URIS = 10
+MAX_REDIRECT_URIS = 10
 _MAX_URI_CHARS = 2048
 # Schemes a browser would execute or read locally instead of handing a code
 # to a client.
@@ -317,10 +317,19 @@ _BAD_SCHEMES = frozenset({"javascript", "data", "file", "vbscript", "blob", "abo
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
-def _destination(redirect_uri: str) -> str:
+def destination(redirect_uri: str) -> str:
     """Where an authorization goes, as a consent page names it: the host, or
     the app scheme of a native client."""
     return urlsplit(redirect_uri).netloc or redirect_uri.split(":", 1)[0]
+
+
+def with_query(redirect_uri: str, params: dict[str, str], state: str) -> str:
+    """`redirect_uri` with `params` and the client's `state`, when it sent one, added to
+    its query."""
+    if state:
+        params = {**params, "state": state}
+    sep = "&" if "?" in redirect_uri else "?"
+    return f"{redirect_uri}{sep}{urlencode(params)}"
 
 
 def back_to_client(
@@ -329,11 +338,8 @@ def back_to_client(
     """Send the browser back to the MCP client with `params`, its state and `iss`: the
     issuer this host's discovery names, on a code and on an error alike (RFC 9207), so a
     client talking to several servers can tell which one answered."""
-    if state:
-        params = {**params, "state": state}
-    query = urlencode({**params, "iss": iss})
-    sep = "&" if "?" in redirect_uri else "?"
-    return RedirectResponse(url=f"{redirect_uri}{sep}{query}", status_code=302)
+    url = with_query(redirect_uri, {**params, "iss": iss}, state)
+    return RedirectResponse(url=url, status_code=302)
 
 
 def valid_redirect_uri(uri: str) -> bool:
@@ -389,7 +395,7 @@ async def register(request: Request) -> JSONResponse:
     redirect_uris = body.get("redirect_uris") if isinstance(body, dict) else None
     if (
         not isinstance(redirect_uris, list)
-        or not 0 < len(redirect_uris) <= _MAX_REDIRECT_URIS
+        or not 0 < len(redirect_uris) <= MAX_REDIRECT_URIS
         or not all(isinstance(u, str) and valid_redirect_uri(u) for u in redirect_uris)
     ):
         raise OAuthError(
@@ -470,7 +476,7 @@ async def authorize_form(
     client_name = html.escape(client["client_name"])
     # Dynamic registration lets anyone name a client anything, so the page
     # also says where the authorization goes — the part a phisher cannot fake.
-    destination = html.escape(_destination(redirect_uri))
+    sent_to = html.escape(destination(redirect_uri))
     # Carry the OAuth params through the consent POST as hidden fields.
     hidden = "".join(
         f'<input type="hidden" name="{html.escape(k)}" value="{html.escape(v)}">'
@@ -488,7 +494,7 @@ async def authorize_form(
         "Connect Loom",
         f"""<h2>Connect <b>{client_name}</b> to Loom</h2>
 <p>Sign in to authorize this client to access your memories.
-After you sign in, Loom sends the authorization to <b>{destination}</b>.</p>
+After you sign in, Loom sends the authorization to <b>{sent_to}</b>.</p>
 <form method="post" action="/oauth/authorize">{hidden}{org_field()}
 <input name="identifier" placeholder="email or namespace"
        autocomplete="username" required>
@@ -719,11 +725,11 @@ async def start_oidc_login(
 
 def refreshes(kind: str, data: dict[str, str]) -> bool:
     """Whether a sign-in of `kind` keeps an IdP refresh token: a dashboard's, an owner
-    claim's and an alias proof's never refresh; a hand-off's round trip asks as its org
-    host's sign-in does."""
+    claim's, an alias proof's and a delegation approval's never refresh; a hand-off's round
+    trip asks as its org host's sign-in does."""
     if kind == "org_host":
         return data.get("offline") == "1"
-    return kind not in ("dashboard", "org_claim", "alias_confirm")
+    return kind not in ("dashboard", "org_claim", "alias_confirm", "delegation")
 
 
 _refused_logged_at: dict[str, float] = {}
@@ -855,6 +861,10 @@ def restart_url(pending: dict[str, Any]) -> str:
         from server.auth import alias_proof
 
         return alias_proof.PLACE  # where the person presses Confirm again
+    if pending["kind"] == "delegation":  # the bot's link, opened again
+        from server.auth import consent
+
+        return f"{consent.PAGE_PATH}?" + urlencode({"state": pending["link"]})
     if pending["kind"] == "org_host":  # the org host's cookie still holds its binder
         keys = ("org", "b", "offline", *(("p",) if pending.get("p") else ()))
         return "/oauth/platform?" + urlencode({k: pending[k] for k in keys})
@@ -1023,7 +1033,7 @@ async def _finish_oidc_login(request: Request) -> Response:
     connection = None
     if org_connections.Via.from_pending(pending).connection_id:
         # Changed, disabled or gone since the start: its code is exchanged nowhere.
-        connection = await _pending_connection(pending)
+        connection = await pending_connection(pending)
         if connection is None:
             return expired_sign_in()
     provider = connection.provider() if connection else oidc.env()
@@ -1146,7 +1156,7 @@ async def no_account(
     return denied_page(f"{reason}; ask your Loom operator for access")
 
 
-async def _pending_connection(pending: dict[str, Any]) -> org_connections.Connection | None:
+async def pending_connection(pending: dict[str, Any]) -> org_connections.Connection | None:
     """The org connection a sign-in in flight started at, while it serves at the version
     it had then; None once it changed, was disabled or is gone."""
     via = org_connections.Via.from_pending(pending)
@@ -1298,6 +1308,11 @@ async def _signed_in_as(
         return await _dashboard_signed_in(
             identity, pending, verified_email=email, upstream=upstream
         )
+    if pending["kind"] == "delegation":
+        from server.auth import delegation_page
+
+        await revoke_at(pending, upstream)  # the approval keeps no IdP token
+        return await delegation_page.consent_page(pending, identity, email)
     return await _connect_consent(pending, identity, upstream, verified_email=email)
 
 
@@ -1470,7 +1485,7 @@ async def _link_proven(
 
     subject, org, namespaces, _ = proven
     via = org_connections.Via.from_pending(sign_in)
-    if via.connection_id and await _pending_connection(sign_in) is None:
+    if via.connection_id and await pending_connection(sign_in) is None:
         # Changed since the callback: nothing is linked through it.
         await revoke_at(sign_in, upstream)
         return expired_sign_in()
@@ -1518,7 +1533,7 @@ async def _declined_password_account(
 
     connection = None
     if org_connections.Via.from_pending(sign_in).connection_id:
-        connection = await _pending_connection(sign_in)
+        connection = await pending_connection(sign_in)
         if connection is None:  # changed since the callback: nothing is made through it
             await revoke_at(sign_in, upstream)
             return expired_sign_in()
@@ -1591,13 +1606,13 @@ async def _connect_consent(
         await revoke_at(pending, upstream_refresh)
         return sign_in_unavailable(restart_url(pending))
     subject, org = identity[0], identity[1]
-    destination = _destination(pending["redirect_uri"])
+    sent_to = destination(pending["redirect_uri"])
     return html_page(
         "Connect Loom",
         f"""<h2>Connect <b>{html.escape(client["client_name"])}</b> to Loom?</h2>
 <p>Signed in as <b>{html.escape(subject)}</b> ({html.escape(org)}).</p>
 <p>Approving lets this client read and write your memories. Loom sends the
-authorization to <b>{html.escape(destination)}</b>.</p>
+authorization to <b>{html.escape(sent_to)}</b>.</p>
 <form method="post" action="/oauth/authorize/approve">
 <input type="hidden" name="ticket" value="{ticket}">
 <button type="submit" name="decision" value="approve">Approve</button>
@@ -1639,7 +1654,7 @@ async def _decide_connect(f: dict[str, str], *, iss: str) -> Response:
     approved = f.get("decision") == "approve"
     sign_in = pending.get("sign_in", {})
     via = org_connections.Via.from_pending(sign_in)
-    if approved and via.connection_id and await _pending_connection(sign_in) is None:
+    if approved and via.connection_id and await pending_connection(sign_in) is None:
         # Changed since the callback: nothing is minted through it.
         if await store.take_pending(ticket) is not None:
             await revoke_at(sign_in, unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]))
@@ -2755,7 +2770,7 @@ def _busy_response(request: Request, exc: Exception) -> JSONResponse:
 def attach(app: Any) -> None:
     """Mount sign-in wherever there is something to sign in to, and MCP
     connect (dynamic client registration, an opt-in surface) only when enabled."""
-    from server.auth import alias_proof, device, oidc, platform_signin
+    from server.auth import alias_proof, delegation_page, device, oidc, platform_signin
 
     if settings.auth_actually_required() or settings.oauth_enabled:
         oidc.validate_config()  # fail fast if provider=oidc but IdP config missing
@@ -2764,6 +2779,7 @@ def attach(app: Any) -> None:
         app.include_router(router)
         app.include_router(platform_signin.router)
         app.include_router(alias_proof.router)
+        app.include_router(delegation_page.router)
         app.include_router(device.router)
     if settings.oauth_enabled:
         app.include_router(connect_router)
