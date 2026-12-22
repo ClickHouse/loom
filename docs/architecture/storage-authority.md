@@ -1995,7 +1995,7 @@ holds, and the key of an org whose name holds neither character joins the two na
 they are. The worker splits a `seq/` or `rescan/` key at its first `/`
 (`state_keys.scope_of`). A key whose first part it writes for no org names no scope: it
 is not read, and is deleted only once that part names no live org
-([rolling upgrades](rolling-upgrades.md), rule 641).
+([rolling upgrades](rolling-upgrades.md), rule 642).
 
 A pass reads its generations once, inside `pg.durable_transaction()`, leaving out policy
 scopes and deleted orgs, and writes no cursor above them, so no failover takes back a seq a

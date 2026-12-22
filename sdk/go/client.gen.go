@@ -2144,6 +2144,9 @@ type IngestJob = wire.IngestJob
 // IngestionTotals is a model used by Loom operations.
 type IngestionTotals = wire.IngestionTotals
 
+// InheritancePreview is a model used by Loom operations.
+type InheritancePreview = wire.InheritancePreview
+
 // InsightsCatalogInput is the request to insights.catalog.
 type InsightsCatalogInput = wire.InsightsCatalogInput
 
@@ -7668,7 +7671,9 @@ func (s CodeService) RepoRemoveAll(ctx context.Context, in CodeRepoRemoveAllInpu
 }
 
 // RepoSetAccess calls code.repo.set_access.
-func (s CodeService) RepoSetAccess(ctx context.Context, in CodeRepoSetAccessInput) (*CodeRepoSetAccessOutput, error) {
+// Use WithInput to supply additional request fields.
+func (s CodeService) RepoSetAccess(ctx context.Context, opts ...Option[CodeRepoSetAccessInput]) (*CodeRepoSetAccessOutput, error) {
+	in := applyOptions(opts)
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}

@@ -3034,9 +3034,18 @@ export interface CodeRepoRemoveAllOutput {
 export interface CodeRepoSetAccessInput {
   org: string;
   namespace: string;
-  classification: string;
-  join_policy: string;
+  classification?: string | null;
+  join_policy?: string | null;
   confirm?: string;
+  inherits_trunk_access?: boolean | null;
+  dry_run?: boolean;
+  preview_sha256?: string;
+}
+
+export interface InheritancePreview {
+  trunk: string;
+  direct_grant_holders: number;
+  preview_sha256: string;
 }
 
 export interface CodeRepoSetAccessOutput {
@@ -3049,6 +3058,11 @@ export interface CodeRepoSetAccessOutput {
   previous_join_policy: string;
   directory_updated: boolean;
   effective_within_s: number;
+  inherits_trunk_access?: boolean | null;
+  inheritance_turned_off?: boolean;
+  applied_to?: string[];
+  left_unchanged?: string[];
+  preview?: InheritancePreview | null;
 }
 
 export interface CodeRepoSetDocumentsInput {
@@ -3303,6 +3317,8 @@ export interface CodeRepoSummary {
   inherits_trunk_access?: boolean | null;
   inheritance?: "" | "inherits" | "from_upgrade" | "off";
   inheritance_blocked_by?: "" | "field" | "undecided" | "classification" | "join_policy" | "unknown" | "several_trunks" | "newer_trunk";
+  may_turn_on_inheritance?: boolean;
+  trunk_namespace?: string;
   docs_namespace?: string;
   primary_namespace?: string;
   bound_trackers?: string[] | null;

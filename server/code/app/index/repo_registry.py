@@ -615,21 +615,30 @@ async def upsert_access(
     join_policy: str,
     created_by: str,
     current: dict[str, Any] | None,
+    inherits_trunk_access: int | None = None,
     ch: Any | None = None,
 ) -> None:
     """A maintainer's access row for `cfg`'s namespace: a new version of the registry
-    row carrying the chosen classification and join policy. `current` is the row
-    `live_row` read under the caller's account claim. It is copied whole (every column,
-    including ones added by later migrations) with only those two fields, `created_by`
-    and the stamps changed, so a member's add stays one. An operator entry with no
-    active row gets an access row built from the repository as configured, which
-    `_with_registry` lets win over the entry. Under the Postgres authority a current row is
-    changed in place, so a column written since `live_row` read it (a resealed token) stays."""
+    row carrying the chosen classification and join policy, and `inherits_trunk_access`
+    where given (None keeps the row's). `current` is the row `live_row` read under the
+    caller's account claim. It is copied whole (every column, including ones added by
+    later migrations) with only those fields, `created_by` and the stamps changed, so a
+    member's add stays one. An operator entry with no active row gets an access row built
+    from the repository as configured, which `_with_registry` lets win over the entry.
+    Under the Postgres authority a current row is changed in place, so a column written
+    since `live_row` read it (a resealed token) stays."""
     from datetime import UTC, datetime
 
     from server.code.store.index import CodeRepo
     from server.core import pg_code_repos
 
+    access: dict[str, Any] = {
+        "classification": classification,
+        "join_policy": join_policy,
+        "created_by": created_by,
+    }
+    if inherits_trunk_access is not None:
+        access["inherits_trunk_access"] = inherits_trunk_access
     if current and pg.enabled():
         # Before governed_write records a narrowing that never commits.
         pg_code_repos.refuse_access(
@@ -642,18 +651,8 @@ async def upsert_access(
         changed = await governance_journal.governed_write(
             "loom.code_repos",
             [current],
-            lambda: pg_code_repos.change_access(
-                cfg.org,
-                cfg.namespace,
-                classification=classification,
-                join_policy=join_policy,
-                created_by=created_by,
-            ),
-            sets={
-                "classification": classification,
-                "join_policy": join_policy,
-                "created_by": created_by,
-            },
+            lambda: pg_code_repos.change_access(cfg.org, cfg.namespace, **access),
+            sets=access,
         )
         if changed:
             return
@@ -675,16 +674,7 @@ async def upsert_access(
             "created_at": now,
             "row_kind": "access",
         }
-    row.update(
-        {
-            "classification": classification,
-            "join_policy": join_policy,
-            "created_by": created_by,
-            "active": True,
-            "updated_at": now,
-            "version": time.time_ns(),
-        }
-    )
+    row.update({**access, "active": True, "updated_at": now, "version": time.time_ns()})
     await repo.insert_code_repo_row(row)
 
 

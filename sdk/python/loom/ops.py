@@ -12829,9 +12829,12 @@ class CodeRepoSetAccessInput(TypedDict, total=False):
 
     org: Required[str]
     namespace: Required[str]
-    classification: Required[str]
-    join_policy: Required[str]
+    classification: NotRequired[Optional[str]]
+    join_policy: NotRequired[Optional[str]]
     confirm: NotRequired[str]
+    inherits_trunk_access: NotRequired[Optional[bool]]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
 
 
 class CodeRepoSetAccessBody(TypedDict, total=False):
@@ -12839,9 +12842,12 @@ class CodeRepoSetAccessBody(TypedDict, total=False):
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    classification: Required[str]
-    join_policy: Required[str]
+    classification: NotRequired[Optional[str]]
+    join_policy: NotRequired[Optional[str]]
     confirm: NotRequired[str]
+    inherits_trunk_access: NotRequired[Optional[bool]]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
 
 
 class CodeRepoSetAccessOutput(TypedDict, total=False):
@@ -12854,6 +12860,19 @@ class CodeRepoSetAccessOutput(TypedDict, total=False):
     previous_join_policy: Required[str]
     directory_updated: Required[bool]
     effective_within_s: Required[int]
+    inherits_trunk_access: NotRequired[Optional[bool]]
+    inheritance_turned_off: NotRequired[bool]
+    applied_to: NotRequired[list[str]]
+    left_unchanged: NotRequired[list[str]]
+    preview: NotRequired[Optional["InheritancePreview"]]
+
+
+class InheritancePreview(TypedDict, total=False):
+    "Who would read a restricted branch once it takes its trunk's readers."
+
+    trunk: Required[str]
+    direct_grant_holders: Required[int]
+    preview_sha256: Required[str]
 
 
 class CodeRepoSetDocumentsInput(TypedDict, total=False):
@@ -13217,6 +13236,8 @@ class CodeRepoSummary(TypedDict, total=False):
             "newer_trunk",
         ]
     ]
+    may_turn_on_inheritance: NotRequired[bool]
+    trunk_namespace: NotRequired[str]
     docs_namespace: NotRequired[str]
     primary_namespace: NotRequired[str]
     bound_trackers: NotRequired[Optional[list[str]]]

@@ -352,24 +352,28 @@ _PEOPLE_PAGE = (
 
 
 async def active_on(
-    org: str, namespace: str, *, ch: _CHClient | None = None
+    org: str, namespace: str, *, limit: int | None = None, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """(subject, role) of every active grant on (org, namespace), with no limit."""
+    """(subject, role) of every active grant on (org, namespace), at most `limit` of
+    them (None: no limit)."""
     if pg.enabled():
         return await pg.fetch_rows(
             "SELECT subject, role FROM loom.namespace_grants"
-            f" WHERE org = $1 AND namespace = $2 AND {LIVE_GRANT}",
+            f" WHERE org = $1 AND namespace = $2 AND {LIVE_GRANT} LIMIT $3",
             org,
             namespace,
+            limit,
         )
     ch = ch or _default_client()
+    bound = "" if limit is None else "LIMIT {limit:UInt32}"
     return await ch.query_all(
-        """
+        f"""
         SELECT subject, role FROM loom.namespace_grants FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND {live}
-        """.replace("{live}", LIVE_GRANT),
-        params={"org": org, "ns": namespace},
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND {LIVE_GRANT}
+        {bound}
+        """,
+        params={"org": org, "ns": namespace, "limit": limit},
     )
 
 

@@ -614,12 +614,9 @@ old replica stops, wait until `code.repos` lists no branch with
 readers as soon as it is decided, without being listed `from_upgrade` first. Then review
 the `from_upgrade` list. For a branch that must keep its own readers:
 
-- added from the Repositories page, give it a join rule stricter than its trunk's, or
-  another classification, with `code.repo.set_access`; it keeps its index and lists
-  `inheritance_blocked_by: join_policy` or `classification`. Removing the branch and
-  adding it again with `code.repo.add_branch` and `inherits_trunk_access: false` also
-  works, but `code.repo.remove` retires the namespace and erases its links, sources and
-  memories, and `code.repo.add_branch` needs a platform admin;
+- added from the Repositories page, turn its Inherit trunk access switch off
+  (`code.repo.set_access` with `inherits_trunk_access: false`). An older replica refuses
+  that call; repeat it until a replica of this release answers;
 - configured in `LOOM_CODE_REPOS_JSON`, set `"inherits_trunk_access": false` on its
   entry before the upgrade. An entry on a branch other than `master` or `main` that is its
   repository's trunk takes `"trunk": true`, and so does one of a repository's entries on
@@ -629,6 +626,11 @@ A value other than true or false for either key skips the entry, logged and coun
 `loom.code.repos_config_errors`. A rollback to a build without migration 339 stops
 inheritance at each process's next registry read; the column and the decided values stay
 for the next upgrade.
+
+Change a repository's access only once every replica runs this release. A trunk change an
+older replica serves changes the trunk alone and leaves its branches as they were; the
+Repositories page then says the branches were not changed, and the change is repeated
+once the rollout completes.
 
 ## Tracker bindings per org
 

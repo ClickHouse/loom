@@ -130,6 +130,14 @@ class ValidationError(LoomServerError):
     use, `pin_repeated` for one that repeats an earlier pin of the case, `pin_not_found`
     for one that names no item of the namespace, and `pin_not_current` for one that asks
     for a revision that is not its item's current one.
+    `code.repo.set_access` answers it with `reason` `nothing_to_change` for a call that
+    sets no classification, join policy or `inherits_trunk_access`, `inherit_alone` for
+    `inherits_trunk_access` sent beside an access change, `nothing_to_preview` for a
+    `dry_run` that does not turn a restricted branch's `inherits_trunk_access` on,
+    `inherit_not_allowed` with `why` `trunk` (the namespace is a trunk, or its repository
+    has none), `classification` (the branch is classified otherwise than its trunk) or
+    `join_policy` (its join policy is stricter than the trunk's), and `preview_too_large`
+    for a trunk or branch with more live grants than a preview counts; nothing was written.
     `live.query` answers it with `reason` `limit_exceeded`, `setting`
     `live_query_max_calls` and `limit` for a request with more calls than that setting
     allows; nothing was run. A page read of a `live.query` handle answers it with `reason`
@@ -843,6 +851,9 @@ class PreconditionFailedError(LoomServerError):
     `namespace`) answers it with `reason: "preview_required"` when sent without the
     `preview_sha256` of its dry run, and with `reason: "preview_changed"` when that hash
     no longer matches what the change does now: show the new dry run and confirm its hash.
+    `code.repo.set_access` turning a restricted branch's `inherits_trunk_access` on, sent
+    without a `preview_sha256`, answers its dry run instead, and with one that no longer
+    matches the trunk's grants answers it with `reason: "preview_changed"`.
     `namespace.confirm_ontology` answers it, with nothing written, for a stale ref in a
     repository the caller cannot read (`reason: "ontology_ref_unreadable"`: an admin who
     reads it confirms), a Missing one (`reason: "ontology_ref_missing"`, with `ref`: remove

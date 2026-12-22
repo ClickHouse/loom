@@ -18357,12 +18357,38 @@ fn code_repo_remove_all() {
 }
 #[test]
 fn code_repo_set_access() {
-    let value: clickhouse_loom::CodeRepoSetAccessInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"classification\":\"sample\",\"join_policy\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::CodeRepoSetAccessInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::CodeRepoSetAccessOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"repo\":\"sample\",\"classification\":\"sample\",\"join_policy\":\"sample\",\"previous_classification\":\"sample\",\"previous_join_policy\":\"sample\",\"directory_updated\":false,\"effective_within_s\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["inherits_trunk_access"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.repo.set_access:inherits_trunk_access"
+    );
+    assert_eq!(
+        encoded["inheritance_turned_off"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.repo.set_access:inheritance_turned_off"
+    );
+    assert_eq!(
+        encoded["applied_to"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.set_access:applied_to"
+    );
+    assert_eq!(
+        encoded["left_unchanged"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.set_access:left_unchanged"
+    );
+    assert_eq!(
+        encoded["preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.repo.set_access:preview"
+    );
 }
 #[test]
 fn code_repo_set_source() {
