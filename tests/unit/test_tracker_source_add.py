@@ -799,10 +799,10 @@ async def test_a_configured_entry_wins_over_a_registered_one_by_name(_cfg, monke
 
 
 def _root_secret_replaced(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """The deployment's root secret is another and the one before it is gone: a password
+    """The deployment's sealing root is another and the one before it is gone: a password
     sealed until now opens no more. Returns the probes made from here on."""
-    monkeypatch.setattr(settings, "jwt_secret", "another-root-sealing-secret-long-enough")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret", "another-root-sealing-secret-long-enough")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     probed: list[dict[str, Any]] = []
     answer = _probe()
 
@@ -818,7 +818,7 @@ async def test_a_stored_password_that_no_longer_opens_is_named_before_the_source
     _cfg, monkeypatch
 ) -> None:
     """Fails when a call that uses a source's stored password signs in with none after the
-    root secret stopped opening it (the caller would read the source's own authentication
+    sealing root stopped opening it (the caller would read the source's own authentication
     error), or when the refusal names no way on. Rotating the credential is the way on."""
     from server.tracker.api.models import TrackerSourceSetMappingInput
     from server.tracker.app.sources import handle_tracker_source_set_mapping
@@ -990,7 +990,7 @@ async def test_an_unopened_password_is_warned_of_once_until_it_opens_again(
     )
     await rs.refresh_db_sources(force=True)
     assert not qs.credential_unopened(KEY)
-    monkeypatch.setattr(settings, "jwt_secret", "a-third-root-sealing-secret-long-enough")
+    monkeypatch.setattr(settings, "sealing_secret", "a-third-root-sealing-secret-long-enough")
     with caplog.at_level("WARNING"):
         await rs.refresh_db_sources(force=True)
         await rs.refresh_db_sources(force=True)

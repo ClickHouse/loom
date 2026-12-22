@@ -254,6 +254,169 @@ def test_an_audience_header_the_answer_does_not_echo_raises(
     assert _post("memory.search", {"query": "q"}, {"results": []}) == {"results": []}
 
 
+# What a build before audiences answers a search that names one: the field named, no echo.
+N1_AUDIENCE = {"results": [], "ignored_args": ["audience"]}
+N_AUDIENCE = {"results": [], "audience": "group:g"}
+
+
+def _audience_server(
+    monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any]
+) -> list[httpx.Request]:
+    """Every request an Agent built after this sends, each answered with `answer`."""
+    seen: list[httpx.Request] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(200, json=answer)
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    return seen
+
+
+def _agent(**options: Any) -> Agent:
+    return Agent("acme", "docs", "a", base_url="http://loom.test", api_key="k", **options)
+
+
+async def test_an_agent_audience_is_sent_on_every_call_and_its_echo_required(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an Agent built with an audience leaves it off a call, or takes a content
+    answer that does not echo it as one kept to the audience. An op that answers no
+    content carries the header and needs no echo."""
+    seen = _audience_server(monkeypatch, N_AUDIENCE)
+    async with _agent(audience=" group:g ") as a:
+        assert await a.call("search.query", query="q") == N_AUDIENCE
+        await a.call("ops.capabilities")
+    assert [r.headers.get("X-Loom-Audience") for r in seen] == ["group:g", "group:g"]
+    _audience_server(monkeypatch, {"results": []})
+    async with _agent(audience="group:g") as a:
+        await a.call("ops.capabilities")
+        with pytest.raises(NotAppliedError) as raised:
+            await a.call("search.query", query="q")
+    assert (raised.value.fields, raised.value.stored) == (("audience",), False)
+
+
+@pytest.mark.parametrize(
+    ("env", "given", "sent"),
+    [
+        ("everyone", None, "everyone"),
+        ("everyone", "", None),
+        ("everyone", "group:g", "group:g"),
+        (None, None, None),
+    ],
+)
+async def test_loom_audience_is_the_agent_default(
+    monkeypatch: pytest.MonkeyPatch, env: str | None, given: str | None, sent: str | None
+) -> None:
+    if env is None:
+        monkeypatch.delenv("LOOM_AUDIENCE", raising=False)
+    else:
+        monkeypatch.setenv("LOOM_AUDIENCE", env)
+    seen = _audience_server(monkeypatch, {"results": [], "audience": sent})
+    async with _agent(audience=given) as a:
+        await a.call("search.query", query="q")
+    assert seen[0].headers.get("X-Loom-Audience") == sent
+
+
+@pytest.mark.parametrize("by", ["field", "header"])
+async def test_an_audience_an_older_server_ignored_raises(
+    monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    """Fails when a search a build before audiences answered, which names `audience` in
+    `ignored_args` and echoes none, reaches the caller: that answer was kept to the caller
+    alone, not to who will read it. The current build's echo returns."""
+    options: dict[str, Any] = {"audience": "group:g"} if by == "header" else {}
+    body = {"query": "q", **({"audience": "group:g"} if by == "field" else {})}
+    _audience_server(monkeypatch, N1_AUDIENCE)
+    async with _agent(**options) as a:
+        with pytest.raises(NotAppliedError) as raised:
+            await a.call("search.query", body)
+    err = raised.value
+    assert (err.fields, err.stored, err.code) == (("audience",), False, "NOT_APPLIED")
+    _audience_server(monkeypatch, N_AUDIENCE)
+    async with _agent(**options) as a:
+        assert await a.call("search.query", body) == N_AUDIENCE
+
+
+def _download_server(monkeypatch: pytest.MonkeyPatch, echo: str | None) -> list[httpx.Request]:
+    """Every request an Agent built after this sends, each answered with the file's bytes
+    and, unless `echo` is None, the audience echo a current server's download sets."""
+    seen: list[httpx.Request] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        headers = {"X-Request-Id": "rid-d"} | ({"X-Loom-Audience": echo} if echo else {})
+        return httpx.Response(200, content=b"# Notes\n", headers=headers)
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    return seen
+
+
+async def test_a_download_with_an_audience_requires_its_echo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a download sent with an audience returns the file of a server that does
+    not echo it, which served the file for the caller alone, or when a download sent with
+    none needs an echo."""
+    seen = _download_server(monkeypatch, "group:g")
+    async with _agent(audience="group:g") as a:
+        assert await a.knowledge.download("repo://a.md") == b"# Notes\n"
+    assert seen[0].headers.get("X-Loom-Audience") == "group:g"
+    _download_server(monkeypatch, None)
+    async with _agent(audience="group:g") as a:
+        with pytest.raises(NotAppliedError) as raised:
+            await a.knowledge.download("repo://a.md")
+    err = raised.value
+    assert (err.fields, err.stored, err.request_id, err.status) == (
+        ("audience",),
+        False,
+        "rid-d",
+        200,
+    )
+    assert str(err) == (
+        "knowledge.download: this server does not support audience; it answered without it"
+    )
+    _download_server(monkeypatch, None)
+    async with _agent(audience="") as a:
+        assert await a.knowledge.download("repo://a.md") == b"# Notes\n"
+
+
+async def test_an_audience_goes_to_no_route_that_answers_no_content(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an Agent built with an audience sends it to a route outside the op
+    registry that answers no content, which refuses the header, or leaves it off the
+    download."""
+    seen = _download_server(monkeypatch, "group:g")
+    async with _agent(audience="group:g") as a:
+        await a.transport.request("GET", "/v1/me/default-namespace")
+        await a.transport.request("POST", "/v1/knowledge.upload", content=b"x")
+        await a.knowledge.download("repo://a.md")
+    assert [r.headers.get("X-Loom-Audience") for r in seen] == [None, None, "group:g"]
+
+
+@pytest.mark.parametrize("audience", ["group:a\nb", "group:\u00e9"])
+def test_an_audience_that_is_no_header_text_is_refused_when_built(
+    monkeypatch: pytest.MonkeyPatch, audience: str
+) -> None:
+    """Fails when a value no header can carry is taken, or its refusal leaves out
+    `LOOM_AUDIENCE`, which an Agent given no audience reads."""
+    refused = r"^Transport: audience \(or LOOM_AUDIENCE\) must be printable ASCII"
+    with pytest.raises(LoomError, match=refused):
+        Transport("http://loom.test", audience=audience)
+    monkeypatch.setenv("LOOM_AUDIENCE", audience)
+    with pytest.raises(LoomError, match=refused):
+        _agent()
+
+
 def test_not_applied_keeps_sent_order() -> None:
     answer = {"ignored_args": ["b", "z", "a"]}
     assert not_applied(answer, ["a", "b", "c"]) == ["a", "b"]

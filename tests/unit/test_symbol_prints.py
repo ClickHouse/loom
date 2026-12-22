@@ -472,7 +472,7 @@ def test_the_prints_change_only_with_prints_version(path: str) -> None:
     src = _FILES[path][1]
     texts = [src, *(src.replace(old, new) for p, old, new, _ in _EDITS if p == path)]
     pinned = fingerprint([v for text in texts for v in _prints(path, text)])[:16]
-    assert (PRINTS_VERSION, pinned) == (3, _PINNED.get(path)), (
+    assert (PRINTS_VERSION, pinned) == (4, _PINNED.get(path)), (
         "symbol prints changed: bump PRINTS_VERSION in server/code/domain/symbol_prints.py"
         " and re-pin"
     )

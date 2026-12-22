@@ -207,7 +207,7 @@ async def test_an_org_admin_lists_a_stored_credential_and_never_its_value(
         ns,
     )
     assert row["holder"] == {"kind": "source", "namespace": ns, "name": "chat"}
-    assert row["held_by"] == "loom" and row["root"] == "jwt" and row["proof"] == ""
+    assert row["held_by"] == "loom" and row["root"] == "sealing" and row["proof"] == ""
     assert row["age_days"] == 0 and row["sealed_at"] and not row["overdue"]
     assert [(u["kind"], u["namespace"], u["name"]) for u in row["uses"]] == [("source", ns, "chat")]
     assert row["scope"] == ["slack"] and row["uses_total"] == 1

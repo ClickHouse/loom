@@ -124,7 +124,7 @@ data-plane requests paused until verification, publication and cleanup finish.
 Models & keys shows the phase and progress; a failed job stays paused and offers
 retry from its saved cursor, or, until it switched stored vectors to the new model,
 discard, which keeps the models in force and resumes requests. Keep the ClickHouse volume and the original
-`LOOM_JWT_SECRET`, which seals the stored provider keys, when recreating containers. Rebuilds make provider calls and may
+`LOOM_SEALING_SECRET`, which seals the stored provider keys, when recreating containers. Rebuilds make provider calls and may
 take time and incur fees proportional to the indexed content. The rebuild publishes
 to local MergeTree tables only. The first embedding choice on an install with no
 stored vectors, such as a fresh install that has stored nothing yet, switches

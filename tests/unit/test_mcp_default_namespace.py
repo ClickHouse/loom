@@ -1392,6 +1392,40 @@ def test_an_org_admins_search_home_stands_only_where_it_reads_without_its_reach(
     assert asked == ["alice"]
 
 
+@pytest.mark.parametrize(("admitted", "expected"), [({"team"}, "team"), (set(), "")])
+def test_an_admins_first_home_is_the_first_name_it_reads_without_its_reach(
+    monkeypatch: pytest.MonkeyPatch, admitted: set[str], expected: str
+) -> None:
+    """With no default to fall back to, an admin's search home is its own namespace, else
+    the first of the fan-out the gate admits it to without its reach, else none; a
+    writer's is its own namespace, else the first, with no gate asked."""
+    import dataclasses
+
+    from server.auth.authz import CachedGate
+
+    asked: list[str] = []
+
+    async def _admits(self: Any, namespace: str, required_role: Role) -> bool:
+        asked.append(namespace)
+        return namespace in admitted
+
+    monkeypatch.setattr(CachedGate, "admits_without_reach", _admits)
+    admin = AuthInfo(
+        subject="alice@example.com",
+        org="o",
+        namespaces=("team",),
+        roles=(Role.ORG_ADMIN,),
+        is_service_account=False,
+    )
+    fanout = ["col-a", "alice", "team"]
+    assert asyncio.run(home.first_home(admin, "o", fanout)) == expected
+    assert asked == ["alice", "col-a", "team"]
+    writer = dataclasses.replace(admin, roles=(Role.WRITER,))
+    assert asyncio.run(home.first_home(writer, "o", fanout)) == "alice"
+    assert asyncio.run(home.first_home(writer, "o", ["col-a", "team"])) == "col-a"
+    assert asked == ["alice", "col-a", "team"]
+
+
 @pytest.mark.parametrize("role", [Role.WRITER, Role.PLATFORM_ADMIN])
 def test_a_service_accounts_claim_holds_through_its_creators_grant_once_its_own_is_revoked(
     _inputs, monkeypatch: pytest.MonkeyPatch, role: Role

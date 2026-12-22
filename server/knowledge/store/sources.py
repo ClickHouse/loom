@@ -525,6 +525,39 @@ async def names_by_id(
     return [(str(r["source_id"]), str(r["namespace"]), str(r["name"])) for r in rows]
 
 
+async def reads_as_rows(
+    org: str,
+    labels: Sequence[str],
+    *,
+    hidden: Sequence[str],
+    scope: str,
+    scope_params: dict[str, Any],
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str, tuple[str, ...]]]:
+    """`(namespace, name, labels)` of the org's active sources whose `reads_as` mapping
+    names one of `labels`, by namespace and name, `limit` at most: each with the labels
+    its mapping names. No row of a namespace in `hidden`, nor of a collection `scope`
+    leaves out (`collection_clause`'s fragment and its `scope_params`; "" for every
+    collection), is read, so none decides the limit. No label reads nothing."""
+    if not labels:
+        return []
+    if pg.enabled():
+        return await pg_sources.reads_as_rows(
+            org, labels, hidden=hidden, readable=_pg_readable(scope, scope_params), limit=limit
+        )
+    not_hidden, bound = ch_params.none_of("namespace", hidden, "map_hidden")
+    keys = f"JSONExtractKeys(options_json, '{READS_AS}')"
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, name, {keys} AS labels FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND active AND NOT pending_delete "
+        f"AND hasAny({keys}, {{labels:Array(String)}}) AND {not_hidden}{scope} "
+        "ORDER BY namespace, name LIMIT {limit:UInt32}",
+        params={**scope_params, "org": org, "labels": list(labels), **bound, "limit": limit},
+    )
+    return [(str(r["namespace"]), str(r["name"]), tuple(r["labels"])) for r in rows]
+
+
 async def active_sources_in(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:
@@ -2129,13 +2162,13 @@ async def _pg_failing_sources(
 
 
 def _pg_readable(scope: str, scope_params: dict[str, Any]) -> dict[str, Any] | None:
-    """The collections a Postgres read of the served sources keeps: the Postgres statement
+    """The collections a Postgres read of the registry keeps: the Postgres statement
     spells `collection_clause`'s scope again from its two parameters, and any other scope
     refuses rather than reading past it. None for a caller that reads every one."""
     if not scope:
         return None
     if scope_params.keys() != {"col_prefix", "col_readable"}:
-        raise ValueError("a served-source read takes collection_clause's scope alone")
+        raise ValueError("a registry read takes collection_clause's scope alone")
     return scope_params
 
 
@@ -2550,9 +2583,10 @@ async def source_revisions(
     """Each live document the sync wrote under `tag` (`domain.home`): its address, the
     store's file id it came from, the revision stamp of the ingested copy, and for a kind
     that keeps them (else "") when the copy was read (`read_at`), the exact hash of what
-    was written (`text_sha256`) and the archive import job that wrote it (`import_job`).
-    A tag filter over the namespace's key prefix like `source_documents`, read in pages
-    of addresses (`_revisions`), so no document is left out.
+    was written (`text_sha256`) and the archive import job that wrote it (`import_job`),
+    and for a tracker copy its team or data set (`source_container`). A tag filter over
+    the namespace's key prefix like `source_documents`, read in pages of addresses
+    (`_revisions`), so no document is left out.
 
     With `searchable_only`, only a document whose chunks are live counts: a write cut
     between its document row and its chunks leaves a version nobody can search, and
@@ -2569,6 +2603,8 @@ _TAGGED_COPIES = (
     "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
     "AND actor = {actor:String} AND superseded_at IS NULL"
 )
+# A tracker copy's team, or the data set it came from (`source_fields.SOURCE_CONTAINER`).
+_CONTAINER = "JSONExtractString(metadata, 'source_container')"
 # The addresses of one page of `_revisions` or `revalidation_page`, and of one batch of
 # `revisions_at`.
 _PAGE_RANGE = "source_uri > {after:String} AND source_uri <= {last:String}"
@@ -2763,6 +2799,8 @@ async def _copy_rows(
         "JSONExtractString(metadata, 'source_import_job') AS import_job, "
         # When a rolling source's copy was derived; '' for any other copy.
         "JSONExtractString(metadata, 'derived_at') AS derived_at, "
+        # A tracker copy's team or data set.
+        f"{_CONTAINER} AS source_container, "
         f"{access}{checks} FROM loom.documents FINAL {_TAGGED_COPIES} AND {where} "
         "ORDER BY source_uri",
         params=params,
@@ -2806,6 +2844,7 @@ async def _with_liveness(
             "listing_sha256": str(r.get("listing_sha256") or ""),
             "import_job": str(r.get("import_job") or ""),
             "derived_at": str(r.get("derived_at") or ""),
+            "source_container": str(r.get("source_container") or ""),
             "inline_pictures": "1" if r.get("inline_pictures") else "",
             "stored_content_sha256": str(r.get("stored_content_sha256") or ""),
         }
@@ -2851,6 +2890,52 @@ async def count_documents(
     return int((row or {}).get("n") or 0)
 
 
+async def container_counts(
+    org: str, namespace: str, tag: str, *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """{team or data set: how many live documents} the sync wrote under `tag`, by each
+    copy's `source_container` ('' for a copy that names none): one row per container, no
+    copy read. A decision statement: the counts decide which of a tracker source's teams
+    and data sets still hold copies to remove or retire."""
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT {_CONTAINER} AS container, count() AS n "
+            f"FROM loom.documents FINAL {_TAGGED_COPIES} GROUP BY container",
+            params=_revision_params(org, namespace, tag, False),
+        )
+    return {str(r["container"]): int(r["n"]) for r in rows}
+
+
+async def addresses_in(
+    org: str,
+    namespace: str,
+    tag: str,
+    containers: Collection[str],
+    *,
+    after: str = "",
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The first `limit` addresses after `after`, in order, of the live documents the sync
+    wrote under `tag` whose `source_container` is one of `containers`. A decision
+    statement: the answer is what a tracker source's turn removes or retires."""
+    if not containers:
+        return []
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT source_uri FROM loom.documents FINAL {_TAGGED_COPIES} "
+            f"AND {_CONTAINER} IN {{containers:Array(String)}} "
+            "AND source_uri > {after:String} ORDER BY source_uri LIMIT {limit:UInt32}",
+            params={
+                **_revision_params(org, namespace, tag, False),
+                "containers": sorted(set(containers)),
+                "after": after,
+                "limit": limit,
+            },
+        )
+    return [str(r["source_uri"]) for r in rows]
+
+
 # An assigned source's live copies: its own key range of the documents table
 # (`assigned_prefix`) and the sync's actor. Never the `source:<name>` tag: a source
 # assigned again under the name owns no copy of the earlier one, and a document a member
@@ -2889,27 +2974,36 @@ async def assigned_copies(
     return [str(r["source_uri"]) for r in rows]
 
 
-async def deleted_copies(
+async def sync_copies(
     org: str,
     namespace: str,
     *,
     tag: str = "",
     prefix: str = "",
     since: datetime,
+    live: bool = False,
     after: str,
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str]]:
     """One page, in address order past `after`, of the (address, doc_id) of one source's
-    own copies, as `copies_named` names them, deleted since `since`: those a restore can
-    still bring back. A decision statement: a short page leaves one restorable."""
+    own copies, as `copies_named` names them: those deleted since `since`, which a restore
+    can still bring back, and with `live` the live ones too, every copy a purge reaches.
+    Read from each address's newest version, whose writer decides: a document a member
+    wrote, at a copy's address or not, is the member's. A decision statement: a short page
+    leaves a copy restorable or unpurged. ValueError with neither a tag nor a prefix, which
+    would reach every source's copies in the namespace."""
+    if not (tag or prefix):
+        raise ValueError("a source's copies are named by a tag or an address prefix")
+    deleted = "superseded_at >= {since:DateTime}"
+    kept = f"(superseded_at IS NULL OR {deleted})" if live else deleted
     with decision_reads():
         rows = await (ch or _default_client()).query_all(
             "SELECT source_uri, toString(doc_id) AS doc_id FROM loom.documents FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} "
             "AND source_uri > {after:String} AND startsWith(source_uri, {prefix:String}) "
             "AND ({tag:String} = '' OR has(tags, {tag:String})) "
-            "AND actor = {actor:String} AND superseded_at >= {since:DateTime} "
+            f"AND actor = {{actor:String}} AND {kept} "
             "ORDER BY source_uri LIMIT {limit:UInt32}",
             params={
                 "org": org,
@@ -3202,6 +3296,7 @@ __all__ = [
     "TABLE",
     "active_count",
     "active_sources_of",
+    "addresses_in",
     "all_active_sources",
     "assigned_across",
     "assigned_copies",
@@ -3209,12 +3304,12 @@ __all__ = [
     "assigned_sources_page",
     "assigned_stored",
     "assigned_stored_at",
+    "container_counts",
     "copies_at",
     "count_assigned_copies",
     "count_stale_lists",
     "count_copies_by_source",
     "count_documents",
-    "deleted_copies",
     "directory_row",
     "document_at",
     "every_copy",
@@ -3245,6 +3340,7 @@ __all__ = [
     "sources_with_gap_above",
     "spliced",
     "state_row",
+    "sync_copies",
     "trust_made",
     "worker_history_owners",
     "write_backfill_state",

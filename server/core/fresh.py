@@ -46,13 +46,15 @@ class Fresh(BaseModel):
     read_at: datetime
     changed: bool
     state: FreshState
-    # The upstream's revision stamp of the item, as its sync stores it.
-    revision: Annotated[str | None, CONTENT] = Field(default=None, max_length=REVISION_MAX)
+    # The upstream's revision stamp of the item, as its sync stores it. It and `permalink`
+    # set no `max_length`: the MCP answer fences both on a copied item
+    # (`UNTRUSTED_FIELDS_UNDER`), which lengthens them, so the reader cuts them instead.
+    revision: Annotated[str | None, CONTENT] = None
     source_modified_at: datetime | None = None
     # open, closed, archived or deleted, where the kind says.
     status: str | None = Field(default=None, max_length=STATUS_MAX)
     title: str | None = Field(default=None, max_length=TITLE_MAX)
-    permalink: Annotated[str | None, CONTENT] = Field(default=None, max_length=PERMALINK_MAX)
+    permalink: Annotated[str | None, CONTENT] = None
 
 
 class FreshUnavailable(BaseModel):

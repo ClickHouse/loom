@@ -605,7 +605,9 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
     attestation made before it and the documents that name them as their publisher,
     protector or hidden-passage reviewer since before it (`PERSON_COLUMNS`), which an older
     build's erasure did not know either. 1 while any are left or a user saga's directory
-    cannot be read, else 0."""
+    cannot be read, else 0. The checks run inside the removal path `erasure.request`, as
+    quorum writes, and write no record: the erasure's own covers them."""
+    from server.core import governance_journal
     from server.erasure.app.saga_steps import erased_scope
     from server.erasure.store import mutations as erasure_mutations
 
@@ -626,7 +628,10 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
     if spellings is None:
         return 1
     print(f"  {row['id']} {org}/{row['scope_type']} completed")
-    with erasure_mutations.recorded_scope(row["requested_at"]):
+    with (
+        erasure_mutations.recorded_scope(row["requested_at"]),
+        governance_journal.journalled_by("erasure.request"),
+    ):
         # With the scope's mirrors, as the saga erased them.
         async with erased_scope(org, scope_type, scope_value, ch=ch) as scope:
             links = await _orphan_row_links_left(ch, org, scope_type, scope, cut, resume=resume)
@@ -1013,9 +1018,16 @@ async def _document_people_left(
     `held_by_address`, a document held only through a head committed in Postgres and not
     yet published among them. The Postgres count and rewrite leave out, by address, the
     held documents this saga waits on and those a version ClickHouse stores still names
-    the user on with a name set before the census (`held_by_address`, read once for the
-    count, the rewrite and the recount), so a held document both stores name the user on
-    keeps the name in both, and a run after its hold is released counts and rewrites it.
+    the user on with a name set before the census (`held_by_address`). The held scope
+    is read at two times: once before the first count, for that count's filter, and
+    with `resume`, when it finds a document, once before the rewrites
+    (`steps_held.held_scope`, under the command's spellings), for the filter of the
+    Postgres rewrite, the scope ClickHouse's rewrite runs beside and the recount's
+    filter by address: without the Postgres authority there is no such filter, and the
+    recount takes nothing from that read. ClickHouse's count also reads the held
+    namespaces itself, at each count (`count_document_people_before`). So a held
+    document both stores name the user on at the read before the rewrites keeps the
+    name in both, and a run after its hold is released counts and rewrites it.
     The line's `rewrote` adds ClickHouse's versions and the values rewritten in
     Postgres, one per person column of a head or owed row, so it can be larger than the
     count. How many are left; 0 for a namespace, whose documents are erased whole."""
@@ -1027,33 +1039,36 @@ async def _document_people_left(
         held_by_address,
         scrub_pg_document_people_beside_holds,
     )
+    from server.erasure.domain.held_scope import DocFilter, HeldScope
     from server.erasure.store import mutations as erasure_mutations
-    from server.erasure.store import steps_living_documents
+    from server.erasure.store import steps_held, steps_living_documents
 
     if scope_type == "namespace":
         return 0
     org, user = str(row["org"]), _held_user(scope_type, scope)
-    held = await held_by_address(
-        org,
-        "user_id",
-        user,
-        erasure_id=str(row["id"]),
-        spellings=spellings,
-        names_before=cut,
-        ch=ch,
-    )
 
-    kept = () if held is None else held.docs
+    async def by_address(scope_read: HeldScope | None = None) -> DocFilter | None:
+        return await held_by_address(
+            org,
+            "user_id",
+            user,
+            erasure_id=str(row["id"]),
+            spellings=spellings,
+            names_before=cut,
+            held=scope_read,
+            ch=ch,
+        )
 
-    async def count() -> int:
+    async def count(held: DocFilter | None) -> int:
         versions = await steps_living_documents.count_document_people_before(
-            org, spellings, verified_at=cut, kept=kept, ch=ch
+            org, spellings, verified_at=cut, kept=() if held is None else held.docs, ch=ch
         )
         return versions + await count_pg_document_people_beside_holds(
             org, spellings, held, before=cut
         )
 
-    found = await count()
+    held = await by_address()
+    found = await count(held)
     if not resume:
         print(f"    documents naming the user before the census: {found}")
         return found
@@ -1063,6 +1078,13 @@ async def _document_people_left(
 
     rewritten = 0
     if found:
+        # One read of the user's held documents for both rewrites and the recount's filter
+        # by address: a held document both stores name the user on at this read keeps the
+        # name in both.
+        scope_read = await steps_held.held_scope(
+            org, "user_id", user, user_id=user, spellings=spellings, ch=ch
+        )
+        held = await by_address(scope_read)
         with (
             erasure_mutations.saga_scope(str(row["id"])),
             erasure_mutations.step_scope(DOCUMENT_PEOPLE_STEP),
@@ -1070,11 +1092,20 @@ async def _document_people_left(
             rewritten = await scrub_pg_document_people_beside_holds(
                 org, spellings, held, before=cut
             )
-            rewritten += await beside_holds(org, scope_type, scope, scrub, user_id=user, ch=ch)
+            rewritten += await beside_holds(
+                org,
+                scope_type,
+                scope,
+                scrub,
+                user_id=user,
+                held=scope_read,
+                spellings=spellings,
+                ch=ch,
+            )
     # Even with ClickHouse clean: a run after this step failed has nothing left to rewrite,
     # and the copy may still hold the name.
     await forget_copy_by_user(org, str(scope))
-    left = await count() if found else 0
+    left = await count(held) if found else 0
     print(f"    documents naming the user before the census: rewrote {rewritten}; left {left}")
     return left
 

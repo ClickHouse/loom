@@ -56,6 +56,9 @@ BASELINE = {
     "server/boot.py": 1,
     "server/clients/_http_errors.py": 1,
     "server/clients/github.py": 1,
+    # _mint's failure names the token endpoint's HTTP status, an integer: none of the
+    # answer's text.
+    "server/clients/linear.py": 1,
     "server/code/app/blame.py": 1,
     # normalize_path's ValueError: Loom-written, it quotes none of the path it refuses.
     "server/code/app/draft_doc.py": 1,
@@ -128,11 +131,17 @@ BASELINE = {
     "server/insights/app/ops.py": 1,
     "server/insights/app/provider_validation.py": 3,
     "server/insights/store/deploy_delta.py": 1,
+    # token_for's cleanup compares a failed refresh's text with GRANT_REFUSED, a string
+    # check: the text goes nowhere.
+    "server/knowledge/app/connected_accounts.py": 1,
     # A contract refusal's message (`contract_choice.ChoiceRefused`): Loom-written, quoting
     # the caller's own choice and what the source's contract allows.
     "server/knowledge/app/contract_admin.py": 1,
     "server/knowledge/app/conversations.py": 1,
     "server/knowledge/app/document_checks.py": 2,
+    # the download gate's refusals (effective_auth, personal_namespace, check_acted_for,
+    # check_authorized): Loom-written text that quotes only what the caller sent (its
+    # namespace, the subject it acts for), as the op endpoint answers them.
     "server/knowledge/app/download_routes.py": 2,
     "server/knowledge/app/extractors.py": 3,
     # A transcription option's path and rule (`MediaOptionsInvalid`), which quote no value.
@@ -147,6 +156,11 @@ BASELINE = {
     # A rule's BAD_CONFIG, Loom-written and quoting the caller's own value, named by its index.
     "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync.py": 5,
+    # PermissionRefused.names, the installation's permissions beyond read, which the turn's
+    # failure names: each a name of the client's checked shape (any other reads
+    # `unrecognised_permission`) and at most 16 characters of its level, the whole cut to
+    # 200 characters, and none of the answer's other text.
+    "server/knowledge/app/source_sync_github.py": 1,
     "server/knowledge/app/source_sync_notion.py": 1,
     "server/knowledge/app/source_sync_recording.py": 3,
     "server/knowledge/app/sources.py": 5,

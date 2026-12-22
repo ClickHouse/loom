@@ -192,20 +192,27 @@ Commands fall into three kinds:
     `~/.loom/token`: the server package's order, with the bot where an agent there takes
     no saved token. `loom login` reads no stored session, so its `--server` defaults to
     `LOOM_BASE_URL`, then `http://localhost:7777`. `loom logout` acts on the stored
-    session, and `loom whoami` asks with the credential `loom call` would send, at its
-    server. Refused, or answered that the server verifies no one with it (exit 1), it
-    names the `loom login` to run for a session; a key or bot is to be replaced or unset,
-    the named file replaced, deleted or unset, and `~/.loom/config.json` or
-    `~/.loom/token` replaced, deleted or outranked by a `loom login`. A call that sent no
-    token and is refused for it names, in place of the server's line, `LOOM_API_KEY`, the
-    `loom login` to run and `~/.loom/token`, or the file `LOOM_API_KEY_FILE` names. That
-    file is read as the server package reads it: the path as written and the whole file. While the default profile holds a session
-    for another server, it names no `loom login` of that profile, which would end the
+    session, and `loom whoami` asks `/v1/whoami` with the credential `loom call` would
+    send, at its server, sends `--on-behalf-of` and `--audience` as the
+    `X-Loom-On-Behalf-Of` and `X-Loom-Audience` headers, and prints the server's answer
+    as it is, after the credential and the server it asked, so its `act`,
+    `acting_for_mode` and `audience` are the endpoint's own. Refused, or answered that
+    the server verifies no one with it (exit 1), it names the `loom login` to run for a
+    session; a key or bot is to be replaced or unset, the named file replaced, deleted or
+    unset, and `~/.loom/config.json` or `~/.loom/token` replaced, deleted or outranked by
+    a `loom login`. A refusal of `--on-behalf-of` or `--audience` names no credential: a
+    value no header can carry is refused before anything is sent (exit 2), and the
+    server's refusal of either header, such as a subject no trusted caller may act for,
+    prints as that error (exit 1). A call that sent no token and is refused for it names, in place
+    of the server's line, `LOOM_API_KEY`, the `loom login` to run and `~/.loom/token`, or
+    the file `LOOM_API_KEY_FILE` names. That file is read as the server package reads it:
+    the path as written and the whole file. While the default profile holds a session for
+    another server, it names no `loom login` of that profile, which would end the
     session: it names the `loom whoami --profile` that asks it and the `loom login` that
     signs in beside it under another profile, and no other of these commands names a
     `loom login` of that profile either. `loom login` refuses that profile's placeholder
-    `<name>`. `loom logout` and `loom whoami` take `--profile` alone;
-    `loom instructions sync` and `loom git-hook` work on local files and take neither.
+    `<name>`. `loom logout` takes `--profile` alone; `loom instructions sync` and
+    `loom git-hook` work on local files and take neither.
   - `loom token create|list|revoke` makes, lists and revokes your own tokens for CI and
     agents, and `loom call` reaches any operation or route with the session
     ([Calling an operation](#calling-an-operation)).
@@ -646,10 +653,10 @@ python scripts/codegen/docs_reference.py
 | --- | --- | --- |
 | `loom login` | Sign in to a Loom server on any browser with a one-time code. | `--profile`, `--server`, `--no-browser`, `--org`, `--wait` |
 | `loom logout` | End the stored session on the server and forget it here. | `--profile` |
-| `loom whoami` | Show who the server verifies you as, with the credential a call sends. | `--profile` |
-| `loom call` | Call any operation or API route with the stored session (`loom call --help`). | `--profile`, `--server`, `<target>`, `<fields>`, `--data`, `--org`, `--namespace`, `--method`, `--run-id`, `--show-request-id`, `--list` |
+| `loom whoami` | Show who the server verifies you as, with the credential a call sends. | `--profile`, `--server`, `--on-behalf-of`, `--audience` |
+| `loom call` | Call any operation or API route with the stored session (`loom call --help`). | `--profile`, `--server`, `<target>`, `<fields>`, `--data`, `--org`, `--audience`, `--namespace`, `--method`, `--run-id`, `--show-request-id`, `--list` |
 | `loom token` | Make, list and revoke your own tokens for CI and agents (`loom token --help`). |  |
-| `loom token create` | a token that reads everything you belong to, or only the namespaces named | `--profile`, `--server`, `--name`, `--namespace-role`, `--namespace`, `--saves-to`, `--ttl-days` |
+| `loom token create` | a token that reads everything you belong to, or only the namespaces named | `--profile`, `--server`, `--name`, `--namespace-role`, `--namespace`, `--saves-to`, `--ttl-days`, `--toolset`, `--personal` |
 | `loom token list` | the tokens you made | `--profile`, `--server` |
 | `loom token revoke` | end a token now | `--profile`, `--server`, `--name` |
 | `loom connect` | Print the dashboard link to connect your own Google, Notion or Linear account. | `<provider>`, `--profile`, `--server` |
@@ -801,25 +808,25 @@ python scripts/codegen/docs_reference.py
 | `loom repo-group set` | create a group, or set or change its members | `<name>`, `--member`, `--add`, `--remove`, `--description`, `--if-version`, `--json`, `--org`, `--server`, `--profile` |
 | `loom repo-group delete` | delete a group | `<name>`, `--yes`, `--json`, `--org`, `--server`, `--profile` |
 | `loom docs` | Loom's documents from a terminal with the stored session (`loom docs --help`; `loom knowledge`, in the server package, manages their sources and schema checks). |  |
-| `loom docs ls` | list a folder: its documents and subfolders | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<prefix>`, `--tag`, `--all-tags`, `--since`, `--until`, `--no-tag`, `--order`, `--in`, `-l` |
-| `loom docs cat` | print a document, or a range of its lines or characters | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<address>`, `--lines`, `--chars`, `--reply-chars`, `-n`, `--turns`, `--fresh`, `--include-hidden` |
-| `loom docs grep` | print the lines of documents that match a pattern | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<pattern>`, `<prefix>`, `-E`, `-i`, `-C`, `--in`, `--limit`, `--include-hidden` |
-| `loom docs search` | find the passages of documents that answer a query, best first | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<QUERY>`, `--top-k`, `--tag`, `--all-tags`, `--since`, `--until`, `--date`, `--folder`, `--source`, `--exact`, `--whole`, `--order`, `--machine-authored`, `--cursor`, `--rerank`, `--reply-chars`, `--page`, `--explain`, `name=value` [fields](#operation-fields) of `knowledge.search` |
-| `loom docs stale` | list the sections whose code changed since they were written | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `--repo`, `--mine`, `--by-commit`, `--refresh`, `--cause`, `--limit` |
-| `loom docs confirm` | record that a section still holds after the change you read | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<document>`, `--repo`, `--section`, `--document`, `--seen`, `--seen-revision`, `--seen-decision`, `--mark`, `--row`, `--commit`, `--moved`, `--body`, `--returned`, `--note` |
-| `loom docs covering` | list the document sections that describe a file or a symbol, nearest first | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<path>`, `--symbol`, `--changed`, `--repo`, `--in`, `--limit` |
-| `loom docs check` | check stored documents, or the Markdown files of this checkout before they merge | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<document>`, `--repo`, `--changed`, `--local`, `--codes` |
-| `loom docs from-code` | draft a document of a directory or file from the code index (a person publishes it) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<path>`, `--repo`, `--tree`, `--resume`, `--again`, `--replace-edits` |
-| `loom docs enable` | turn a repository's Markdown files into documents (a person, at a terminal) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `--repo`, `--paths` |
-| `loom docs recheck-hidden` | re-extract documents from their stored originals to check them for hidden text | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `--apply`, `--resume` |
-| `loom docs drafts` | list the agents' document drafts waiting for review | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `--mine` |
-| `loom docs diff` | show what a draft changes against the published revision | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<draft_id>`, `--row`, `--uri` |
-| `loom docs publish` | publish a draft (a person, at a terminal) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<draft_id>`, `--row`, `--uri`, `--note` |
-| `loom docs reject` | reject a draft with a note (a person, at a terminal) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<draft_id>`, `--row`, `--uri`, `--note` |
-| `loom docs protect` | let only a person change a document or every document under a prefix (a person, at a terminal) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<target>`, `--prefix`, `--repo` |
-| `loom docs unprotect` | remove a document's or a prefix's protection (a person, at a terminal) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<target>`, `--prefix`, `--repo` |
-| `loom docs review-policy` | show or set whether agents' edits of published documents wait for a person | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<policy>`, `--apply` |
-| `loom docs deleted` | list the deleted documents a restore can still bring back | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<PREFIX>`, `--limit`, `--cursor` |
+| `loom docs ls` | list a folder: its documents and subfolders | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<prefix>`, `--tag`, `--all-tags`, `--since`, `--until`, `--no-tag`, `--order`, `--in`, `-l` |
+| `loom docs cat` | print a document, or a range of its lines or characters | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<address>`, `--lines`, `--chars`, `--reply-chars`, `-n`, `--turns`, `--fresh`, `--include-hidden` |
+| `loom docs grep` | print the lines of documents that match a pattern | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<pattern>`, `<prefix>`, `-E`, `-i`, `-C`, `--in`, `--limit`, `--include-hidden` |
+| `loom docs search` | find the passages of documents that answer a query, best first | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<QUERY>`, `--top-k`, `--tag`, `--all-tags`, `--since`, `--until`, `--date`, `--folder`, `--source`, `--exact`, `--whole`, `--order`, `--machine-authored`, `--cursor`, `--rerank`, `--reply-chars`, `--page`, `--explain`, `name=value` [fields](#operation-fields) of `knowledge.search` |
+| `loom docs stale` | list the sections whose code changed since they were written | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `--repo`, `--mine`, `--by-commit`, `--refresh`, `--cause`, `--limit` |
+| `loom docs confirm` | record that a section still holds after the change you read | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<document>`, `--repo`, `--section`, `--document`, `--seen`, `--seen-revision`, `--seen-decision`, `--mark`, `--row`, `--commit`, `--moved`, `--body`, `--returned`, `--note` |
+| `loom docs covering` | list the document sections that describe a file or a symbol, nearest first | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<path>`, `--symbol`, `--changed`, `--repo`, `--in`, `--limit` |
+| `loom docs check` | check stored documents, or the Markdown files of this checkout before they merge | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<document>`, `--repo`, `--changed`, `--local`, `--codes` |
+| `loom docs from-code` | draft a document of a directory or file from the code index (a person publishes it) | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<path>`, `--repo`, `--tree`, `--resume`, `--again`, `--replace-edits` |
+| `loom docs enable` | turn a repository's Markdown files into documents (a person, at a terminal) | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `--repo`, `--paths` |
+| `loom docs recheck-hidden` | re-extract documents from their stored originals to check them for hidden text | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `--apply`, `--resume` |
+| `loom docs drafts` | list the agents' document drafts waiting for review | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `--mine` |
+| `loom docs diff` | show what a draft changes against the published revision | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<draft_id>`, `--row`, `--uri` |
+| `loom docs publish` | publish a draft (a person, at a terminal) | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<draft_id>`, `--row`, `--uri`, `--note` |
+| `loom docs reject` | reject a draft with a note (a person, at a terminal) | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<draft_id>`, `--row`, `--uri`, `--note` |
+| `loom docs protect` | let only a person change a document or every document under a prefix (a person, at a terminal) | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<target>`, `--prefix`, `--repo` |
+| `loom docs unprotect` | remove a document's or a prefix's protection (a person, at a terminal) | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<target>`, `--prefix`, `--repo` |
+| `loom docs review-policy` | show or set whether agents' edits of published documents wait for a person | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<policy>`, `--apply` |
+| `loom docs deleted` | list the deleted documents a restore can still bring back | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<PREFIX>`, `--limit`, `--cursor` |
 | `loom agent-use` | Print how coding agents used the code index, one row per repository (`loom agent-use --help`). | `--namespace`, `--repo-group`, `--branch`, `--days`, `--client`, `--json`, `--org`, `--server`, `--profile` |
 | `loom rename-plan` | Print the code index's plan to rename a definition, or with `--patch` the whole diff for `git apply` (`loom rename-plan --help`). | `<NAME>`, `<NEW_NAME>`, `--namespace`, `--symbol-id`, `--patch`, `--offset`, `--include-mentions`, `--org`, `--server`, `--profile` |
 | `loom lookup` | Print where a name is defined, what calls it, or what a file declares, from the code index, one place a line (`loom lookup --help`). |  |
@@ -937,9 +944,9 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source list` | List the namespace's sources, items and sync state. | `--namespace`, `--org`, `--server`, `--token`, `--profile` |
 | `loom knowledge source inspect` | Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions and, to an admin of… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
 | `loom knowledge source check` | Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written but the release of a source whose upstream API was turned off… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
-| `loom knowledge source add` | Register a source from links or items (a recording source: meeting ids with --meeting-id, or a --config file that names people to read), probed with the credential before anything is stored; a source… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item`, `--item-json`, `--include`, `--meeting-id`, `--config`, `--recording-links`, `--no-recording-links`, `--credential-file`, `--retention-days`, `--retention-scope`, `--rule-json`, `--follow-store`, `--dry-run`, `--no-mining`, `--backfill-days`, `--members-notified`, `--participants-notified`, `--private-channels`, `--audience-attested`, `--kind-option`, `--declared-rps`, `--burst`, `--class-rps` |
-| `loom knowledge source update` | Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--link`, `--item`, `--item-json`, `--include`, `--remove-link`, `--remove-item`, `--remove-item-json`, `--read-again`, `--backfill-days`, `--confirm-channel`, `--notice-sha256`, `--config`, `--mining`, `--no-mining`, `--pause`, `--resume`, `--members-notified`, `--participants-notified`, `--description`, `--tag`, `--add-tag`, `--remove-tag`, `--clear-tags`, `--item-description`, `--item-tag`, `--authority`, `--example-json`, `--clear-examples`, `--archived-on`, `--preferred`, `--kind-option`, `--rolling-days`, `--declared-rps`, `--burst`, `--class-rps`, `--no-rate-budget` |
-| `loom knowledge source rotate` | Replace a source's credential, probed before it is stored; a probe that fails stores nothing (knowledge.source.rotate). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--credential-file` |
+| `loom knowledge source add` | Register a source from links or items (a recording source: meeting ids with --meeting-id, or a --config file that names people to read), probed with the credential before anything is stored; a source… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item`, `--item-json`, `--include`, `--meeting-id`, `--config`, `--recording-links`, `--no-recording-links`, `--credential-file`, `--app-key-file`, `--app-id`, `--installation-id`, `--retention-days`, `--retention-scope`, `--rule-json`, `--follow-store`, `--dry-run`, `--no-mining`, `--backfill-days`, `--members-notified`, `--participants-notified`, `--private-repositories-attested`, `--private-channels`, `--audience-attested`, `--kind-option`, `--declared-rps`, `--burst`, `--class-rps` |
+| `loom knowledge source update` | Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--link`, `--item`, `--item-json`, `--include`, `--remove-link`, `--remove-item`, `--remove-item-json`, `--read-again`, `--backfill-days`, `--confirm-channel`, `--notice-sha256`, `--config`, `--mining`, `--no-mining`, `--pause`, `--resume`, `--members-notified`, `--participants-notified`, `--private-repositories-attested`, `--description`, `--tag`, `--add-tag`, `--remove-tag`, `--clear-tags`, `--item-description`, `--item-tag`, `--authority`, `--example-json`, `--clear-examples`, `--archived-on`, `--preferred`, `--kind-option`, `--rolling-days`, `--declared-rps`, `--burst`, `--class-rps`, `--no-rate-budget` |
+| `loom knowledge source rotate` | Replace a source's credential, probed before it is stored; a probe that fails stores nothing (knowledge.source.rotate). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--credential-file`, `--app-key-file`, `--app-id`, `--installation-id` |
 | `loom knowledge source sync-now` | Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--full`, `--accept-absent` |
 | `loom knowledge source assign` | Assign a source to a worker subject, or change that assignment; who reads the copies is set by --access (knowledge.source.worker_assign, experimental). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--worker-subject`, `--reader`, `--ref`, `--generation`, `--profile-digest`, `--selection`, `--item`, `--changed-since`, `--max-documents`, `--paused`, `--access`, `--permission-lag-bound-s`, `--preview-sha256`, `--dry-run` |
 | `loom knowledge source remove` | Retire a source: its row goes inactive and its credential is cleared. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--confirm`, `--delete-documents`, `--reason`, `--requester` |
@@ -993,7 +1000,7 @@ python scripts/codegen/docs_reference.py
 | `loom settings reset` | Remove the override: back to the env or the default. | `<name>`, `--expect` |
 | `loom settings history` | Recorded changes, newest first: who, the value before and after. | `<name>`, `--limit`, `--json` |
 | `loom secrets` | Credentials, signing keys and the audit key stored sealed in the deployment's stores. |  |
-| `loom secrets reseal` | Seal again under the current seal root (the sealing root once one is configured, else LOOM_JWT_SECRET) what another root opens. | `--to-sealing-root`, `--dry-run`, `--check`, `--check-open` |
+| `loom secrets reseal` | Seal again under the sealing root what LOOM_SEALING_SECRET_PREVIOUS opens. | `--to-sealing-root`, `--dry-run`, `--check`, `--check-open` |
 | `loom secrets rotate` | Make a new audit key. | `--audit-key` |
 | `loom signing-key` | The token signing keys beside LOOM_JWT_SECRET, kept in ClickHouse (in Postgres under the Postgres authority). |  |
 | `loom signing-key rotate` | Add a key; it signs once every process has loaded it. | `--algorithm`, `--activate-in` |
@@ -1050,7 +1057,7 @@ python scripts/codegen/docs_reference.py
 | `loom sso unlink` | Undo the links of one email: its grants stop admitting the accounts. | `--email`, `--apply`, `--dry-run` |
 | `loom sso password-link` | Print a one-time link (valid for LOOM_PASSWORD_LINK_TTL_SECONDS, a day by default) that sets the password of an email's SSO accounts, for after single sign-on is turned off. | `--email`, `--org` |
 | `loom bot` | Bots and CI jobs that sign in with a key or their CI's identity. |  |
-| `loom bot create` | Register a bot: its namespaces, and a key (--generate-key or --public-key) and/or a CI trust (--issuer, --audience, --claim). | `--name`, `--org`, `--namespace-role`, `--generate-key`, `--public-key`, `--issuer`, `--audience`, `--claim`, `--jwks-uri`, `--max-token-age`, `--max-access-token-ttl`, `--max-agents`, `--agent-claim`, `--platform-admin`, `--read-only`, `--grants-only`, `--acting-for`, `--delegation`, `--redirect-uri`, `--reads-as`, `--replace`, `--clear-flags` |
+| `loom bot create` | Register a bot: its namespaces, and a key (--generate-key or --public-key) and/or a CI trust (--issuer, --audience, --claim). | `--name`, `--org`, `--namespace-role`, `--generate-key`, `--public-key`, `--issuer`, `--audience`, `--claim`, `--jwks-uri`, `--max-token-age`, `--max-access-token-ttl`, `--max-agents`, `--agent-claim`, `--platform-admin`, `--read-only`, `--grants-only`, `--acting-for`, `--require-audience`, `--delegation`, `--redirect-uri`, `--reads-as`, `--audience-groups`, `--replace`, `--clear-flags` |
 | `loom bot list` | Every bot, active or disabled. |  |
 | `loom bot disable` | Refuse its proofs, and revoke the tokens it holds and the consents people gave it. | `--name` |
 | `loom identity` | The router's email-to-org index for this cell. |  |

@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth.fanout import AudienceCut
 from server.core.diagnostics import codes_only
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import knowledge_search as app
@@ -185,6 +186,7 @@ async def test_ordinary_stale_copy_is_removed_before_it_can_shadow_a_mirror(monk
         checked=checked,
         rewrite_vec=[],
         fusion=DEFAULT_FUSION,
+        audience_cut=AudienceCut(),
     )
     await search(["docs", "other"])
     ordinary = checked.collect.await_args.args[1]
@@ -226,6 +228,7 @@ async def test_a_stale_ordinary_copy_shadows_no_copy_the_scope_leaves_out(monkey
         left_out=plan,
         rewrite_vec=[],
         fusion=DEFAULT_FUSION,
+        audience_cut=AudienceCut(),
     )
     await search(["docs", "other"])
     count.assert_awaited_once_with(
@@ -268,6 +271,7 @@ async def test_ordinary_head_retired_after_legacy_search_is_removed_from_fallbac
         checked=checked,
         rewrite_vec=[],
         fusion=DEFAULT_FUSION,
+        audience_cut=AudienceCut(),
     )
     await search(["docs"])
     assert calls == 2
@@ -311,6 +315,7 @@ async def test_new_serving_version_cannot_keep_the_retired_fallback_version(monk
         checked=checked,
         rewrite_vec=[],
         fusion=DEFAULT_FUSION,
+        audience_cut=AudienceCut(),
     )
     await search(["docs"])
     assert calls == 2

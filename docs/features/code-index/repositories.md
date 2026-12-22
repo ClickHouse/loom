@@ -80,7 +80,11 @@ takes are the ones the repository is named and keyed by. An address with a zone
 When branch is blank, Loom follows the remote's symbolic `HEAD`; there is no `master`
 assumption. The namespace is `code-<name>` for a branch named `main` or `master`,
 whether or not it is the remote's default, and `code-<name>-<branch-slug>` for any other
-branch, the default included.
+branch, the default included. `<name>` is the last segment of the repository's path, or
+the `name` the add gives in its place
+([configure the entry](../../operations/code-index-operations.md#configure-the-entry)).
+The dashboard takes that name in **Index name**, under **Advanced** in **Add
+repository**, for a remote and for a path; every branch chosen in the same add takes it.
 
 The worker clones a bare mirror under `LOOM_CODE_REPOS_ROOT` (default
 `var/code_repos/self`): one per org and Git repository, shared by the repository's
@@ -137,7 +141,11 @@ Rules:
   `/v1/admin/tenant_quota.set` (unit `code_repos`; [org quotas](../../architecture/org-quotas.md)).
   An add past it answers 409 `REPO_QUOTA`. A branch already indexed, under any
   namespace, or whose namespace holds data or grants you do not administer, is refused
-  with `REPO_EXISTS`; join an index instead. A branch of an operator-configured entry
+  with `REPO_EXISTS`; join an index instead, or, where only the namespace is taken, add
+  the repository with a `name`. An entry
+  [another Loom instance indexes](#an-index-another-loom-instance-builds) keeps the
+  namespace of the indexer's own entry, so both get the other name. A branch of an
+  operator-configured entry
   with no first index yet is refused with `REPO_NOT_INDEXED` until `loom code backfill`
   has run for it.
 - A branch takes what its entry holds when the branch is added, read at that moment: a
@@ -146,10 +154,10 @@ Rules:
   it is open to join, path rules and access token. A branch of an operator-configured
   entry takes the entry's configuration, token included, under the classification and
   join rule a maintainer has set for it with `code.repo.set_access`. When neither
-  `LOOM_JWT_SECRET` nor `LOOM_JWT_SECRET_PREVIOUS` opens the stored token,
+  the sealing root nor `LOOM_SEALING_SECRET_PREVIOUS` opens the stored token,
   `code.repo.add_branch` answers `CREDENTIAL_REFUSED` before it asks the remote: the
   branch would be registered without a token. Ask the operator to set
-  `LOOM_JWT_SECRET_PREVIOUS` to the secret that sealed it and run `loom secrets reseal`,
+  `LOOM_SEALING_SECRET_PREVIOUS` to the root that sealed it and run `loom secrets reseal`,
   or add the branch as an entry of its own with `code.repo.add`, giving the token and the
   entry's `classification`, `join_policy` and filters: that operation inherits none of
   them, so without them the branch is a standard, open index of the whole tree, and it
@@ -199,14 +207,36 @@ Rules:
   the repository has a remote `code.repo.add` takes, remove the entry and add it by that
   remote: `code.repo.remove` erases the entry's namespace, and the add builds the index
   again. Where it has none, as a repository whose path holds a square bracket has none,
-  keep the entry, which stays indexed over its remote, and ask the operator to list the
-  repository over a path on the server: such an entry takes a branch. User info that can
+  keep the entry, whose index stays readable and takes no further commit, since no clone
+  or fetch starts for it (the next rule), and ask the operator to list the repository
+  over a path on the server: such an entry takes a branch. User info that can
   be a credential has a sentence of its own: a user name under `https`, a password under
   `https` or `ssh`, an `@` in the authority of a `file` URL. Every other such remote is
   one `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one
   with a query or a fragment, one whose path holds a dot segment, and a `file` URL with
   a host, `localhost` included: a repository job mounts the text after `file://` as the
   path, so the operator writes the path.
+- A clone, a fetch or an `ls-remote` of an entry starts for a network remote only when
+  `code.repo.add` takes that remote. One more form starts a job, which an operator's
+  entry can hold: an `https://` URL that `code.repo.add` refuses for its user info
+  alone, and that URL is shown with its user info to the viewers of the entry's
+  namespace. For an entry whose network remote is any other, no clone and no fetch
+  starts, and the entry shows the fixed reason
+  `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`.
+  An entry not indexed yet shows it as the detail of its stage (`error`). An entry
+  whose mirror the worker holds shows it as the failure of its `fetch` tier, kind
+  `egress`. An indexed entry on a worker without its mirror shows it in the worker log
+  and the mirror counts. The reason holds no part of the remote. A remote that is a
+  path on the server or a `file` URL is not asked this rule: an entry added by path
+  is cloned and fetched while
+  [the rule of its own](#a-checkout-on-a-single-user-server) holds. An entry no job
+  starts for stays listed, and what it indexed stays readable. Where the repository has a
+  remote `code.repo.add` takes, the entry's admin removes it and adds it by that remote:
+  `code.repo.remove` erases the entry's namespace, and the add builds the index again.
+  Where it has none, as a repository whose path holds a square bracket has none, ask the
+  operator to list the repository over a path on the server. An operator's entry is
+  rewritten by the operator
+  ([configure the entry](../../operations/code-index-operations.md#configure-the-entry)).
 - Where the deployment's git goes through a forward proxy, `code.repo.add` and
   `code.repo.remote_branches` take a `git_proxy_identity`, the user name the
   repository's git presents to that proxy, from a platform admin only: the caller
@@ -267,11 +297,12 @@ Rules:
 - `code.repo.add` and `code.repo.set_access` never make a restricted repository `open`
   (`code.repo.add` sets `approval`). Widening a restricted index to standard needs
   `confirm` equal to the namespace.
-- A private repository's token is stored encrypted with a key derived from
-  `LOOM_JWT_SECRET` and never returned. A rotation of that secret keeps stored tokens
-  usable when the operator sets `LOOM_JWT_SECRET_PREVIOUS` to the old secret and runs
-  `loom secrets reseal`; a token sealed under a secret the deployment no longer holds is
-  unusable until then. Where that secret is lost, no operation takes a new token for an
+- A private repository's token is stored encrypted with a key derived from the sealing
+  root (`LOOM_SEALING_SECRET`, or the root `LOOM_SEALING_KMS_KEY` unwraps) and never
+  returned. A rotation of that root keeps stored tokens usable when the operator sets
+  `LOOM_SEALING_SECRET_PREVIOUS` to the old root and runs `loom secrets reseal`; a token
+  sealed under a root the deployment no longer holds is unusable until then. Where that
+  root is lost, no operation takes a new token for an
   entry: remove the entry (`code.repo.remove`, which erases its index) and add it again
   with the token.
 - `code.repo.remove` retires the registry rows, clearing the stored token, deletes the
@@ -1345,7 +1376,17 @@ written alone whose owner holds a `:`
 (`acme:team/api`) has no host before that `:`, so it reads as a host and a path, or as
 a host and a port: name such a repository by its `host/owner/name`, its `repo:<id>` or
 its code namespace. The host part is read after its last `@`, since a host
-holds none: `first.last@corp.example@host:owner/name` names `host/owner/name`. A
+holds none: `first.last@corp.example@host:owner/name` names `host/owner/name`. The
+remote of a checkout is read by one rule more, in the coding-agent plugins and in the
+`loom` commands that read a checkout. A remote whose text before its host holds a `/`,
+a `[` or a `]`, written or percent-encoded (`%2F`, `%5B`, `%5D`, with hex digits in
+either case), names no repository: git reads the host of a remote by those characters.
+That text is, in a URL whose scheme is not `http` or `https`, the user info cut from it
+and the login the reduction drops after it: a run with no `/` up to an `@`, then, after
+any `/` that follows, the text up to the last `@` before the next `/`. In a remote with
+no scheme it is the text up to the last `@` that stands before its first `/`
+(`ssh://ci%2Fteam@git.example/acme/api.git`, `[2001:db8::1]@git.example:acme/api.git`).
+In such a checkout, pass `--repo`, or write the remote without that text. A
 remote-helper prefix (`<helper>::`) is no part of the reduction, so
 `helper::https://host/owner/name.git` names `host/owner/name`. A host written in
 brackets is one part with the `:` it holds, so
@@ -1583,7 +1624,7 @@ operation.
 | Adding a repository answers `SANDBOX_UNAVAILABLE`        | this deployment cannot run the sandbox: list the repository in `LOOM_CODE_REPOS_JSON` instead (unless `LOOM_CODE_SANDBOX_REQUIRED` is set, which skips those too), or see the [sandbox requirements](../../operations/code-index-operations.md#repository-job-sandbox)                                                                                                                                                                                                                                                                                                                                                                                                                |
 | Adding a repository answers `AUTH_INSUFFICIENT`          | the message names `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY`: only platform admins add repositories and branches on this deployment, with a token of their own that is not scoped to namespaces                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | A self-service card stays at `error`                     | read `stage_detail` in `code.repos`; a failed clone retries next pass (timeout `LOOM_CODE_BOOTSTRAP_CLONE_TIMEOUT_S`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| A private self-service repository stops fetching         | `LOOM_JWT_SECRET` was rotated and no longer opens the stored token; the operator sets `LOOM_JWT_SECRET_PREVIOUS` to the old secret and runs `loom secrets reseal`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| A private self-service repository stops fetching         | The sealing root was rotated and no longer opens the stored token; the operator sets `LOOM_SEALING_SECRET_PREVIOUS` to the old root and runs `loom secrets reseal`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | An entry is missing from `code.repos`                    | check `loom.code.repos_config_errors`; `code.repos` lists only what the caller may read, plus permitted request-only and adoption rows with `readable: false`. To a caller who may not read it, an entry is listed only once its namespace has an active directory row and, to a caller with no grant or request there, its rule is not `closed` (a flat admin still sees a standard one); a restricted one only as [who can read](#who-can-read) says. A failed read of the directory rows or of the repository's maintainers hides such an entry, and a failed read of the caller's grants hides one listed only for the caller's own grant or request, until a later read succeeds |
 | A deleted repository namespace cannot be found or joined | `namespace.delete` keeps its directory row, inactive, and no ingest pass makes it active again: an admin of the namespace reactivates it with `namespace.register`, or adds the repository again once no entry holds the name ([who can read](#who-can-read))                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Revoking or lowering an admin answers busy               | a revoke on a code namespace first re-reads `loom.code_repos`, so it sees the branches added here from another process, and answers busy while that read fails; retry once the read succeeds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |

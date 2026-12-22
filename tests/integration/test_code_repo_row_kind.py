@@ -451,10 +451,10 @@ async def test_a_reseal_clears_a_removed_rows_token_and_seals_an_active_rows_aga
     An active row's token is sealed again."""
     from server.cli import secrets
 
-    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret", "old-sealing-root-" + "0" * 32)
     stale = reg.encrypt_token("ghp-example-token")
-    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "new-sealing-root-" + "1" * 32)
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
     for namespace, active in (("code-removed", False), ("code-live", True)):
         await CodeRepo().insert_code_repo_row(
@@ -479,11 +479,10 @@ async def test_a_reseal_clears_a_removed_rows_token_and_seals_an_active_rows_aga
     async def _nothing(ch: Any) -> None:
         return None
 
-    # The registry's entry alone; the root record and model changes are another test's.
+    # The registry's entry alone; model changes are another test's.
     monkeypatch.setattr(
         secrets, "STORED", [c for c in secrets.STORED if c.table == "loom.code_repos"]
     )
-    monkeypatch.setattr(secrets, "_check_previous", _nothing)
     monkeypatch.setattr(secrets, "_refuse_pending_model_change", _nothing)
     counts, *_ = await secrets.reseal_all(_default_client(), dry_run=False)
     # Only this test's rows open with its previous root: both are written.
@@ -491,7 +490,7 @@ async def test_a_reseal_clears_a_removed_rows_token_and_seals_an_active_rows_aga
     live = await CodeRepo().code_repo_row(org, "code-live")
     assert live is not None
     assert live["version"] == 11 and live["github_token_enc"] != stale
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert reg.decrypt_token(live["github_token_enc"]) == "ghp-example-token"
     cleared = await CodeRepo().code_repo_row(org, "code-removed")
     assert cleared == {**removed, "github_token_enc": "", "version": 11}

@@ -1769,62 +1769,40 @@ def test_the_gate_runs_the_runbooks_rollback_check() -> None:
 
 
 @pytest.mark.parametrize(
-    ("carried", "seals_beside_base", "failures"),
+    ("base_root", "failures"),
     [
-        ((), False, 0),
-        # N seals under its root beside N-1: it names the root, and N-1 opens nothing.
-        ((), True, 2),
-        # N-1 opens the sealing root: nothing is sealed beside it, and it is not stopped.
-        (("344_audit_keys.sql",), False, 0),
+        (mixed_version.SEALING_SECRET, 0),
+        # N-1 seals under a root N does not hold: neither build opens the other's value.
+        ("mixed-version-gate-other-root-" + "2" * 32, 2),
     ],
 )
 def test_values_open_across_the_builds_and_a_root_s_first_roll(
-    tmp_path,
-    monkeypatch: pytest.MonkeyPatch,
-    carried: tuple[str, ...],
-    seals_beside_base: bool,
-    failures: int,
+    monkeypatch: pytest.MonkeyPatch, base_root: str, failures: int
 ) -> None:
-    """Fails when N seals under its sealing root while N-1 serves, so N-1 cannot open the
-    value. N-1 is stopped for the root's first roll and started again after it. Each step
-    runs here on this build's sealing code, N-1 as a process holding the signing root
-    alone, the fleet answering for N-1 while it runs."""
+    """Fails when a value one build seals does not open on the other. Each step runs here
+    on this build's sealing code, each build holding the sealing root its environment
+    gives, then the roots the step names."""
     from server.core import secrets_at_rest
     from server.settings import settings
 
-    migrations = tmp_path / "schemas" / "migrations"
-    migrations.mkdir(parents=True)
-    for name in carried:
-        (migrations / name).write_text("SELECT 1;\n")
-    monkeypatch.setattr(mixed_version, "time", ManualClock())
     monkeypatch.setattr(settings, "jwt_secret", mixed_version.JWT_SECRET)
-    for name in ("jwt_secret_previous", "sealing_secret", "sealing_secret_previous"):
-        monkeypatch.setattr(settings, name, "")
     monkeypatch.setattr(settings, "sealing_kms_key", "")
-    running, steps = [True], []
 
     def sealing(build: str, roots: dict[str, str], step: str, value: str) -> str:
-        roots = roots if build == "N" else {}
-        settings.sealing_secret = roots.get("LOOM_SEALING_SECRET", "")
-        settings.sealing_secret_previous = roots.get("LOOM_SEALING_SECRET_PREVIOUS", "")
+        own = mixed_version.SEALING_SECRET if build == "N" else base_root
+        env = {"LOOM_SEALING_SECRET": own, "LOOM_SEALING_SECRET_PREVIOUS": "", **roots}
+        monkeypatch.setattr(settings, "sealing_secret", env["LOOM_SEALING_SECRET"])
+        monkeypatch.setattr(
+            settings, "sealing_secret_previous", env["LOOM_SEALING_SECRET_PREVIOUS"]
+        )
         purpose = "qa_sources.password"
         if step == "seal":
-            secrets_at_rest.set_seal_target(bool(carried) or not running[0] or seals_beside_base)
             return secrets_at_rest.seal(purpose, value)
         if step == "open":
             return secrets_at_rest.unseal(purpose, value, warn=False)
         return secrets_at_rest.sealed_root(purpose, value)
 
-    def stop() -> None:
-        running[0] = False
-        steps.append("stop")
-
-    def start() -> None:
-        running[0] = True
-        steps.append("start")
-
     scenario = object.__new__(mixed_version.Scenario)
-    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path, stop=stop, start=start)}  # type: ignore[dict-item]
     scenario.failures = []
     scenario.sealing = sealing  # type: ignore[method-assign]
     try:
@@ -1832,31 +1810,36 @@ def test_values_open_across_the_builds_and_a_root_s_first_roll(
     finally:
         secrets_at_rest._reset_for_tests()
     assert len(scenario.failures) == failures, scenario.failures
-    assert steps == ([] if carried else ["stop", "start"])
 
 
 def test_a_sealing_step_runs_as_a_process_of_the_build(monkeypatch: pytest.MonkeyPatch) -> None:
     """The steps run in a process of the build's tree, with its environment and the roots
-    given: a value this build sealed under the signing root opens there to its text, and
-    names that root beside a sealing root."""
+    given: a value this build sealed under the sealing root opens there to its text, and
+    names the previous root where the roots hold it only as that."""
     import os
 
     from server.core import secrets_at_rest
     from server.settings import settings
 
     monkeypatch.setattr(settings, "jwt_secret", mixed_version.JWT_SECRET)
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
-    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "sealing_secret", mixed_version.SEALING_SECRET)
     monkeypatch.setattr(settings, "sealing_kms_key", "")
     secrets_at_rest._reset_for_tests()
     sealed = secrets_at_rest.seal("qa_sources.password", "the text")
     env = {k: v for k, v in os.environ.items() if not k.startswith("LOOM_")}
-    env.update(PYTHONPATH=str(mixed_version.ROOT), LOOM_JWT_SECRET=mixed_version.JWT_SECRET)
+    env.update(
+        PYTHONPATH=str(mixed_version.ROOT),
+        LOOM_JWT_SECRET=mixed_version.JWT_SECRET,
+        LOOM_SEALING_SECRET=mixed_version.SEALING_SECRET,
+    )
     scenario = object.__new__(mixed_version.Scenario)
     scenario.builds = {"N": SimpleNamespace(tree=mixed_version.ROOT, env=lambda: env)}  # type: ignore[dict-item]
     assert scenario.sealing("N", {}, "open", sealed) == "the text"
-    root = {"LOOM_SEALING_SECRET": mixed_version.SEALING_ROOT}
-    assert scenario.sealing("N", root, "root", sealed) == "jwt"
+    previous = {
+        "LOOM_SEALING_SECRET": "",
+        "LOOM_SEALING_SECRET_PREVIOUS": mixed_version.SEALING_SECRET,
+    }
+    assert scenario.sealing("N", previous, "root", sealed) == "sealing_previous"
 
 
 def test_each_build_promotes_a_fact_the_other_s_shared_copy_does_not_refuse(tmp_path) -> None:

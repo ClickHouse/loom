@@ -174,7 +174,7 @@ async def handle_policy_check(input: PolicyCheckInput) -> PolicyCheckOutput:
 
     op = OPERATIONS_BY_NAME.get(input.operation)
     write_shaped = is_write_shaped(op) if op is not None else None
-    if not judges(op):
+    if op is None or not judges(op):
         return PolicyCheckOutput(
             judged=False,
             decision="allow",
@@ -202,7 +202,7 @@ async def handle_policy_check(input: PolicyCheckInput) -> PolicyCheckOutput:
         user_id=input.user_id,
         session_id=input.session_id,
         operation=input.operation,
-        args=project_args(input.args),
+        args=project_args(input.args, op.input_model),
         now=input.at,
         actor=str(getattr(auth, "subject", "") or "") if auth is not None else "",
         exposed_as=(input.agent or "-", input.user_id or "-", input.session_id or "-"),

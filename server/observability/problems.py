@@ -538,10 +538,9 @@ def _keyring_problems(state: HealthState) -> list[Problem]:
     return out
 
 
-def _sealing_problems(settings: Any, state: HealthState) -> list[Problem]:
-    """A sealing configuration this process refuses, a sealing root the key manager has not
-    unwrapped, and an auth-on deployment that seals stored credentials under its signing
-    root."""
+def _sealing_problems(state: HealthState) -> list[Problem]:
+    """A sealing configuration this process refuses (with auth on, no sealing root among
+    them), and a sealing root the key manager has not unwrapped."""
     if state.sealing_refusal:
         return [
             Problem(
@@ -551,31 +550,19 @@ def _sealing_problems(settings: Any, state: HealthState) -> list[Problem]:
                 "Correct the sealing settings it names, then restart the replicas.",
             )
         ]
-    if state.sealing_state == "unavailable":
-        return [
-            Problem(
-                "sealing_root",
-                "error",
-                "The key manager has not unwrapped LOOM_SEALING_KMS_KEY: every stored "
-                "credential sealed under the sealing root answers 503 sealing_unavailable.",
-                "Check LOOM_SEALING_KMS_COMMAND and the key manager; stored credentials do "
-                "not open until it answers.",
-                source="runtime",
-            )
-        ]
-    if settings.auth_actually_required() and not secrets_at_rest.configured(settings):
-        return [
-            Problem(
-                "sealing_root",
-                "warn",
-                "No sealing root is set: stored credentials, signing keys and the audit key "
-                "are sealed under LOOM_JWT_SECRET, so whoever holds the signing root opens "
-                "them.",
-                f"Set a sealing root in two rolls: {secrets_at_rest.FIRST_SET}. The next "
-                "release does not start without it.",
-            )
-        ]
-    return []
+    if state.sealing_state != "unavailable":
+        return []
+    return [
+        Problem(
+            "sealing_root",
+            "error",
+            "The key manager has not unwrapped LOOM_SEALING_KMS_KEY: every stored "
+            "credential answers 503 sealing_unavailable.",
+            "Check LOOM_SEALING_KMS_COMMAND and the key manager; stored credentials do "
+            "not open until it answers.",
+            source="runtime",
+        )
+    ]
 
 
 def _auth_problems(settings: Any) -> list[Problem]:
@@ -1772,7 +1759,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _llm_problems(settings, st)
         + _runtime_problems(st)
         + _auth_problems(settings)
-        + _sealing_problems(settings, st)
+        + _sealing_problems(st)
         + _exposure_problems(settings)
         + _revocation_problems(settings, st)
         + _keyring_problems(st)

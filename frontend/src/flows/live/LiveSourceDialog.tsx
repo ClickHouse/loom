@@ -10,9 +10,17 @@ import { useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
+import { Select } from "@clickhouse/click-ui/Select";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { addLiveSource, rotateLiveSource, type LiveCheckItem, type LiveSourceRow } from "../../api/live";
+import {
+  addLiveSource,
+  rotateLiveSource,
+  type LiveCheckItem,
+  type LiveMatcher,
+  type LiveSourceRow,
+  type PromqlOptions,
+} from "../../api/live";
 import { Alert } from "../../components/ui/Alert";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { fieldError } from "../../components/ui/fieldError";
@@ -22,10 +30,13 @@ import { refusalLine } from "../../lib/errorWords";
 import { useMounted } from "../../lib/hooks";
 import {
   AD_HOC_OFF,
+  ADDED_ENGINES,
   addBody,
+  advancedLimits,
   ATTEST_LABEL,
   ATTEST_LINE,
   ATTEST_ONLY_LABEL,
+  AUTH_LABELS,
   changedFields,
   CHECKING,
   emptyForm,
@@ -34,16 +45,21 @@ import {
   formProblems,
   KEEP_CREDENTIAL,
   LIMIT_DEFAULTS,
-  LIMIT_FIELDS,
   LIMIT_LABELS,
+  MATCHER_OPS,
+  MATCHERS_LINE,
   MAY_HAVE_FINISHED,
   NOTHING_REGISTERED,
   OLD_CREDENTIAL_KEPT,
+  PROMQL_CAPS,
   refusalChecks,
   refusalReason,
   ROTATE_LOGIN_LINE,
+  tableShape,
+  takesClickHouseFields,
   unanswered,
   VALUE_COLUMNS_LINE,
+  withEngine,
   type LiveSourceForm,
 } from "../../lib/liveSources";
 import { CheckItems } from "../../views/live/LiveParts";
@@ -80,14 +96,28 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
     setForm((f) => ({ ...f, [key]: value }));
   const setObject = (i: number, patch: Partial<LiveSourceForm["objects"][number]>) =>
     setForm((f) => ({ ...f, objects: f.objects.map((o, j) => (j === i ? { ...o, ...patch } : o)) }));
+  const setPromql = (patch: Partial<PromqlOptions>) => setForm((f) => ({ ...f, promql: { ...f.promql, ...patch } }));
+  const setMatchers = (edit: (ms: LiveMatcher[]) => LiveMatcher[]) =>
+    setForm((f) => ({ ...f, promql: { ...f.promql, enforced_matchers: edit(f.promql.enforced_matchers) } }));
+  const setMatcher = (i: number, patch: Partial<LiveMatcher>) =>
+    setMatchers((ms) => ms.map((m, j) => (j === i ? { ...m, ...patch } : m)));
 
   const problems = formProblems(form);
   const hasProblem =
     mode !== "rotate" &&
-    (!!problems.port || problems.objects.some((p) => p !== null) || !!problems.valueColumns || !!problems.filters);
+    (!!problems.port ||
+      problems.objects.some((p) => p !== null) ||
+      problems.matchers.some((p) => p !== null) ||
+      !!problems.valueColumns ||
+      !!problems.filters);
+  const promql = form.engine === "promql";
+  // A PromQL source signs in with a login only for basic auth, and with no credential at all for none.
+  const showsLogin = !promql || form.promql.auth === "basic";
+  const showsCredential = !promql || form.promql.auth !== "none";
   const changes = mode === "edit" && row ? changedFields(row, form) : null;
   const unchanged = changes !== null && Object.keys(changes).length === 0;
   const defaults = ENGINE_DEFAULTS[form.engine] ?? {};
+  const clickhouseFields = takesClickHouseFields(form.engine);
   const name = row?.name ?? form.name.trim();
   const offWhy = row?.ad_hoc_sql_off ? AD_HOC_OFF[row.ad_hoc_sql_off] : null;
 
@@ -196,6 +226,20 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
                     required
                   />
                 )}
+                {mode === "add" && (
+                  <Select
+                    id={`${ids}-engine`}
+                    label="Engine"
+                    value={form.engine}
+                    onSelect={(v) => setForm((f) => withEngine(f, v))}
+                  >
+                    {ADDED_ENGINES.map((e) => (
+                      <Select.Item key={e.engine} value={e.engine}>
+                        {e.label}
+                      </Select.Item>
+                    ))}
+                  </Select>
+                )}
                 <TextField id={`${ids}-host`} label="Host" value={form.host} onChange={(v) => set("host", v)} />
                 <TextField
                   id={`${ids}-port`}
@@ -206,81 +250,199 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
                   inputMode="numeric"
                   {...fieldError(`${ids}-port-error`, shown ? problems.port : null)}
                 />
-                <TextField
-                  id={`${ids}-database`}
-                  label="Database"
-                  value={form.database}
-                  onChange={(v) => set("database", v)}
-                  placeholder={defaults.database}
-                />
-                <TextField id={`${ids}-login`} label="Login" value={form.login} onChange={(v) => set("login", v)} />
-                {credentialField}
+                {!promql && (
+                  <TextField
+                    id={`${ids}-database`}
+                    label="Database"
+                    value={form.database}
+                    onChange={(v) => set("database", v)}
+                    placeholder={defaults.database}
+                  />
+                )}
+                {promql && (
+                  <div>
+                    <Select
+                      value={form.promql.auth}
+                      onSelect={(v) => setPromql({ auth: v as PromqlOptions["auth"] })}
+                      label="Auth"
+                    >
+                      {Object.entries(AUTH_LABELS).map(([auth, label]) => (
+                        <Select.Item key={auth} value={auth}>
+                          {label}
+                        </Select.Item>
+                      ))}
+                    </Select>
+                  </div>
+                )}
+                {showsLogin && (
+                  <TextField id={`${ids}-login`} label="Login" value={form.login} onChange={(v) => set("login", v)} />
+                )}
+                {showsCredential && credentialField}
               </div>
               <Checkbox label="Use TLS" checked={form.secure} onCheckedChange={(v) => set("secure", v === true)} />
-              <fieldset className="m-0 space-y-2 border-0 p-0">
-                <legend className="text-sm font-medium">Tables</legend>
-                <p className="m-0 text-xs text-text-muted">{ATTEST_LINE}</p>
-                {form.objects.map((o, i) => (
-                  <div key={i} className="flex flex-wrap items-end gap-3">
-                    <div className="min-w-[14rem] flex-1">
-                      <TextField
-                        id={`${ids}-object-${i}`}
-                        label={o.attestOnly ? ATTEST_ONLY_LABEL : `Table ${i + 1}`}
-                        placeholder="db.table"
-                        value={o.table}
-                        onChange={(v) => setObject(i, { table: v })}
-                        {...fieldError(`${ids}-object-${i}-error`, shown ? problems.objects[i] : null)}
-                      />
-                    </div>
-                    {!o.attestOnly && (
-                      <Checkbox
-                        label={ATTEST_LABEL}
-                        checked={o.attested}
-                        onCheckedChange={(v) => setObject(i, { attested: v === true })}
-                      />
-                    )}
+              {promql ? (
+                <>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <TextField
+                      id={`${ids}-path-prefix`}
+                      label="Path prefix"
+                      placeholder="/prometheus"
+                      value={form.promql.path_prefix}
+                      onChange={(v) => setPromql({ path_prefix: v })}
+                    />
+                    <span />
+                    <TextField
+                      id={`${ids}-tenant-header`}
+                      label="Tenant header"
+                      placeholder="X-Scope-OrgID"
+                      value={form.promql.tenant_header}
+                      onChange={(v) => setPromql({ tenant_header: v })}
+                    />
+                    <TextField
+                      id={`${ids}-tenant-value`}
+                      label="Tenant value"
+                      value={form.promql.tenant_value}
+                      onChange={(v) => setPromql({ tenant_value: v })}
+                    />
+                  </div>
+                  <fieldset className="m-0 space-y-2 border-0 p-0">
+                    <legend className="text-sm font-medium">Enforced matchers</legend>
+                    <p className="m-0 text-xs text-text-muted">{MATCHERS_LINE}</p>
+                    {form.promql.enforced_matchers.map((m, i) => (
+                      <div key={i} className="flex flex-wrap items-end gap-3">
+                        <div className="min-w-[10rem] flex-1">
+                          <TextField
+                            id={`${ids}-matcher-${i}-label`}
+                            label={`Matcher ${i + 1} label`}
+                            value={m.label}
+                            onChange={(v) => setMatcher(i, { label: v })}
+                            {...fieldError(`${ids}-matcher-${i}-error`, shown ? problems.matchers[i] : null)}
+                          />
+                        </div>
+                        <div className="w-24">
+                          <Select
+                            value={m.op}
+                            onSelect={(v) => setMatcher(i, { op: v as LiveMatcher["op"] })}
+                            triggerProps={{ "aria-label": `Matcher ${i + 1} operator` }}
+                          >
+                            {MATCHER_OPS.map((op) => (
+                              <Select.Item key={op} value={op}>
+                                {op}
+                              </Select.Item>
+                            ))}
+                          </Select>
+                        </div>
+                        <div className="min-w-[10rem] flex-1">
+                          <TextField
+                            id={`${ids}-matcher-${i}-value`}
+                            label={`Matcher ${i + 1} value`}
+                            value={m.value}
+                            onChange={(v) => setMatcher(i, { value: v })}
+                          />
+                        </div>
+                        <Button
+                          type="secondary"
+                          htmlType="button"
+                          aria-label={`Remove matcher ${i + 1}`}
+                          onClick={() => setMatchers((ms) => ms.filter((_, j) => j !== i))}
+                        >
+                          Remove
+                        </Button>
+                      </div>
+                    ))}
                     <Button
                       type="secondary"
                       htmlType="button"
-                      aria-label={`Remove ${o.table.trim() || `table ${i + 1}`}`}
-                      onClick={() => setForm((f) => ({ ...f, objects: f.objects.filter((_, j) => j !== i) }))}
+                      onClick={() => setMatchers((ms) => [...ms, { label: "", op: "=", value: "" }])}
                     >
-                      Remove
+                      Add matcher
                     </Button>
+                  </fieldset>
+                  <fieldset className="m-0 border-0 p-0">
+                    <legend className="text-sm font-medium">Caps</legend>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      {PROMQL_CAPS.map((f) => (
+                        <TextField
+                          key={f}
+                          id={`${ids}-limit-${f}`}
+                          label={LIMIT_LABELS[f]}
+                          value={form.limits[f]}
+                          placeholder={String(LIMIT_DEFAULTS[f])}
+                          inputMode="decimal"
+                          onChange={(v) => set("limits", { ...form.limits, [f]: v })}
+                        />
+                      ))}
+                    </div>
+                  </fieldset>
+                </>
+              ) : (
+                <fieldset className="m-0 space-y-2 border-0 p-0">
+                  <legend className="text-sm font-medium">Tables</legend>
+                  {clickhouseFields && <p className="m-0 text-xs text-text-muted">{ATTEST_LINE}</p>}
+                  {form.objects.map((o, i) => (
+                    <div key={i} className="flex flex-wrap items-end gap-3">
+                      <div className="min-w-[14rem] flex-1">
+                        <TextField
+                          id={`${ids}-object-${i}`}
+                          label={o.attestOnly ? ATTEST_ONLY_LABEL : `Table ${i + 1}`}
+                          placeholder={tableShape(form.engine)}
+                          value={o.table}
+                          onChange={(v) => setObject(i, { table: v })}
+                          {...fieldError(`${ids}-object-${i}-error`, shown ? problems.objects[i] : null)}
+                        />
+                      </div>
+                      {!o.attestOnly && clickhouseFields && (
+                        <Checkbox
+                          label={ATTEST_LABEL}
+                          checked={o.attested}
+                          onCheckedChange={(v) => setObject(i, { attested: v === true })}
+                        />
+                      )}
+                      <Button
+                        type="secondary"
+                        htmlType="button"
+                        aria-label={`Remove ${o.table.trim() || `table ${i + 1}`}`}
+                        onClick={() => setForm((f) => ({ ...f, objects: f.objects.filter((_, j) => j !== i) }))}
+                      >
+                        Remove
+                      </Button>
+                    </div>
+                  ))}
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="secondary"
+                      htmlType="button"
+                      onClick={() =>
+                        setForm((f) => ({
+                          ...f,
+                          objects: [...f.objects, { table: "", attested: false, attestOnly: false }],
+                        }))
+                      }
+                    >
+                      Add table
+                    </Button>
+                    {clickhouseFields && (
+                      <Button
+                        type="secondary"
+                        htmlType="button"
+                        onClick={() =>
+                          setForm((f) => ({
+                            ...f,
+                            objects: [...f.objects, { table: "", attested: true, attestOnly: true }],
+                          }))
+                        }
+                      >
+                        Add a physical table under a view
+                      </Button>
+                    )}
                   </div>
-                ))}
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="secondary"
-                    htmlType="button"
-                    onClick={() =>
-                      setForm((f) => ({
-                        ...f,
-                        objects: [...f.objects, { table: "", attested: false, attestOnly: false }],
-                      }))
-                    }
-                  >
-                    Add table
-                  </Button>
-                  <Button
-                    type="secondary"
-                    htmlType="button"
-                    onClick={() =>
-                      setForm((f) => ({
-                        ...f,
-                        objects: [...f.objects, { table: "", attested: true, attestOnly: true }],
-                      }))
-                    }
-                  >
-                    Add a physical table under a view
-                  </Button>
-                </div>
-              </fieldset>
+                </fieldset>
+              )}
               <details className="rounded-lg border border-border">
                 <Summary className="px-3 py-2.5 text-sm">Advanced</Summary>
                 <div className="space-y-3 px-3 pb-3">
                   <div className="grid gap-3 sm:grid-cols-2">
-                    {LIMIT_FIELDS.map((f) => (
+                    {advancedLimits(form.engine).map((f) => (
                       <TextField
                         key={f}
                         id={`${ids}-limit-${f}`}
@@ -292,35 +454,39 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
                       />
                     ))}
                   </div>
-                  <TextAreaField
-                    id={`${ids}-replicas`}
-                    label="Replica hosts (one per line)"
-                    value={form.replicaHosts}
-                    onChange={(v) => set("replicaHosts", v)}
-                    rows={2}
-                  />
-                  <TextAreaField
-                    id={`${ids}-filters`}
-                    label="Required filters (one db.table: column per line)"
-                    value={form.requiredFilters}
-                    onChange={(v) => set("requiredFilters", v)}
-                    rows={2}
-                    {...fieldError(`${ids}-filters-error`, shown ? problems.filters : null)}
-                  />
-                  <div>
-                    <TextAreaField
-                      id={`${ids}-values`}
-                      label="Value columns (one db.table.column per line)"
-                      value={form.valueColumns}
-                      onChange={(v) => set("valueColumns", v)}
-                      rows={2}
-                      {...fieldError(`${ids}-values-error`, shown ? problems.valueColumns : null)}
-                    />
-                    <p className="m-0 mt-1 text-xs text-text-muted">{VALUE_COLUMNS_LINE}</p>
-                  </div>
+                  {clickhouseFields && (
+                    <>
+                      <TextAreaField
+                        id={`${ids}-replicas`}
+                        label="Replica hosts (one per line)"
+                        value={form.replicaHosts}
+                        onChange={(v) => set("replicaHosts", v)}
+                        rows={2}
+                      />
+                      <TextAreaField
+                        id={`${ids}-filters`}
+                        label="Required filters (one db.table: column per line)"
+                        value={form.requiredFilters}
+                        onChange={(v) => set("requiredFilters", v)}
+                        rows={2}
+                        {...fieldError(`${ids}-filters-error`, shown ? problems.filters : null)}
+                      />
+                      <div>
+                        <TextAreaField
+                          id={`${ids}-values`}
+                          label="Value columns (one db.table.column per line)"
+                          value={form.valueColumns}
+                          onChange={(v) => set("valueColumns", v)}
+                          rows={2}
+                          {...fieldError(`${ids}-values-error`, shown ? problems.valueColumns : null)}
+                        />
+                        <p className="m-0 mt-1 text-xs text-text-muted">{VALUE_COLUMNS_LINE}</p>
+                      </div>
+                    </>
+                  )}
                   <div className="flex flex-wrap items-center gap-2">
                     <Checkbox
-                      label="Ad hoc SQL"
+                      label={promql ? "Ad hoc PromQL" : "Ad hoc SQL"}
                       checked={form.adHocSql}
                       disabled={offWhy !== null}
                       onCheckedChange={(v) => set("adHocSql", v === true)}

@@ -1279,6 +1279,69 @@ def test_windows_serving_and_restore_share_utf8_migrations(
     assert env["PYTHONIOENCODING"] == "utf-8"
 
 
+@pytest.fixture
+def no_roots(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("LOOM_JWT_SECRET", "LOOM_SEALING_SECRET", "LOOM_SEALING_KMS_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.usefixtures("no_roots")
+def test_with_auth_off_the_data_directorys_key_signs_and_seals(tmp_path: Path) -> None:
+    env = lite._server_env(Settings(_env_file=None, auth_required=False), tmp_path)
+    assert env["LOOM_JWT_SECRET"] == env["LOOM_SEALING_SECRET"] == lite.secret(tmp_path)
+
+
+@pytest.mark.usefixtures("no_roots")
+@pytest.mark.parametrize(
+    ("given", "sealing"),
+    [
+        # Auth on: a root of the operator's own, never the signing root.
+        ({"auth_required": True}, None),
+        # An operator's sealing root is the server's to read: never replaced.
+        ({"auth_required": False, "sealing_secret": "s" * 40}, None),
+        # An operator's signing root too short to be a sealing root seals nothing.
+        ({"auth_required": False, "jwt_secret": "short-operator-secret"}, None),
+        ({"auth_required": False, "jwt_secret": "j" * 40}, "j" * 40),
+    ],
+)
+def test_the_signing_root_seals_only_with_auth_off_and_no_root_of_its_own(
+    tmp_path: Path, given: dict[str, Any], sealing: str | None
+) -> None:
+    env = lite._server_env(Settings(_env_file=None, **given), tmp_path)
+    assert env.get("LOOM_SEALING_SECRET") == sealing
+
+
+def test_lites_minimum_admits_no_root_readiness_refuses() -> None:
+    """Fails when Lite hands the server, as its sealing root, a signing root that readiness
+    refuses as too short, or holds back one it accepts: Lite keeps its own copy of the
+    minimum."""
+    from server.auth import keyring, sealing
+
+    assert lite._SECRET_MIN_BYTES == keyring.MIN_HMAC_BYTES == sealing.MIN_ROOT_BYTES
+
+
+@pytest.mark.usefixtures("no_roots")
+def test_with_auth_on_and_no_sealing_root_lite_starts_no_server(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when Lite starts a server readiness refuses with a text that does not name
+    loom.key: the start stops first and names the roots that keep the saved keys opening,
+    and with them set it serves."""
+    data = tmp_path / "lite"
+    started, _, code = _lite(monkeypatch, data, health=[None], env={"LOOM_AUTH_REQUIRED": "true"})
+    assert (started, code) == ([], 2)
+    key = data / lite.SECRET_FILE
+    assert (
+        f"set LOOM_SEALING_SECRET to the value of {key} and LOOM_JWT_SECRET to a new secret "
+        "of at least 32 bytes"
+    ) in capsys.readouterr().err
+    roots = {"LOOM_SEALING_SECRET": key.read_text(), "LOOM_JWT_SECRET": "n" * 64}
+    (_, server), _, code = _lite(
+        monkeypatch, data, health=[None, None, _UP], env={"LOOM_AUTH_REQUIRED": "true", **roots}
+    )
+    assert code == 0 and server.env["LOOM_SEALING_SECRET"] == key.read_text()
+
+
 def test_windows_supervisor_uses_server_encoding_for_redirected_logs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -617,6 +617,7 @@ jobs:
           set -euo pipefail
           chart=deploy/helm/loom
           secret=$(openssl rand -hex 32)
+          sealing=$(openssl rand -hex 32)
           # Every optional object on, so each template renders at least once.
           on=(--set analyticsExport.enabled=true --set analyticsExport.bucket=ci --set analyticsExport.nameKeySecret.name=ci)
           extractor=(--set extractor.enabled=true --set secrets.extractorToken="$(openssl rand -hex 24)")
@@ -636,6 +637,8 @@ jobs:
           # alone; the Postgres cell's on all three.
           for overlays in values-eks.yaml values-kind.yaml "values-eks.yaml values-clickhouse-cloud.yaml" "values-eks.yaml values-clickhouse-cloud.yaml values-cell.yaml" "values-eks.yaml values-cell.yaml" "values-eks.yaml values-clickhouse-cloud.yaml values-cell.yaml values-cell-postgres.yaml"; do
             args=(--set secrets.jwtSecret="$secret")
+            # The EKS overlay names an existing Secret, which holds the sealing root instead.
+            [[ $overlays == *values-eks.yaml* ]] || args+=(--set secrets.sealingSecret="$sealing")
             for overlay in $overlays; do args+=(-f "$chart/$overlay"); done
             # A publish runs every web pod twice over, which the Postgres cell's connection
             # budget holds at 131 pods with the analytics export on, not its 211.
@@ -653,7 +656,7 @@ jobs:
           # exits non-zero, so the output is taken first and read after.
           refused() {
             local want=$1; shift
-            if out=$(helm template loom "$chart" -f "$chart/values-kind.yaml" --set secrets.jwtSecret="$secret" "$@" 2>&1); then
+            if out=$(helm template loom "$chart" -f "$chart/values-kind.yaml" --set secrets.jwtSecret="$secret" --set secrets.sealingSecret="$sealing" "$@" 2>&1); then
               echo "the chart accepted $*"; exit 1
             fi
             grep -qF "$want" <<<"$out" || { echo "unexpected refusal for $*: $out"; exit 1; }
@@ -698,7 +701,7 @@ jobs:
           # An existing claim needs its name.
           refused "cache.volume existingClaim needs cache.existingClaim" --set cache.volume=existingClaim
           # A workers existing claim needs no claim size: the template it replaces is not rendered.
-          render() { helm template loom "$chart" -f "$chart/values-kind.yaml" --set secrets.jwtSecret="$secret" "$@"; }
+          render() { helm template loom "$chart" -f "$chart/values-kind.yaml" --set secrets.jwtSecret="$secret" --set secrets.sealingSecret="$sealing" "$@"; }
           count() { grep -c -e "$1" <<<"$2" || true; }
           render --set workers.enabled=true --set workers.claim.size= --set workers.claim.existingClaim=ci-workers >/dev/null || { echo "a workers existing claim still requires claim.size"; exit 1; }
           # A ReadWriteOnce claim serves one pod: the server's three replicas, an autoscaled
@@ -796,7 +799,8 @@ jobs:
           echo "an existing claim renders as expected"
           # A value `--set` types as a number is compared in its string form. A digits-only
           # Secret name is a legal name, and trustedProxies is a string; neither aborts the render.
-          if ! render --set secrets.existingSecret=12345 >/dev/null 2>"$RUNNER_TEMP/render.err"; then
+          # The sealing root lives in the existing Secret, so the render sets none.
+          if ! render --set secrets.existingSecret=12345 --set secrets.sealingSecret= >/dev/null 2>"$RUNNER_TEMP/render.err"; then
             echo "a numeric secrets.existingSecret does not render: $(cat "$RUNNER_TEMP/render.err")"; exit 1
           fi
           if ! out=$(render --set ingress.enabled=true --set trustedProxies=10 2>&1); then
@@ -1030,6 +1034,7 @@ jobs:
       LOOM_CH_SECURE: "false"
       LOOM_AUTH_REQUIRED: "false"
       LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
       # The caller the acting-for cases send `X-Loom-On-Behalf-Of` as, as the development
       # server trusts it (tests/integration/test_whoami.py).
       LOOM_TRUSTED_CALLERS: gateway
@@ -1054,6 +1059,9 @@ jobs:
       LOOM_MEMORY_WEBHOOK_ALLOW_HTTP: "true"
       LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS: "127.0.0.1"
       LOOM_MEMORY_WEBHOOK_REFRESH_SECONDS: "1"
+      # The read parity test registers a live source on this job's ClickHouse, on the
+      # loopback address (tests/integration/test_read_op_parity.py).
+      LOOM_LIVE_PRIVATE_HOSTS: "127.0.0.1"
       # A pure web replica: tests that exercise a worker call its `run_pass`
       # in-process against their own namespace. A live supervisor's workers
       # have no namespace filter and would drain those tests' rows.
@@ -1336,6 +1344,7 @@ jobs:
           tests/integration/test_analysis_isolation.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
+          tests/integration/test_token_toolset.py
           tests/integration/_sdk_handoff_ci.py
           tests/integration/test_onboard_tenant.py
           tests/integration/test_session_briefs.py
@@ -1457,6 +1466,7 @@ jobs:
       LOOM_CH_SECURE: "false"
       LOOM_AUTH_REQUIRED: "false"
       LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
       LOOM_TRUSTED_CALLERS: gateway
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
@@ -1468,6 +1478,7 @@ jobs:
       LOOM_MEMORY_WEBHOOK_ALLOW_HTTP: "true"
       LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS: "127.0.0.1"
       LOOM_MEMORY_WEBHOOK_REFRESH_SECONDS: "1"
+      LOOM_LIVE_PRIVATE_HOSTS: "127.0.0.1"
       LOOM_BACKGROUND_WORKERS: "off"
       LOOM_INSTANCE_LABEL: "ci:integration"
       LOOM_CODE_ORG: ci
@@ -1611,6 +1622,7 @@ jobs:
       LOOM_CH_SECURE: "false"
       LOOM_AUTH_REQUIRED: "false"
       LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       LOOM_BASE_URL: http://localhost:7777
       LOOM_EMBEDDING_MODEL: fake-ngram-1024
@@ -1775,6 +1787,7 @@ jobs:
           tests/integration/test_revocation_deltas_pg.py
           tests/integration/test_upstream_draw_fleet.py
           tests/integration/test_broker_fleet.py
+          tests/integration/test_live_postgres.py
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_pg_lanes.py
@@ -2411,6 +2424,7 @@ jobs:
       LOOM_CH_SECURE: "false"
       LOOM_AUTH_REQUIRED: "true"
       LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
       LOOM_BASE_URL: http://localhost:7777
@@ -2586,14 +2600,15 @@ jobs:
       # target branch's tip can carry a newer migration by the time the run starts.
       - name: Mixed-version gate
         run: python scripts/gates/mixed_version.py --require --base HEAD~1
-      # v1.3.0 checks the analyst version before probing retired relations. Head creates
-      # the schema here (--schema-from-head): v1.3.0's migrations set the block-number
-      # columns with MODIFY SETTING, which the resolved ClickHouse release can refuse, and
-      # a published tag cannot change. The step checks that the published build serves
-      # beside head on head's schema, not that it installs on an empty ClickHouse or that
-      # head migrates a schema the published build created.
+      # v1.5.0 is the oldest release head serves beside: it seals stored values under the
+      # sealing root, which head alone opens them under, and the gate gives every build
+      # the same one. Head creates the schema here (--schema-from-head): the published
+      # migrations set the block-number columns with MODIFY SETTING, which the resolved
+      # ClickHouse release can refuse, and a published tag cannot change. The step checks
+      # that the published build serves beside head on head's schema, not that it installs
+      # on an empty ClickHouse or that head migrates a schema the published build created.
       - name: Published build event-view compatibility
-        run: python scripts/gates/mixed_version.py --require --base 47b479dcdae4c089aef2690428fa4c9a8f54554c --schema-from-head
+        run: python scripts/gates/mixed_version.py --require --base v1.5.0 --schema-from-head
 
   sdk-rust:
     needs: validate-ref

@@ -57,7 +57,7 @@ def register_bot_cli(sub: Any) -> None:
         "--issuer", default="", help="CI trust: the platform's OIDC issuer (https)"
     )
     p_create.add_argument(
-        "--audience", default="", help="CI trust: the audience its token must name"
+        "--audience", default="", help="CI trust: the OIDC audience its token must name"
     )
     p_create.add_argument(
         "--claim",
@@ -124,6 +124,11 @@ def register_bot_cli(sub: Any) -> None:
         "bot's roles",
     )
     p_create.add_argument(
+        "--require-audience",
+        action="store_true",
+        help="Answer audience: refuse this bot's calls that answer content and name no audience",
+    )
+    p_create.add_argument(
         "--delegation",
         choices=["consented"],
         default="",
@@ -146,6 +151,14 @@ def register_bot_cli(sub: Any) -> None:
         metavar="LABEL",
         help="An identity label a namespace admin may map, on a mirrored source, to "
         f"principals its lists name (repeatable, at most {READS_AS_MAX_LABELS})",
+    )
+    p_create.add_argument(
+        "--audience-groups",
+        action="append",
+        default=[],
+        metavar="GROUP",
+        help="Group audience: a group whose membership this bot may check with "
+        "identity.members_in; repeatable",
     )
     p_create.add_argument(
         "--replace",
@@ -205,9 +218,11 @@ def _cmd_create(args: argparse.Namespace) -> int:
             grants_only=args.grants_only is not None,
             grants_only_max_role=args.grants_only or "viewer",
             acting_for=args.acting_for,
+            require_audience=args.require_audience,
             delegation=args.delegation,
             redirect_uris=args.redirect_uri,
             reads_as=args.reads_as,
+            audience_groups=args.audience_groups,
         )
     except (OSError, ValueError) as e:
         return _fail(str(e))
@@ -258,6 +273,8 @@ def _cmd_create(args: argparse.Namespace) -> int:
             print(f"  delegation: {bot['delegation']}, back to {', '.join(bot['redirect_uris'])}")
         if bot["reads_as"]:
             print(f"  labels: {', '.join(bot['reads_as'])}")
+        if bot["audience_groups"]:
+            print(f"  audience groups: {', '.join(bot['audience_groups'])}")
         if replaced is not None:
             # A key rotation says what it cut; a delegating bot opens new tokens itself.
             again = (
@@ -295,8 +312,10 @@ def _cmd_list(args: argparse.Namespace) -> int:
             row_flags = bot_flags.from_row(r)
             flags = bot_flags.label(row_flags)
             labels = ", ".join(row_flags.reads_as)
+            groups = ", ".join(row_flags.audience_groups)
             shown = " + ".join(proofs) + limit + (f"  {flags}" if flags else "")
             shown += f"  labels: {labels}" if labels else ""
+            shown += f"  audience groups: {groups}" if groups else ""
             print(f"  {r['name']:<24} {state:<8} {r['org']:<16} {roles:<40} {shown}")
         return 0
 

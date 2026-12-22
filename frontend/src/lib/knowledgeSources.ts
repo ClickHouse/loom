@@ -31,6 +31,28 @@ export interface HeldDocument {
   content_sha256: string;
 }
 
+/** The purge of a rolling source's copies after its credential was revoked. The counts are
+ *  the server's once the purge is done (0 before, and for a mirrored source to anyone but a
+ *  namespace admin). */
+export interface KnowledgeSourceRevocation {
+  state: "pending" | "done" | "not_rolling" | "cancelled";
+  learned_at: string;
+  due_by: string;
+  done_at?: string;
+  removed?: number;
+  purged?: number;
+  deferred?: number;
+  /** The holds that defer copies ("H-7"), to a namespace admin; null for anyone else. */
+  hold_ids?: string[] | null;
+}
+
+/** A source the list no longer shows (a connected source whose account was disconnected)
+ *  whose copies are being purged after a revocation of its credential. */
+export interface KnowledgeSourceRevoked {
+  name: string;
+  revocation: KnowledgeSourceRevocation;
+}
+
 /** A source's sync state: a request waiting for the worker, and what its last turn did. */
 export interface KnowledgeSourceSync {
   /** When `sync_now` asked for a pass the worker has not run yet; "" = none waiting. */
@@ -124,6 +146,9 @@ export interface KnowledgeSourceSync {
    *  at their window's end, a day before it, with none derived again, since the source
    *  began rolling. Absent from an older server. */
   purged_unrederived?: number;
+  /** The purge a revocation of a rolling source's credential started; null or absent when
+   *  none was started, and from an older server. */
+  revocation?: KnowledgeSourceRevocation | null;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -271,6 +296,42 @@ export interface AccessRule {
   permission_lag_bound_s?: number | null;
   /** The source's own bound is above the deployment's cap, which reads apply instead. */
   capped?: boolean;
+}
+
+/** One team of a tracker source of team or workspace items, as its sync turns left it. */
+export interface KnowledgeSourceTeam {
+  id: string;
+  key: string;
+  name: string;
+  /** ok, private_withheld, not_visible or archived. */
+  status: string;
+  /** Whether its copies go to the privacy removal: a private team, or a not_visible one
+   *  taken as private. */
+  private: boolean;
+  /** A private team's issues left out at its last full listing; null before one. */
+  withheld?: number | null;
+  /** The copies the source holds of the team's issues; null to a caller shown its name alone. */
+  documents?: number | null;
+}
+
+const TEAM_STATUS_WORDS: Record<string, string> = {
+  ok: "Read",
+  archived: "Archived; its issues are still read",
+  private_withheld: "Private: its issues are left out",
+  not_visible: "Not visible to the key: its copies stay",
+};
+
+/** One team's line in a source's details: its status in words, then its counts. A team the
+ *  key no longer sees is taken as private when `private` says so, and its copies go. */
+export function teamLine(t: KnowledgeSourceTeam): string {
+  const words =
+    t.status === "not_visible" && t.private
+      ? "Not visible to the key: taken as private; its copies are removed"
+      : (TEAM_STATUS_WORDS[t.status] ?? t.status);
+  const parts = [words];
+  if (t.documents != null) parts.push(`${fmtInt(t.documents)} ${t.documents === 1 ? "copy" : "copies"}`);
+  if (t.withheld != null) parts.push(`${fmtInt(t.withheld)} ${t.withheld === 1 ? "issue" : "issues"} withheld`);
+  return parts.join("; ");
 }
 
 /** One channel of a slack source, as list, inspect, a check and a probe answer it. */
@@ -546,13 +607,18 @@ export interface KnowledgeSource {
   /** What the source reads, one object per item with its `type`; absent from an older
    *  server. */
   items?: Record<string, unknown>[];
-  /** The file kinds a gdrive source reads; absent from an older server. */
+  /** The file kinds a gdrive source reads, or the data sets a tracker source's teams read
+   *  between them; absent from an older server. */
   include?: string[];
   /** A slack source's channels, its days of earlier threads and the notice to post in
    *  them; absent on any other source and from an older server. */
   channels?: KnowledgeSourceChannel[];
   /** A slack source's follow item; null without one, absent from an older server. */
   follow?: KnowledgeSourceFollow | null;
+  /** A tracker source's teams, in name order, as far as the caller is shown them, and how
+   *  many in all; absent on any other source. */
+  teams?: KnowledgeSourceTeam[];
+  teams_total?: number;
   backfill_days?: number | null;
   /** The backfill window in days, or the source retention when shorter, which counts back
    *  from today, not from a channel's `read_from`; each channel's `read_floor` is the day it
@@ -936,6 +1002,9 @@ export interface KnowledgeSourceList {
    *  within seven days, how many are silent and how many have withheld copies; absent
    *  from an older server. */
   copy_counts?: CopyCounts;
+  /** The purges of sources `sources` no longer lists, while they run; absent from an
+   *  older server. */
+  revoked_sources?: KnowledgeSourceRevoked[];
 }
 
 export interface CopyCounts {
@@ -984,6 +1053,33 @@ export function silentLine(sync: KnowledgeSourceSync, createdAt: string, now: Da
   const since = parseChTime(sync.verified_at) ?? parseChTime(createdAt);
   const days = since ? Math.max(Math.floor((now.getTime() - since.getTime()) / 86_400_000), 1) : 1;
   return `Not verified for ${days} ${days === 1 ? "day" : "days"}`;
+}
+
+/** What a source's row says of the purge a credential revocation started: when it is
+ *  due while it runs, when it ended, and the copies a legal hold defers with the holds an
+ *  admin is shown. "" when none was started, for a source that was not rolling, whose
+ *  copies are retired as any revoked source's are, and for a purge cancelled because the
+ *  source read its upstream again. */
+export function revocationLine(sync: Pick<KnowledgeSourceSync, "revocation">): string {
+  const r = sync.revocation;
+  if (!r) return "";
+  if (r.state === "pending") return `Purging after revocation, due ${listTimeTitle(r.due_by)}`;
+  if (r.state !== "done") return "";
+  const purged = `Purged ${listTimeTitle(r.done_at)}`;
+  const deferred = r.deferred ?? 0;
+  if (deferred <= 0) return purged;
+  const ids = r.hold_ids ?? [];
+  const holds = ids.length ? `${ids.length === 1 ? "hold" : "holds"} ${ids.join(", ")}` : "legal holds";
+  return `${purged}; ${deferred} ${deferred === 1 ? "copy" : "copies"} deferred by ${holds}`;
+}
+
+/** What the list says of each source it no longer shows whose copies a revocation purges:
+ *  "<name>: Purging after revocation, due <time>"; [] for none and from an older server. */
+export function revokedSourceLines(revoked: KnowledgeSourceRevoked[] | null | undefined): string[] {
+  return (revoked ?? []).flatMap((r) => {
+    const line = revocationLine(r);
+    return line ? [`${r.name}: ${line}`] : [];
+  });
 }
 
 /** What an assigned source's access counts say to a namespace admin, as `loom knowledge
@@ -1411,6 +1507,7 @@ export function evidenceWords(
  *  label, since stored ones may predate the Zoom-only provider. */
 const KIND_LABEL: Record<string, string> = {
   ...PROVIDER_LABELS,
+  github: "GitHub issues",
   recording: "meeting transcripts",
   slack: "Slack channels",
   mcp: "worker source",
@@ -1429,6 +1526,8 @@ export const ITEM_LABELS: Record<string, string> = {
   page: "Page",
   database: "Database",
   project: "Project",
+  team: "Team",
+  workspace: "Whole workspace",
   channel: "Channel",
   name_contains: "name contains",
   kinds: "file types",
@@ -1457,6 +1556,7 @@ export function sourceItemText(item: Record<string, unknown>): string {
 /** The credential field's label for a kind, in the add and rotate forms. */
 const CREDENTIAL_LABEL: Record<string, string> = {
   gdrive: "Service account key (JSON; stored encrypted, never shown again)",
+  github: "GitHub App credential (JSON: app_id, installation_id, private_key; stored encrypted, never shown again)",
   linear: "Read-only API key (stored encrypted, never shown again)",
   notion: "Integration token (stored encrypted, never shown again)",
   recording: "Read-only credential (JSON; stored encrypted, never shown again)",
@@ -1465,6 +1565,13 @@ const CREDENTIAL_LABEL: Record<string, string> = {
 
 export function credentialLabel(kind: string): string {
   return CREDENTIAL_LABEL[kind] ?? "Credential (stored encrypted, never shown again)";
+}
+
+/** The rotate form's credential label: its one field takes a tracker source's either form. */
+export function rotateCredentialLabel(kind: string): string {
+  return kind === "linear"
+    ? 'Read-only API key, or an app\'s {"client_id", "client_secret"} as JSON (stored encrypted, never shown again)'
+    : credentialLabel(kind);
 }
 
 export type SyncTone = "ok" | "warn" | "danger" | "muted";
@@ -1590,6 +1697,7 @@ export const RETENTION_KINDS: readonly string[] = ["recording", "gdrive", "notio
 
 /** Each kind by its product's name, as the server's refusals name it. */
 const PRODUCT_NAMES: Record<string, string> = {
+  github: "GitHub",
   recording: "Zoom",
   slack: "Slack",
   gdrive: "Google Drive",
@@ -1620,6 +1728,7 @@ export const PRIVACY_AND_RETENTION = "Privacy and retention…";
 /** How long a source with no retention of its own keeps its documents, after "kept",
  *  by kind; the SDK's `loom sources show` prints the same (`cli_sources.KEPT_WHILE`, tests/unit/test_source_retention_words.py). */
 export const KEPT_WHILE: Record<string, string> = {
+  github: "until someone deletes them in Loom",
   recording: "until someone deletes them in Loom",
   gdrive: "while Drive has them",
   slack: "while Slack has them",
@@ -2449,8 +2558,8 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
   },
   linear: {
     about:
-      "The documents of a project tracker's projects. Paste a read-only API key of an account that sees the projects; Loom checks the key and the projects before anything is stored.",
-    reads: "The key reads the projects",
+      "A project tracker's projects' documents, or its teams' issues with their comments, projects, project updates and project documents. Paste a read-only API key of an account that sees them, or an app's client credentials; Loom checks the credential, and the projects or teams, before anything is stored. A private team's issues are left out.",
+    reads: "The credential reads the projects",
     noCredential: "Paste the read-only API key.",
   },
   notion: {
@@ -2611,6 +2720,40 @@ export function addFileType(text: string, value: string): string {
   return typed ? `${typed}, ${type.pattern}` : type.pattern;
 }
 
+/** What a tracker source reads: its projects' documents, or teams or the whole workspace. */
+export const LINEAR_SCOPE_OPTIONS = [
+  { value: "projects", label: "Projects", hint: "The documents of each project named" },
+  { value: "teams", label: "Teams", hint: "The issues of each team named, and what it names beside them" },
+  { value: "workspace", label: "Whole workspace", hint: "Every team the key sees" },
+] as const;
+export type LinearScope = (typeof LINEAR_SCOPE_OPTIONS)[number]["value"];
+
+/** How a shared tracker source signs in: an API key, or an app's client credentials, whose
+ *  read-only token the server mints and never stores. */
+export const LINEAR_CREDENTIAL_OPTIONS = [
+  { value: "key", label: "API key" },
+  { value: "app", label: "App client credentials" },
+] as const;
+export type LinearCredential = (typeof LINEAR_CREDENTIAL_OPTIONS)[number]["value"];
+
+/** The data sets a tracker team or workspace item takes (the server's LINEAR_DATA_SETS),
+ *  with the words the form shows. Customer requests are offered on a restricted namespace
+ *  alone. */
+export const LINEAR_DATA_SETS = [
+  { value: "issues", label: "Issues and their comments" },
+  { value: "projects", label: "Projects" },
+  { value: "project_updates", label: "Project updates" },
+  { value: "documents", label: "Project documents" },
+  { value: "customer_requests", label: "Customer requests" },
+] as const;
+
+/** The data sets a team or workspace item reads unless its form says otherwise: the server's
+ *  LINEAR_DEFAULT_INCLUDE, every one but customer requests. */
+export const LINEAR_DEFAULT_INCLUDE = ["issues", "projects", "project_updates", "documents"] as const;
+
+/** A tracker source's team items, at most: the server's MAX_TEAMS. */
+export const MAX_TEAMS = 100;
+
 /** Each kind's id fields live side by side, so switching the kind keeps them; only the
  *  chosen kind's are sent, and the credential is cleared. `credentialMode` is the account:
  *  `worker` is a worker subject's connection, whose fields are an `AssignmentDraft` and
@@ -2628,6 +2771,12 @@ export interface SourceForm {
   fileTypes: string;
   /** linear: project ids (UUIDs). */
   projects: string;
+  /** linear, shared credential: what the source reads (projects, teams or the workspace). */
+  linearScope: LinearScope;
+  /** linear, teams: team keys (ENG) or team ids, one per line or comma-separated. */
+  teams: string;
+  /** linear, teams or workspace: the data sets each item reads, in LINEAR_DATA_SETS order. */
+  linearInclude: string[];
   /** notion: page ids and database ids, or their links. */
   pages: string;
   databases: string;
@@ -2651,6 +2800,11 @@ export interface SourceForm {
   followExclude: string;
   /** Held in the dialog only: sent with add, never shown back. */
   credential: string;
+  /** linear, shared credential: an API key in `credential`, or an app's client id and
+   *  secret, sent as one JSON credential and held as `credential` is. */
+  linearCredential: LinearCredential;
+  clientId: string;
+  clientSecret: string;
   /** Shared credential only: whether decisions are mined from the documents. */
   mineDecisions: boolean;
   /** Shared credential only: the repository its documents describe (`repoValue`); "" none. */
@@ -2671,6 +2825,110 @@ export interface SourceForm {
   followStore: boolean;
 }
 
+/** Whether the form adds a tracker source of team or workspace items: a shared one. */
+export function linearTeams(f: SourceForm): boolean {
+  return f.kind === "linear" && f.credentialMode === "shared" && f.linearScope !== "projects";
+}
+
+/** Whether the form sends an app's client credentials: a shared tracker source whose
+ *  credential is the app's. */
+export function linearApp(f: SourceForm): boolean {
+  return f.kind === "linear" && f.credentialMode === "shared" && f.linearCredential === "app";
+}
+
+/** The credential an add sends: the one typed, or an app's client id and secret as the JSON
+ *  object the server reads. */
+export function sourceCredential(f: SourceForm): string {
+  return linearApp(f)
+    ? JSON.stringify({ client_id: f.clientId.trim(), client_secret: f.clientSecret.trim() })
+    : f.credential.trim();
+}
+
+/** Every credential field of the form, empty: what a switch of kind or account clears. */
+export const CLEARED_CREDENTIAL = { credential: "", clientId: "", clientSecret: "" } as const;
+
+/** A tracker form's data sets with `set` ticked or unticked, in LINEAR_DATA_SETS order. */
+export function toggleLinearInclude(include: readonly string[], set: string): string[] {
+  const next = include.includes(set) ? include.filter((d) => d !== set) : [...include, set];
+  return LINEAR_DATA_SETS.map((o) => o.value).filter((v) => next.includes(v));
+}
+
+/** The team keys and ids typed: an id lower-cased, a key upper-cased, as the server stores
+ *  them; duplicates dropped. */
+export function teamRefs(text: string): string[] {
+  return pieces(text, ANY_SPACE, (p) => (TRACKER_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p.toUpperCase()));
+}
+
+/** The team or workspace items a tracker form sends, each with its data sets unless they
+ *  are the default ones. */
+export function linearItems(f: SourceForm): Record<string, unknown>[] {
+  const include =
+    f.linearInclude.join(",") === LINEAR_DEFAULT_INCLUDE.join(",") ? {} : { include: [...f.linearInclude] };
+  if (f.linearScope === "workspace") return [{ type: "workspace", ...include }];
+  return teamRefs(f.teams).map((ref) =>
+    TRACKER_ID_RE.test(ref) ? { type: "team", id: ref, ...include } : { type: "team", key: ref, ...include },
+  );
+}
+
+/** Whether a source's item is a tracker team or the workspace, whose data sets the edit
+ *  dialog changes in place. */
+export function isTrackerItem(item: Record<string, unknown>): boolean {
+  return item.type === "team" || item.type === "workspace";
+}
+
+/** A tracker source's data sets by the names the form shows them, in the order given; a
+ *  value this build does not know is shown as it is. */
+export function linearDataSetNames(sets: readonly string[]): string {
+  return sets.map((d) => LINEAR_DATA_SETS.find((o) => o.value === d)?.label ?? d).join(", ");
+}
+
+/** A tracker item's data sets as the server reads them: its `include`, else the default. */
+export function trackerItemSets(item: Record<string, unknown>): string[] {
+  const raw = item.include;
+  return Array.isArray(raw) ? raw.filter((d): d is string => typeof d === "string") : [...LINEAR_DEFAULT_INCLUDE];
+}
+
+/** A tracker item's row in the edit dialog: the team's name and key as the source's teams
+ *  answer them, else the stored item without its data sets. */
+export function trackerItemText(item: Record<string, unknown>, teams: readonly KnowledgeSourceTeam[] = []): string {
+  if (item.type === "workspace") return "Whole workspace";
+  const team = teams.find((t) => t.id === item.id);
+  if (team) return `Team ${team.name} (${team.key})`;
+  const { include: _, ...rest } = item;
+  return sourceItemText(rest);
+}
+
+/** The tracker items whose data sets `sets` (by row) changes, as an update's `add_items`
+ *  sends them: each with its whole `include`, which replaces the held one. A row selected
+ *  for removal is left out, and so are customer requests on a place read as `standard`,
+ *  where the server refuses them; while the place is unread, a held set stays. */
+export function trackerSetChanges(
+  items: readonly Record<string, unknown>[],
+  sets: Readonly<Record<number, readonly string[]>>,
+  removed: readonly number[],
+  standard: boolean,
+): Record<string, unknown>[] {
+  return items.flatMap((item, index) => {
+    const next = sets[index];
+    if (!isTrackerItem(item) || removed.includes(index) || next === undefined) return [];
+    if (next.join(",") === trackerItemSets(item).join(",")) return [];
+    return [{ ...item, include: next.filter((d) => !standard || d !== "customer_requests") }];
+  });
+}
+
+function linearTeamProblems(f: SourceForm): string[] {
+  const problems: string[] = [];
+  if (f.linearScope === "teams") {
+    const refs = teamRefs(f.teams);
+    if (refs.length === 0) problems.push("Add at least one team.");
+    if (refs.length > MAX_TEAMS) problems.push(`At most ${MAX_TEAMS} teams.`);
+    const bad = refs.filter((r) => !TRACKER_ID_RE.test(r) && !TEAM_KEY_RE.test(r));
+    if (bad.length > 0) problems.push(`Not a team key or id: ${bad.join(", ")}.`);
+  }
+  if (f.linearInclude.length === 0) problems.push("Pick at least one data set.");
+  return problems;
+}
+
 export function emptySourceForm(): SourceForm {
   return {
     name: "",
@@ -2681,6 +2939,9 @@ export function emptySourceForm(): SourceForm {
     folders: "",
     fileTypes: DEFAULT_FILE_TYPES,
     projects: "",
+    linearScope: "projects",
+    teams: "",
+    linearInclude: [...LINEAR_DEFAULT_INCLUDE],
     pages: "",
     databases: "",
     meetings: "",
@@ -2694,6 +2955,9 @@ export function emptySourceForm(): SourceForm {
     followInclude: "",
     followExclude: "",
     credential: "",
+    linearCredential: "key",
+    clientId: "",
+    clientSecret: "",
     mineDecisions: true,
     repo: "",
     authorTags: "default",
@@ -2710,7 +2974,9 @@ export function emptySourceForm(): SourceForm {
 // off until the server would read the config; the server checks them again.
 const NAME_RE = /^[a-z][a-z0-9_-]{1,31}$/;
 const FOLDER_ID_RE = /^[A-Za-z0-9_-]{10,128}$/;
-const PROJECT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// A tracker project's or team's id (the server's TRACKER_ID_RE).
+const TRACKER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const TEAM_KEY_RE = /^[A-Z0-9_-]{1,16}$/;
 const PAGE_ID_RE = /^[0-9a-f]{32}$/;
 const MEETING_ID_RE = /^[0-9]{9,12}$/;
 // Each kind takes 1 to 20 ids; a page store's pages and databases count together.
@@ -2742,7 +3008,7 @@ export function folderIds(text: string): string[] {
 /** Project ids, lower-cased as the server stores them; any other piece (a pasted link)
  *  is kept as typed, so the form can name it. */
 export function projectIds(text: string): string[] {
-  return pieces(text, ANY_SPACE, (p) => (PROJECT_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p));
+  return pieces(text, ANY_SPACE, (p) => (TRACKER_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p));
 }
 
 /** A bare id (dashed or not), a peek link's `p=` (pages field), or the 32 hex digits ending
@@ -3001,6 +3267,7 @@ export function sourceLinkProblems(kind: string, links: string[]): string[] {
 
 function configProblems(f: SourceForm): string[] {
   if (f.kind === "slack") return slackProblems(f);
+  if (linearTeams(f)) return linearTeamProblems(f);
   if (f.inputMode === "links" && f.kind !== "recording") {
     const links = sourceLinks(f.links);
     const problems = links.length ? [] : ["Paste at least one content link."];
@@ -3017,7 +3284,7 @@ function configProblems(f: SourceForm): string[] {
       return problems;
     }
     case "linear":
-      return idProblems(projectIds(f.projects), PROJECT_ID_RE, "project", "a project id (a UUID)");
+      return idProblems(projectIds(f.projects), TRACKER_ID_RE, "project", "a project id (a UUID)");
     case "notion": {
       const pages = pageIds(f.pages);
       const databases = databaseIds(f.databases);
@@ -3052,7 +3319,9 @@ export function sourceFormProblems(f: SourceForm): string[] {
   if (name) problems.push(name);
   problems.push(...configProblems(f));
   const credential = f.credential.trim();
-  if (f.credentialMode === "shared" && !credential) problems.push(KIND_FORM[f.kind].noCredential);
+  if (linearApp(f)) {
+    if (!f.clientId.trim() || !f.clientSecret.trim()) problems.push("Paste the app's client ID and client secret.");
+  } else if (f.credentialMode === "shared" && !credential) problems.push(KIND_FORM[f.kind].noCredential);
   else if (f.kind === "slack" && !credential.startsWith("xoxb-"))
     problems.push("Paste a bot token: it starts with xoxb-.");
   if (formRetention(f)) {
@@ -3110,6 +3379,7 @@ export function sourceFormTouched(f: SourceForm): boolean {
     f.links,
     f.folders,
     f.projects,
+    f.teams,
     f.pages,
     f.databases,
     f.meetings,
@@ -3117,6 +3387,8 @@ export function sourceFormTouched(f: SourceForm): boolean {
     f.followInclude,
     f.followExclude,
     f.credential,
+    f.clientId,
+    f.clientSecret,
   ].some((v) => v !== "");
 }
 
@@ -3174,17 +3446,19 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
     namespace,
     name: normalisedName(f.name),
     kind: f.kind,
-    ...(f.inputMode === "links" && f.kind !== "recording"
-      ? {
-          links: sourceLinks(f.links),
-          ...(f.kind === "gdrive" ? { include: parseFileTypes(f.fileTypes).include } : {}),
-        }
-      : { config: sourceConfig(f) }),
+    ...(linearTeams(f)
+      ? { items: linearItems(f) }
+      : f.inputMode === "links" && f.kind !== "recording"
+        ? {
+            links: sourceLinks(f.links),
+            ...(f.kind === "gdrive" ? { include: parseFileTypes(f.fileTypes).include } : {}),
+          }
+        : { config: sourceConfig(f) }),
     ...(f.credentialMode === "connected"
       ? { credential_mode: "connected" as const }
       : // On is the server's default, so only off is sent; no repository is its default too.
         {
-          credential: f.credential.trim(),
+          credential: sourceCredential(f),
           ...(f.mineDecisions ? {} : { mine_decisions: false }),
           ...(f.repo ? { repo: f.repo } : {}),
           ...addKindOptions(f),

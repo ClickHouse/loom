@@ -274,7 +274,7 @@ def _doctor_keyring_check(settings: Any) -> tuple[str, str, str]:
         problems.append("LOOM_JWT_SECRET here is not the root the keyring was recorded under")
     if st["unsealable"]:
         kids = ", ".join(st["unsealable"])
-        if secrets_at_rest.sealing_state()[0] == "unavailable":
+        if secrets_at_rest.sealing_state() == "unavailable":
             problems.append(f"{kids} open once the key manager unwraps the sealing root")
         else:
             problems.append(f"{kids} do not unseal with {secrets_at_rest.root_names()}")
@@ -304,26 +304,24 @@ def _sealing_line(grade: str, detail: str) -> tuple[str, str, str]:
 
 def _doctor_sealing_config_check() -> tuple[str, str, str] | None:
     """The `sealing_root` outcomes that need no ClickHouse: a configuration readiness refuses
-    fails and an unset root warns; None for a root readiness accepts."""
+    fails (an auth-on server with no root among them) and an unset root with auth off warns;
+    None for a root readiness accepts."""
     from server.auth import sealing
     from server.core import secrets_at_rest
 
     if refusal := sealing.configuration_refusal():
         return _sealing_line(FAIL, refusal)
     if not secrets_at_rest.configured():
-        return _sealing_line(
-            WARN,
-            "no sealing root is set: stored credentials are sealed under LOOM_JWT_SECRET; "
-            f"set one in two rolls: {secrets_at_rest.FIRST_SET}",
-        )
+        return _sealing_line(WARN, secrets_at_rest.NO_ROOT_TEXT)
     return None
 
 
 def _doctor_sealing_check() -> tuple[str, str, str]:
-    """The `sealing_root` doctor line: a configuration readiness refuses or a key manager
-    that does not unwrap the root fails; an unset root, or stored values still under an
-    older root (counted by root, at most `_SCAN_MAX` of them), warn. Every outcome ends
-    with the line saying tracker feed credentials are not checked."""
+    """The `sealing_root` doctor line: a configuration readiness refuses (an auth-on server
+    with no root among them) or a key manager that does not unwrap the root fails; stored
+    values still under the previous root or under none (counted by root, at most
+    `_SCAN_MAX` of them) warn. With auth off and no root, nothing is stored. Every outcome
+    ends with the line saying tracker feed credentials are not checked."""
     import asyncio
 
     from server.auth import sealing
@@ -341,7 +339,7 @@ def _doctor_sealing_check() -> tuple[str, str, str]:
                 client, org_free=reads("loom doctor counts sealed values"), check_authority=True
             )
             await sealing.unwrap_once()
-            if secrets_at_rest.sealing_state()[0] != "ready":
+            if secrets_at_rest.sealing_state() != "ready":
                 return None
             return await secrets_cli.stored_roots(client)
         finally:

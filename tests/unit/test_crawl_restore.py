@@ -35,9 +35,9 @@ class _HistoryWorld:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
-            settings, "jwt_secret", "first-root-sealing-secret-which-is-long-enough"
+            settings, "sealing_secret", "first-root-sealing-secret-which-is-long-enough"
         )
-        monkeypatch.setattr(settings, "jwt_secret_previous", "")
+        monkeypatch.setattr(settings, "sealing_secret_previous", "")
         self.queries = 0
         self.sources: list[dict[str, Any]] = []
         self.retirements: list[dict[str, Any]] = []

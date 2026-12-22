@@ -220,6 +220,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "erasure.status",
         # Audit + cost dashboards.
         "audit.list",
+        # A paged browse of read receipts: an admin reads them on the dashboard or with
+        # the CLI. A placement for the browse, not an access rule.
+        "audit.reads",
         "cost.summary",
         "ops.health",
         # The repair queue of failed projections: an org-wide operator view that carries
@@ -483,7 +486,7 @@ _MCP_ATOMIC_OPS: frozenset[str] = frozenset(
 # keeps this order, with `loom_op` last. It joins any curated roster, and `core+context`
 # and `coding+context` keep their parent's tools and route writes by role.
 CONTEXT_TOOLSET = "context"
-_MCP_CONTEXT_OPS: tuple[str, ...] = ("search.query", "knowledge.get")
+_MCP_CONTEXT_OPS: tuple[str, ...] = ("search.query", "knowledge.get", "live.query")
 # The toolsets whose `loom_op` routes read ops only: a connection routes writes when any
 # part of its toolset is not one of them.
 READ_ONLY_TOOLSETS: frozenset[str] = frozenset({"readonly", CONTEXT_TOOLSET})
@@ -822,6 +825,11 @@ def canonical_toolset(toolset: str | None) -> str:
     """The value as the listing names it: parts lower-cased, de-duplicated,
     joined with `+` (`Coding+Tracker+coding` → `coding+tracker`)."""
     return "+".join(toolset_parts(toolset))
+
+
+# The longest toolset value a token mint takes: a union of every curated roster is shorter.
+# not a setting: the input bound of a token's `toolset`
+TOOLSET_MAX_CHARS = 64
 
 
 def is_curated(toolset: str) -> bool:

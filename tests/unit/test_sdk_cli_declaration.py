@@ -480,7 +480,7 @@ _NO_JSON = {
     "memory search": "runs as `call memory.search`",
     "login": "signs in and prints no op's answer",
     "logout": "signs out and prints no op's answer",
-    "whoami": "prints the stored session as JSON",
+    "whoami": "prints the server's answer as JSON, with the credential and server it asked",
     "token create": "an account route, printed as JSON",
     "token list": "an account route, printed as JSON",
     "token revoke": "an account route, printed as JSON",

@@ -151,6 +151,8 @@ Every target below exists in the [`Makefile`](../../Makefile).
 | `make bench-quick`, `bench-*`                    | quality and regression gates; need real providers ([benchmarks](../benchmarks/running.md))                                              |
 | `make clean`                                     | `down-all` and remove Python caches                                                                                                     |
 
+On an existing `.env` without `LOOM_SEALING_SECRET`, `make bootstrap` sets its `LOOM_JWT_SECRET` as one when auth is off; with auth on it says how to move the stored credentials to a sealing root first, and `loom up` stops there ([quickstart](../getting-started/quickstart.md#contributor-path-build-a-checkout)).
+
 Before a pull request, run `make format`, `make lint`, `make typecheck` and `make test-unit` ([testing](./testing.md)).
 
 ## Related

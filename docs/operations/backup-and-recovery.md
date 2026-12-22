@@ -7,8 +7,11 @@ their bytes), the token signing keys (`loom.signing_keys`) and the admin runtime
 (`loom.runtime_overrides`), both in Postgres under the Postgres authority. These sit outside
 ClickHouse:
 
-- `LOOM_JWT_SECRET`, the root secret. It seals the stored credentials and the signing
-  keys, so a backup restored without it opens neither. Keep it with the env config.
+- `LOOM_SEALING_SECRET` (or the key manager's `LOOM_SEALING_KMS_KEY`), the sealing root.
+  It seals the stored credentials, the signing keys and the audit key, so a backup
+  restored without it opens none of them. Keep it with the env config.
+- `LOOM_JWT_SECRET`, the signing root. Without it no token signed as kid `default`
+  verifies.
 - the code index's git mirrors under `var/code_repos`, a cache of the remotes recorded in
   ClickHouse. A host without a mirror clones it again.
 - `LOOM_DOCUMENT_S3_BUCKET`, holding the bytes of the originals written while
@@ -737,6 +740,18 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   committed up to the erasure's second. With the holds brought up first, the replay
   keeps the documents of a hold placed after the point and erases those of a hold
   released after it.
+  After a ClickHouse restore an erasure's document step (`documents.tombstone`) runs on
+  the restored ClickHouse rows alone: it deletes the restored `loom.document_blobs` rows
+  of a namespace's scope and, for a user's scope, those of the originals that the user's
+  restored documents and upload records name and no other writer shares, deletes the
+  scope's restored upload records and stamps the restored documents, and it deletes no
+  object of the bucket and no Postgres catalog row or upload record, since neither store
+  was restored. A restored `loom.document_blobs` row that holds the bytes of an original
+  the user uploaded and that no restored document or upload record names stays until the
+  originals sweep frees it: once its catalog row is gone or names an object, the row is
+  older than `document_blob_min_age_seconds` and its namespace has no active legal hold.
+  An original uploaded after the erasure completed keeps its object, its catalog row and
+  its upload record.
   After a Postgres restore the replay reads the holds
   ClickHouse has, and its two Postgres document steps leave out, by address, the held
   documents of the erasure's scope that the erasure waits on (a `waiting` row of the
@@ -1234,8 +1249,8 @@ another time is a [one-store restore](#restoring-one-store). Carry these:
   dump restored into a ClickHouse that `loom migrate` prepared;
 - Postgres, under `LOOM_STORAGE_AUTHORITY=postgres`: the same service, or a copy;
 - the env config (`.env` or the container environment);
-- `LOOM_JWT_SECRET`. Without it no token verifies, and the stored credentials and
-  signing keys do not open;
+- `LOOM_JWT_SECRET`. Without it no token signed as kid `default` verifies;
+- the sealing root. Without it the stored credentials and signing keys do not open;
 - while any catalog row names an object in it, `LOOM_DOCUMENT_S3_BUCKET` under the same
   name and prefix: the same bucket reached from the new host, or a bucket of that name on
   another endpoint (`LOOM_DOCUMENT_S3_ENDPOINT_URL` is not part of a row's location).
@@ -1265,18 +1280,19 @@ Bounded exceptions:
 Loom Lite keeps everything in one data directory (`--path`, else `LOOM_CHDB_PATH`, else
 `~/.loom/lite`): the engine's tables with its Keeper's log and snapshots, the document
 originals while `LOOM_DOCUMENT_OBJECT_STORE` keeps its default, and `loom.key`, the root
-secret that signs Lite's tokens and seals the provider keys saved in the dashboard. A
-backup is a copy of the whole directory taken with Lite stopped: the tables alone lose
-the Keeper's rows, and a directory without its key opens none of the saved keys.
+secret that signs Lite's tokens and, with auth off, seals the provider keys saved in the
+dashboard. A backup is a copy of the whole directory taken with Lite stopped: the tables
+alone lose the Keeper's rows, and a directory without its key opens none of the saved keys.
 
 The settings Lite starts with belong to the backup when they live outside the directory:
 the settings file it reads (`<dir>/loom.env`, or the file `LOOM_ENV_FILE` names in its
 place) and the `LOOM_*` variables of the shell or application that starts it. A set
-`LOOM_JWT_SECRET` is the root secret, and Lite then writes no `loom.key`. A restore
-needs the embedding model and width of the stored vectors, the document store that holds
-the originals and the root secret that sealed the keys. With
-`LOOM_DOCUMENT_OBJECT_STORE=s3`, the bucket belongs to the backup as on a server. The
-local embedding model in `~/.loom/models` does not: a start fetches it again.
+`LOOM_JWT_SECRET` is the root secret, and Lite then writes no `loom.key`; a set
+`LOOM_SEALING_SECRET` seals the keys in its place. A restore needs the embedding model and
+width of the stored vectors, the document store that holds the originals and the root
+that sealed the keys. With `LOOM_DOCUMENT_OBJECT_STORE=s3`, the bucket belongs to the
+backup as on a server. The local embedding model in `~/.loom/models` does not: a start
+fetches it again.
 
 ### Backing up Lite
 
@@ -1417,8 +1433,9 @@ removed since. The restore ends both before any client reaches it:
 
    Then, for each key the copy holds whose `retired_at` is later than the backup,
    `default` included, run `loom signing-key retire <kid>`, or every token it signed
-   verifies again. It needs the root secret: when the settings set no `LOOM_JWT_SECRET`,
-   pass `LOOM_JWT_SECRET="$(cat ~/.loom/lite/loom.key)"`. A retire that would leave the
+   verifies again. It needs the roots: when the settings set no `LOOM_JWT_SECRET`, pass
+   `LOOM_JWT_SECRET="$(cat ~/.loom/lite/loom.key)"`, and the same value as
+   `LOOM_SEALING_SECRET` when they set no sealing root. A retire that would leave the
    copy no key to sign with is refused: `loom signing-key rotate` first, and retire once
    the new key signs (after `--activate-in`, five minutes by default). A key rotated in
    after the backup is not in the copy: the tokens it signed stop verifying, and their

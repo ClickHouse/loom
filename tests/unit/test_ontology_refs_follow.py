@@ -15,7 +15,12 @@ as these read it), or baselined at head when their baseline cannot be printed ag
 flagged row keeps its flag, its next change judged against the text it was last checked
 at when that was its baseline's, whose fingerprint it takes under new rules, and read as
 a new change when that text has left the mirror too), while a change behind them is still
-found, also when the backlog outlasts a slice."""
+found, also when the backlog outlasts a slice. A class's docstring or attribute docstring
+added, removed or edited and a method body edited in one pass are quiet together, as each
+is alone, and so is a function's docstring added or removed; a field's `# type:` comment
+and a Go directive are code and flag the ref, while a `# type:` comment in a method's
+body reads quiet, and so does a statement of a class that declares no member, the
+exception `material_change` names."""
 
 from __future__ import annotations
 
@@ -28,8 +33,9 @@ import pytest
 
 from server.code.app import anchor_follow, memory_links
 from server.code.app.anchor_reads import RepoReads, Turnover
+from server.code.domain.anchor import Definition
 from server.code.domain.declaration import fingerprint_version
-from server.code.domain.symbol_prints import PRINTS_VERSION
+from server.code.domain.symbol_prints import PRINTS_VERSION, Prints
 from server.identity.app import ontology_refs_follow as follow
 from server.identity.app import ontology_refs_pass as refs_pass
 from server.identity.app.code_refs import ResolvedRef
@@ -54,6 +60,39 @@ ACCOUNT = '''class Account:
         self.owner = owner
         return True
 '''
+UNDOCUMENTED_ACCOUNT = ACCOUNT.replace('    """A billing account."""\n\n', "")
+CLOSE_DOCUMENTED = ACCOUNT.replace(
+    "def close(self):\n", 'def close(self):\n        """Closes it once paid off."""\n'
+)
+# a class with a string after a field (an attribute docstring) and after a method, and a
+# `# type:` comment on a field and in a method's body
+INVOICE = '''class Invoice(BaseModel):
+    """A bill."""
+
+    total: int
+    """The total, in cents."""
+    paid = 0  # type: int
+
+    def lines(self):
+        found = []  # type: list[str]
+        return found
+
+    """Each line is billed in one currency."""
+'''
+# a class that declares no member: it has no own print, the exception `material_change`
+# names
+HANDLER = '''class Handler(Base):
+    """Handles a payout."""
+
+    register("payout")
+'''
+PAY_GO = """package billing
+
+// Pay settles one payout.
+func Pay(id int64) error {
+\treturn nil
+}
+"""
 CUSTOMER_PROTO = """syntax = "proto3";
 
 message Customer {
@@ -318,6 +357,133 @@ async def test_a_method_body_or_docstring_edit_in_a_referenced_class_is_quiet(
     assert (row["shown_state"], result.quiet) == ("current", 1)
 
 
+@pytest.mark.parametrize(
+    ("was", "documented"),
+    [
+        (ACCOUNT, ACCOUNT.replace("A billing account.", "An account billed monthly.")),
+        (ACCOUNT, UNDOCUMENTED_ACCOUNT),
+        (UNDOCUMENTED_ACCOUNT, ACCOUNT),
+    ],
+    ids=["text-edited", "removed", "added"],
+)
+@pytest.mark.parametrize("body_edit", ["none", "same-commit", "next-commit"])
+async def test_a_class_docstring_edit_alone_or_with_a_method_body_edit_is_quiet(
+    table: RefsTable, repo: _Repo, was: str, documented: str, body_edit: str
+) -> None:
+    """An edit of the class docstring's text moves only the own print a memory link
+    stores, the body edit only the docstring-blind print; the follow compares the baseline
+    with the head alone, so both land together whether one commit or two make them. A
+    docstring added or removed moves both of those prints even alone, and the own print
+    the ref compares leaves it out all the same."""
+    c0 = repo.commit({"a.py": was})
+    await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    body_edited = documented.replace("return True", "return bool(owner)")
+    if body_edit == "next-commit":
+        repo.commit({"a.py": documented})
+    head = repo.commit({"a.py": documented if body_edit == "none" else body_edited})
+    row, result = await _followed(table, c0, head)
+    assert (row["shown_state"], row["change_kind"], row["members_before"]) == ("current", "", [])
+    assert (row["baseline_commit"], result.quiet, result.flagged) == (head, 1, 0)
+
+
+@pytest.mark.parametrize(
+    "edited",
+    [
+        ACCOUNT.replace("A billing account.", "One.").replace("return True", "return 1"),
+        UNDOCUMENTED_ACCOUNT,
+    ],
+    ids=["text-and-body-edited", "removed"],
+)
+async def test_a_class_flagged_by_its_docstring_under_prints_version_3_reads_current(
+    table: RefsTable, repo: _Repo, monkeypatch: pytest.MonkeyPatch, edited: str
+) -> None:
+    """Version 3 compared a class's own print with its docstring in it, so a docstring
+    and a method body edited in one pass, or a docstring removed, read as a members change
+    with the same members before and now. `settle_owed` prints the row again and clears
+    the flag."""
+
+    def version_3(file: Any, d: Definition, def_kind: str) -> Prints:
+        members = d.members_sig if def_kind == "container" else ""
+        return Prints(d.head_hash, d.doc_blind_hash, d.own_hash, d.body_hash, members)
+
+    c0 = repo.commit({"a.py": ACCOUNT})
+    with monkeypatch.context() as v3:
+        v3.setattr(follow, "prints_of", version_3)
+        await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+        c1 = repo.commit({"a.py": edited})
+        row, _ = await _followed(table, c0, c1)
+    assert (row["shown_state"], row["change_kind"]) == ("changed", "members")
+    assert row["members_before"] == row["members_now"] != []
+    table.put(ref_row(row, prints_version=3))
+    result = RefsResult()
+    assert await settle_owed(OntologyRefs(ORG, CNS, c1, _files(), result), until=math.inf)
+    (now,) = table.live()
+    shown = ("shown_state", "change_kind", "members_before", "last_change_commit")
+    assert tuple(now[f] for f in shown) == ("current", "", [], "")
+    assert (now["prints_version"], result.rehashed, result.flagged) == (PRINTS_VERSION, 1, 0)
+
+
+async def test_a_field_type_comment_edited_in_a_referenced_class_flags_it(
+    table: RefsTable, repo: _Repo
+) -> None:
+    """A field's `# type:` comment is code: editing it reads as a change of the class's
+    members."""
+    c0 = repo.commit({"a.py": INVOICE})
+    await _baselined(table, c0, "a.py", "Invoice", kind="class", def_kind="container")
+    c1 = repo.commit({"a.py": INVOICE.replace("# type: int", "# type: float")})
+    row, result = await _followed(table, c0, c1)
+    assert (row["shown_state"], row["change_kind"], result.flagged) == ("changed", "members", 1)
+
+
+@pytest.mark.parametrize(
+    ("source", "name", "old", "new"),
+    [
+        (INVOICE, "Invoice", "list[str]", "list[bytes]"),
+        (INVOICE, "Invoice", "in cents", "in euros"),
+        (INVOICE, "Invoice", '\n    """The total, in cents."""', ""),
+        (INVOICE, "Invoice", "in one currency", "in the payer's currency"),
+        (HANDLER, "Handler", '"payout"', '"refund"'),
+    ],
+    ids=[
+        "type-comment-in-a-method-body",
+        "attribute-docstring-edited",
+        "attribute-docstring-removed",
+        "string-after-a-method-edited",
+        "call-in-a-class-with-no-member",
+    ],
+)
+async def test_an_edit_outside_the_own_print_of_a_referenced_class_is_quiet(
+    table: RefsTable, repo: _Repo, source: str, name: str, old: str, new: str
+) -> None:
+    """A `# type:` comment in a method's body is a body edit, which the own print leaves
+    as the method's placeholder, and a string statement of the class (an attribute
+    docstring, a string after a method) does nothing and is left out of it. A class that
+    declares no member has no own print, so an edit of its own statements leaves the
+    prints a container is compared by: the exception `material_change` names."""
+    c0 = repo.commit({"a.py": source})
+    await _baselined(table, c0, "a.py", name, kind="class", def_kind="container")
+    c1 = repo.commit({"a.py": source.replace(old, new)})
+    row, result = await _followed(table, c0, c1)
+    assert (row["shown_state"], row["change_kind"], result.quiet, result.flagged) == (
+        "current",
+        "",
+        1,
+        0,
+    )
+
+
+async def test_a_go_directive_added_to_a_referenced_function_reads_a_signature_change(
+    table: RefsTable, repo: _Repo
+) -> None:
+    """A `//go:` directive is a comment the toolchain reads: it is code, and starts the
+    function's head."""
+    c0 = repo.commit({"b.go": PAY_GO})
+    await _baselined(table, c0, "b.go", "Pay", kind="function", def_kind="leaf")
+    c1 = repo.commit({"b.go": PAY_GO.replace("func Pay", "//go:noinline\nfunc Pay")})
+    row, result = await _followed(table, c0, c1)
+    assert (row["shown_state"], row["change_kind"], result.flagged) == ("changed", "signature", 1)
+
+
 async def test_a_method_renamed_in_a_referenced_class_reads_changed_with_its_members(
     table: RefsTable, repo: _Repo
 ) -> None:
@@ -372,10 +538,21 @@ async def test_a_parameter_added_reads_a_signature_change_with_both_heads(
     assert (row["members_before"], row["members_now"]) == ([], [])
 
 
-async def test_a_function_body_edit_is_quiet(table: RefsTable, repo: _Repo) -> None:
-    c0 = repo.commit({"a.py": ACCOUNT})
+@pytest.mark.parametrize(
+    ("was", "now"),
+    [
+        (ACCOUNT, ACCOUNT.replace("self.balance == 0", "not self.balance")),
+        (ACCOUNT, CLOSE_DOCUMENTED),
+        (CLOSE_DOCUMENTED, ACCOUNT),
+    ],
+    ids=["body-edited", "docstring-added", "docstring-removed"],
+)
+async def test_a_function_body_edit_or_its_docstring_added_or_removed_is_quiet(
+    table: RefsTable, repo: _Repo, was: str, now: str
+) -> None:
+    c0 = repo.commit({"a.py": was})
     await _baselined(table, c0, "a.py", "close", kind="function", def_kind="leaf")
-    c1 = repo.commit({"a.py": ACCOUNT.replace("self.balance == 0", "not self.balance")})
+    c1 = repo.commit({"a.py": now})
     row, result = await _followed(table, c0, c1)
     assert (row["shown_state"], row["last_change_commit"], result.quiet) == ("current", "", 1)
 

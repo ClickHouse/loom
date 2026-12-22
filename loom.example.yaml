@@ -1350,6 +1350,11 @@ settings:
   # sends none. [live]
   # auth_delegation_renew_notice_days: 7
 
+  # Membership checks one caller may make: a burst of this many, then this many a
+  # minute, split across server copies (at least one each); past it 429. An unreadable
+  # limiter refuses. [live]
+  # identity_members_in_per_minute: 60
+
   # --- timeouts, budgets and caches ---
 
   # Seconds a machine issuer's discovery document (its JWKS URL) is cached. [live]
@@ -1421,6 +1426,25 @@ settings:
   # most the idempotency store's 24 h row lifetime, so its marker expires with the row.
   # [live]
   # assistant_turn_key_window_s: 3600
+
+  # Characters of the source catalogue in a corpus answer's system block; past it, item
+  # descriptions, then item names, then counts and dates are left out, and a line says
+  # so. [live]
+  # assistant_catalog_chars: 12000
+
+  # Characters of the namespace guide in a corpus answer's system block, its heading and
+  # fence included, cut at a line break with a note when longer; 0, or a bound too small
+  # to hold the heading and the fence, leaves the guide out. [live]
+  # assistant_guide_chars: 8000
+
+  # Share of each hard answer budget (model steps, tool calls, tokens, context, cost,
+  # time) past which the answer is asked to finish from the evidence it holds; the
+  # budgets themselves still end it. [live]
+  # assistant_wrap_up_share: 0.8
+
+  # Share of assistant_max_context_bytes the caller's earlier messages may fill, counted
+  # in UTF-8 bytes; a request's history_budget_chars may only lower it. [live]
+  # assistant_history_share: 0.3
 
   # The online answer judge's input token budget, which its fingerprint names
   # (`answer_judge.fingerprint_in_force`). [live]
@@ -4291,6 +4315,10 @@ settings:
   # holds, pending and verified together; an alias past it is refused. [live]
   # knowledge_identity_alias_max_per_person: 10
 
+  # Groups of one person counted for an audience that names them; past it no group grant
+  # counts, only what the person's own grants and everyone's admit. [live]
+  # knowledge_identity_max_groups_per_reader: 2000
+
   # Maximum team and member rows read for one project's complete permission list. A
   # larger list refuses publication rather than granting from a partial page. [restart]
   # knowledge_source_acl_max_entries: 10000
@@ -4345,6 +4373,11 @@ settings:
   # at once (what a released legal hold let go beyond one pass's share); a pass with
   # nothing left waits the worker's 900 s interval. [restart]
   # knowledge_source_governance_behind_interval_seconds: 30
+
+  # Seconds from learning that a rolling source's credential was revoked until its
+  # copies are purged; the floor covers one governance interval, one pass and the
+  # purge's deletes. [live]
+  # rolling_revocation_purge_s: 3600
 
   # Seconds the store check waits after a pass that left checking to do (a check or a
   # follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s
@@ -4665,13 +4698,13 @@ settings:
   # plane and the task inbox rosters. "atomic"    — CRUD + scratchpad + run ledger
   # (_MCP_ATOMIC_OPS), policy-shaped descriptions. "readonly"  — the "all" listing
   # without the tools whose readOnlyHint is false; loom_op routes read ops only.
-  # "context"   — the typed read tools loom_search and loom_fetch, each with its fixed
-  # set of options, and loom_op, which routes read ops only. It joins any curated
-  # roster: "core+context" and "coding+context" keep their other part's tools and route
-  # writes by role. "assistant" — MCP_ASSISTANT_OPS only, and only those are callable on
-  # a connection that resolves to it. Not a server-wide read-only switch: a request
-  # naming another toolset gets it, and the token is the boundary. "all"       — the
-  # stable ops plus the experimental ops the core or atomic roster lists; the other
+  # "context"   — the typed read tools loom_search, loom_fetch and loom_query, each with
+  # its fixed set of options, and loom_op, which routes read ops only. It joins any
+  # curated roster: "core+context" and "coding+context" keep their other part's tools
+  # and route writes by role. "assistant" — MCP_ASSISTANT_OPS only, and only those are
+  # callable on a connection that resolves to it. Not a server-wide read-only switch: a
+  # request naming another toolset gets it, and the token is the boundary. "all"       —
+  # the stable ops plus the experimental ops the core or atomic roster lists; the other
   # experimental ops stay callable by name, and _MCP_HIDDEN_OPS are never listed, the
   # two upload ops under mcp_code_upload_tools aside. An unknown value is "core".
   # [restart]
@@ -6421,7 +6454,8 @@ settings:
   # memory_search_bm25_live_tail: true
 
   # Seconds a parked page stays readable: a `paging=true` memory search's ranked tail,
-  # or the hits a reply budget cut from a search. A page past it answers `page_expired`.
+  # or the hits a reply budget cut from a search. A page past it answers `page_expired`,
+  # and so does an `audit.reads` continuation this long after its page was served.
   # [live]
   # search_page_ttl_s: 1800
 

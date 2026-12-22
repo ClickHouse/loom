@@ -51,7 +51,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.auth import machines
+from server.auth import machines, reach
 from server.core import governance_journal, leases
 from server.core.background import detached_task, register_deferred_task
 from server.core.ch import query_step_tag, query_tag, sequential_reads
@@ -577,9 +577,11 @@ def _operation_hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
 
 def _hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
     """The hit of `r` from the card its reader is shown; None for an item or an operation
-    it is not."""
+    it is not, and for every operation under an audience that narrows the request: its
+    `next` calls the live source, which refuses such an audience (`audience_unsupported`),
+    and the card lists the operations the caller's own role and subject are admitted to."""
     if r.card_type == "operation":
-        return _operation_hit(r, card)
+        return None if reach.narrowed() else _operation_hit(r, card)
     name, description, full = card.name, card.description, True
     if r.item_key:
         item = next((i for i in card.items if i.key == r.item_key), None)
@@ -598,7 +600,10 @@ def _hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
         source_uri=uri,
         ref=r.ref,
         matched_by=r.matched_by,
-        next=NextCall(op=FETCH_OP, arguments={"source_uri": uri, "namespace": card.namespace}),
+        next=NextCall(
+            op=FETCH_OP,
+            arguments={"source_uri": uri, "namespace": card.namespace, **reach.sent_argument()},
+        ),
     )
 
 

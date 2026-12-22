@@ -78,6 +78,8 @@ export interface HoldConflicts {
   past_retention: number;
   /** Documents the hold keeps whose deletion an exclusion rule still active asked for. */
   rule_matched?: number;
+  /** Copies the hold keeps that a rolling source's revocation purge waits to delete. */
+  revocation_purge?: number;
 }
 
 export interface StillHeld {
@@ -145,7 +147,7 @@ export function placeLegalHold(
   scope: Scope,
   body: { reason: string; targets: HoldTargetInput[]; dry_run?: boolean },
   opts: RequestOpts = {},
-): Promise<{ hold: LegalHold; placed: boolean }> {
+): Promise<{ hold: LegalHold; placed: boolean; warnings?: string[] }> {
   return post("/v1/knowledge.legal_hold.place", { ...scope, ...body }, opts.signal);
 }
 
@@ -163,7 +165,7 @@ export function updateLegalHold(
   scope: Scope,
   body: HoldChange,
   opts: RequestOpts = {},
-): Promise<{ hold: LegalHold; would_run: WouldRun; changed: boolean }> {
+): Promise<{ hold: LegalHold; would_run: WouldRun; changed: boolean; warnings?: string[] }> {
   return post("/v1/knowledge.legal_hold.update", { ...scope, ...body }, opts.signal);
 }
 

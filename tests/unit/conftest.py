@@ -55,6 +55,9 @@ for _name in [
 ]:
     os.environ.pop(_name, None)
 os.environ["LOOM_ENV_FILE"] = ""
+# Stored credentials are sealed under the sealing root alone: every test holds one, apart
+# from the signing root, and a test of none sets it empty.
+os.environ["LOOM_SEALING_SECRET"] = "unit-test-sealing-root-" + "0" * 16
 
 from server.auth.context import current_auth_var  # noqa: E402
 from server.code.app import common as code_common  # noqa: E402
@@ -124,14 +127,14 @@ def _no_live_broker_state() -> Iterator[None]:
     """The live broker keeps a breaker per registration, each org's and registration's
     legs in flight, a result cache and a bound on the result bytes it holds, both of
     which follow the process's memory share, and the upstream calls identical legs share
-    per process, and writes audit rows; the ClickHouse runner keeps its clients. Each
-    test starts with none, and the rows go nowhere unless the test captures
-    `broker._emit` itself. A shared call runs on after the legs that waited for it end,
-    and the tests share one event loop: one left running is cancelled, so a later test
-    neither joins it nor finds its result in the cache. Set by hand, not through
-    `monkeypatch`, which would then undo the test's settings after their check."""
+    per process, and writes audit rows; the ClickHouse runner keeps its clients and the
+    Postgres one its pools. Each test starts with none, and the rows go nowhere unless the
+    test captures `broker._emit` itself. A shared call runs on after the legs that waited
+    for it end, and the tests share one event loop: one left running is cancelled, so a
+    later test neither joins it nor finds its result in the cache. Set by hand, not
+    through `monkeypatch`, which would then undo the test's settings after their check."""
     from server.live.app import broker
-    from server.live.app.engines import clickhouse
+    from server.live.app.engines import clickhouse, postgres
 
     async def no_rows(*args: Any, **kwargs: Any) -> None:
         return None
@@ -145,6 +148,7 @@ def _no_live_broker_state() -> Iterator[None]:
         broker.result_bytes_per_process.cache_clear()
         broker._RESULTS = broker._ResultBytes()
         clickhouse._CLIENTS = clickhouse._Clients()
+        postgres._POOLS = postgres._Pools()
         for call in broker._FLIGHTS._running.values():
             call.cancel()
         broker._FLIGHTS._running.clear()

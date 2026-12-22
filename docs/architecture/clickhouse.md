@@ -79,8 +79,8 @@ objects in it, gets every feature back. On the filesystem: the code plane's git 
 under `var/code_repos`, a cache of the remotes ClickHouse records that a host without them
 re-clones. The root secrets are in the env: `LOOM_SEALING_SECRET` (or a key manager's
 `LOOM_SEALING_KMS_KEY`), which seals the signing keys, the audit key and stored
-credentials once set, and `LOOM_JWT_SECRET`, which signs tokens and seals them until then. Process caches and file locks are listed in [system
-overview](system-overview.md#deployment-topology).
+credentials, and `LOOM_JWT_SECRET`, which signs tokens. Process caches and file locks are
+listed in [system overview](system-overview.md#deployment-topology).
 
 ## Conventions every table follows
 
@@ -3381,7 +3381,8 @@ built, tasks spawned inside it included, or sends `ch.decision_settings()` itsel
 funnels that do are the erasure residue census, the speaker erasure's census and its read
 of the copies below the head of a passage gone since the preview, the org deletion's
 residue count, the residue count of a released hold's documents and the whole speaker
-release runner, the directory read of a person's spellings, the revocation
+release runner, a document purge's read of the originals the stored versions of held
+documents name, the directory read of a person's spellings, the revocation
 snapshot and the keyed and outright revocation reads, the grant load, the reads of the
 restricted or closed directory rows of one org and of several, the provisioning decision
 of a cell that requires SCIM provisioning (under the Postgres authority its reads of the

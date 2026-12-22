@@ -732,46 +732,109 @@ WHERE lower(subject) = 'public' AND revoked_at IS NULL AND status = 'active';
 Under the Postgres memory authority, run the same two statements in Postgres, without
 `FINAL`.
 
+## The public principal and content audiences
+
+From this release `public` is the public principal, which every caller holds, and a
+content read may name the audience of its answer
+([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
+Migration 347 gives every live grant row stored under `public` a revoked version, as
+`grants.revoke` does, and under the Postgres memory authority Postgres migration 150
+revokes the same rows on its head: such a row was the grant of an older account whose
+login handle is `public`, and would otherwise open its collection to every caller. Run
+the listing statements in [the reserved subject `public`](#the-reserved-subject-public)
+first, and give each such person an account under another handle with the grants the
+rows held. A rollback does not restore the revoked rows.
+
+The ledger's `bot` column now names the bot each request ran as, and a bot's
+`daily_cost_usd` quota counts its spend from those rows. Until this release no row named
+a bot, so the quota counted nothing; from it every request the bot is behind counts, the
+assistant chat route's answers included, and a bot past its quota in a rolling 24 hours
+is refused 429 `RATE_LIMITED` with reason `bot_daily_cost`. Before upgrading, list the
+bots whose quota sets `daily_cost_usd` (`/v1/admin/bots.list`) and raise or clear a
+bound such a bot would pass (`/v1/admin/ratelimit.set`); `cost.summary` grouped by `bot`
+shows their spend from the upgrade on.
+
+While a replica of the previous build serves, a read sent with `audience` may reach it:
+that build names the field in `ignored_args`, does not read the `X-Loom-Audience`
+header, and answers for the caller alone, with no `audience` echo. `ops.capabilities`
+reports `audience: pending` until every live process runs this release, then
+`enforced`. A client that posts answers to an audience waits for `enforced`, or checks
+the echo on every answer.
+
+Before a rollback below this release:
+
+1. Revoke every live grant under `public`: `grants.revoke` with `subject` `public` takes
+   the rows under `public` alone, and the second statement in
+   [the reserved subject `public`](#the-reserved-subject-public) lists them. The
+   previous build reads such a row as the grant of an account whose login handle is
+   `public`, which opens the collection and every collection below it to that account's
+   verified email.
+2. Once `ops.capabilities` reports `audience: enforced`, this release records a person
+   audience in the ledger by login handle (`user:<handle>`). The previous build's user
+   erasure matches a ledger audience only as `user:<user id>`, so an erasure it runs by
+   email leaves those rows: once this release serves again, run again each user erasure
+   the previous build completed after the rollback.
+
 ## The sealing root
 
-From this release stored credentials, signing keys and the audit key are sealed under a
-sealing root, `LOOM_SEALING_SECRET` (or a key manager's `LOOM_SEALING_KMS_KEY`), apart
-from the signing root `LOOM_JWT_SECRET`, once every replica runs this release
-([the sealing root](../architecture/security.md#the-sealing-root)). Until then, and with no
-sealing root set, every value stays under `LOOM_JWT_SECRET`, which every build opens. The
-next release opens stored values only under the sealing root and does not start with auth
-on and no sealing root, so before it:
+From this release stored credentials, signing keys and the audit key open only under the
+sealing root, `LOOM_SEALING_SECRET` (or a key manager's `LOOM_SEALING_KMS_KEY`), or under
+`LOOM_SEALING_SECRET_PREVIOUS` while it replaces one, never under the signing root
+`LOOM_JWT_SECRET` ([the sealing root](../architecture/security.md#the-sealing-root)). A
+server with auth on does not start without a sealing root. `LOOM_JWT_SECRET_PREVIOUS` and
+the chart's `secrets.jwtSecretPrevious` are removed: the signing root seals no stored
+value, so replacing it reseals nothing.
 
-1. Set the sealing root. The installer appends one to a kept `.env` that has none; on Helm
-   set `secrets.sealingSecret` ([Kubernetes](./kubernetes.md)). Set it together with the
-   upgrade to this release, in one roll: the fleet gate keeps every replica sealing under
-   `LOOM_JWT_SECRET` until the last earlier replica stops. On a deployment already at this
-   release, roll it first as `LOOM_SEALING_SECRET_PREVIOUS` alone, which opens and never
-   seals, then move it to `LOOM_SEALING_SECRET` in a second roll, so no replica seals
-   under a root another replica does not hold. Replace `LOOM_JWT_SECRET` in a separate
-   upgrade: while a sealing root is set and a replica of the earlier build still runs,
-   `loom secrets reseal --dry-run`, the check a signing-root publish runs first, exits 2.
-2. Once every replica runs this release, run `loom secrets reseal --to-sealing-root`. It
-   moves every stored value another root opens to the sealing root, keeping its creation
-   time, and needs no previous root. It exits 2 while a replica still runs an earlier
-   build or the key manager has not answered: run it again. It exits 3 while a model
-   change is pending: let it finish and run it again. The chart's `post-upgrade` Job runs
-   it on its own, and so does the installer once it has started the stack; with
-   `LOOM_SKIP_START=1` the installer prints the commands to run after `up`.
+Loom 1.5.0 introduced the sealing root and still opens values under `LOOM_JWT_SECRET`, so
+upgrade through it. On 1.5.0, before upgrading to this release:
+
+1. Set the sealing root. The 1.5.0 installer appends one to a kept `.env` that has none; on
+   Helm set `secrets.sealingSecret` ([Kubernetes](./kubernetes.md)). Set it together with
+   the upgrade to 1.5.0, in one roll. On a deployment already at 1.5.0, roll it first as
+   `LOOM_SEALING_SECRET_PREVIOUS` alone, which opens and never seals, then move it to
+   `LOOM_SEALING_SECRET` in a second roll, so no replica seals under a root another replica
+   does not hold. Replace `LOOM_JWT_SECRET` in a separate upgrade: while a sealing root is
+   set and a replica of an earlier build still runs, the `loom secrets reseal --dry-run` a
+   signing-root publish runs first exits 2.
+2. Once every replica runs 1.5.0, run `loom secrets reseal --to-sealing-root`. It moves
+   every stored value another root opens to the sealing root, keeping its creation time.
+   It exits 2 while a replica still runs an earlier build or the key manager has not
+   answered, and 3 while a model change is pending: run it again. The chart's
+   `post-upgrade` Job runs it on its own, and so does the 1.5.0 installer once it has
+   started the stack; with `LOOM_SKIP_START=1` that installer prints the commands to run
+   after `up`.
 3. Sync every tracker feed repository, as [the rotation
    steps](./deployment.md#identity-and-authentication) give: the reseal does not reach a
    feed's token.
 4. `loom secrets reseal --check-open` exits 0 once every stored value opens under the
-   sealing root. The next release's installer and chart run the same check before they
-   upgrade, and refuse while it fails. Under the Postgres authority it also names the SSO
-   sessions signed in before the reseal: their identity-provider token stays under
-   `LOOM_JWT_SECRET`, unresealed, until it lapses within 30 days.
+   sealing root. Under the Postgres authority it also names the SSO sessions' refresh
+   grants issued before the reseal: their identity-provider token stays under
+   `LOOM_JWT_SECRET`, unresealed, until the grant lapses, 30 days after it was issued.
 
-To roll back below this release, first move every value back under `LOOM_JWT_SECRET`: on
-this release's build, set `LOOM_SEALING_SECRET_PREVIOUS` to the sealing root, unset
-`LOOM_SEALING_SECRET`, roll the replicas, then run `loom secrets reseal`, whose target is
-`LOOM_JWT_SECRET` again. From the next release, first roll back to this release with the
-sealing root still set, then follow these steps.
+This release's installer runs that check on the installed 1.5.0 before it changes a file,
+and refuses the upgrade while it fails, with `.env`, `compose.yaml` and `VERSION` as they
+were. It refuses too while `.env` names no sealing root, asking for the deployment's
+`LOOM_SEALING_SECRET` (or `LOOM_SEALING_KMS_KEY`) back in `.env`. Below 1.5.0 it installs
+neither 1.5.0 nor a later release, since it does not set the root or reseal: it names
+1.5.0's own installer, which does both,
+`https://github.com/ClickHouse/loom/releases/download/v1.5.0/install.sh`. The chart runs
+the check with this release's build in a `pre-upgrade` Job ahead of every other hook Job,
+and the upgrade fails while it does; Argo CD skips that Job, so there step 4 is the only
+check ([Kubernetes](./kubernetes.md)). Under the Postgres authority that can take up to 30
+days after the reseal, while the grants step 4 names lapse.
+
+Once every replica runs this release, run `loom secrets reseal --check-open` on it again.
+During the roll, a 1.5.0 replica whose read of the fleet fails, or finds no live replica,
+seals what it saves under `LOOM_JWT_SECRET` until its next keyring refresh, and this
+release opens none of it. The check names each such value: enter it again. Under the
+Postgres authority a session's refresh grant it names is not entered again: that session
+signs in again at its next refresh.
+
+A rollback to 1.5.0 needs no step: it opens values under the sealing root. Below 1.5.0,
+first roll back to 1.5.0 with the sealing root still set, then, on its build, set
+`LOOM_SEALING_SECRET_PREVIOUS` to the sealing root, unset `LOOM_SEALING_SECRET`, roll the
+replicas and run `loom secrets reseal`, which moves every value back under
+`LOOM_JWT_SECRET`.
 
 ## The speaker erasure request
 
@@ -1855,12 +1918,13 @@ build without that hold stores such a write as an ordinary active row when its t
 rows stay served. This procedure lists them in one namespace after an upgrade.
 
 No store holds the `proposed` argument as a column. A request event keeps a digest of the
-whole argument object (`args['_sha256']`, `server/observability/event_args.py`), which
-proves the argument only for a write whose arguments can be rebuilt exactly. So the
-statements list candidates: the served rows of those kinds that a write of such a build
-created. They read keys, ids, types, labels and writers, never a value, and write nothing.
-They are an operator's read on the database, outside Loom's API and its tenant check: bind
-`org` and `ns` every time.
+argument object without its identity fields and without an argument that carries a
+credential or could be one under another name (`args['_sha256']`,
+`server/observability/event_args.py`), which proves the argument only for a write whose
+arguments can be rebuilt exactly. So the statements list candidates: the served rows of
+those kinds that a write of such a build created. They read keys, ids, types, labels and
+writers, never a value, and write nothing. They are an operator's read on the database,
+outside Loom's API and its tenant check: bind `org` and `ns` every time.
 
 ### Which builds hold every proposal
 
@@ -2364,8 +2428,8 @@ do not roll back yet: that build serves such a bot without its flags. Disable ea
 then roll back. A rollback to the release that added the flags, or a later one, needs no
 check: it refuses these bots' tokens with a 503 or refuses a grants-only bot's calls itself,
 and a newer replica still serving reads every role of a read-only bot's token that build
-issues at viewer ([rolling upgrades](../architecture/rolling-upgrades.md), rules 598 and
-600).
+issues at viewer ([rolling upgrades](../architecture/rolling-upgrades.md), rules 598, 600
+and 663).
 
 Before rolling back to a build older than the release that issues delegation tokens, set
 `auth_delegation_enabled` to false and wait 15 minutes, the longest a delegation token

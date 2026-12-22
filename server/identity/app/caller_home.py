@@ -71,6 +71,23 @@ async def search_home(auth: Any, org: str, fanout: list[str], default: str) -> s
     return pick if reads else default
 
 
+async def first_home(auth: Any, org: str, fanout: list[str]) -> str:
+    """Where a search with no default to fall back to is addressed among its fan-out:
+    the caller's own namespace, else the first (`home_namespace`). For a token whose role
+    alone opens names (`search_home`), only a name the gate lets it read without that
+    reach counts. "" when no name does."""
+    from server.auth.authz import CachedGate, org_reach
+
+    subject = str(getattr(auth, "subject", "") or "")
+    if auth is None or not (auth.has_role(Role.PLATFORM_ADMIN) or org_reach(auth, org)):
+        return home_namespace(fanout, subject)
+    gate = CachedGate(auth, org)
+    for ns in _owner_first(fanout, subject):
+        if await gate.admits_without_reach(ns, Role.VIEWER):
+            return ns
+    return ""
+
+
 def _login(subject: str) -> str:
     return str(subject or "").strip().lower().split("@", 1)[0]
 

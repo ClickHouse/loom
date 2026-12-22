@@ -323,6 +323,7 @@ class Runtime:
             LOOM_CH_SECURE="false",
             LOOM_AUTH_REQUIRED="true",
             LOOM_JWT_SECRET=self.secret(secrets.token_hex(32)),
+            LOOM_SEALING_SECRET=self.secret(secrets.token_hex(32)),
             LOOM_BASE_URL="http://127.0.0.1:7871",
             LOOM_LLM_PROVIDER="fake",
             LOOM_EMBEDDING_MODEL="fake-ngram-1024",

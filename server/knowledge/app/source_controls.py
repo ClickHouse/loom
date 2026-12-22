@@ -22,9 +22,10 @@ import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any, NamedTuple, TypeVar
+from typing import Any, Literal, NamedTuple, TypeVar
 
 from server.auth import authz, machines
+from server.auth.context import current_auth
 from server.core import ch, ch_params
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
@@ -57,7 +58,7 @@ from server.knowledge.domain.legal_holds import (
     source_names_of,
     unreadable_message,
 )
-from server.knowledge.domain.removals import MECHANISM_OF_CAUSE
+from server.knowledge.domain.removals import MAX_CANDIDATES, MECHANISM_OF_CAUSE
 from server.knowledge.domain.source_controls import (
     ACTING_STATES,
     AUTHORED_KINDS,
@@ -120,7 +121,7 @@ log = logging.getLogger(__name__)
 # counts are lower bounds and `decisions_exact` false.
 # not a setting: it holds one preview to at most 30 statements
 DECISION_COUNT_MAX = 5_000
-CANDIDATE_PAGE = document_removals.MAX_CANDIDATES
+CANDIDATE_PAGE = MAX_CANDIDATES
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _STALE = "The documents changed since this preview. Review the new counts and confirm again."
 _SYNC_OFF = "Loom cannot ask Zoom while source syncing is off on this deployment; ask the operator."
@@ -711,6 +712,18 @@ def _view(
 async def is_admin(org: str, namespace: str) -> bool:
     """One admin check per response; None counts as not admin."""
     return await authz.row_reach(org, namespace, Role.ADMIN) is True
+
+
+# How much of a source's private containers (channels, teams) a caller is shown.
+PrivateView = Literal["full", "names", "none"]
+
+
+async def private_view(src: KnowledgeSource) -> PrivateView:
+    """How much of `src`'s private containers the caller is shown: `full` for a platform
+    admin, `names` for an administrator of its namespace, `none` for anyone else."""
+    if authz.is_platform_admin(current_auth()):
+        return "full"
+    return "names" if await is_admin(src.org, src.namespace) else "none"
 
 
 # ======================================================================================

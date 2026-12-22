@@ -545,6 +545,7 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
     "sso_unlink": (_ACCOUNTS, "EmailInput", {"email": "a@example.com", "org": "beta"}),
     "sso_password_link": (_ACCOUNTS, "EmailInput", {"email": "a@example.com", "org": "beta"}),
     "bots_create": (_ACCOUNTS, "BotInput", {"name": "b", "org": "beta", "namespace_roles": []}),
+    "bots_list": (_ACCOUNTS, "BotsListInput", {"org": "beta"}),
     "revoke_subject": (
         _ACCOUNTS,
         "RevokeSubjectInput",
@@ -1433,7 +1434,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/audit.summary POST": "named",
     "/v1/admin/bots.create POST": "named",
     "/v1/admin/bots.disable POST": "named",
-    "/v1/admin/bots.list POST": "every org",
+    "/v1/admin/bots.list POST": "named",
     "/v1/admin/bots.provision_agent POST": "named",
     "/v1/admin/budget.set POST": "a per-cell budget setting row, not tenant data",
     "/v1/admin/budget.violations POST": "named",
@@ -1579,6 +1580,7 @@ _ACTION_ON_EACH_ORG = (
 _SIGN_UP = "a sign-up, which lands in `self_signup_org`"
 _ORG_OPTIONAL = {
     "/v1/admin/audit.summary POST": "every org",
+    "/v1/admin/bots.list POST": "every org",
     "/v1/admin/budget.violations POST": "every org",
     "/v1/admin/consumers POST": "every org",
     "/v1/admin/events.tail POST": "every org",

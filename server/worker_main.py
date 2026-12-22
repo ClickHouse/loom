@@ -61,13 +61,12 @@ async def _start_services(ch: Any) -> list[asyncio.Task[None]]:
     with query_tag("boot.workers_child"):
         register_buffer_drainer("boot-writes", boot.drain_writes)
         track = retirement.get_gate().track
-        sealing_loop = track(await boot.open_sealed_values())
+        tasks = await boot.open_sealed_values()
         await get_emitter().start()
         await registry_sources.refresh_db_sources(force=True, ch=ch)
         if not get_model_work_gate().closed:
             await boot.calibrate_similarity_gates()
-        tasks = [
-            sealing_loop,
+        tasks += [
             track(asyncio.create_task(refresh_loop(), name="provider-configuration-refresh")),
             track(asyncio.create_task(_trackers(), name="loom-tracker-sources-refresh")),
             track(await repo_registry.start_refresher(ch)),

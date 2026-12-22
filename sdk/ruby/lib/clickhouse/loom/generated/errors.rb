@@ -865,7 +865,7 @@ module ClickHouse
       CODE = "NO_OPERATOR_CREDENTIAL"
     end
 
-    # `NO_ROOT_SECRET`: Server code
+    # `NO_ROOT_SECRET`: HTTP 422. 422 — this deployment has no sealing root (`LOOM_SEALING_SECRET` or `LOOM_SEALING_KMS_KEY`), so a write that seals a value, such as a credential, stored nothing.
     class NoRootSecret < Error
       CODE = "NO_ROOT_SECRET"
     end
@@ -1080,7 +1080,7 @@ module ClickHouse
       CODE = "QUOTA_EXCEEDED"
     end
 
-    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans, knowledge.grep calls or cost.summary reads by idp_group under the Postgres authority…
+    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans, knowledge.grep calls, one caller's identity.members_in checks or cost.summary reads by…
     class RateLimited < Error
       CODE = "RATE_LIMITED"
     end

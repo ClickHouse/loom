@@ -141,9 +141,13 @@ _assistant_cost_status: Any = None
 _assistant_first_step: Any = None
 _assistant_turn_key_unchecked: Any = None
 _assistant_duplicate_turns: Any = None
+_assistant_wrap_ups: Any = None
+_assistant_recoverable: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _security_events: Any = None
+_read_audience: Any = None
+_members_in: Any = None
 _orgs_signed_up: Any = None
 _jit_orgs_created: Any = None
 _identity_index_skips: Any = None
@@ -1025,7 +1029,8 @@ def _init_worker_instruments(meter: Any) -> None:
 def _init_auth_instruments(meter: Any) -> None:
     """The authentication instruments, and the refusals made before any route runs."""
     global _auth_refusals, _agents_provisioned, _process_refusals, _orgs_signed_up, _delegation
-    global _jit_orgs_created, _identity_index_skips, _security_events
+    global _jit_orgs_created, _identity_index_skips, _security_events, _read_audience
+    global _members_in
     # A refused bearer has no op ledger row (the request has no principal yet;
     # a /v1/me/* route writes only its own me.* row) and never reaches the SLI
     # rollup, so this counter is the trace of a 401 storm or of every caller
@@ -1102,6 +1107,33 @@ def _init_auth_instruments(meter: Any) -> None:
     )
     for outcome in SECURITY_EVENT_OUTCOMES:
         _security_events.add(0, attributes={"outcome": outcome})
+    # Content reads under an audience. A burst of unreadable is a membership store that
+    # cannot be read, which refuses every such read rather than admit one.
+    _read_audience = meter.create_counter(
+        name="loom.read.audience",
+        description=(
+            "Content reads that named an audience, by outcome: served (a reply was built or"
+            " replayed and nothing was cut), withheld (a namespace the caller reads was"
+            " cut), refused (the audience was refused), unreadable (its membership could"
+            " not be read, and the read was refused) or groups_capped (a person past the"
+            " group limit was read without their groups)"
+        ),
+        unit="1",
+    )
+    for outcome in READ_AUDIENCE_OUTCOMES:
+        _read_audience.add(0, attributes={"outcome": outcome})
+    # Bots checking a conversation's members. A burst of not_registered or rate_limited is
+    # a caller probing for groups; unavailable answers no check.
+    _members_in = meter.create_counter(
+        name="loom.identity.members_in",
+        description=(
+            "Membership checks (identity.members_in), by outcome: all (every person is in"
+            " the group), not_all, not_registered (the caller may not check that group),"
+            " rate_limited or unavailable (the limiter, the bot's row or a membership could"
+            " not be read)"
+        ),
+        unit="1",
+    )
     # Deployment-wide and unlabelled: an alert on its hourly increase is the platform's
     # one view of a sign-up flood; refusing on it would let a few addresses stop everyone.
     _orgs_signed_up = meter.create_counter(
@@ -1304,6 +1336,7 @@ def _init_assistant_instruments(meter: Any) -> None:
     """The native assistant's instruments."""
     global _assistant_refusals, _assistant_cost_status, _assistant_first_step
     global _assistant_turn_key_unchecked, _assistant_duplicate_turns
+    global _assistant_wrap_ups, _assistant_recoverable
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -1352,6 +1385,25 @@ def _init_assistant_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
+    # Answers asked to finish from what they held before a hard budget ended them, by the
+    # budget that asked: a rise of one names the bound questions keep running into.
+    _assistant_wrap_ups = meter.create_counter(
+        name="loom.assistant.wrap_ups",
+        description=(
+            "Native assistant answers asked to finish from the evidence they held, by the"
+            " budget that asked (steps, tool_calls, tokens, cost or time)"
+        ),
+        unit="1",
+    )
+    # Tool calls refused as the model can correct and shown to it, by Loom's code: a rise
+    # of one names the argument the model keeps getting wrong.
+    _assistant_recoverable = meter.create_counter(
+        name="loom.assistant.recoverable",
+        description=(
+            "Native assistant tool calls refused as the model can correct, by the refusal's code"
+        ),
+        unit="1",
+    )
 
 
 # `authorized_party`: a token that misses one of its end-user issuer's required claims.
@@ -1377,6 +1429,9 @@ AUTH_REFUSAL_REASONS = (
     "delegation_route",
     "dpop_proof_required",
     "dpop_proof_invalid",
+    "audience_bound",
+    "audience_unsupported",
+    "audience_required",
 )
 # `loom.auth.security_events`' outcomes.
 SECURITY_EVENT_OUTCOMES = ("applied", "ignored", "unverifiable", "unavailable")
@@ -1397,14 +1452,14 @@ PROCESS_REFUSAL_CODES = (
 
 def auth_refusal_reason(error: BaseException | None) -> str:
     """The bounded reason for a refused bearer: `missing` when there was
-    none, else the `reason` its TokenError was raised with. A wait under a
-    reason of its own (a provisioning check that cannot run yet) is
-    `unavailable`, the server's state as every other wait is."""
+    none, else the `reason` its TokenError was raised with (a `LoomServerError`'s
+    `detail.reason`). A wait under a reason of its own (a provisioning check that cannot
+    run yet) is `unavailable`, the server's state as every other wait is."""
     if error is None:
         return "missing"
-    reason = getattr(error, "reason", "invalid")
+    reason = getattr(error, "reason", None) or (getattr(error, "extra", None) or {}).get("reason")
     if reason in AUTH_REFUSAL_REASONS:
-        return reason
+        return str(reason)
     from server.auth.jwt import AuthUnavailable
 
     return "unavailable" if isinstance(error, AuthUnavailable) else "invalid"
@@ -1487,6 +1542,30 @@ def record_assistant_cost_status(status: str) -> None:
 
 
 @public_only
+def record_assistant_wrap_up(trigger: str) -> None:
+    """One tick of `loom.assistant.wrap_ups`; `trigger` is a `budgets.WrapTrigger`. Never
+    raises."""
+    if _assistant_wrap_ups is None:
+        return
+    try:
+        _assistant_wrap_ups.add(1, attributes={"trigger": trigger})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_assistant_recoverable(code: str) -> None:
+    """One tick of `loom.assistant.recoverable`; `code` is a Loom error code, which bounds
+    the label. Never raises."""
+    if _assistant_recoverable is None:
+        return
+    try:
+        _assistant_recoverable.add(1, attributes={"code": code})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_assistant_first_step(ms: int) -> None:
     """One reading of `loom.assistant.first_step_ms`. Never raises."""
     if _assistant_first_step is None:
@@ -1546,6 +1625,38 @@ def record_delegation(*, outcome: str) -> None:
         return
     try:
         _delegation.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+# The outcomes `loom.identity.members_in` counts.
+MEMBERS_IN_OUTCOMES = ("all", "not_all", "not_registered", "rate_limited", "unavailable")
+
+
+@public_only
+def record_members_in(outcome: str) -> None:
+    """One tick of `loom.identity.members_in`; `outcome` is one of `MEMBERS_IN_OUTCOMES`.
+    Never raises."""
+    if _members_in is None:
+        return
+    try:
+        _members_in.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+# The outcomes `loom.read.audience` counts.
+READ_AUDIENCE_OUTCOMES = ("served", "withheld", "refused", "unreadable", "groups_capped")
+
+
+@public_only
+def record_read_audience(outcome: str) -> None:
+    """One tick of `loom.read.audience`; `outcome` is one of `READ_AUDIENCE_OUTCOMES`.
+    Never raises."""
+    if _read_audience is None:
+        return
+    try:
+        _read_audience.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

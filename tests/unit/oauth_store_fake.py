@@ -23,10 +23,10 @@ ANOTHER_ROOT = "a-root-secret-this-deployment-did-not-seal-with"
 
 
 def sealed_under_another_root(monkeypatch: Any, token: str) -> str:
-    """`token` as an identity provider token is stored, sealed under a root secret this
+    """`token` as an identity provider token is stored, sealed under a sealing root this
     deployment does not hold."""
     with monkeypatch.context() as m:
-        m.setattr(settings, "jwt_secret", ANOTHER_ROOT)
+        m.setattr(settings, "sealing_secret", ANOTHER_ROOT)
         return seal(UPSTREAM_PURPOSE, token)
 
 

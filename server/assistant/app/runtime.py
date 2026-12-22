@@ -16,17 +16,22 @@ import itertools
 import json
 import logging
 import time
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterator
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 import httpx
+import pydantic
 
 from server.assistant.api.models import (
     NO_OPTIONS,
+    NOT_CHECKED_MAX,
     AskOptions,
     AssistantCitation,
     AssistantCompletion,
+    AssistantHistoryUsed,
+    AssistantMessage,
+    AssistantNotChecked,
 )
 from server.assistant.app import (
     agent,
@@ -41,11 +46,12 @@ from server.assistant.app import (
 )
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
 from server.assistant.domain.searched import coverage_union, searched
-from server.assistant.domain.steps import host_step
+from server.assistant.domain.steps import host_step, step_of
 from server.assistant.domain.support import UNCHECKED
-from server.auth import fail_closed, sharing
+from server.auth import fail_closed, reach, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
 from server.auth.authz import CachedGate, check_authorized
+from server.auth.context import principal_of
 from server.auth.default_namespace import auth_off_subject
 from server.auth.delegation import delegate
 from server.auth.directory import directory
@@ -127,6 +133,10 @@ class Ticket:
     # Set once a whole answer's response holds its slot until its turn key ends (`_ended`):
     # the lease renewed through the response's tail stays inside an answer slot.
     slot_held_by_response: bool = False
+    # Who the answer reads as: the caller's principal set digest (`principal_of`), from
+    # which its token is delegated. It keys the catalogue the process keeps for the
+    # answer's reads, so every ticket names it.
+    reader_digest: str = field(kw_only=True)
 
     def release(self) -> None:
         """Give the answer's slot back unless its response holds it
@@ -168,21 +178,36 @@ class Answer:
     # answer's start, set when its loop starts.
     request_id: str = ""
     queue_ms: int = 0
+    # Whether the answer was asked to finish from what it holds before a hard budget, and
+    # the calls it asked for after that, which were not sent.
+    wrapped_up: bool = False
+    not_checked: list[AssistantNotChecked] = field(default_factory=list)
     # How the answer ran (`completion.build`), set once its checks pass.
     completion: AssistantCompletion | None = None
     # The request's options this build does not read, which its last event names.
     ignored_args: list[str] = field(default_factory=list)
+    # What the answer did with the caller's earlier messages to fit its history budget.
+    history_used: AssistantHistoryUsed = field(default_factory=AssistantHistoryUsed)
 
 
-def admitted_messages(messages: Any) -> list[dict[str, str]]:
-    """The caller's `user` and `assistant` messages as text, in order. A `system`
-    message would override the agent's instructions and a tool message is the native runtime's
-    own, so both are dropped, as are files and images; the last message is the
-    question."""
-    if not isinstance(messages, list) or len(messages) > _MAX_MESSAGES:
+def admitted_messages(messages: Any) -> list[dict[str, Any]]:
+    """The caller's `user` and `assistant` messages as text, in order, each with its
+    `name` and `speaker` labels (`AssistantMessage`, the speaker filled by role when the
+    caller set none). A `system` message would override the agent's instructions and a
+    tool message is the native runtime's own, so both are dropped, as are files, images
+    and a message with no text, none of which `history_used` counts; the last message is
+    the question. More messages than a request carries, an earlier one over its length,
+    or labels `AssistantMessage` refuses are the caller's `history_invalid`, named by the
+    message's index in `messages`."""
+    if not isinstance(messages, list):
         raise ValidationError(f"messages must be a list of at most {_MAX_MESSAGES}")
-    kept: list[dict[str, str]] = []
-    for m in messages:
+    if len(messages) > _MAX_MESSAGES:
+        raise ValidationError(
+            f"messages must be a list of at most {_MAX_MESSAGES}", reason="history_invalid"
+        )
+    # Each kept message with its index in `messages`, which an error names.
+    kept: list[tuple[int, dict[str, Any]]] = []
+    for i, m in enumerate(messages):
         if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
             continue
         content = m.get("content")
@@ -193,17 +218,32 @@ def admitted_messages(messages: Any) -> list[dict[str, str]]:
                 if isinstance(p, dict) and p.get("type") == "text"
             )
         if isinstance(content, str) and content.strip():
-            kept.append({"role": str(m["role"]), "content": content})
-    over = [i for i, m in enumerate(kept) if len(m["content"]) > MAX_MESSAGE_CHARS]
-    if over and over[-1] == len(kept) - 1 and kept[-1]["role"] == "user":
+            labels = {k: m[k] for k in ("name", "speaker") if m.get(k) is not None}
+            kept.append((i, {"role": m["role"], "content": content, **labels}))
+    over = [i for i, m in kept if len(m["content"]) > MAX_MESSAGE_CHARS]
+    if over and over[-1] == kept[-1][0] and kept[-1][1]["role"] == "user":
         raise ValidationError(
             f"the question is at most {MAX_MESSAGE_CHARS} characters", reason="question_too_long"
         )
     if over:
-        raise ValidationError(f"a message is at most {MAX_MESSAGE_CHARS} characters")
-    if not kept or kept[-1]["role"] != "user":
+        raise ValidationError(
+            f"messages.{over[0]}: a message is at most {MAX_MESSAGE_CHARS} characters",
+            reason="history_invalid",
+        )
+    if not kept or kept[-1][1]["role"] != "user":
         raise ValidationError("send the question as the last message, with role user and some text")
-    return kept
+    return [_labelled(i, m) for i, m in kept]
+
+
+def _labelled(index: int, message: dict[str, Any]) -> dict[str, Any]:
+    """`message`, at `index` in the caller's messages, as `AssistantMessage` reads it;
+    `history_invalid` names that index and the first label it refuses."""
+    try:
+        return AssistantMessage.model_validate(message).model_dump()
+    except pydantic.ValidationError as e:
+        first = e.errors()[0]
+        where = ".".join(str(part) for part in ("messages", index, *first["loc"]))
+        raise ValidationError(f"{where}: {first['msg']}", reason="history_invalid") from e
 
 
 def caller(auth: AuthInfo | None, org: str = "") -> AuthInfo:
@@ -259,14 +299,30 @@ def refuse_self_call(auth: AuthInfo) -> None:
         raise AssistantSelfCallError("an assistant answer's token cannot ask the assistant")
 
 
-async def authorize(auth: AuthInfo, org: str, namespace: str) -> None:
+async def authorize(auth: AuthInfo, org: str, namespace: str, *, audience_header: str = "") -> None:
     """The refusals that need no model spend read: no assistant here, a token that may
-    not ask, a caller without `viewer`. A caller's rate-limit buckets are drawn after
-    these, and the cost checks after them (`open_answer`)."""
+    not ask, an audience (one that narrows, an audience-bound token, and on the chat route
+    any `X-Loom-Audience` header; one naming the caller is served) or a bot that requires
+    one, a caller without `viewer`. A caller's rate-limit buckets are drawn after these,
+    and the cost checks after them (`open_answer`). `audience_header`: the chat route's
+    `X-Loom-Audience`, which binds no reach."""
     if not settings.assistant_enabled:
         raise AssistantUnavailableError("the native assistant is disabled", reason="not_configured")
     refuse_org_wide(auth)
     refuse_self_call(auth)
+    # An answer's tool calls do not yet keep to an audience, so none is taken, and a bot
+    # that must read content under one is not answered.
+    if (
+        reach.narrowed()
+        or auth.aud_principal
+        or audience_header.strip()
+        or auth.bot_flags.require_audience
+    ):
+        raise AuthInsufficientError(
+            "this server does not answer the assistant under an audience yet; "
+            "ops.capabilities reports assistant_audience",
+            reason="assistant_audience_unsupported",
+        )
     if request_read_narrowed(auth):
         raise AuthInsufficientError(
             "a token whose reads are narrower than its namespace cannot ask the assistant",
@@ -525,6 +581,7 @@ async def _admitted(
         received=request_work.request_began(),
         run_id=run_id,
         turn=turn,
+        reader_digest=principal_of(auth),
     )
 
 
@@ -591,7 +648,7 @@ class _Progress:
 
 async def stream(
     ticket: Ticket,
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     answer: Answer,
     *,
     live: bool = False,
@@ -630,7 +687,7 @@ async def _close_owned(action: Awaitable[None], *, name: str) -> None:
 
 async def _stream(
     ticket: Ticket,
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     answer: Answer,
     *,
     live: bool,
@@ -653,6 +710,7 @@ async def _stream(
         messages,
         state,
         reads_mirrors=ticket.reads_mirrors,
+        reader_digest=ticket.reader_digest,
         options=options,
     )
     progress = _Progress(ticket, answer)
@@ -661,32 +719,14 @@ async def _stream(
             try:
                 async with contextlib.aclosing(source):
                     async for frame in source:
-                        if live and frame.get("object") in ("loom.context", "loom.tool"):
-                            yield progress.event()
-                        for choice in frame.get("choices", []):
-                            text = (choice.get("delta") or {}).get("content")
-                            if isinstance(text, str):
-                                # The host's own step, sent just before the first text that
-                                # is not blank: a turn that goes on to call tools may stream
-                                # blank text first, and any other text of it fails the answer.
-                                if live and not progress.writing and text.strip():
-                                    progress.writing = True
-                                    state.steps.append(host_step("answering"))
-                                    yield progress.event()
-                                answer.text.append(text)
-                        if sum(map(len, answer.text)) > settings.assistant_max_output_chars:
-                            raise AssistantUpstreamError(
-                                "the answer exceeded its output bound", reason="output_bound"
-                            )
-                        answer.prompt_tokens, answer.completion_tokens = (
-                            state.input_tokens,
-                            state.output_tokens,
-                        )
-                        yield ("data: " + json.dumps(frame) + "\n\n").encode()
+                        for chunk in _relayed(frame, state, answer, progress, live=live):
+                            yield chunk
             finally:
                 # However the loop ended: a failed answer's row says what it searched too.
                 answer.searched = searched(state.receipts)
                 answer.coverage = coverage_union(state.receipts)
+                if (used := state.history_used) is not None:
+                    answer.history_used = AssistantHistoryUsed(**asdict(used))
             answer.prompt_tokens, answer.completion_tokens = state.input_tokens, state.output_tokens
             if live:
                 yield _event("loom.text_done", answer.run_id)
@@ -732,6 +772,37 @@ async def _stream(
         )
 
 
+def _relayed(
+    frame: dict[str, Any], state: agent.State, answer: Answer, progress: _Progress, *, live: bool
+) -> Iterator[bytes]:
+    """One frame of the native runtime as the client reads it: the `loom.step` it adds
+    (`live` only), then the frame, its text kept on `answer`. A repeat and a call after the
+    wrap-up did no work, so they add no step; the wrap-up adds the host's own."""
+    kind = frame.get("object")
+    if kind in ("loom.context", "loom.tool"):
+        if live and frame.get("outcome") in ("ok", "recoverable"):
+            yield progress.event()
+    elif kind == "loom.wrap_up":
+        state.steps.append(host_step("wrapping_up"))
+        if live:
+            yield progress.event()
+    for choice in frame.get("choices", []):
+        text = (choice.get("delta") or {}).get("content")
+        if isinstance(text, str):
+            # The host's own step, sent just before the first text that is not blank: a
+            # turn that goes on to call tools may stream blank text first, and any other
+            # text of it fails the answer.
+            if live and not progress.writing and text.strip():
+                progress.writing = True
+                state.steps.append(host_step("answering"))
+                yield progress.event()
+            answer.text.append(text)
+    if sum(map(len, answer.text)) > settings.assistant_max_output_chars:
+        raise AssistantUpstreamError("the answer exceeded its output bound", reason="output_bound")
+    answer.prompt_tokens, answer.completion_tokens = state.input_tokens, state.output_tokens
+    yield ("data: " + json.dumps(frame) + "\n\n").encode()
+
+
 async def _ended(
     ticket: Ticket, answer: Answer, checked: bytes, *, live: bool
 ) -> AsyncGenerator[bytes]:
@@ -773,9 +844,10 @@ async def _ended(
 
 async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     """Verify request-owned receipts inside the answer's slot, then emit citations,
-    support, what its searches covered (`searched`, `coverage`) and accumulated tool
-    steps. The slot goes back once the turn key ended (`_ended`), or with the stream on
-    a failed check. A verified
+    support, what its searches covered (`searched`, `coverage`), whether it wrapped up and
+    what it did not check (`not_checked`), what it did with the caller's history
+    (`history_used`) and accumulated tool steps. The slot goes back once the turn key
+    ended (`_ended`), or with the stream on a failed check. A verified
     citation carries the display fields of the item it matched, completed from its
     document's live row (`citation_rows.fill`). A citation whose source this answer did
     not read, or whose provider span quotes text its result does not hold, is marked with
@@ -791,6 +863,9 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     answer.support = evidence.support(
         text, receipts, answer.citations, unknown_names=answer.unknown_names
     )
+    if answer.state is not None:
+        answer.wrapped_up = answer.state.wrapped
+        answer.not_checked = _not_checked(answer.state)
     steps = {"steps": _steps(answer)}
     return _event(
         "loom.citations",
@@ -800,8 +875,40 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
         unknown_names=answer.unknown_names,
         searched=answer.searched,
         coverage=answer.coverage.model_dump(mode="json") if answer.coverage else None,
+        wrapped_up=answer.wrapped_up,
+        not_checked=[n.model_dump() for n in answer.not_checked],
+        history_used=answer.history_used.model_dump(),
         **steps,
     )
+
+
+def _not_checked(state: agent.State) -> list[AssistantNotChecked]:
+    """The calls the answer asked for after its wrap-up, which were not sent, in call
+    order, at most `NOT_CHECKED_MAX`, each labelled as its step would be. No check ran on
+    such a call's arguments, so of the source names it sent only the strings the answer's
+    catalogue lists are kept: a label holds catalogue names and fixed words, never the
+    model's text."""
+    cards = state.catalogue.cards if state.catalogue else ()
+    names = {c.get("name") for c in cards if c.get("type") == "source"}
+    listed: list[AssistantNotChecked] = []
+    for record in state.calls:
+        if record.outcome != "wrapped_up":
+            continue
+        sources = record.arguments.get("sources")
+        sent = sources if isinstance(sources, list) else []
+        named = [s for s in sent if isinstance(s, str) and s in names]
+        step = step_of(
+            record.op,
+            {**record.arguments, "sources": named},
+            None,
+            ok=True,
+            origin=record.origin,
+            duration_ms=0,
+        )
+        listed.append(AssistantNotChecked(op=record.op, label=step.label))
+        if len(listed) == NOT_CHECKED_MAX:
+            break
+    return listed
 
 
 def error_event(e: LoomServerError) -> bytes:

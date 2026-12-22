@@ -294,6 +294,9 @@ class AuthorizationClaims:
     # served only with a proof of that key (`server.auth.dpop.enforce`); '' for a bearer
     # token. Never carried to a token minted from this one.
     bound_key: str = ""
+    # `aud_principal` claim: the audience every content read of the token is answered for
+    # (server/auth/reach.py), as a request names it; '' for a token bound to none.
+    aud_principal: str = ""
     # `iat` as unix seconds; None for an identity no token backs (dev mode).
     issued_at: int | None = None
     # `exp` as unix seconds; None for a token without one.
@@ -440,6 +443,7 @@ def mint_token(
     delegation_id: str | None = None,
     cnf_jkt: str = "",
     consent_exp: int | None = None,
+    aud_principal: str = "",
 ) -> str:
     """Mint a JWT for service accounts, user onboarding, and tests.
 
@@ -470,7 +474,9 @@ def mint_token(
     token reads as the person for, as RFC 8693's `act` object, and the consent it reads
     under (`consent.exchange`); `consent_exp`, when that consent expires (unix seconds),
     which `/v1/whoami` answers with no read. `cnf_jkt`: the thumbprint of the proof key the
-    token is bound to (`server.auth.dpop`), as RFC 9449's `cnf` object.
+    token is bound to (`server.auth.dpop`), as RFC 9449's `cnf` object. `aud_principal`:
+    the audience every content read of the token is answered for
+    (`reach.parse_audience`), written only when set.
     """
     refused = subject_refusal(subject)
     if refused:
@@ -534,6 +540,8 @@ def mint_token(
     payload.update(_delegation_token_claims(act, delegation_id, consent_exp))
     if cnf_jkt:
         payload["cnf"] = {"jkt": cnf_jkt}
+    if aud_principal:
+        payload["aud_principal"] = aud_principal
     if ttl_seconds is not None:
         payload["exp"] = now + ttl_seconds
     if secret is not None:
@@ -635,6 +643,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         _check_org_admin_kept(decoded, org)
     _check_org_scim(decoded, org)
     act, delegation_id = _delegation_claims(decoded)
+    aud_principal = _aud_principal_claim(decoded)
     exp = decoded.get("exp")
     flags = bot_flags.from_claim(decoded.get(bot_flags.CLAIM))
     ns_roles = [(str(k), str(v)) for k, v in ns_roles_claim.items()]
@@ -675,6 +684,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         act=act,
         delegation_id=delegation_id,
         bound_key=_bound_key_claim(decoded),
+        aud_principal=aud_principal,
         issued_at=_iat_of(decoded),
         expires_at=int(exp) if exp is not None else None,
         signing_authority=(
@@ -886,6 +896,7 @@ _NOT_FOR_END_USERS = (
     # own, past any bound on that party.
     "act",
     "delegation_id",
+    "aud_principal",
 )
 
 
@@ -1172,6 +1183,20 @@ def _optional_str_claim(decoded: dict[str, Any], claim: str) -> str:
         return ""
     if not isinstance(value, str):
         raise TokenError(f"claim {claim!r} must be a string")  # 0 / false read as unset
+    return value
+
+
+def _aud_principal_claim(decoded: dict[str, Any]) -> str:
+    """The audience the token is bound to, '' for none; a value that names no audience is
+    refused: read as none it would widen every content read of the token."""
+    from server.auth.reach import parse_audience
+    from server.core.errors import ValidationError
+
+    value = _optional_str_claim(decoded, "aud_principal")
+    try:
+        parse_audience(value)
+    except ValidationError:
+        raise TokenError("invalid aud_principal claim") from None
     return value
 
 

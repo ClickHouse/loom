@@ -5,11 +5,11 @@ take `fields: [...]` name the output fields to keep. The handler resolves the na
 the fields the op serves once, before any read (`resolve_names`; an unknown name is a 422
 with reason `unknown_field`, never a silent drop), stores the set on the response model's
 private `_projection`, and the model's wrap serializer keeps only those keys plus the ones
-every reader relies on (`found` / `unchanged`, and `resolved_from` and `next` when set, on
-a get row; `memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state` and
-`instruction_refs` on a list entry; the address, what says which answer it is, the span
-and the class on a document read). Unset, `_projection` is None and the payload is
-byte-identical to what every existing client sees. The search ops' `fields` names hit
+every reader relies on (`found` / `unchanged`, and `resolved_from`, `next` and `audience`
+when set, on a get row; `memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state` and
+`instruction_refs` on a list entry; the address, what says which answer it is, the span,
+the class and `audience` on a document read). Unset, `_projection` is None and the payload
+is byte-identical to what every existing client sees. The search ops' `fields` names hit
 fields, which the transport projects once the receipts of the whole hits are committed
 (`server.transport.reply_shaping`).
 """
@@ -27,7 +27,8 @@ from server.core.errors import ValidationError
 # `resolved_from` too: an answer given by another row (a followed redirect, a chunk id's
 # parent) says so whatever the projection; it is absent on every other answer. `next` too:
 # a miss that names how to read the key says so; it is absent on every other answer.
-GET_ALWAYS: frozenset[str] = frozenset({"found", "unchanged", "resolved_from", "next"})
+# `audience` too: the audience a content read was served for, absent when none was sent.
+GET_ALWAYS: frozenset[str] = frozenset({"found", "unchanged", "resolved_from", "next", "audience"})
 # An answer for another time (`memory.get` and each `memory.bulk_get` entry) also keeps
 # what says how to read it: the verdict, the coverage, `withheld` (why a `value` answer
 # has no text) and `since` (`deleted` on a served text whose key was deleted after it).
@@ -60,8 +61,9 @@ LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
 # another time, whose answer alone carries them); what says which span of the text it
 # holds and how the read continues (`cut` holds the one continuation); its
 # `source_class`, by which the prompt fence tells the text of a document copied from
-# outside Loom (`prompt_fence.fence_untrusted`); and, with `fresh`, what the source read
-# now.
+# outside Loom (`prompt_fence.fence_untrusted`); with `fresh`, what the source read now;
+# and the audience the answer was served for (`AudienceEcho`), which an item does not
+# carry.
 FETCH_ALWAYS: frozenset[str] = frozenset(
     {
         "found",
@@ -84,6 +86,7 @@ FETCH_ALWAYS: frozenset[str] = frozenset(
         "set_changed",
         "fresh",
         "fresh_unavailable",
+        "audience",
     }
 )
 

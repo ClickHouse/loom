@@ -39,7 +39,7 @@ def _dispatch(args: argparse.Namespace) -> int:
     from server.core.ch import query_tag_var
     from server.core.mode_steps import StepOpen
     from server.core.pg import AuthorityMismatch
-    from server.core.secrets_at_rest import SealingUnavailable
+    from server.core.secrets_at_rest import NoSealingRoot, SealingUnavailable
     from server.llm import customer
     from server.memory.domain.provenance import cli_actor, pipeline_actor
     from server.observability.traffic_class import (
@@ -75,10 +75,11 @@ def _dispatch(args: argparse.Namespace) -> int:
                 # deployment, or a table the upgrade's one-time step has not yet copied.
                 print(f"  ✗ {e}", file=sys.stderr)
                 return 2
-            except SealingUnavailable as e:
-                # A stored value under the sealing root, which the key manager has not
-                # unwrapped in this process (the saved model configuration, which every
-                # connected command opens, among them): run it again once it answers.
+            except (SealingUnavailable, NoSealingRoot) as e:
+                # A value the command seals or opens under the sealing root (the saved model
+                # configuration, which every connected command opens, among them): none is
+                # configured in this shell, or the key manager has not unwrapped it in this
+                # process, and the command runs again once it answers.
                 from server.auth import sealing
 
                 print(f"  ✗ {sealing.configuration_refusal() or e}", file=sys.stderr)

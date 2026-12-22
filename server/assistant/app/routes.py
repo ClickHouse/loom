@@ -26,7 +26,7 @@ from starlette.requests import ClientDisconnect
 
 from server.assistant.api.models import AskOptions
 from server.assistant.app import outcomes, runtime
-from server.auth import agents
+from server.auth import agents, reach
 from server.auth.authz import ActedForRefused, check_acted_for
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
@@ -128,11 +128,13 @@ def _internal(e: Exception, request_id: str) -> LoomServerError:
 async def _bearer(request: Request) -> AuthInfo:
     """The caller, or its refusal: a refused credential, or none where auth is required."""
     # `op`: the route's rows count as assistant.ask's in the request metrics.
+    # `route`: an audience-bound token is refused in `runtime.authorize`, with its outcome.
     auth = await verify_bearer_header(
         request.headers.get("Authorization"),
         acts_for_end_users=True,
         surface="op",
         serves_delegation=True,
+        audience="route",
     )
     if auth is None and settings.auth_actually_required():
         raise missing_bearer(surface="op")  # a 401, so the dashboard signs in again
@@ -154,8 +156,11 @@ async def _identified(request: Request) -> tuple[AuthInfo, str]:
 class _Row:
     """The answer's one ledger row, written once, when it ends however it ends."""
 
-    def __init__(self, auth: AuthInfo, org: str, namespace: str, request_id: str) -> None:
+    def __init__(
+        self, auth: AuthInfo, org: str, namespace: str, request_id: str, audience: str = ""
+    ) -> None:
         self.auth, self.org = auth, org
+        self.audience = audience  # the request's X-Loom-Audience
         # `sent` is the header as it arrived. The row is filed under it only within the
         # bound a call may send, so the row of no refusal holds a name past it.
         self.sent = namespace
@@ -167,7 +172,11 @@ class _Row:
         cost_accumulator.begin_op()  # the answer's spend lands on this row
 
     def write(self, error: BaseException | None) -> None:
-        with request_work.bind(self.work):
+        # The route reads for the caller alone. Its reach names the bot behind the call
+        # on the row (`turn_identity`), so the answer's spend counts toward the bot's
+        # daily cost bound. Bound here because a streamed answer writes the row once the
+        # route has returned.
+        with request_work.bind(self.work), reach.bound(reach.for_token(self.auth, self.org)):
             self._write(error)
 
     def bind_identity(self, auth: AuthInfo, org: str, namespace: str) -> None:
@@ -181,7 +190,7 @@ class _Row:
         )
 
     async def authorize(self, auth: AuthInfo, org: str, namespace: str) -> None:
-        await runtime.authorize(auth, org, namespace)
+        await runtime.authorize(auth, org, namespace, audience_header=self.audience)
         # Admitted as an op's gate admits (`gates.authorize`): the usage meter bills an
         # answer that ends, once, under this org.
         self.work.admitted = (org, namespace)
@@ -415,7 +424,13 @@ async def chat_completions(request: Request) -> Any:
     bearer, request_id = await _identified(request)
     # An org-wide token's `*` is no org a row can name, as the op transport keeps it out.
     org_seen = "-" if bearer.org == "*" else bearer.org
-    row = _Row(bearer, org_seen, request.headers.get("X-Loom-Namespace") or "", request_id)
+    row = _Row(
+        bearer,
+        org_seen,
+        request.headers.get("X-Loom-Namespace") or "",
+        request_id,
+        request.headers.get(reach.AUDIENCE_HEADER) or "",
+    )
     slots = contextlib.ExitStack()
     try:
         try:
@@ -550,6 +565,9 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
             "unknown_names": answer.unknown_names,
             "searched": answer.searched,
             "coverage": answer.coverage.model_dump(mode="json") if answer.coverage else None,
+            "wrapped_up": answer.wrapped_up,
+            "not_checked": [n.model_dump() for n in answer.not_checked],
+            "history_used": answer.history_used.model_dump(),
             "usage": {
                 "prompt_tokens": answer.prompt_tokens,
                 "completion_tokens": answer.completion_tokens,

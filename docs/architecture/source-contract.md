@@ -716,16 +716,18 @@ that the answer says nothing of what matched, and the probe reads it as any read
 `no_hit`.
 
 A source's fields come from the server, not from its worker. At the end of a full
-listing that completed (a worker's `done` commit of a whole listing, or a native turn
-that was full, complete and `ok`), `catalog_probe.record_fields` starts a task that reads
-the distinct tag prefixes of the source's live copies and keeps them in its fields row,
-so neither the commit's answer nor the sync turn waits for the read. After such a
-listing those copies are the documents it listed, the unchanged ones a worker did not
-send included, so a field only unchanged documents carry is never flagged as missing.
-An example field outside that set is missing. When it changes the verdict, or the last
-probe flags the card, the examples run again, so a card flagged before its source's
-first listing clears once that listing ends. A mirrored source's fields are not read:
-the governance figures are public and nothing of a mirror leaves it.
+listing that completed (a worker's `done` commit of a whole listing, a native turn that
+was full, complete and `ok`, or a complete and `ok` `github` turn that ended a
+repository's full listing once every repository has had one: `TurnResult.listed_whole`),
+`catalog_probe.record_fields` starts a task that reads the distinct tag prefixes of the
+source's live copies and keeps them in its fields row, so neither the commit's answer
+nor the sync turn waits for the read. After such a listing those copies are the
+documents it listed, the unchanged ones a worker did not send included, so a field only
+unchanged documents carry is never flagged as missing. An example field outside that set
+is missing. When it changes the verdict, or the last probe flags the card, the examples
+run again, so a card flagged before its source's first listing clears once that listing
+ends. A mirrored source's fields are not read: the governance figures are public and
+nothing of a mirror leaves it.
 
 A probe row that flags its card is an `ops.incidents` incident of kind `source_contract`
 with reason `card_probe_failing`, in the same statement as `deletion_lag`
@@ -740,14 +742,15 @@ part is proven with reason `partial`. The freshness target is the p95 time from 
 upstream change to a searchable copy that the kind aims for: a reporting target, apart
 from the content clock's bound.
 
-| Kind         | Declares                                                                                                                                                              | In part      | Freshness target |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ---------------- |
-| `slack`      | `listing`, `revisions`, `removal_evidence`, `list_changes`, `complete_enumeration`, `document_permissions`, `identities`, `service_auth`, `live_ops`                  | —            | 30 minutes       |
-| `linear`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `complete_enumeration`, `document_permissions`, `identities`, `service_auth`, `live_ops` | `identities` | 30 minutes       |
-| `notion`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `service_auth`, `live_ops`                                                               | `listing`    | 1 hour           |
-| `gdrive`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `complete_enumeration`, `document_permissions`, `identities`, `service_auth`, `live_ops` | —            | 30 minutes       |
-| `recording`  | none                                                                                                                                                                  | —            | —                |
-| `repository` | `listing`, `revisions`, `removal_evidence`, `list_changes`, `complete_enumeration`, `service_auth`                                                                    | —            | 1 day            |
+| Kind         | Declares                                                                                                                                                              | In part         | Freshness target |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- | ---------------- |
+| `slack`      | `listing`, `revisions`, `removal_evidence`, `list_changes`, `complete_enumeration`, `document_permissions`, `identities`, `service_auth`, `live_ops`                  | —               | 30 minutes       |
+| `linear`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `complete_enumeration`, `document_permissions`, `identities`, `service_auth`, `live_ops` | `identities`    | 30 minutes       |
+| `github`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `complete_enumeration`, `service_auth`, `live_ops`                                       | `subscriptions` | 30 minutes       |
+| `notion`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `service_auth`, `live_ops`                                                               | `listing`       | 1 hour           |
+| `gdrive`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `complete_enumeration`, `document_permissions`, `identities`, `service_auth`, `live_ops` | —               | 30 minutes       |
+| `recording`  | none                                                                                                                                                                  | —               | —                |
+| `repository` | `listing`, `revisions`, `removal_evidence`, `list_changes`, `complete_enumeration`, `service_auth`                                                                    | —               | 1 day            |
 
 The `slack` row is a private channel's. A public channel's items are namespace-wide, so
 it needs no `document_permissions`.

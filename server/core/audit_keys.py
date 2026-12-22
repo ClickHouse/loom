@@ -2,7 +2,7 @@
 signed-note format (a text, a blank line, then one `— <name> <base64(key hash, signature)>`
 line per signer), so a note verifies with the key's public half alone.
 
-Each key is a row of `loom.audit_keys`: its private half sealed under the current seal root
+Each key is a row of `loom.audit_keys`: its private half sealed under the sealing root
 (`server.core.secrets_at_rest`, purpose `audit_key`), its public half in the clear. The
 workers-lease holder makes the first key (`ensure`, from `credential_upkeep`), and `loom
 secrets rotate --audit-key` makes the next (`rotate`): it signs from two keyring refresh
@@ -369,7 +369,7 @@ async def public_keys() -> list[tuple[str, str]]:
 
 
 def _new_row(now: datetime, activate_at: datetime) -> dict[str, Any]:
-    """A fresh key's row, its private part sealed under the current seal root. It names its
+    """A fresh key's row, its private part sealed under the sealing root. It names its
     version, as `_changed` rows do, so a rotation inserts it beside them in one statement."""
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -501,7 +501,7 @@ async def rotate() -> str:
 
 async def reseal(*, dry_run: bool, ch: Any) -> tuple[int, list[str]]:
     """`loom secrets reseal` under ClickHouse-only: each key whose private part opens under
-    a root other than the current seal root, sealed again (unless `dry_run`), then its
+    a root other than the sealing root, sealed again (unless `dry_run`), then its
     earlier versions deleted, so no copy stays under the earlier root. Only a run that
     writes takes the audit key's lease, and it reads the keys again under it; a dry run, or
     one with no key to move, is one read. How many, and the kids no root opens."""
@@ -518,7 +518,7 @@ async def reseal(*, dry_run: bool, ch: Any) -> tuple[int, list[str]]:
 
 def _resealed(view: _View) -> tuple[list[dict[str, Any]], list[str]]:
     """The next version of each key whose private part another root opens, sealed under the
-    current seal root, and the kids no root opens."""
+    sealing root, and the kids no root opens."""
     out: list[dict[str, Any]] = []
     unopened: list[str] = []
     for r in view.rows:

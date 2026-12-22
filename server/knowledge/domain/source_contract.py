@@ -361,6 +361,18 @@ NATIVE_WORDS: Mapping[str, frozenset[Word]] = MappingProxyType(
                 "subscriptions",
             }
         ),
+        "github": frozenset(
+            {
+                "listing",
+                "list_changes",
+                "removal_evidence",
+                "complete_enumeration",
+                "service_auth",
+                "live_ops",
+                "revisions",
+                "subscriptions",
+            }
+        ),
         "recording": frozenset(),
         "repository": frozenset(
             {
@@ -379,12 +391,20 @@ PARTIAL_WORDS: Mapping[str, frozenset[Word]] = MappingProxyType(
     {
         "notion": frozenset({"listing"}),
         "linear": frozenset({"identities"}),
+        "github": frozenset({"subscriptions"}),
     }
 )
 # The p95 time from an upstream change to a searchable copy each kind aims for: a
 # reporting target, not the content clock's bound, which `default_bounds` sets.
 FRESHNESS_TARGET_S: Mapping[str, int] = MappingProxyType(
-    {"slack": 1800, "linear": 1800, "gdrive": 1800, "notion": 3600, "repository": 86400}
+    {
+        "slack": 1800,
+        "linear": 1800,
+        "gdrive": 1800,
+        "github": 1800,
+        "notion": 3600,
+        "repository": 86400,
+    }
 )
 
 

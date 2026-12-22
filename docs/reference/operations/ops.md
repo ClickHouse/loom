@@ -33,6 +33,8 @@ Identity is optional: a client discovers the surface with whatever token it hold
 | `egress` | `Literal['off', 'report', 'pending', 'enforced']` | Additive: how outbound hosts are checked: `off`, `report` (an unlisted host is logged and called), `enforced` (it is refused, EGRESS_REFUSED) or `pending` (enforce is set, but a live process runs no check or still lists endpoint hosts). |
 | `access_lists` | `Literal['pending', 'enforced']` | Additive: `enforced` once every live process stores and checks a document's access list (a worker's put on a mirrored source); `pending` before, or when that is unread. |
 | `bot_flags` | `Literal['pending', 'enforced']` | Additive: whether every replica enforces bot flags; `pending` while one does not, and no input sets a flag before then. |
+| `audience` | `Literal['pending', 'enforced']` | Additive: `enforced` once every live process narrows a content read to its audience and reads `public` as the public principal; `pending` before, or when that is unread. |
+| `assistant_audience` | `Literal['unsupported', 'enforced']` | Whether the assistant answers under an audience; until enforced, assistant.ask and the chat route answer 403 assistant_audience_unsupported for an audience that narrows, an audience-bound token and a require_audience bot. |
 
 ## `ops.health`
 
@@ -82,6 +84,7 @@ List recorded projection failures: derived rows (embeddings, graph edges, summar
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str \| None` | `None` | The namespace the op reads or writes. |
 | `projection` | `str` | `''` | Only failures of this projection (the derived table, such as `memory_chunks` or `entity_edges`); empty lists every projection. |
@@ -91,6 +94,7 @@ List recorded projection failures: derived rows (embeddings, graph edges, summar
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[ProjectionFailureRow]` | The recorded failures matching the filters, newest first. |
 | `total` | `int` | Number of rows returned (not the count beyond `limit`). |
 

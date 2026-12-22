@@ -150,8 +150,22 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   `memory_key_versions`: a memory's version is above 2^53, so the numeric `version` of
   a hit is rounded once it is parsed
   ([the version a report names](../features/runs.md#the-version-a-report-names)).
-- **`Datapack(org, namespace, options | client).agent(name)`** spawns agents
-  that share one client.
+  A fifth argument, `{ membershipCacheS }`, is how long `agent.audience.checkMembers`
+  keeps an answer (0 to 600 seconds, default 600).
+- **Answering for an audience**
+  ([choosing an audience](../guides/audience-scoped-retrieval.md#choosing-an-audience)):
+  `agent.withAudience(audience, (scoped) => ...)` runs the callback with an Agent whose
+  calls (its verbs, `call`, and the sessions, tools and publications it makes) send
+  `X-Loom-Audience` over the client's `audience` and require its echo; calls through
+  `client` directly are not scoped, and a call's own `audience` option wins.
+  `agent.audience.checkMembers(group, persons)` calls `identity.members_in` with the bot's
+  own token for 1 to 1,000 persons, kept `membershipCacheS` for the exact set of persons; a
+  refusal rejects and is never kept. `chooseAudience({ group, membersOk, openPrincipal, conversationPublic })`
+  picks the audience, null to answer the asker alone, and `agent.coverage.askerNote(reply)`
+  returns `WITHHELD_FOR_AUDIENCE` when the reply left out something the asker can read
+  because of its audience, else null.
+- **`Datapack(org, namespace, options | client, agentOptions?).agent(name)`** spawns
+  agents that share one client and the Agent options.
 
 ### Options
 
@@ -159,10 +173,17 @@ server; on the stock stack's fake providers it abstains or returns a stub.
 60 s by default), `retry`,
 `ratelimitMaxWaitS` (15 s by default; 0 disables 429 waiting), `consumer`,
 `onBehalfOf` (sent as `X-Loom-On-Behalf-Of`; the server honours it only when
-the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `headers`, `logger`, `logLevel`, and injectable
+the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `audience` (who will read every
+answer, sent as `X-Loom-Audience` on every op call and the assistant's chat, `LOOM_AUDIENCE`
+when left out and none when blank; the account and upload routes, which answer no content and
+refuse it, are sent none; a content answer that does not echo it rejects with
+`NotAppliedError`, see
+[reading for an audience](../guides/audience-scoped-retrieval.md#clients-that-carry-the-audience)),
+`headers`, `logger`, `logLevel`, and injectable
 `fetch`, `sleep` and `now` for tests. A function given as `fetch` must honour the
 `redirect: "manual"` every request asks it for. Per call (`CallOptions`): `timeoutMs`,
-`idempotencyKey`, `requestId`, `signal`, `retry` and `runId`, which labels the
+`idempotencyKey`, `requestId`, `signal`, `retry`, `audience` (this call's
+`X-Loom-Audience`, over the client's) and `runId`, which labels the
 call with a run through `X-Loom-Run-Id` and leaves its body as it is (a body
 `run_id` on a read filters to the run's own rows). An id that is not a header
 value (a character outside printable ASCII) is not sent.
@@ -282,9 +303,10 @@ const status = await loom.knowledge.ingestFile({
 
 ### The assistant
 
-`loom.assistant.stream({ namespace, question, history, answerChars, turnKey, signal,
-readTimeoutMs })` asks the Loom assistant through `POST /v1/assistant/chat/completions` as
-the client's token and yields `{ type: "text", text }` for each piece of the answer, then
+`loom.assistant.stream({ namespace, question, history, answerChars, turnKey,
+historyBudgetChars, signal, readTimeoutMs })` asks the Loom assistant through
+`POST /v1/assistant/chat/completions` as the client's token and yields
+`{ type: "text", text }` for each piece of the answer, then
 one `{ type: "answer", answer }` with its `runId`, usage and the citations the server
 checked (`{ kind, text, verified, reason, ref, anchor }`, and for a verified one the
 display fields of the item it matched: `title`, `link`, `date`, `dateKind`,
@@ -308,17 +330,24 @@ reported one
 `costUsd`, null when unknown and never 0 for unknown, `costStatus`, `durationMs`,
 `queueMs`, `usage`, `steps`, `toolCalls`, `runId`, `model`, `requestId`, `outcome` and
 `turnKeyChecked`; [how an answer ran](../architecture/assistant.md#how-an-answer-ran);
-`null` from an older server). `answerChars` asks for about that many characters, a hint
-the model is told, sent in the body's `loom` object; `ignoredArgs` names the options the
-server did not read. `turnKey` names the question (1 to 128 letters, digits, `.`, `_`, `:`
-or `-`): a repeat with the same key while that answer runs, or after it completed, throws
-`AnswerAlreadyStarted` with `reason` (`running` or `completed`) and the first answer's
-`runId` ([turn keys](../architecture/assistant.md#turn-keys)). A server that predates
-options sends no completion, so with `completion` null they may not have been read. The
-live `loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a
-newer server sends, are skipped, and `loom.done` is read into `completion`. A refusal
-throws its typed error before any text; an `error` event after the answer began throws the
-same way. An answer that began is never resent, nor one refused with a 429; a 401 with a
+`null` from an older server), and `historyUsed`, what the server did with `history` to
+fit its budget (`AssistantHistoryUsed`: `read`, `leftOut` and `cut`, counted over the
+turns that hold text; [caller history](../architecture/assistant.md#caller-history); `null` from an older
+server). Each `history` turn (`AssistantTurn`) may carry a display `name` (at most 64
+characters) and a `speaker` (`asker`, `person`, `bot` or `assistant`), labels the model
+reads as data, never identity. The server fits `history` into a budget counted in UTF-8
+bytes; `historyBudgetChars` lowers it, in bytes. `answerChars` asks for about that many
+characters, a hint the model is told; both are sent in the body's `loom` object, and
+`ignoredArgs` names the options the server did not read. `turnKey` names the question (1
+to 128 letters, digits, `.`, `_`, `:` or `-`): a repeat with the same key while that
+answer runs, or after it completed, throws `AnswerAlreadyStarted` with `reason`
+(`running` or `completed`) and the first answer's `runId`
+([turn keys](../architecture/assistant.md#turn-keys)). A server that predates options
+sends no completion, so with `completion` null they may not have been read. The live
+`loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
+server sends, are skipped, and `loom.done` is read into `completion`. A refusal throws
+its typed error before any text; an `error` event after the answer began throws the same
+way. An answer that began is never resent, nor one refused with a 429; a 401 with a
 token provider, which comes before the answer starts, is sent once more with a fresh
 token. `readTimeoutMs` (300,000) bounds the request and then each read, as an answer is
 silent while a tool call runs: past it the stream throws `TimeoutError`. An abort through
@@ -466,6 +495,17 @@ const recentAudit = await collect(
   paginate((cursor) => loom.audit.list({ org, namespace, cursor })),
   50,
 );
+```
+
+`auditReads(client, input)` walks `audit.reads` the same way, following each page's
+`next.arguments` until a page answers no `next`; `auditReadsPage` reads one page. It sends no
+namespace unless the input names one, so it reads every namespace the caller administers
+([read receipts](../features/observability/audit.md#read-receipts)):
+
+```ts
+import { auditReads, collect } from "@clickhouse/loom";
+
+const receipts = await collect(auditReads(loom, { org, person: "ana@example.com" }), 200);
 ```
 
 ## AI SDK adapter

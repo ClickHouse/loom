@@ -177,12 +177,14 @@ jobs:
             -r "$RUNNER_TEMP/source-worker-locked.txt"
           uv pip install --python "$RUNNER_TEMP/source-worker/bin/python" --no-deps \
             "$RUNNER_TEMP/source-worker-wheel"/*.whl
-      - name: Configure the run's signer and paths
+      - name: Configure the run's signer, sealing root and paths
         run: |
           signer="$(openssl rand -hex 32)"
-          printf '::add-mask::%s\n' "$signer"
+          sealing="$(openssl rand -hex 32)"
+          printf '::add-mask::%s\n' "$signer" "$sealing"
           {
             printf 'LOOM_JWT_SECRET=%s\n' "$signer"
+            printf 'LOOM_SEALING_SECRET=%s\n' "$sealing"
             printf 'FIXTURE=%s\n' "$RUNNER_TEMP/capacity"
             printf 'LOOM_KNOWLEDGE_SOURCE_WORKER_ROUTES_FILE=%s\n' "$RUNNER_TEMP/capacity/loom/routes.json"
           } >> "$GITHUB_ENV"

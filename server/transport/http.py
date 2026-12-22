@@ -31,7 +31,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from pydantic import ValidationError
 from starlette.requests import ClientDisconnect
 
-from server.auth import bot_flags
+from server.auth import bot_flags, reach
 from server.auth.authz import ActedForRefused
 from server.auth.bearer import missing_bearer, refused_acting_for, verify_bearer_header
 from server.auth.fail_closed import answered_unverified
@@ -189,6 +189,7 @@ async def _extract_auth(request: Request) -> AuthInfo | None:
         surface="op",
         op_gate=True,
         serves_delegation=True,
+        audience="route",
     )
     if auth is None and settings.auth_actually_required():
         raise missing_bearer(surface="op")
@@ -612,6 +613,25 @@ def _hold_tenant_slot(
             detail=e.to_detail(),
             headers={"Retry-After": str(wait)},
         ) from e
+
+
+async def _audience(op: Operation, request: Request, call: _HttpCall, payload: Any) -> reach.Reach:
+    """The call's reach (`gates.audience`): the body's `audience`, the `X-Loom-Audience`
+    header or the token's claim. A refusal (400, 403 or 422) is recorded on the ledger
+    and answered as raised."""
+    try:
+        return await gates.audience(
+            op,
+            call.auth,
+            payload,
+            request.headers.get(reach.AUDIENCE_HEADER),
+            transport="http",
+        )
+    except LoomServerError as e:
+        _emit_event(
+            op, call.request_id, call.raw_body, 0, success=False, error_code=e.code, error=e
+        )
+        raise
 
 
 async def _authorize(
@@ -1061,21 +1081,24 @@ async def _handled_within_budget(
     op: Operation, response: Response, call: _HttpCall, payload: Any, replay: gates.Replay
 ) -> Any:
     """The handler and its answer under the call's reply budget, which binds the handler,
-    the fit and the receipts, which wait for the fitted reply. Returns the response body."""
+    the fit and the receipts, which wait for the fitted reply. Returns the response body,
+    noted served for the bound reach (`reach.note_served`) once it is built."""
     budget = reply_budget(getattr(payload, "reply_chars", None), None, mcp=False)
     with read_envelope.bind_budget(budget), read_receipts.deferring(), parked_refs(op.name, budget):
         result, elapsed_ms, handler_ms = await _run_handler(op, payload, call)
         _success_headers(response, elapsed_ms, handler_ms, op, call.raw_body, result)
-        return await _finish_success(
+        body = await _finish_success(
             op, call, payload, result, elapsed_ms, (replay.scope, replay.body_hash)
         )
+    reach.note_served()
+    return body
 
 
 def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any]]:
     async def endpoint(request: Request, response: Response) -> Any:
         # The phases run in this order and each refusal raises its own HTTP
         # error: token, body parse, early rate charge and the org's in-flight slot,
-        # session protection, body checks, validation, authorization, namespace rate
+        # session protection, body checks, validation, audience, authorization, namespace rate
         # tier, what an admitted call leaves, read scope and policy, idempotency replay,
         # then the handler. Nothing after a gate runs when it refuses; a replay is served
         # only to an admitted caller who holds each role its stored answer records, and
@@ -1125,6 +1148,8 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
 
             # The token is verified: its `consumer` claim, else the body's field, else its class.
             bind_current_consumer(raw_body, auth)
+            # The audience the call reads for, bound from the gate to the response.
+            slots.enter_context(reach.bound(await _audience(op, request, call, payload)))
 
             # The shared admission sequence (server/transport/gates.py): authorization,
             # the namespace tier, what an admitted call leaves, read scope, policy.

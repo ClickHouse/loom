@@ -596,6 +596,40 @@ describe("SourceDetailsDialog", () => {
     expect(screen.getByText("File types")).toBeInTheDocument();
   });
 
+  it("names a tracker source's teams and its data sets by their words", async () => {
+    const eng = "00000000-0000-4000-8000-000000009001";
+    const lost = "00000000-0000-4000-8000-000000009002";
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      kind: "linear",
+      config: {},
+      items: [
+        { type: "team", id: eng, include: ["issues", "documents"] },
+        { type: "team", id: lost },
+      ],
+      include: ["issues", "projects", "project_updates", "documents"],
+      teams: [{ id: eng, key: "ENG", name: "Engineering", status: "ok", private: false }],
+    });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="design-docs"
+        noun="repository"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByText("Team Engineering (ENG)")).toBeInTheDocument();
+    // A team its teams do not answer is named by its id, without its data sets.
+    expect(screen.getByText(`Team ${lost}`)).toBeInTheDocument();
+    expect(screen.getByText("Data sets", { selector: "dt" }).nextElementSibling).toHaveTextContent(
+      "Issues and their comments, Projects, Project updates, Project documents",
+    );
+    expect(screen.queryByText("File kinds")).toBeNull();
+  });
+
   it("shows a recording source's config, which answers no items", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,

@@ -90,7 +90,6 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/keyring.py:listing": "pg:server.auth.pg_keyring.listing",
         "server/auth/keyring.py:_copy_page": "copy",
         "server/auth/keyring.py:_delete_rows": "copy",
-        "server/cli/secrets.py:_check_previous": "pg:server.auth.pg_keyring.root_record",
         # The registry's entries: `reseal_all` skips the ClickHouse one under Postgres, where
         # `reseal_postgres` and `credentials.list` read the Postgres one.
         "server/core/sealed_columns.py:<module>": "classification",

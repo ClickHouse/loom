@@ -293,17 +293,17 @@ async def test_a_write_that_sets_no_password_carries_the_stored_one_as_it_is(
     _cfg, present, monkeypatch, opens
 ) -> None:
     """An audience or a mapping change writes the sealed password its row held, byte for
-    byte. Under a root secret that does not open it the audience change still carries it,
+    byte. Under a sealing root that does not open it the audience change still carries it,
     so the root that sealed it opens it again, and the mapping change, which would sign in
     to the source with it, is refused and writes nothing."""
     ch = _cfg
     await handle_tracker_source_add(_add_input())
     added = dict(ch.inserted["loom.qa_sources"][-1])
     assert rs.decrypt_password(added["password_enc"]) == "s3cret"
-    sealed_under = settings.jwt_secret
+    sealed_under = settings.sealing_secret
     if not opens:
-        monkeypatch.setattr(settings, "jwt_secret_previous", "")
-        monkeypatch.setattr(settings, "jwt_secret", "a-root-that-sealed-nothing")
+        monkeypatch.setattr(settings, "sealing_secret_previous", "")
+        monkeypatch.setattr(settings, "sealing_secret", "a-root-that-sealed-nothing")
     await _set(PRIVATE, {"containers": ["acme/a"]})
     remap = TrackerSourceSetMappingInput(org=ORG, name=SOURCE, mapping=None)
     if opens:
@@ -326,23 +326,23 @@ async def test_a_write_that_sets_no_password_carries_the_stored_one_as_it_is(
             k: v for k, v in before.items() if k not in moved
         }
     assert qs.credentials_for(KEY) == ("loom_ro", "s3cret" if opens else "")
-    monkeypatch.setattr(settings, "jwt_secret", sealed_under)
+    monkeypatch.setattr(settings, "sealing_secret", sealed_under)
     await rs.refresh_db_sources(force=True)
     assert qs.credentials_for(KEY) == ("loom_ro", "s3cret")
 
 
-async def test_a_write_beside_a_reseal_holds_the_password_under_the_root_secret(
+async def test_a_write_beside_a_reseal_holds_the_password_under_the_sealing_root(
     _cfg, present, monkeypatch
 ) -> None:
-    """During a root secret rotation a mapping change reads its row, the reseal writes the
+    """During a sealing root rotation a mapping change reads its row, the reseal writes the
     next version while the source is probed, and the change's row is the newer one. It
-    holds the password sealed under the root secret, so the password opens once
-    LOOM_JWT_SECRET_PREVIOUS is removed. The row after it carries that ciphertext as it
+    holds the password sealed under the sealing root, so the password opens once
+    LOOM_SEALING_SECRET_PREVIOUS is removed. The row after it carries that ciphertext as it
     is."""
     ch = _cfg
     await handle_tracker_source_add(_add_input())
-    monkeypatch.setattr(settings, "jwt_secret_previous", settings.jwt_secret)
-    monkeypatch.setattr(settings, "jwt_secret", "the-next-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "the-next-root-secret")
     probe = ob.probe_credential
 
     async def _resealed_meanwhile(**kw: Any) -> Any:
@@ -368,7 +368,7 @@ async def test_a_write_beside_a_reseal_holds_the_password_under_the_root_secret(
         k: v for k, v in reseal.items() if k not in stamps | {"password_enc"}
     }
     assert audience["password_enc"] == mapping["password_enc"]
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert rs.decrypt_password(mapping["password_enc"]) == "s3cret"
     await rs.refresh_db_sources(force=True)
     assert qs.credentials_for(KEY) == ("loom_ro", "s3cret")
@@ -416,15 +416,15 @@ async def test_a_write_while_the_password_waits_for_the_sealing_root_keeps_it(
 async def test_no_write_lands_while_the_sealing_root_seals_and_is_not_unwrapped(
     _cfg, present, monkeypatch
 ) -> None:
-    """Once values are sealed under the sealing root, a process the key manager has not
-    answered can neither carry the stored password forward nor seal a new one: an audience
-    change, a mapping change and a rotation each answer 503 and write nothing."""
+    """A process the key manager has not answered can neither carry the stored password
+    forward nor seal a new one: an audience change, a mapping change and a rotation each
+    answer 503 and write nothing."""
     from server.core import secrets_at_rest
     from server.core.secrets_at_rest import SealingUnavailable
 
     ch = _cfg
+    monkeypatch.setattr(settings, "sealing_secret", "")
     monkeypatch.setattr(settings, "sealing_kms_key", "wrapped-root")
-    monkeypatch.setattr(secrets_at_rest, "_seal_under_root", True)
     monkeypatch.setattr(secrets_at_rest, "_unwrapped", "r" * 40)
     await handle_tracker_source_add(_add_input())
     monkeypatch.setattr(secrets_at_rest, "_unwrapped", "")  # this process's key manager is away

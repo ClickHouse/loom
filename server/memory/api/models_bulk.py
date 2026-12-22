@@ -18,7 +18,7 @@ from pydantic import (
 from server.core.content_tag import CONTENT
 from server.core.ifc import EvidenceClass
 from server.core.naming import SENTINEL
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.api.models_common import (
     AS_OF_HELP,
     KNOWN_AS_OF_HELP,
@@ -59,7 +59,7 @@ class _AppendBatchEntry(BaseModel):
         return caller_trace(v)
 
 
-class MemoryAppendBatchInput(_Identity, PerItemInput):
+class MemoryAppendBatchInput(_Identity, PerItemInput, AudienceInput):
     """Append distinct episodic occurrences atomically on the Postgres authority.
 
     Every key must be fresh. Equal values remain separate occurrences. A refused
@@ -148,7 +148,7 @@ class _BulkSetEntry(BaseModel):
         return v
 
 
-class MemoryBulkSetInput(_Identity, PerItemInput):
+class MemoryBulkSetInput(_Identity, PerItemInput, AudienceInput):
     """Insert many memory entries in one batched CH insert.
 
     All entries share the caller's (org, namespace, agent, user_id,
@@ -213,7 +213,7 @@ class _ChangedFile(BaseModel):
     )
 
 
-class MemorySetFromMessagesInput(_Identity, PerItemInput):
+class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput):
     """Run LLM extraction on `messages` and write the extracted facts.
 
     The right path when the caller can't or shouldn't decide what to save
@@ -367,7 +367,7 @@ class _RefusedFact(BaseModel):
     verdict: str
 
 
-class MemorySetFromMessagesOutput(BaseModel):
+class MemorySetFromMessagesOutput(AudienceEcho):
     """One entry per extracted fact that was written. `tokens_in` /
     `tokens_out` are reported back so the caller can attribute LLM cost
     to a save batch."""
@@ -564,7 +564,7 @@ def refused_facts(results: list[_BulkSetResult]) -> list[_RefusedFact]:
     ]
 
 
-class MemoryBulkSetOutput(BaseModel):
+class MemoryBulkSetOutput(AudienceEcho):
     # One result per entry, in order: key, version (0 when not inserted) and verdict. A
     # replay of a commit whose answer was lost (`idempotent_replay: committed`) names only
     # the rows the batch committed, in their commit order.
@@ -628,7 +628,7 @@ class MemoryBulkSetOutput(BaseModel):
 MemorySetFromMessagesOutput.model_rebuild()
 
 
-class MemoryBulkGetInput(_Identity, ReplyResume, PerItemInput):
+class MemoryBulkGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Fetch many memory entries by key in one CH round-trip."""
 
     # Keys to read under this identity; a `chunk:memory.set:<key>:<n>` id from a
@@ -647,7 +647,7 @@ class MemoryBulkGetInput(_Identity, ReplyResume, PerItemInput):
     stated_dates_only: bool = False
 
 
-class MemoryBulkGetOutput(BaseModel):
+class MemoryBulkGetOutput(AudienceEcho):
     @model_serializer(mode="wrap")
     def _omit_unset_coverage(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
@@ -675,7 +675,7 @@ class MemoryBulkGetOutput(BaseModel):
 # conflicts surface in the response.
 
 
-class MemoryImportCuratedInput(PerItemInput):
+class MemoryImportCuratedInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # Raw markdown; caller fetches the doc (the server doesn't read the filesystem).
@@ -701,7 +701,7 @@ class MemoryImportCuratedRow(BaseModel):
     pinned_blocker_id: str | None = None
 
 
-class MemoryImportCuratedOutput(BaseModel):
+class MemoryImportCuratedOutput(AudienceEcho):
     # One entry per heading section: its key, verdict and bytes written.
     rows: list[MemoryImportCuratedRow]
     # Sections written as memories.

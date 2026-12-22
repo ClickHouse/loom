@@ -197,8 +197,9 @@ adds.
 
 The separate `live` section contains bounded identifiers, titles, URLs, provider
 names and optional excerpts. On `search.query` the section and each hit carry
-`live=true`, and `bodies=none` omits excerpts. On `knowledge.search` each hit carries
-its `source`, and the section carries `sources` and `reason`. HTTP, SDK and MCP
+`live=true`, and `bodies=none` omits excerpts. On both ops each hit carries its
+`source`, the namespace and name of the registration that found it, and on
+`knowledge.search` the section also carries `sources` and `reason`. HTTP, SDK and MCP
 responses retain the existing server-owned mirrored classification and
 protected-client handling.
 
@@ -207,8 +208,19 @@ memory keys, gap contributions, learnings, snapshots, offloads or model prompts.
 A live answer suppresses the unanswered-query contribution explicitly. Existing
 numeric private request accounting remains required; it contains no live result
 identifier, URL, title or content. The operation remains a read, so response replay
-storage is not enabled. This path creates no table, stored content or erasure
-substrate.
+storage is not enabled.
+
+The path stores provider content in one place: the live handle of a reply cut to its
+budget. Only the connected-source hits the cut leaves out are written, by `park_live`
+(`server/memory/app/loom_search/parked.py`), as one handle in `live_handles`, the table
+that holds `live.query` results. Each hit is a row under the namespace its source is
+registered in, owned by the caller's identity tuple and principal set; a hit that names
+no source is not stored. Only that principal set reads the handle, through the
+`live.query` call `cut.next_live` names, until `live_handle_ttl_s` expires it. The
+erasure census covers the table, and its `live_handles.delete` step removes the rows of
+an erased namespace, and those of an erased user, filed under the user's id or stored
+with one of the user's tokens. The path creates no table of its own, and a cut's parked
+list holds no live hit.
 
 Connected-account authority and deployment protection follow
 [document sources](document-sources.md). The user-visible response contract is in

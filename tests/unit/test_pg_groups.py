@@ -157,6 +157,7 @@ async def test_a_read_naming_text_postgres_cannot_store_sends_nothing(
     assert await pg_groups.group(ORG, "g\x00") is None
     assert await pg_groups.group_page(ORG, ("display_name", "\ud800"), 10, 0) == (0, [])
     assert await pg_groups.member_groups(ORG, "user:\x00") == []
+    assert await pg_groups.listed("acme\x00", "g1", ["user:amy"]) == []
     assert await pg_groups.children(ORG, "col-a", "\x00") == []
     assert await pg_groups.owned(ORG, "\x00") == []
     assert await pg_groups.remove_member(ORG, "g1", "\x00") == 0
@@ -351,6 +352,61 @@ async def test_postgres_reads_the_live_groups_with_a_member_and_the_tree_from_th
     monkeypatch.setattr(pg_groups, "tree_rows", tree)
     assert await sharing.groups_with_members(ORG) == frozenset({"group:a", "group:b"})
     assert (await sharing.tree(ORG)).lineage("col-b") == ["col-b", "col-a"]
+
+
+@pytest.mark.sharing_loads
+async def test_postgres_reads_which_of_a_list_a_group_lists_in_one_statement(
+    postgres: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import sharing
+
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        asked.append((" ".join(sql.split()), args))
+        return [{"member": "user:amy"}]
+
+    async def refused(*args: Any) -> Any:
+        raise AssertionError("the org's memberships are not read under Postgres")
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(sharing, "_load_groups", refused)
+    listed = await sharing.listed_in(ORG, "group:finance", ["user:amy", "user:bob", "x\x00"])
+    assert listed == frozenset({"user:amy"})
+    assert asked == [
+        (
+            "SELECT m.member FROM loom.principal_group_members m"
+            " JOIN loom.principal_groups g ON g.org = m.org AND g.group_id = m.group_id"
+            " WHERE m.org = $1 AND m.group_id = $2 AND m.member = ANY($3::text[])"
+            " AND NOT g.deleted",
+            (ORG, "finance", ["user:amy", "user:bob"]),
+        )
+    ]
+
+
+@pytest.mark.sharing_loads
+async def test_clickhouse_reads_which_of_a_list_a_group_lists_from_the_cached_memberships(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import sharing
+
+    loads: list[str] = []
+
+    async def memberships(org: str) -> dict[str, list[str]]:
+        loads.append(org)
+        return {"user:amy": ["group:finance"], "user:bob": ["group:ops"]}
+
+    async def refused(*args: Any) -> Any:
+        raise AssertionError("sent to Postgres")
+
+    grant_cache.clear()
+    monkeypatch.setattr(pg, "fetch", refused)
+    monkeypatch.setattr(sharing, "_load_groups", memberships)
+    for _ in range(2):
+        listed = await sharing.listed_in(ORG, "group:finance", {"user:amy", "user:bob", "ana"})
+        assert listed == frozenset({"user:amy"})
+    assert loads == [ORG]
+    grant_cache.clear()
 
 
 class _Pages:

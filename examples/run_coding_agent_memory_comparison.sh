@@ -57,7 +57,8 @@ export LOOM_AUTH_REQUIRED=true LOOM_EMBEDDING_MODEL=fake-ngram-1024 LOOM_LLM_PRO
 export LOOM_SHUTDOWN_READY_DELAY_S=0
 export LOOM_BACKGROUND_WORKERS=off LOOM_ADOPTION_TELEMETRY_ENABLED=false LOOM_MEMORY_CODE_LINKS_SETTLE_SECONDS=10
 LOOM_JWT_SECRET=$(python -c 'import secrets; print(secrets.token_hex(32))')
-export LOOM_JWT_SECRET
+LOOM_SEALING_SECRET=$(python -c 'import secrets; print(secrets.token_hex(32))')
+export LOOM_JWT_SECRET LOOM_SEALING_SECRET
 
 mkdir "$scratch/deps"
 cp examples/coding-agent-memory-comparison/{package.json,package-lock.json} "$scratch/deps/"

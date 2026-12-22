@@ -160,9 +160,9 @@ def test_token_round_trips_and_is_not_plaintext(monkeypatch: pytest.MonkeyPatch)
 def test_rotated_secret_makes_the_token_unusable_not_fatal(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.settings import settings
 
-    monkeypatch.setattr(settings, "jwt_secret", "one")
+    monkeypatch.setattr(settings, "sealing_secret", "one")
     enc = reg.encrypt_token("ghp_abc123")
-    monkeypatch.setattr(settings, "jwt_secret", "two")
+    monkeypatch.setattr(settings, "sealing_secret", "two")
     assert reg.decrypt_token(enc) == ""
 
 
@@ -1029,7 +1029,7 @@ def _asked(
 async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refused(
     plane, monkeypatch
 ) -> None:
-    """Fails when a branch is registered from an entry whose sealed token the root secret
+    """Fails when a branch is registered from an entry whose sealed token the sealing root
     no longer opens (its row would hold no token), or the remote is asked first."""
     from server.settings import settings
 
@@ -1037,8 +1037,8 @@ async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refuse
         CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
     )
     asked = _asked(monkeypatch)
-    monkeypatch.setattr(settings, "jwt_secret", "another-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret", "another-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
 
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_add_branch(
@@ -1059,16 +1059,16 @@ async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refuse
 async def test_a_branch_of_an_entry_whose_token_the_previous_secret_opens_is_sealed_under_the_root(
     plane, monkeypatch
 ) -> None:
-    """Fails when, during a rotation of the root secret, a branch is refused or its row's
-    token does not open with the root secret alone."""
+    """Fails when, during a rotation of the sealing root, a branch is refused or its row's
+    token does not open with the sealing root alone."""
     from server.settings import settings
 
     await admin.handle_code_repo_add(
         CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
     )
     asked = _asked(monkeypatch)
-    monkeypatch.setattr(settings, "jwt_secret", "another-root-secret")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "unit-test-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "another-root-secret")
 
     await admin.handle_code_repo_add_branch(
         CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
@@ -1076,7 +1076,7 @@ async def test_a_branch_of_an_entry_whose_token_the_previous_secret_opens_is_sea
 
     branch = _registered(plane)[-1]
     assert asked == [("acme/widgets", "ghp_one")] and branch["git_branch"] == "release/1.2"
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert reg.decrypt_token(branch["github_token_enc"]) == "ghp_one"
 
 
@@ -4676,7 +4676,7 @@ async def test_a_second_checkout_of_one_directory_name_asks_for_the_namespace_of
     assert detail["code"] == "REPO_EXISTS"
     assert detail["message"] == (
         f"the namespace code-widgets that {path_repo_name(str(other))} @ main would get is "
-        "taken in this org"
+        "taken in this org; give the index another name"
     )
     assert (first.repo, first.namespace) == (path_repo_name(str(source)), "code-widgets")
     assert (second.repo, second.namespace, second.remote_head) == (

@@ -75,6 +75,8 @@ import {
   retentionSummary,
   takesControls,
   typedCounts,
+  revocationLine,
+  revokedSourceLines,
   silentLine,
   sourceActions,
   SYNC_OFF,
@@ -219,6 +221,8 @@ type State =
       withheld: string;
       /** How many sources hold a retirement, in words; "" for none. */
       held: string;
+      /** The purges of sources no longer listed, a line each. */
+      revoked: string[];
     }
   | { kind: "absent" }
   | { kind: "refused" }
@@ -311,6 +315,7 @@ function SourceRow({
   // Its copies are still served: the line says for how long nobody verified them. The
   // withheld line says the same and more.
   const silent = assigned && !withheld ? silentLine(s.sync, s.created_at) : "";
+  const revocation = revocationLine(s.sync);
   // Its own rhythm is slower than a copy bound: every copy goes between two turns.
   const outside = assigned ? outsideBound(s.sync) : "";
   const privateSync = detailsHidden(s) || worker;
@@ -581,6 +586,7 @@ function SourceRow({
         {withheld && <div className="text-xs text-text-muted break-words">{withheld}</div>}
         {outside && <div className="text-xs text-text-muted break-words">{outside}</div>}
         {silent && <div className="text-xs text-text-muted break-words">{silent}</div>}
+        {revocation && <div className="text-xs text-text-muted break-words">{revocation}</div>}
         {channelLine && <div className="text-xs text-text-muted break-words">{channelLine}</div>}
         {limit && <div className="text-xs text-text-muted break-words">{limit}</div>}
         {follow?.behind && <div className="text-xs text-warn break-words">{follow.text}</div>}
@@ -758,6 +764,7 @@ function ScopedSourcesList({
           copyCounts: copyCountsLine(r.copy_counts),
           withheld: withheldSourcesWords(r.copy_counts),
           held: absentHeldSourcesWords(r.sources),
+          revoked: revokedSourceLines(r.revoked_sources),
         });
       } catch (e) {
         if (!live()) return;
@@ -1086,6 +1093,12 @@ function ScopedSourcesList({
         </p>
       )}
       {state.kind === "ready" && state.copyCounts && <p className="text-xs text-text-muted">{state.copyCounts}</p>}
+      {state.kind === "ready" &&
+        state.revoked.map((line) => (
+          <p key={line} className="text-xs text-text-muted break-words">
+            {line}
+          </p>
+        ))}
       {state.kind === "ready" && state.sources.length > 0 && (
         <ul
           ref={rows}

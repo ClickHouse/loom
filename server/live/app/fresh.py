@@ -135,8 +135,10 @@ async def verify(
     item: FreshItem, reach: LiveReach, *, deadline: float | None = None
 ) -> Fresh | FreshUnavailable:
     """`item` as its upstream reads it now, for the caller `reach` names, read until the
-    monotonic `deadline` (default `knowledge_live_search_timeout_s` from now). Raises
-    nothing but the caller's own cancellation."""
+    monotonic `deadline` (default `knowledge_live_search_timeout_s` from now). Under an
+    audience that narrows the read (`LiveReach.narrowed`), a mirrored copy and a copy of a
+    connected source answer `not_permitted`, unread. Raises nothing but the caller's own
+    cancellation."""
     from server.knowledge.app import read_item
 
     if deadline is None:
@@ -170,6 +172,10 @@ async def verify(
         return _done(item, refusal)
     if not (item.mirrored or src.credential_mode == "connected"):
         return await _reread(item, src, entry, reach, deadline)
+    # A mirrored copy or a person's own account reads as that one person, never for an
+    # audience that narrows the read, and before the request is marked as theirs.
+    if reach.narrowed:
+        return _done(item, FreshUnavailable(reason="not_permitted"))
     # A mirrored copy or a person's own account: read as their private work, in a
     # response that carries the privacy flag.
     with private_work():
@@ -292,7 +298,7 @@ def _unavailable(res: LegResult) -> FreshUnavailable:
         return FreshUnavailable(reason="rate_limited", retry_after_s=res.retry_after_s)
     if res.state == "cut_off":
         return FreshUnavailable(reason="deadline")
-    if res.state == "not_found" or (res.state, res.reason) == ("skipped", "identity"):
+    if res.state == "not_found" or (res.state == "skipped" and res.reason in ("identity", "owner")):
         return FreshUnavailable(reason="not_permitted")
     return FreshUnavailable(reason="unavailable")
 

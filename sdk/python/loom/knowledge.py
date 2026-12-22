@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from loom._not_applied import DOWNLOAD_ROUTE
 from loom.errors import LoomError
 from loom.ops import (
     CodeLink,
@@ -1071,9 +1072,11 @@ class KnowledgeClient:
 
     async def download(self, source_uri: str) -> bytes:
         """The document as uploaded, or its stored text as Markdown when no
-        original file was kept."""
+        original file was kept. With the Agent's `audience`, a server that does not
+        echo it served the file for the caller alone, and this raises
+        NotAppliedError."""
         resp = await self._agent.transport.request(
-            "GET", "/v1/knowledge.download", params={**self._file_scope(), "source_uri": source_uri}
+            "GET", DOWNLOAD_ROUTE, params={**self._file_scope(), "source_uri": source_uri}
         )
         return resp.content
 

@@ -51,6 +51,10 @@ class _World:
         self.windows: list[dict[str, Any]] = []
         self.needed: set[str] = set()
         self.deleted_shas: list[list[str]] = []
+        # originals a stored version of a held document names, and what the hold read
+        # was asked for
+        self.held: set[str] = set()
+        self.hold_reads: list[list[str]] = []
 
 
 def _head(revision: int, doc_id: str, *, live: bool) -> dict[str, Any]:
@@ -149,6 +153,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.deleted_shas.append(list(shas))
         return document_purge.blobs.Deleted(len(shas))
 
+    async def held_originals(org: str, ns: str, shas: list[str], *, ch: Any = None) -> set[str]:
+        w.hold_reads.append(list(shas))
+        return set(shas) & w.held
+
     async def rewrite(org: str) -> None:
         w.log.append(f"key_rewrite.rewrite {org}")
 
@@ -158,6 +166,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(document_purge.index_state, "request_purge", request_purge)
     monkeypatch.setattr(document_purge.blobs, "needed", needed)
     monkeypatch.setattr(document_purge.blobs, "delete", delete)
+    monkeypatch.setattr(document_purge.legal_holds, "held_originals", held_originals)
     monkeypatch.setattr(document_purge.key_rewrite, "rewrite", rewrite)
     monkeypatch.setattr(document_purge.pg, "enabled", lambda: False)
     return w
@@ -733,6 +742,59 @@ async def test_a_shared_original_stays(world: _World) -> None:
         ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
     )
     assert world.deleted_shas == []
+
+
+async def test_an_original_a_hold_keeps_stays(world: _World) -> None:
+    world.heads = {"a.md": _head(1, "A", live=False)}
+    world.held = {"blob-a.md"}
+    ch = _client(world)
+    result = await document_purge.purge_documents(
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+    )
+    assert world.deleted_shas == [] and result.done == ["a.md"]
+    assert world.hold_reads == [["blob-a.md"]]
+
+
+async def test_the_holds_are_read_for_what_no_document_or_upload_needs(world: _World) -> None:
+    """The hold read is asked only for the originals `blobs.needed` leaves, and not at
+    all when it leaves none."""
+    world.heads = {"a.md": _head(1, "A", live=False), "b.md": _head(1, "B", live=False)}
+    removed = _removed({"a.md": {"A"}, "b.md": {"B"}})
+    world.needed = {"blob-a.md"}
+    await document_purge.purge_documents(
+        ORG, NS, ["a.md", "b.md"], **removed, vectors="window", ch=_client(world)
+    )
+    assert world.hold_reads == [["blob-b.md"]] and world.deleted_shas == [["blob-b.md"]]
+    world.needed = {"blob-a.md", "blob-b.md"}
+    await document_purge.purge_documents(
+        ORG, NS, ["a.md", "b.md"], **removed, vectors="window", ch=_client(world)
+    )
+    assert world.hold_reads == [["blob-b.md"]] and world.deleted_shas == [["blob-b.md"]]
+
+
+async def test_a_purge_stops_before_any_original_when_its_holds_cannot_be_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hold read's error leaves the purge as it is: no original the read did not
+    answer for is deleted, `loom.documents` is not reached and no address is answered
+    done."""
+    unread = RuntimeError("holds unread")
+
+    async def unreadable(org: str, ns: str, shas: list[str], *, ch: Any = None) -> set[str]:
+        raise unread
+
+    monkeypatch.setattr(document_purge.legal_holds, "held_originals", unreadable)
+    world.heads = {"a.md": _head(1, "A", live=False)}
+    ch = _client(world)
+    with pytest.raises(RuntimeError) as raised:
+        await document_purge.purge_documents(
+            ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+        )
+    assert raised.value is unread
+    assert world.deleted_shas == [] and "blobs.delete" not in world.log
+    assert not ch.statements("DELETE FROM loom.documents")
+    # the deletes before the originals step were sent, and stand
+    assert ch.statements("DELETE FROM loom.datasets")
 
 
 async def test_a_repeat_sends_the_same_statements(world: _World) -> None:

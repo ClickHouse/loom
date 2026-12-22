@@ -177,7 +177,7 @@ def _secrets() -> tuple[bytes, str]:
 
 async def load_secrets(*, may_draw: bool) -> None:
     """Read the scope key and the analyst password. They are random and never
-    change by themselves: a signing-secret rotation only reseals them (`loom
+    change by themselves: a sealing root replacement only reseals them (`loom
     secrets reseal`). `may_draw` draws them when there are none: `loom
     ch-setup`, or a boot whose server user can see that no analyst user exists
     yet. The first load in a process also finds the server's custom settings

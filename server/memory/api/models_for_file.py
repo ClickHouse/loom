@@ -57,6 +57,7 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_covering import (
     AnchoredMoreOut,
     AnchoredSymbol,
@@ -78,7 +79,7 @@ from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
 
 
-class MemoryForFileInput(ReplyResume, PerItemInput):
+class MemoryForFileInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The file's path from the repository's root ("src/Storages/MergeTreeData.cpp"); a
@@ -210,7 +211,7 @@ class _MemoryForFilePrintedRow(BaseModel):
     binding: bool = False
 
 
-class MemoryForFileOutput(BaseModel):
+class MemoryForFileOutput(AudienceEcho):
     @model_serializer(mode="wrap")
     def _omit_zero_instruction_drops(
         self, handler: SerializerFunctionWrapHandler

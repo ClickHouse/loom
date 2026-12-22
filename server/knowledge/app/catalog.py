@@ -463,6 +463,36 @@ async def _mirrored(
     return _Mirrored(stats, admitted, unread=unread, cut=read.cut, newest=read.newest)
 
 
+def _card_mode(
+    src: KnowledgeSource, row: Mapping[str, Any] | None, state: Mapping[str, Any] | None
+) -> ModeView:
+    """The card's own mode over its stored contract (`row`, its shown card's columns) and
+    the source's sync state: the admin's chosen rung, as a reader of the card is shown it
+    (`_card`)."""
+    detail = json_object(state.get("detail", "")) if state else {}
+    contract = contract_view.view(src, detail, contract_choice.card_contract(row), admin=False)
+    return contract_view.card_mode(contract)
+
+
+async def computed_rungs(
+    org: str, namespace: str, srcs: Sequence[KnowledgeSource]
+) -> dict[str, modes.Rung]:
+    """{source id: the rung its card computes} of the sources of `namespace`, active or
+    not, from their rows, sync states and cards' contract columns as their index lines
+    read them (`_source_lines`), in one read of each: what a deleting path decides by
+    without reading a card. Raises on a failed read."""
+    rows, states = await asyncio.gather(
+        catalog_store.read_shown_cards(org, namespace, [(s.name, s.source_id) for s in srcs]),
+        source_store.read_states_of(org, {(namespace, s.name): s.source_id for s in srcs}),
+    )
+    return {
+        s.source_id: contract_view.rung_of(
+            _card_mode(s, rows.get((s.name, s.source_id)), states.get((namespace, s.name))).computed
+        )
+        for s in srcs
+    }
+
+
 def _tier(src: KnowledgeSource, mode: ModeView) -> modes.QualityTier | None:
     """The quality tier of the source's card at its card mode `mode`
     (`contract_view.card_mode`), on the card and on its index line alike; a source's
@@ -1129,12 +1159,7 @@ async def _source_lines(
     for src in srcs:
         row = rows.get((src.name, src.source_id))
         card = catalog_admin.shown_card(row)
-        state = states.get((namespace, src.name))
-        detail = json_object(state.get("detail", "")) if state else {}
-        # The card's own mode, over its stored contract: the admin's chosen rung, as a
-        # reader of the card is shown it (`_card`).
-        contract = contract_view.view(src, detail, contract_choice.card_contract(row), admin=False)
-        mode = contract_view.card_mode(contract)
+        mode = _card_mode(src, row, states.get((namespace, src.name)))
         line = index_line(
             src.name, src.kind, rung_text(mode.computed), _tier(src, mode), card.description
         )

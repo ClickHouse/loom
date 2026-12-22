@@ -13,7 +13,7 @@ a registered source of the same name in the same org.
 The password is stored sealed at rest (`server.core.secrets_at_rest`, the code
 plane's shape) and never leaves this process except toward the source itself.
 Only an add and a rotation seal a new one: every other version row carries the
-stored ciphertext, sealed again only when a root other than the current seal root
+stored ciphertext, sealed again only when a root other than the sealing root
 opens it. A retired row keeps no password.
 """
 
@@ -230,11 +230,11 @@ def _sealed_password(src: DbSource, new: str | None, *, active: bool) -> str:
     read returns it, and a sealed copy would outlive the source and be sealed again at
     every root replacement. `new`, an add's or a credential rotation's, is sealed. Every
     other row carries the stored one. One another root opens is sealed again under the
-    current seal root (`resealed`): the row can be newer than the one `loom secrets reseal`
-    wrote, and has to open once the previous root is removed. One the seal root opens, or
-    no root here opens (one that waits for the key manager among them), is written as it
-    is, so a root that does not open it replaces nothing. While the seal root is a sealing
-    root the key manager has not unwrapped, a carried password and a new one alike raise
+    sealing root (`resealed`): the row can be newer than the one `loom secrets reseal`
+    wrote, and has to open once the previous root is removed. One the sealing root opens,
+    or no root here opens (one that waits for the key manager among them), is written as it
+    is, so a root that does not open it replaces nothing. While the key manager has not
+    unwrapped the sealing root, a carried password and a new one alike raise
     SealingUnavailable (503), and the write stores nothing."""
     if not active:
         return ""

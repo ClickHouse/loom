@@ -63,7 +63,13 @@ def reader(monkeypatch: pytest.MonkeyPatch) -> Any:
     meter = MeterProvider(metric_readers=[memory]).get_meter("test")
     for name in ("_request_counter", "_request_duration", "_request_errors"):
         monkeypatch.setattr(otel, name, None)
-    for name in ("_auth_refusals", "_agents_provisioned", "_process_refusals", "_paid_errors"):
+    for name in (
+        "_auth_refusals",
+        "_agents_provisioned",
+        "_process_refusals",
+        "_paid_errors",
+        "_read_audience",
+    ):
         monkeypatch.setattr(metrics, name, None)
     otel.init_request_instruments(meter)
     metrics._init_auth_instruments(meter)
@@ -445,9 +451,7 @@ async def test_a_bots_flag_refusals_count_under_their_own_reasons(
     from server.transport import gates, http
 
     monkeypatch.setattr(revocation, "_loaded", True)
-    pending = mint_token(
-        "sa:bot", "acme", ["shop"], ["viewer"], bot_flags={"require_audience": True}
-    )
+    pending = mint_token("sa:bot", "acme", ["shop"], ["viewer"], bot_flags={"later": True})
     headers = [(b"authorization", f"Bearer {pending}".encode())]
     with pytest.raises(HTTPException) as e:
         await http._extract_auth(Request({"type": "http", "headers": headers}))
@@ -523,23 +527,32 @@ def test_a_refused_post_counts_as_op_refusals_only_its_calls_that_carry_an_id(
     assert _refused([{**call, "id": i} for i in range(3)]) == [3, 1]
 
 
-def test_refusal_counters_hold_a_zero_for_every_attribute_set(reader: Any) -> None:
-    def _all(name: str) -> list[dict[str, Any]]:
-        data = reader.get_metrics_data()
-        return [
-            dict(p.attributes)
-            for rm in data.resource_metrics
-            for sm in rm.scope_metrics
-            for m in sm.metrics
-            if m.name == name
-            for p in m.data.data_points
-        ]
+def _series(memory: Any, name: str) -> list[dict[str, Any]]:
+    """The attributes of every point of `name`, zeros included."""
+    data = memory.get_metrics_data()
+    return [
+        dict(p.attributes)
+        for rm in data.resource_metrics
+        for sm in rm.scope_metrics
+        for m in sm.metrics
+        if m.name == name
+        for p in m.data.data_points
+    ]
 
-    auth = _all("loom.auth.refusals")
+
+def test_refusal_counters_hold_a_zero_for_every_attribute_set(reader: Any) -> None:
+    auth = _series(reader, "loom.auth.refusals")
     assert len(auth) == len(metrics.AUTH_REFUSAL_REASONS) * 3 * 2
-    process = _all("loom.process.refusals")
+    process = _series(reader, "loom.process.refusals")
     assert len(process) == len(metrics.PROCESS_REFUSAL_CODES) * 3 * 2
     assert {a["loom.error_code"] for a in process} == set(metrics.PROCESS_REFUSAL_CODES)
+
+
+def test_the_audience_counter_holds_a_zero_for_every_outcome(reader: Any) -> None:
+    """An alert on an outcome no read has ticked yet (`unreadable`, `groups_capped`)
+    still has its series."""
+    audience = _series(reader, "loom.read.audience")
+    assert sorted(a["outcome"] for a in audience) == sorted(metrics.READ_AUDIENCE_OUTCOMES)
 
 
 # ---------------------------------------------------------------- process refusals

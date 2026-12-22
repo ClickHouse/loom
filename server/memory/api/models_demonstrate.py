@@ -9,12 +9,13 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, PrivateAttr
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
 
-class MemoryDemonstrateInput(ReplyChars, PerItemInput):
+class MemoryDemonstrateInput(ReplyChars, PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str = "*"
@@ -49,7 +50,7 @@ class DemonstrationRow(BaseModel):
     similarity: float
 
 
-class MemoryDemonstrateOutput(BaseModel):
+class MemoryDemonstrateOutput(AudienceEcho):
     # The query, echoed.
     query: str
     # The labelled examples used, nearest first, at most `k`.

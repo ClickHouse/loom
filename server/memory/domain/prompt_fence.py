@@ -36,7 +36,7 @@ import hashlib
 import hmac
 import re
 import secrets
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any, Final
 
 from server.core.ifc import UNTRUSTED_CLASSES
@@ -181,19 +181,22 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
 # frontmatter properties, and a memory's value. Not a locator's keys (`line_start`,
 # `authors`), which Loom names.
 UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value"})
-# The fields of `UNTRUSTED_TEXT_FIELDS` fenced exactly as written, their links kept: a
-# repository path, a file a memory matched and an uploaded file's name name the file a
-# writer changes or a reader opens, and with a link written as text they would name
-# another.
+# The fields fenced exactly as written, their links kept: a repository path, a file a
+# memory matched, an uploaded file's name and a fresh read's permalink name the file a
+# writer changes or the page a reader opens, and with a link written as text they would
+# name another.
 UNTRUSTED_EXACT_FIELDS: Final = frozenset(
-    {"repo_path", "matched_files", "local_path", "original_filename"}
+    {"repo_path", "matched_files", "local_path", "original_filename", "permalink"}
 )
 # The fields fenced only on a record held under one key: the display name and email of a
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
-# any text up to 320 characters. Not every `name`: a source's, a coverage note's or a code
-# place's name is Loom's.
+# any text up to 320 characters; and the revision stamp and permalink a fresh read serves
+# of a copied item (`server.core.fresh.Fresh`), which its upstream sets, up to 256 and
+# 4096 characters. Not every `name` or `revision`: a source's, a coverage note's or a code
+# place's name is Loom's, and so is a document's revision number.
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "participants": frozenset({"name", "email"}),
+    "fresh": frozenset({"revision", "permalink"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key:
 # the title of an outline's entry, which is the section's heading, held as written in its
@@ -234,6 +237,17 @@ def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     class. Pure: a part that fences nothing is the same object, and only the containers
     above a fenced field are copied."""
     return _fence(value, nonce, False, "")
+
+
+def may_fence_rows(names: Collection[str], rows: Iterable[Sequence[Any]]) -> bool:
+    """Whether `fence_untrusted` can fence a cell of `rows`, items with the fields `names`
+    in that order, held under no untrusted record and written as objects or as a table: a
+    field names the item's class or is fenced on an item of any class
+    (`UNTRUSTED_ANY_CLASS_FIELDS`), or a cell holds a record or a list, which can name
+    either. False when fencing them changes nothing."""
+    if "source_class" in names or not UNTRUSTED_ANY_CLASS_FIELDS.isdisjoint(names):
+        return True
+    return any(isinstance(cell, Mapping | list | tuple) for row in rows for cell in row)
 
 
 def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, int]:
@@ -279,16 +293,26 @@ def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, in
 
 
 def _table_columns(value: Mapping[Any, Any]) -> list[str] | None:
-    """The `columns` of `value` when it is a table of items (`_TABLE_CELLS`): a list of
-    names beside `rows`, a list of arrays. None for any other mapping."""
+    """The names of the cells of each row of `value` when it is a table of items
+    (`_TABLE_CELLS`): beside `rows`, a list of arrays, `columns` lists their names, or, as
+    a `live.query` call writes a table, each column as a [name, type] pair, the columns
+    `constants` holds among them. None for any other mapping."""
     columns, rows = value.get("columns"), value.get("rows")
-    if (
+    if not (
         isinstance(columns, list)
         and isinstance(rows, list)
-        and all(isinstance(name, str) for name in columns)
         and all(isinstance(row, list | tuple) for row in rows)
     ):
+        return None
+    if all(isinstance(name, str) for name in columns):
         return columns
+    if all(
+        isinstance(pair, list | tuple) and len(pair) == 2 and isinstance(pair[0], str)
+        for pair in columns
+    ):
+        held = value.get("constants")
+        lifted = held if isinstance(held, Mapping) else {}
+        return [name for name, _ in columns if name not in lifted]
     return None
 
 

@@ -86,11 +86,12 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
    (`LOOM_TRACKER_SELF_SERVICE_ENABLED`, at most `LOOM_TRACKER_SELF_SERVICE_MAX_SOURCES` per
    org, default 10; `LOOM_TRACKER_SELF_SERVICE_ALLOW_PRIVATE_HOSTS=true` for a local
    development ClickHouse). The password is stored encrypted and never returned, and a
-   removed source's row keeps none. It is sealed under the deployment's root secret
-   (`LOOM_JWT_SECRET`). When neither that secret nor `LOOM_JWT_SECRET_PREVIOUS` opens it,
+   removed source's row keeps none. It is sealed under the deployment's sealing root
+   (`LOOM_SEALING_SECRET`, or the root `LOOM_SEALING_KMS_KEY` unwraps). When neither that
+   root nor `LOOM_SEALING_SECRET_PREVIOUS` opens it,
    Loom does not connect to the source: its namespaces answer as unavailable, and `inspect` by
    name, `check` and `set_mapping` answer `CREDENTIAL_REFUSED`. Enter the credential again with
-   `tracker.source.rotate`, or have the operator set `LOOM_JWT_SECRET_PREVIOUS` to the secret
+   `tracker.source.rotate`, or have the operator set `LOOM_SEALING_SECRET_PREVIOUS` to the root
    that sealed it and run `loom secrets reseal`. `inspect` by name needs `admin` on one of the
    source's namespaces; `set_mapping`, `rotate` and `remove` need it on every one, since
    each changes what every namespace of the source reads. A standard namespace is decided by

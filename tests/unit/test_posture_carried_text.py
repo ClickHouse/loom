@@ -25,6 +25,7 @@ from server.settings import settings
 
 # the app, imported at collection: its wiring installs the directory `sent` replaces
 from tests.unit import mcp_probe as mcp_probe
+from tests.unit._assistant_script import tool_call
 from tests.unit.bisect_world import (
     SRC,
     STATS,
@@ -1289,10 +1290,10 @@ def code_search(sent, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def call(token: str, query: str = "Which code fixed issue 117585?") -> Any:
         native = tools.Tools(ORG, "n", token, f"answer-{token}")
         arguments = {"query": query, "top_k": 3}
-        receipt = await native.call("loom_code_search", arguments, origin="model_tool")
+        record = await tool_call(native, "loom_code_search", arguments, origin="model_tool")
         for _ in range(5):  # the memo's write runs after the answer
             await asyncio.sleep(0)
-        return receipt
+        return record.receipt
 
     world.call = call
     return world
@@ -1316,7 +1317,9 @@ async def test_an_assistant_answer_after_a_code_search_of_tracker_records_is_hel
         state = agent.State()
         asked = [{"role": "user", "content": "Which code fixed issue 117585?"}]
         with customer.for_org(ORG, namespace="n"):
-            async for _ in agent.run(ORG, "n", token, "viewer", asked, state):
+            async for _ in agent.run(
+                ORG, "n", token, "viewer", asked, state, reader_digest="reader"
+            ):
                 pass
         return state
 
@@ -1438,7 +1441,7 @@ async def test_a_result_holding_records_of_a_kind_no_call_noted_is_held(monkeypa
         monkeypatch.setattr(tools.Tools, "_request", request)
         state = agent.State()
         native = tools.Tools(ORG, "open", "t", "r")
-        await agent._call(native, tool, {"query": "q"}, origin="model_tool", state=state)
+        await agent._call(native, state, "c1", tool, {"query": "q"}, origin="model_tool")
         return state.carried - {native.code_scope()}
 
     items = [{"number": 117585, "kind": "issue", "tracker": {"verdict": "bisected"}}]
@@ -1528,11 +1531,11 @@ async def test_two_tool_calls_at_once_keep_their_notes_apart(monkeypatch) -> Non
     native = tools.Tools(ORG, "open", "t", "r")
     with customer.for_org(ORG, namespace="open"):
         one, two = await asyncio.gather(
-            native.call("loom_memory_get", {"memory_key": "qa-one"}, origin="model_tool"),
-            native.call("loom_memory_get", {"memory_key": "qa-two"}, origin="model_tool"),
+            tool_call(native, "loom_memory_get", {"memory_key": "qa-one"}, origin="model_tool"),
+            tool_call(native, "loom_memory_get", {"memory_key": "qa-two"}, origin="model_tool"),
         )
-    assert one.quoted == {(ORG, "qa-one"), (ORG, "qa-one-carried")}
-    assert two.quoted == {(ORG, "qa-two"), (ORG, "qa-two-carried")}
+    assert one.receipt and one.receipt.quoted == {(ORG, "qa-one"), (ORG, "qa-one-carried")}
+    assert two.receipt and two.receipt.quoted == {(ORG, "qa-two"), (ORG, "qa-two-carried")}
 
 
 async def test_what_a_tool_request_notes_reaches_its_receipt_through_the_mcp_transport(
@@ -1586,12 +1589,16 @@ async def test_what_a_tool_request_notes_reaches_its_receipt_through_the_mcp_tra
 
     monkeypatch.setattr("server.transport.mcp_auth._may_read", readable)
     native = tools.Tools("acme", "n", "alice", "answer-notes")
-    first = await native.call("loom_memory_get", {"memory_key": "one"}, origin="model_tool")
-    assert first.quoted == {("acme", "qa-x"), ("acme", "code-x")}
+    first = (
+        await tool_call(native, "loom_memory_get", {"memory_key": "one"}, origin="model_tool")
+    ).receipt
+    assert first and first.quoted == {("acme", "qa-x"), ("acme", "code-x")}
     assert first.quoted_records == {"tracker"}
     noting[0] = False
-    second = await native.call("loom_memory_get", {"memory_key": "two"}, origin="model_tool")
-    assert (second.quoted, second.quoted_records) == (frozenset(), frozenset())
+    second = (
+        await tool_call(native, "loom_memory_get", {"memory_key": "two"}, origin="model_tool")
+    ).receipt
+    assert second and (second.quoted, second.quoted_records) == (frozenset(), frozenset())
 
 
 def _similar_over_http(monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[str, Any]], Any]:

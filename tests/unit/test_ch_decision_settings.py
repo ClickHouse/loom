@@ -56,6 +56,7 @@ from server.knowledge.app import (
     access_explain,
     copy_freshness,
     item_links_write,
+    revocation_purge,
     source_access,
     source_search,
 )
@@ -64,12 +65,16 @@ from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.item_links import ItemRef, Writer
+from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import (
     archive_imports,
+    document_removals,
     documents,
     held_items,
     ingestions,
     item_links,
+    legal_holds,
+    revocation_queue,
     source_controls,
     source_governance,
     source_retirements,
@@ -80,6 +85,10 @@ from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
+
+# Imported before the unit suite's stand-in replaces the module's function for every read
+# of a namespace's active holds (`_no_legal_holds`).
+from server.knowledge.store.legal_holds import active_count as _active_count
 
 # Imported before the unit suite's stand-in replaces the module's function for every read
 # of copy stamps (`_no_assigned_sources`).
@@ -349,6 +358,49 @@ async def _hold_release_residue(client: _SettingsRecorder) -> None:
     await census.document_residue("acme", "namespace", "docs", keys, ch=client)  # type: ignore[arg-type]
 
 
+async def _held_originals(client: _SettingsRecorder) -> None:
+    """A document purge's hold read: the count of the namespace's active holds, sent and
+    then answered as one hold, and the originals the stored versions of its held
+    documents name. Both statements read at sequential consistency."""
+
+    async def one_hold(org: str, namespace: str, *, ch: Any = None) -> int:
+        await _active_count(org, namespace, ch=ch)
+        return 1
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(legal_holds, "active_count", one_hold)
+        await legal_holds.held_originals("acme", "docs", ["a" * 64], ch=client)  # type: ignore[arg-type]
+    count, originals = (sql for sql, _ in client.sent)
+    assert "count() AS n FROM loom.legal_holds" in count
+    assert "arrayJoin([blob_path, artifact_sha256])" in originals
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
+async def _list_ties(client: _SettingsRecorder) -> None:
+    """A list's verified ties, which decide whether a bot answers under a group's audience:
+    the persons' accounts and the verified aliases at their addresses, the admission of an
+    alias found, then the other verified emails of a handle found that was not asked."""
+    record = client.query_all
+    # ada's account, and bob's alias at the other address asked.
+    keys = ("tie_key", "owner_email", "contact_email", "alias")
+    listed = [
+        ("ada@example.com", "ada", "ada@example.com", 0),
+        ("bo@chat.example", "bob", "bo@chat.example", 1),
+    ]
+    found = iter([[dict(zip(keys, row, strict=True)) for row in listed]])
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        rows = await record(sql, params, settings, **kw)
+        return next(found, rows)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        await aliases.verified_ties("acme", ["ada@example.com", "bo@chat.example"], ch=client)
+    assert len(client.sent) == 3
+
+
 async def _org_deletion_count(client: _SettingsRecorder) -> None:
     """The count that closes an org's deletion once it reads zero."""
     record = Deletion(org="acme", stop_from=datetime(2026, 1, 1), d_s=0.0, step=org_delete.COUNT)
@@ -489,6 +541,23 @@ async def _withheld_sources(client: _SettingsRecorder) -> None:
 
 
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
+_REVOCATION = revocation_queue.Revocation(
+    "acme",
+    "docs",
+    "notes",
+    "s1",
+    "gdrive",
+    ("docs",),
+    "source-id:s1",
+    "",
+    "credential_revoked",
+    datetime(2026, 4, 1, 9, 0, tzinfo=UTC),
+    datetime(2026, 4, 1, 10, 0, tzinfo=UTC),
+)
+# A worker source, whose sync state says whether it read its upstream again.
+_ASSIGNED = KnowledgeSource(
+    "acme", "docs", "notes", "gdrive", "s1", credential_mode="worker", worker_subject="agent:w"
+)
 _SPEC = "a" * 64
 _HANDLE = "lh_t5m2k0_" + "0" * 32
 _REDUCTION = live_reduce.resolve(
@@ -621,6 +690,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "hold release residue": _hold_release_residue,
+    # The originals a document purge keeps beside a hold, read next to its delete.
+    "purge held originals": _held_originals,
     "erasure catalog walk": _catalog_walk,
     "erasure wait rows": lambda c: hold_waits.waiting_addresses(
         "acme",
@@ -652,6 +723,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The spellings naming a person, verified aliases too, whether one admits them, and the
     # check an alias write runs.
     "verified aliases": lambda c: aliases.verified_tie("acme", "ada", ch=c),
+    "list's verified ties": _list_ties,
     "alias admission": lambda c: alias_rows.admitted("acme", {("ada", "ada2@example.com")}, c),
     "alias claim check": lambda c: alias_rows.check(
         "acme", [AliasClaim("ada", "ada2@example.com", alias_rows.ADMIN, alias_rows.PENDING)]
@@ -715,6 +787,72 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["kb/notes.md"],
         ch=c,
     ),
+    "revocation entries": lambda c: revocation_queue.of_sources(
+        "acme",
+        "docs",
+        ["s1"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "revocation pending page": lambda c: revocation_queue.pending_page(("", "", ""), ch=c),  # type: ignore[arg-type]
+    "revocation receipt lookup": lambda c: revocation_queue.receipt_filed(_REVOCATION, ch=c),  # type: ignore[arg-type]
+    # The walk that decides which copies a revocation purge removes, the residue counts
+    # that decide it is done, and the addresses whose read receipts its finish deletes.
+    "revocation copy walk": lambda c: source_store.sync_copies(
+        "acme",
+        "docs",
+        tag="source-id:s1",
+        since=datetime(1970, 1, 1, tzinfo=UTC),
+        live=True,
+        after="",
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "removal state counts": lambda c: document_removals.state_counts(
+        "acme",
+        "docs",
+        cause="credential_revoked",
+        source_name="notes",
+        since=_REVOCATION.learned_at,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "deferring holds": lambda c: document_removals.deferring_holds(
+        "acme",
+        "docs",
+        cause="credential_revoked",
+        source_name="notes",
+        since=_REVOCATION.learned_at,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The heads that keep a namespace document's recalled receipts at a mirror copy's
+    # answered address.
+    "revocation registry heads": lambda c: revocation_purge._answered_alone(
+        "acme", "docs", ["drive/a#s1"]
+    ),
+    # The mode that queues and walks a revocation purge, the sync state that cancels one
+    # or keeps a released copy, and the done entries whose released copies' receipts go.
+    "revocation mode read": lambda c: revocation_purge.rolling_ids([_ASSIGNED]),
+    "revocation read again": lambda c: revocation_purge._read_again_at(_ASSIGNED),
+    "released revocation verdicts": lambda c: revocation_purge.revoked_verdicts(_ASSIGNED, []),
+    "revocation held page": lambda c: revocation_queue.held_page(("", "", ""), ch=c),  # type: ignore[arg-type]
+    "revocation receipt addresses": lambda c: document_removals.source_addresses(
+        "acme",
+        "docs",
+        cause="credential_revoked",
+        source_name="notes",
+        since=_REVOCATION.learned_at,
+        after="",
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The probe that sends a done entry's counts and receipt deletes after a release.
+    "revocation release probe": lambda c: document_removals.changed_since(
+        "acme",
+        ["docs"],
+        cause="credential_revoked",
+        source_name="notes",
+        since=_REVOCATION.learned_at,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "retirement switches": lambda c: switched_in(  # type: ignore[arg-type]
         "acme", ["docs", "wiki"], limit=5, ch=c
     ),
@@ -730,7 +868,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         page=500,
         ch=c,  # type: ignore[arg-type]
     ),
-    "restorable copy page": lambda c: source_store.deleted_copies(
+    "restorable copy page": lambda c: source_store.sync_copies(
         "acme",
         "docs",
         tag="source:notes",
@@ -813,6 +951,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "source document count": lambda c: source_store.count_documents(
         "acme", "docs", "source:notes", ch=c
     ),  # type: ignore[arg-type]
+    "source container counts": lambda c: source_store.container_counts(
+        "acme", "docs", "source:tracker", ch=c
+    ),  # type: ignore[arg-type]
+    "source addresses in containers": lambda c: source_store.addresses_in(
+        "acme",
+        "docs",
+        "source:tracker",
+        ["team-1"],
+        limit=1000,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "keyed revision replay": lambda c: history.revision_by_client_op(_HEAD, "key-1", since=0, ch=c),  # type: ignore[arg-type]
     "live source head": lambda c: live_sources.head("acme", "team", "events", ch=c),  # type: ignore[arg-type]
     "live source count": lambda c: live_sources.count_namespace("acme", "team", ch=c),  # type: ignore[arg-type]

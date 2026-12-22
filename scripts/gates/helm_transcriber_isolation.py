@@ -100,7 +100,9 @@ def child_reads() -> tuple[str, ...]:
 
 def _helm(overlay: str, args: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
     cmd = ["helm", "template", "loom", str(CHART), "-f", str(CHART / overlay)]
-    cmd += sets("secrets.jwtSecret=" + "j" * 40)
+    # The EKS overlay's Secret is the operator's, and holds the sealing root.
+    sealing = () if overlay == "values-eks.yaml" else ("secrets.sealingSecret=" + "s" * 40,)
+    cmd += sets("secrets.jwtSecret=" + "j" * 40, *sealing)
     return subprocess.run([*cmd, *args], capture_output=True, text=True)
 
 

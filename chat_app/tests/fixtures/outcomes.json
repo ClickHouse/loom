@@ -1,5 +1,15 @@
 [
   {
+    "code": "AUTH_INSUFFICIENT",
+    "in_stream": false,
+    "next_step": "This server does not answer under an audience yet; ask without one, or ask again once ops.capabilities reports assistant_audience as enforced.",
+    "outcome": "misconfigured",
+    "reason": "assistant_audience_unsupported",
+    "retry_after_s": null,
+    "row": "assistant_audience_unsupported",
+    "status": 403
+  },
+  {
     "code": "VALIDATION_FAILED",
     "in_stream": false,
     "next_step": "This conversation is not set up for answers; the team has been told.",
@@ -118,6 +128,16 @@
     "retry_after_s": null,
     "row": "failed",
     "status": 503
+  },
+  {
+    "code": "VALIDATION_FAILED",
+    "in_stream": false,
+    "next_step": "The request's history is not valid. Fix what the error names and ask again.",
+    "outcome": "misconfigured",
+    "reason": "history_invalid",
+    "retry_after_s": null,
+    "row": "history",
+    "status": 422
   },
   {
     "code": "ASSISTANT_SELF_CALL",

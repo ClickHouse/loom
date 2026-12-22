@@ -20,7 +20,7 @@ from typing import Any
 from server.core.errors import BadConfigError
 from server.knowledge.domain import source_fields
 from server.knowledge.domain.discussion import TurnMap, normalize_name
-from server.knowledge.domain.kinds import gdrive, linear, notion, recording, slack
+from server.knowledge.domain.kinds import gdrive, github, linear, notion, recording, slack
 from server.knowledge.domain.kinds.base import (
     AUTHOR_TAGS,
     CAPABILITY_WORDS,
@@ -40,7 +40,10 @@ AUTHOR_TAG_PREFIX = "author:"
 AUTHOR_TAG_MAX_CHARS = 128  # not a setting: wire contract, an author tag's length
 
 SPECS: Mapping[str, KindSpec] = MappingProxyType(
-    {s.kind: s for s in (gdrive.SPEC, linear.SPEC, notion.SPEC, recording.SPEC, slack.SPEC)}
+    {
+        s.kind: s
+        for s in (gdrive.SPEC, github.SPEC, linear.SPEC, notion.SPEC, recording.SPEC, slack.SPEC)
+    }
 )
 # The kind options only a person sends: refused over MCP (`Operation.person_fields`).
 PERSON_ONLY: frozenset[str] = frozenset(

@@ -81,6 +81,9 @@ class Turn:
     usage_complete: bool = False
     vertex_parts: list[dict[str, Any]] | None = None
     citations: list[CitationSpan] = field(default_factory=list)
+    # Ask the provider for text alone this turn: the tool list is still sent unchanged,
+    # so its cached prefix holds. A route with no such choice sends the request as it is.
+    tools_off: bool = False
     # Called once, when the provider begins this turn's response (`streaming`).
     on_stream: Callable[[], None] | None = field(default=None, repr=False)
 

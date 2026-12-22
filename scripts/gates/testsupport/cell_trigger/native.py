@@ -2143,6 +2143,7 @@ class Fixture:
             self_signup="off",
             mcp_auth_mode="required",
             jwt_secret=secrets.token_hex(32),
+            sealing_secret=secrets.token_hex(32),
             scim_token="",
             cell="",
             cell_probe_port=p["probe"],

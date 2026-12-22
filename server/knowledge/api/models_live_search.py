@@ -49,7 +49,9 @@ class LiveSourceOutcome(BaseModel):
 
 
 class KnowledgeLiveHit(BaseModel):
-    """One result a named source returned for this request; Loom stores none of it."""
+    """One result a named source returned for this request; stored only if a budget cut drops it.
+
+    A dropped hit is kept in that cut's live handle, for the caller alone, until it expires."""
 
     model_config = ConfigDict(extra="forbid")
 
