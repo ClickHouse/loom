@@ -43,30 +43,6 @@ def _module_name(path: Path) -> str:
 UNPROJECTED: dict[str, str] = {
     "HelpSearchInput": "at most ten short hits of the shipped docs, read whole",
     "CollectionListInput": "four short fields per collection; a page is read whole",
-    "CellBlacklistGlobalListInput": (
-        "a cell operator's at most 50 global patterns a page, each of at most 4096 characters,"
-        " its reason cut at 512 characters and its author at 256"
-    ),
-    "CellSettingsHistoryInput": (
-        "a cell operator's at most 50 changes of one setting, each value cut at 2048 characters"
-    ),
-    "ConsolidationsListInput": (
-        "at most 500 runs a page, sixteen fields each (ids, keys, model, counts), never a"
-        " memory's text"
-    ),
-    "InboxListInput": (
-        "at most 500 inboxes, each with its settings: a description of at most 2000 characters,"
-        " a webhook URL of at most 2048 and at most 200 posters"
-    ),
-    "MemoryHistoryInput": (
-        "at most 500 revisions of one key a page, each with the value the history panel"
-        " compares with the current one"
-    ),
-    "SessionBriefListInput": (
-        "at most 50 brief summaries a page, a goal and status each but never the brief's"
-        " text, which `brief_chars` counts"
-    ),
-    "TaskHistoryInput": "at most 1000 events of one task in order, read whole as its timeline",
     "BlacklistListInput": "a short admin list; no page reads it in part",
     "EntityHistoryInput": (
         "several lists of short decision and join entries in one answer, read whole; "
@@ -84,9 +60,20 @@ UNPROJECTED: dict[str, str] = {
         " the longest a display name of at most 200 bytes"
     ),
     "KnowledgeCorrectionsListInput": "a page of at most 100 short records that carry no text",
+    "CellBlacklistGlobalListInput": (
+        "a cell operator's at most 50 global patterns, `truncated` when more exist, each of"
+        " at most 4096 characters, its reason cut at 512 characters and its author at 256"
+    ),
+    "CellSettingsHistoryInput": (
+        "a cell operator's at most 50 changes of one setting, each value cut at 2048 characters"
+    ),
     "CodeHistoryInput": "a per-file history read whole",
     "CodeSymbolHistoryInput": "a per-symbol history read whole",
     "ConflictsAllowlistListInput": "a short admin list",
+    "ConsolidationsListInput": (
+        "at most the 500 newest runs, sixteen fields each (ids, keys, model, counts), never a"
+        " memory's text; the merged ids and keys are the cluster's members, at most 1000"
+    ),
     "ConversationListInput": "messages carry content; a caller reads them whole",
     "CredentialsListInput": (
         "an operator read kept off MCP (the dashboard and `loom call`); the dashboard's"
@@ -101,9 +88,17 @@ UNPROJECTED: dict[str, str] = {
     ),
     "FactsListInput": "graph rows read whole by the explorer",
     "GrantsListInvitesInput": "seven short fields per open invitation, none of them text",
+    "InboxListInput": (
+        "at most 500 inboxes, each with its settings: a description of at most 2000 characters,"
+        " a webhook URL of at most 2048 and at most 200 posters"
+    ),
     "KnowledgeDedupListInput": "an admin list read whole",
     "LearningsListInput": "SDK-only",
     "MemoryDedupListInput": "an admin list read whole",
+    "MemoryHistoryInput": (
+        "at most 500 revisions of one key a page, each with the value the history panel"
+        " compares with the current one"
+    ),
     "MemoryRecordHistoryInput": "a history read whole",
     "MemorySchemaListInput": "a short schema list",
     "NamespaceGuideHistoryInput": "six short fields per revision, never the guide's text",
@@ -111,7 +106,12 @@ UNPROJECTED: dict[str, str] = {
     "ProcedureListInput": "SDK-only",
     "ProjectionFailureListInput": "an ops list read whole",
     "SearchTraceLogInput": "a diagnostic list read whole",
+    "SessionBriefListInput": (
+        "at most the 50 most recently saved brief summaries, a goal and status each but never"
+        " the brief's text, which `brief_chars` counts"
+    ),
     "SkillListInput": "four short fields per skill; a page is read whole",
+    "TaskHistoryInput": "at most 1000 events of one task in order, read whole as its timeline",
     "UserCorrectionsListInput": (
         "at most 200 events of short fields, the longest an excerpt of at most 400 characters"
     ),
