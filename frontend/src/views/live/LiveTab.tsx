@@ -60,41 +60,56 @@ function NamespaceLive({ org, namespace }: { org: string; namespace: string }) {
   // After one answer, a missing op is a replica of an older build during an upgrade: a
   // failed read, not a server without live sources.
   const served = useRef(false);
-  const inFlight = useRef<AbortController | null>(null);
+  // No read aborts another: a dialog asking whether its call finished needs its own answer.
+  // Reads are numbered so a late answer never replaces a newer one in the table, and every
+  // read stops when the tab unmounts.
+  const unmount = useRef<AbortController | null>(null);
+  const started = useRef(0);
+  const shown = useRef(0);
+  const running = useRef(0);
   const id = { org, namespace };
 
   /** Read the list; a refresh keeps the rows on a failure. Answers the rows read, or null. */
   const load = useCallback(
     async (refresh: boolean): Promise<LiveSourceRow[] | null> => {
-      inFlight.current?.abort();
-      const ctl = new AbortController();
-      inFlight.current = ctl;
+      const signal = unmount.current?.signal;
+      const mine = ++started.current;
+      running.current += 1;
       if (!refresh) setError(null);
       try {
-        const { sources } = await listLiveSources({ org, namespace }, { signal: ctl.signal });
-        if (ctl.signal.aborted) return null;
+        const { sources } = await listLiveSources({ org, namespace }, { signal });
+        if (signal?.aborted) return null;
         served.current = true;
-        setRows(sources);
-        setError(null);
-        setStale(null);
+        if (mine > shown.current) {
+          shown.current = mine;
+          setRows(sources);
+          setError(null);
+          setStale(null);
+        }
         return sources;
       } catch (e) {
-        if (ctl.signal.aborted) return null;
+        if (signal?.aborted || mine < shown.current) return null;
+        shown.current = mine;
         if (isOpAbsent(e) && !served.current) setAbsent(true);
         else if (refresh && served.current) setStale(e);
         else setError(e);
         return null;
+      } finally {
+        running.current -= 1;
       }
     },
     [org, namespace],
   );
   useEffect(() => {
+    const ctl = new AbortController();
+    unmount.current = ctl;
     void load(false);
-    return () => inFlight.current?.abort();
+    return () => ctl.abort();
   }, [load]);
-  // A poll reads only after the first answer, and keeps the table while it runs.
+  // A poll reads only after the first answer, keeps the table while it runs, and skips its
+  // tick while another read runs.
   useVisiblePoll(() => {
-    if (served.current) void load(true);
+    if (served.current && running.current === 0) void load(true);
   }, POLL_MS);
   const reload = useCallback(() => load(true), [load]);
 

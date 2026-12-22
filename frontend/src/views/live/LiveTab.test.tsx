@@ -1,8 +1,8 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { listLiveSources, setLiveSpec, type LiveSourceRow } from "../../api/live";
+import { checkLiveSource, listLiveSources, setLiveSpec, type LiveSourceRow } from "../../api/live";
 import { ApiError } from "../../lib/errors";
-import { EMPTY, NOT_SERVED, outcomeTitle } from "../../lib/liveSources";
+import { EMPTY, MAY_HAVE_FINISHED, NOT_SERVED, outcomeTitle } from "../../lib/liveSources";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { orgCapLine, outcomeSummary } from "../../lib/sourceHealthWords";
 import { useStore } from "../../lib/state";
@@ -13,13 +13,27 @@ import { detailId, LiveTab, POLL_MS } from "./LiveTab";
 
 vi.mock("../../api/live", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/live")>()),
+  checkLiveSource: vi.fn(),
   listLiveSources: vi.fn(),
   setLiveSpec: vi.fn(),
 }));
 
+const check = vi.mocked(checkLiveSource);
 const list = vi.mocked(listLiveSources);
 const setSpec = vi.mocked(setLiveSpec);
 const answer = (...rows: LiveSourceRow[]) => list.mockResolvedValue({ sources: rows });
+/** Holds the next read until the test releases it. */
+function held(): (...rows: LiveSourceRow[]) => Promise<void> {
+  let release: (v: { sources: LiveSourceRow[] }) => void = () => {};
+  list.mockReturnValueOnce(new Promise((r) => (release = r)));
+  return (...rows) => act(async () => release({ sources: rows }));
+}
+// A check whose answer is lost reads the list again to say whether it finished.
+const lostCheck = async () => {
+  check.mockRejectedValueOnce(new DOMException("aborted", "AbortError"));
+  await userEvent.click(screen.getByRole("button", { name: "Check" }));
+};
+const MOVED = "2026-12-02T10:00:00Z";
 
 function as(role: TestRole) {
   resetNamespaceRoleCache();
@@ -40,6 +54,7 @@ const tick = () =>
   });
 
 beforeEach(() => {
+  check.mockReset();
   list.mockReset();
   setSpec.mockReset();
   as("admin");
@@ -95,6 +110,41 @@ describe("the Live tab", () => {
     const cell = screen.getByText(/^Open/).closest("td");
     expect(cell).toHaveTextContent(/since/);
     expect(cell?.querySelector("time")).not.toBeNull();
+  });
+
+  // Fails when a poll aborts the read a check that lost its answer waits on, which then
+  // reads as a failed check.
+  it("skips a poll while a read runs, so a lost check's read still answers", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    answer(liveRow());
+    tab();
+    await userEvent.click(within(await rowOf("events")).getByRole("button", { name: "events" }));
+    const release = held();
+    await lostCheck();
+    await tick();
+    expect(list).toHaveBeenCalledTimes(2);
+    await release(liveRow({ checked_at: MOVED }));
+    expect(await screen.findByText(MAY_HAVE_FINISHED)).toBeInTheDocument();
+  });
+
+  // Fails when one read aborts another, or an older answer that lands last replaces the
+  // newer one in the table.
+  it("answers every read to its caller and shows the newest in the table", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    answer(liveRow());
+    tab();
+    await userEvent.click(within(await rowOf("events")).getByRole("button", { name: "events" }));
+    list.mockRejectedValueOnce(new ApiError({ status: 503, code: "", message: "the store did not answer" }));
+    await tick();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    const older = held();
+    await lostCheck();
+    const newer = held();
+    await userEvent.click(retry);
+    await newer(liveRow({ breaker: "closed", outcomes_24h: {} }));
+    await older(liveRow({ breaker: "open", outcomes_24h: {}, checked_at: MOVED }));
+    expect(await screen.findByText(MAY_HAVE_FINISHED)).toBeInTheDocument();
+    expect(within(await rowOf("events")).getByText("Closed")).toBeInTheDocument();
   });
 
   // Fails when the detail's state is not told to a screen reader, or it points at no element.

@@ -197,14 +197,17 @@ export interface LiveSourceRotateBody extends Ns {
 /** The most live sources one `live.source.list` call answers. */
 export const LIVE_SOURCES_MAX = 1000;
 
+/** A list row read with `fields` F: those columns, and the name and id every row has. */
+export type LiveSourceColumns<F extends keyof LiveSourceRow> = Pick<LiveSourceRow, F | "name" | "source_id">;
+
 /** A namespace's live sources, the first `LIVE_SOURCES_MAX`; with `fields`, only those
  *  columns, and the server skips the reads of the columns left out. During a rolling
  *  upgrade, a replica on a build that does not serve a named column refuses the name with
  *  a 422: the list is read again with every column, which that build answers without it. */
-export async function listLiveSources(
+export async function listLiveSources<F extends keyof LiveSourceRow = keyof LiveSourceRow>(
   id: Ns,
-  opts: RequestOpts & { fields?: readonly (keyof LiveSourceRow)[] } = {},
-): Promise<{ sources: LiveSourceRow[] }> {
+  opts: RequestOpts & { fields?: readonly F[] } = {},
+): Promise<{ sources: LiveSourceColumns<F>[] }> {
   const body = { org: id.org, namespace: id.namespace, limit: LIVE_SOURCES_MAX };
   if (!opts.fields) return post("/v1/live.source.list", body, opts.signal);
   try {

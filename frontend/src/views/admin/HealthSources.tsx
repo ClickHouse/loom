@@ -9,7 +9,7 @@ import {
   syncKnowledgeSourceNow,
   type OrgSourcePage,
 } from "../../api/knowledgeSources";
-import { listLiveSources, LIVE_SOURCES_MAX, type LiveSourceRow } from "../../api/live";
+import { listLiveSources, LIVE_SOURCES_MAX, type LiveSourceColumns } from "../../api/live";
 import { ColumnValue } from "../../components/ColumnValue";
 import { TableSkeleton } from "../../components/Skeleton";
 import { toast, toastError } from "../../components/Toast";
@@ -93,7 +93,7 @@ interface LiveRow {
  * Health → Sources: every source's state, last sync, bound and rate, and each live source's
  * breaker and outcomes. An org or platform admin reads the org's pages
  * (`knowledge.source.list_org`); a namespace admin, or an org admin the server refuses, reads
- * each namespace they administer, whose lists carry no state, bound, breaker or outcomes.
+ * each namespace they administer, whose lists carry no state or bound.
  * Both refresh every 30 s while the tab is shown.
  */
 export function HealthSources() {
@@ -432,7 +432,7 @@ async function readNamespace(
 function fromNamespace(
   namespace: string,
   sources: { name: string; kind: string; sync: KnowledgeSourceSync; rate?: KnowledgeSourceRate | null }[],
-  live: LiveSourceRow[] | null,
+  live: LiveSourceColumns<(typeof LIVE_FIELDS)[number]>[] | null,
 ): Omit<NamespaceRead, "readAt"> {
   return {
     sources: sources.map((s) => ({

@@ -185,6 +185,32 @@ async def test_the_leg_states_budgets_and_pending_specs_are_read_at_once(
     assert {"legs", "rates", "pending"} in together
 
 
+# Fails when a read that raises leaves the others running after the list has failed.
+async def test_a_read_that_raises_stops_the_others_before_the_list_fails(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.seed()
+    stopped: list[str] = []
+
+    async def hangs(name: str) -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            stopped.append(name)
+            raise
+
+    async def fails(org: str, rows: Any) -> None:
+        await asyncio.sleep(0)
+        raise RuntimeError("pending")
+
+    monkeypatch.setattr(handlers, "_leg_states", lambda org, ns: hangs("legs"))
+    monkeypatch.setattr(sync_health, "rate_views_for", lambda *_, **__: hangs("rates"))
+    monkeypatch.setattr(handlers, "_pending_specs", fails)
+    with pytest.raises(RuntimeError, match="pending"):
+        await _list()
+    assert sorted(stopped) == ["legs", "rates"]
+
+
 async def test_a_failed_leg_read_leaves_the_health_null_with_a_note(
     store: Store, legs: Legs
 ) -> None:

@@ -406,6 +406,13 @@ admits, each with its `address` (`<namespace>/<source>/<operation>`), card text,
 parameters, columns and last probe (`probe_state`, `probed_at`, `probe_reason`). The
 answer to an add, rotate, check or approval lists every one.
 
+A namespace admin's list also fills each source's `breaker`, `opened_at`, `outcomes_24h`,
+`rate` and `pending`. Each process keeps a namespace's breaker and outcomes for 15
+seconds, so a breaker that just opened can read closed for up to that long. A read that
+fails leaves its columns null and is named in `degraded`: `leg_states_unread` for the
+breaker and outcomes, `rate_unread` for the rate and `pending_unread` for the pending
+spec.
+
 ## From the dashboard
 
 The dashboard's Library → Sources → **Live** tab

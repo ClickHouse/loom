@@ -32,11 +32,12 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import asdict, replace
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, cast
 
 from server.auth import authz
 from server.auth.context import current_auth, principal_of
 from server.auth.jwt import AuthInfo
+from server.core.background import gather_or_cancel
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms, utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -48,6 +49,7 @@ from server.core.errors import (
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.secrets_at_rest import resealed, seal, unseal
 from server.core.ttl_cache import TtlCache
+from server.knowledge.api.models_catalog import KnowledgeSourceRate
 from server.live.api.models_sources import (
     RESERVED_NAMES,
     LiveOperationCard,
@@ -890,6 +892,14 @@ async def _leg_states(org: str, ns: str) -> dict[str, broker.LiveLegState] | Non
     return states
 
 
+# What `_admin_columns` reads at once: the leg states, the rates and the pending specs.
+_AdminReads = tuple[
+    dict[str, broker.LiveLegState] | None,
+    dict[str, KnowledgeSourceRate] | None,
+    list[LivePendingSpec | None] | None,
+]
+
+
 async def _unasked() -> None:
     """The answer of a read the caller's projection leaves out."""
     return None
@@ -911,10 +921,14 @@ async def _admin_columns(
         if "rate" in asked
         else {}
     )
-    states, rates, pending = await asyncio.gather(
-        _leg_states(org, ns) if asked & _LEG_FIELDS else _unasked(),
-        sync_health.rate_views_for(org, prefixes, admin=True, op="live.source.list"),
-        _pending_specs(org, rows) if "pending" in asked else _unasked(),
+    # A read that raises stops the others: none outlives the answer.
+    states, rates, pending = cast(
+        _AdminReads,
+        await gather_or_cancel(
+            _leg_states(org, ns) if asked & _LEG_FIELDS else _unasked(),
+            sync_health.rate_views_for(org, prefixes, admin=True, op="live.source.list"),
+            _pending_specs(org, rows) if "pending" in asked else _unasked(),
+        ),
     )
     read = states is not None
     out = []

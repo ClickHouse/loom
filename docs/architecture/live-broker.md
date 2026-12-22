@@ -369,7 +369,9 @@ caller's log holds none of its names, and `leg_states` leaves the row out.
 deployment from these rows: its outcomes over the last day, and its breaker, open when
 any live process's last transition opened it (a process that stopped beating is left
 out). A private leg's row holds no outcome and is left out. Legs in flight are per process
-and not served.
+and not served. `live.source.list` keeps a namespace's states for 15 seconds in each
+process, half the dashboard's 30-second poll, so tabs open on one namespace share a read; a
+read that fails is not kept and is noted `leg_states_unread`.
 
 ## Reach
 
