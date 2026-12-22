@@ -74,6 +74,28 @@ class FilesMixin(CodeRepoBase):
             {"org": org, "ns": ns, "path": path, "model": embedding_model},
         )
 
+    async def live_chunks_for_paths(
+        self, org: str, ns: str, paths: list[str], embedding_model: str
+    ) -> dict[str, list[dict[str, Any]]]:
+        """`live_chunks_for_path` for a list of paths in one statement per 100, routed
+        back per path; every requested path present (an empty list for one with no live
+        chunk). What `loom code ship` reads to build a path's record."""
+        out: dict[str, list[dict[str, Any]]] = {str(p): [] for p in paths}
+        for batch in _batched(sorted(out), 100):
+            rows = await self._ch.query_all(
+                """
+                SELECT * EXCEPT (embedding) FROM loom.code_chunks FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND path IN {paths:Array(String)}
+                  AND embedding_model = {model:String}
+                  AND tombstoned_at IS NULL
+                """,
+                {"org": org, "ns": ns, "paths": batch, "model": embedding_model},
+            )
+            for r in rows:
+                out.setdefault(str(r["path"]), []).append(r)
+        return out
+
     async def live_chunk_index_for_path(
         self, org: str, ns: str, path: str, embedding_model: str
     ) -> list[dict[str, Any]]:

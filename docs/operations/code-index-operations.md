@@ -365,9 +365,10 @@ reads it; an older build ignores it and clones the entry's remote
 
 The indexer instance uploads the entry's index with `code.paths_ingest`, as a writer on the
 entry's namespace, in parts under one batch id: part 0 carries the header, each part a slice
-of the body (base64 of gzip, one JSON record a line). The operation is off until
-`LOOM_CODE_PATHS_APPLY_ENABLED=true`; off, every part answers 422 `SHIPMENTS_OFF`. A part
-for an entry this deployment indexes answers 422 `INDEXED_HERE`.
+of the body (base64 of gzip, one JSON record a line);
+[`loom code ship`](../features/code-index/shipping.md) is that sender. The operation is off
+until `LOOM_CODE_PATHS_APPLY_ENABLED=true`; off, every part answers 422 `SHIPMENTS_OFF`. A
+part for an entry this deployment indexes answers 422 `INDEXED_HERE`.
 
 - **The header must fit the entry.** Part 0 is refused whole, 422 `INDEXER_MISMATCH`, when
   its format version is not the one this build reads or its shape differs from the entry's:
