@@ -30,6 +30,12 @@ Key rotation and LLM-only changes can activate without rebuilding vectors.
 Changing an embedding provider, endpoint, model or dimensions creates a queued
 transition. It must not activate against vectors from the previous space.
 
+During a rolling upgrade, wait until every replica runs a build that clears
+`knowledge_catalog_index` before changing or resetting the embedder in **Models & keys**.
+A different replica can take each step. A replica that omits the catalogue can
+refuse the snapshot or publish while leaving vectors from the previous endpoint.
+Let a pending change finish before rolling back any replica.
+
 The runtime closes its local model-work admission gate when it observes an
 unfinished transition, including a failed transition. Existing admitted work can
 finish; new data-plane requests receive a retryable maintenance response, and
