@@ -37,7 +37,12 @@ from server.code.app.index.pass_budget import (
     rotate_to,
 )
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
-from server.code.app.index.pass_stream import ABANDONED_KEY, ingest_round_robin, settle_slice
+from server.code.app.index.pass_stream import (
+    ABANDONED_KEY,
+    drop_settled,
+    ingest_round_robin,
+    settle_slice,
+)
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
 from server.core import governance_journal, leases, org_registry, pg, pg_registry
@@ -725,8 +730,8 @@ async def _settle_abandoned(
             with own_write_reads():
                 if not await _settle_paths(repo, cfg, head, paths, result, budget):
                     return
-        if left != cursors:
-            await repo.set_state(org, ns, ABANDONED_KEY, ";".join(left))
+        if settled := [c for c in cursors if c not in left]:
+            await drop_settled(repo, org, ns, settled)
     except customer.HOLDS:
         raise  # the heal re-ingests through the embedder: the repository waits
     except Exception as e:

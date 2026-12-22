@@ -4,8 +4,10 @@ manifests, and each compiler-tier worker owns an entry only for its own."""
 
 from __future__ import annotations
 
+import asyncio
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -16,6 +18,7 @@ from server.code.api.models_repos import CodeRepoAddInput
 from server.code.app.index import producer_inference as pi
 from server.code.app.index.repo_registry import row_to_config
 from server.code.domain.index.compiler_tiers import TIERS, TierSpec
+from tests.unit.claims_fake import memory_claims
 from tests.unit.code_fixtures import repo_config
 
 
@@ -106,6 +109,11 @@ async def test_tree_producers_reads_root_markers_then_a_go_mod_below() -> None:
 
 # The state row an abandoned commit's cursor moves to (`pass_stream.ABANDONED_KEY`)
 ABANDONED = "abandoned_slice"
+
+
+@pytest.fixture(autouse=True)
+def _claims(monkeypatch: pytest.MonkeyPatch) -> None:
+    memory_claims(monkeypatch)
 
 
 def _Entry(**kw: Any) -> Any:
@@ -599,6 +607,89 @@ async def test_the_settle_reads_the_paths_of_every_abandoned_commit(
     assert state[ABANDONED] == ""
 
 
+async def _settle_while_the_row_changes(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, cursor: str
+) -> tuple[str, str, str]:
+    """The settle of `a..b:1`, during whose heal `cursor` (`a` and `b` filled in) leaves
+    the branch. Returns the row after it, `a` and `b`."""
+    from server.code.app.index import dependents, ingest_pass, pass_stream, reconcile
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    cfg, repo, state, a, b = await _rewound_entry(tmp_path, monkeypatch)
+    repo.file_manifest.side_effect = _manifest({"x.py": _blob(tmp_path, f"{b}:x.py")})
+    repo.all_state.return_value = {}  # nothing owed yet
+
+    async def heal(*_a: Any, **_k: Any) -> Any:
+        state[pass_stream.SLICE_KEY] = cursor.format(a=a, b=b)
+        await pass_stream.settle_slice(repo, "o", "n", a)
+        return reconcile.HealResult(files=1, attempted=1)
+
+    async def gone(_repo: Any, _cfg: Any, _head: str, paths: list[str], **_: Any) -> list[Any]:
+        return [SimpleNamespace(path=p) for p in paths]
+
+    monkeypatch.setattr(reconcile, "symbol_keys", AsyncMock(return_value={}))
+    monkeypatch.setattr(dependents, "owe", AsyncMock())
+    monkeypatch.setattr(reconcile, "heal", heal)
+    monkeypatch.setattr(ingest_pass, "_tombstone_gone", gone)
+    result = CodeIngestResult()
+    await ingest_pass._settle_abandoned(repo, cfg, a, result)
+    assert result.errors == []
+    return state[ABANDONED], a, b
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_added_while_the_settle_reads_stays(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another commit leaves the branch while the settle heals. The settle takes out the
+    cursor it read and leaves the one added since."""
+    other = "c" * 40
+    row, a, _ = await _settle_while_the_row_changes(tmp_path, monkeypatch, f"{{a}}..{other}:2")
+    assert row == f"{a}..{other}:2"
+
+
+@pytest.mark.asyncio
+async def test_a_commit_that_leaves_again_at_the_same_count_stays(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The commit being settled comes back and leaves again at the same count while the
+    settle heals. Its new cursor has another text, so it is not the one the settle read."""
+    row, a, b = await _settle_while_the_row_changes(tmp_path, monkeypatch, "{a}..{b}:1")
+    assert [c.startswith(f"{a}..{b}:1") for c in row.split(";")] == [True]
+
+
+@pytest.mark.asyncio
+async def test_two_writers_of_the_row_lose_no_cursor() -> None:
+    """A settler's clear and the pass's add rewrite the row at once. The first read of the
+    row lets the other writer run as far as it can, and neither write undoes the other."""
+    from server.cli import code_backfill
+    from server.code.app.index import pass_stream
+
+    head, old, new = "a" * 40, f"{'a' * 40}..{'b' * 40}:1", f"{'a' * 40}..{'c' * 40}:2"
+
+    class Slow(_StateRepo):
+        paused = False
+
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            value = self.state.get(key, "")
+            if key == ABANDONED and not self.paused:
+                self.paused = True
+                for _ in range(50):
+                    await asyncio.sleep(0)
+            return value
+
+        async def set_state(self, org: str, ns: str, key: str, value: str, **_: Any) -> None:
+            self.state[key] = value
+
+    repo = Slow({ABANDONED: old, pass_stream.SLICE_KEY: new})
+    run: Any = SimpleNamespace(repo=repo, org="o", ns="n", abandoned=old, head=head)
+    await asyncio.gather(
+        code_backfill._clear_abandoned(run, ""),
+        pass_stream.settle_slice(repo, "o", "n", head),
+    )
+    assert repo.state[ABANDONED] == new
+
+
 @pytest.mark.asyncio
 async def test_an_abandoned_commit_the_mirror_lacks_waits_for_a_full_backfill(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
@@ -649,6 +740,7 @@ async def test_the_settle_keeps_the_row_until_it_reads_the_head_s_ignore_files(
     cursor = f"{a}..{b}:1"
     state = {"git_head": a, ABANDONED: cursor}
     repo = AsyncMock()
+    repo.get_state.side_effect = lambda org, ns, key: state.get(key, "")
     repo.get_states.side_effect = lambda org, ns, keys: {k: state.get(k, "") for k in keys}
     repo.set_state.side_effect = lambda org, ns, key, value, detail="": state.__setitem__(
         key, value
@@ -752,6 +844,7 @@ async def test_the_settle_sees_the_abandoned_commit_s_rows_past_a_lagging_replic
     _rewind(tmp_path, a)
     state = {"git_head": a, ABANDONED: f"{a}..{b}:3"}
     repo = AsyncMock()
+    repo.get_state.side_effect = lambda org, ns, key: state.get(key, "")
     repo.get_states.side_effect = lambda org, ns, keys: {k: state.get(k, "") for k in keys}
     repo.set_state.side_effect = lambda org, ns, key, value, detail="": state.__setitem__(
         key, value

@@ -6,7 +6,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import AsyncIterator, Collection
+from contextlib import asynccontextmanager
 from typing import Any
+from urllib.parse import quote
 
 from server.auth.context import current_caller
 from server.code.app.index.entry_lock import entry_fenced
@@ -18,6 +21,7 @@ from server.code.app.index.pass_budget import (
 )
 from server.code.app.index.pass_commit import _ingest_commit
 from server.code.app.index.producer_inference import publish_tree
+from server.core import leases
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -55,6 +59,40 @@ async def _slice_done(repo: Any, org: str, ns: str, slice_key: str) -> int | Non
 ABANDONED_KEY = "abandoned_slice"
 
 
+@asynccontextmanager
+async def _abandoned_row(repo: Any, org: str, ns: str) -> AsyncIterator[str]:
+    """`ABANDONED_KEY`'s value as it is now, for a writer that rewrites it: one at a time in
+    every process, as each writes the row from what it read."""
+    from server.core.ch import own_write_reads
+
+    name = f"code.abandoned_slice/{quote(org, safe='')}/{quote(ns, safe='')}"
+    async with leases.holding(name, ttl_s=30, wait_s=10) as held:
+        if not held:
+            raise leases.LeaseBusy(name)
+        with own_write_reads():
+            row = str(await repo.get_state(org, ns, ABANDONED_KEY) or "")
+        yield row
+
+
+def _with_cursor(row: str, raw: str) -> str:
+    """`raw` first. One the row holds already (its commit came back and left again at the
+    same count) gets another text: a settler that read the row before must not take it out."""
+    cursors = [c for c in row.split(";") if c]
+    others = [c for c in cursors if c.partition("@")[0] != raw]
+    first = raw if len(others) == len(cursors) else f"{raw}@{time.time_ns()}"
+    return ";".join([first, *others])
+
+
+async def drop_settled(repo: Any, org: str, ns: str, settled: Collection[str]) -> str:
+    """Take the cursors a settler settled out of the row as it is now, and return what stays.
+    Every settler clears through here, with the cursors it read before its first write."""
+    async with _abandoned_row(repo, org, ns) as row:
+        left = ";".join(c for c in row.split(";") if c and c not in settled)
+        if left != row:
+            await repo.set_state(org, ns, ABANDONED_KEY, left)
+    return left
+
+
 async def settle_slice(repo: Any, org: str, ns: str, head: str, *, keep: str = "") -> None:
     """Settle a cursor left set where no commit is in flight past `head`, the watermark the
     pass keeps. One that names `head` landed, and only its clear was lost: it is cleared.
@@ -69,10 +107,8 @@ async def settle_slice(repo: Any, org: str, ns: str, head: str, *, keep: str = "
     if not raw or (keep and key == keep):
         return
     if key.partition("..")[2] != head:
-        with own_write_reads():
-            prior = str(await repo.get_state(org, ns, ABANDONED_KEY) or "")
-        cursors = dict.fromkeys([raw, *(c for c in prior.split(";") if c)])
-        await repo.set_state(org, ns, ABANDONED_KEY, ";".join(cursors))
+        async with _abandoned_row(repo, org, ns) as row:
+            await repo.set_state(org, ns, ABANDONED_KEY, _with_cursor(row, raw))
     await repo.set_state(org, ns, SLICE_KEY, "")
 
 

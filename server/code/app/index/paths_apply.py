@@ -54,7 +54,7 @@ from server.code.app.index.ingest_reconcile import (
 )
 from server.code.app.index.ingest_stats import EmbedResult, FileIngestStats
 from server.code.app.index.pass_fetch import _publish_clone_head
-from server.code.app.index.pass_stream import ABANDONED_KEY
+from server.code.app.index.pass_stream import ABANDONED_KEY, drop_settled
 from server.code.app.index.round_reads import RoundReads, round_size, rounds
 from server.code.domain.extract.extractor_stamp import LANGUAGE_FAMILIES, STAGES
 from server.code.domain.extract.lang_reference import (
@@ -103,7 +103,7 @@ _DEFAULT_ROUND = 25
 # of connections), Postgres not answering a job's renewal or save under the Postgres
 # authority, and a lost lease: the batch stays pending and the next pass continues at its
 # cursor.
-_CLEARS = (*BACKEND_NOT_NOW, pg.PostgresUnavailableError, leases.LeaseLost)
+_CLEARS = (*BACKEND_NOT_NOW, pg.PostgresUnavailableError, leases.LeaseLost, leases.LeaseBusy)
 # The cursor of a batch the worker has taken and has applied no record of: the start of
 # its body, with the digest of no path.
 _START = f"0:0:{0:064x}"
@@ -782,14 +782,8 @@ async def _clear_abandoned(run: _Run) -> None:
     complete snapshot has replaced every row they wrote: no pass or backfill of this
     deployment does it for the entry. A commit added since stays, as it may have written a
     row after the snapshot's round (`code_backfill._clear_abandoned`)."""
-    if not run.abandoned:
-        return
-    with sequential_reads():
-        row = str(await run.repo.get_state(run.org, run.ns, ABANDONED_KEY) or "")
-    settled = set(run.abandoned.split(";"))
-    left = ";".join(c for c in row.split(";") if c not in settled)
-    if left != row:
-        await run.repo.set_state(run.org, run.ns, ABANDONED_KEY, left)
+    if run.abandoned:
+        await drop_settled(run.repo, run.org, run.ns, run.abandoned.split(";"))
 
 
 async def _finish(run: _Run) -> None:

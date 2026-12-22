@@ -15,6 +15,7 @@ import pytest
 from server.cli import code_backfill
 from server.cli.code_backfill import edge_pass_owed
 from server.code.store.index.repair_evidence import RetiredRow, capture_written_rows
+from tests.unit.claims_fake import memory_claims
 from tests.unit.code_fixtures import repo_config
 
 
@@ -123,6 +124,7 @@ def _harness(
     from server.code.app.index import bootstrap, denylist
     from server.code.store import index
 
+    memory_claims(monkeypatch)
     store = _Store()
     plan: dict[str, Any] = {
         "fail_batch": None,

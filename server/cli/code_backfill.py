@@ -785,15 +785,20 @@ async def _clear_abandoned(run: _Run, unread: str) -> None:
     after the run read it. What stays is said on stderr and waits for the ingest pass at the
     head to read those commits' paths again (`ingest_pass._settle_abandoned`) or for a run
     that can clear it."""
-    from server.code.app.index.pass_stream import ABANDONED_KEY
+    from server.code.app.index.pass_stream import ABANDONED_KEY, drop_settled
+    from server.core import leases
     from server.core.ch import own_write_reads
+    from server.core.errors import BackendUnavailableError
 
-    with own_write_reads():
-        row = str(await run.repo.get_state(run.org, run.ns, ABANDONED_KEY) or "")
-    settled: set[str] = set() if unread else set(run.abandoned.split(";"))
-    left = ";".join(c for c in row.split(";") if c not in settled)
-    if left != row:
-        await run.repo.set_state(run.org, run.ns, ABANDONED_KEY, left)
+    try:
+        if unread or not run.abandoned:
+            with own_write_reads():
+                left = str(await run.repo.get_state(run.org, run.ns, ABANDONED_KEY) or "")
+        else:
+            left = await drop_settled(run.repo, run.org, run.ns, run.abandoned.split(";"))
+    except (leases.LeaseBusy, BackendUnavailableError) as e:  # the head is published already
+        print(f"abandoned_slice kept at {run.head[:12]}: {type(e).__name__}: {e}", file=sys.stderr)
+        return
     if left:
         why = unread or "a commit left the branch while the run indexed"
         print(f"abandoned_slice kept at {run.head[:12]}: {why}", file=sys.stderr)
