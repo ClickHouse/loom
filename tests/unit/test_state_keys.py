@@ -1,6 +1,7 @@
-"""A name's part of a worker state key (`server.core.state_keys`): it holds no
-separator, `unquote` gives its name back, no two names share one, and a name with neither
-`%` nor `/` is its own part, so the key of such names is the one a deployment holds."""
+"""A worker state key of an org and a namespace (`server.core.state_keys`): the org's part
+holds no separator and `unquote` gives its name back, the namespace follows as it is, so
+the key of an org whose name holds neither `%` nor `/` joins the two names as they are; no
+two scopes share a key, and a key names the scope it was built for, or none."""
 
 from __future__ import annotations
 
@@ -8,6 +9,7 @@ from urllib.parse import unquote
 
 import pytest
 
+from server.core import state_keys
 from server.core.state_keys import key_part
 
 # names that hold the separator, the escape character or what an escape looks like
@@ -36,11 +38,56 @@ def test_a_part_holds_no_separator_and_unquotes_to_its_name(name: str) -> None:
     assert unquote(part) == name
 
 
-def test_no_two_names_share_a_part_and_no_two_pairs_a_joined_key() -> None:
+def test_no_two_names_share_a_part() -> None:
     names = _ESCAPED + _PLAIN
     assert len({key_part(n) for n in names}) == len(names)
-    pairs = [(a, b) for a in names for b in names]
-    assert len({f"{key_part(a)}/{key_part(b)}" for a, b in pairs}) == len(pairs)
-    # joined as they are, these two pairs are one string
-    assert "a/b" + "/" + "c" == "a" + "/" + "b/c"
-    assert f"{key_part('a/b')}/{key_part('c')}" != f"{key_part('a')}/{key_part('b/c')}"
+
+
+@pytest.mark.parametrize("namespace", _ESCAPED + _PLAIN)
+def test_the_key_of_an_org_with_neither_character_joins_the_names_as_they_are(
+    namespace: str,
+) -> None:
+    """Fails when a namespace's name changes such an org's key: the cursor a deployment
+    holds under the joined names would start again."""
+    assert state_keys.scope_key("p/", "acme", namespace) == f"p/acme/{namespace}"
+
+
+def test_no_two_scopes_share_a_key_and_each_key_names_its_scope() -> None:
+    names = _ESCAPED + _PLAIN
+    scopes = [(org, namespace) for org in names for namespace in names]
+    keys = {state_keys.scope_key("p/", *scope): scope for scope in scopes}
+    assert len(keys) == len(scopes)
+    assert all(state_keys.scope_of(key, "p/") == scope for key, scope in keys.items())
+    # joined as they are, these two scopes are one string
+    assert state_keys.scope_key("p/", "a/b", "c") == "p/a%2Fb/c"
+    assert state_keys.scope_key("p/", "a", "b/c") == "p/a/b/c"
+
+
+@pytest.mark.parametrize(
+    ("key", "scope"),
+    [
+        ("p/a/b/c", ("a", "b/c")),
+        ("p/a/b/", ("a", "b/")),
+        ("p/a/", ("a", "")),
+        ("p/a/50%", ("a", "50%")),
+        ("p/a/b%2Fc", ("a", "b%2Fc")),
+        ("p/a%2Fb/c", ("a/b", "c")),
+        ("p/50%25/n", ("50%", "n")),
+        ("p/a%252Fb/c", ("a%2Fb", "c")),
+    ],
+)
+def test_a_key_splits_at_its_first_separator_and_its_namespace_reads_as_written(
+    key: str, scope: tuple[str, str]
+) -> None:
+    """Fails when a key is split at a later `/`, or when its namespace is unquoted."""
+    assert state_keys.scope_of(key, "p/") == scope
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["p/50%/n", "p/%/", "p/a%2fb/c", "p/a%41/c", "p/a%2/c", "p/a%", "p/acme", "q/acme/n"],
+)
+def test_a_key_the_builder_does_not_write_names_no_scope(key: str) -> None:
+    """Fails when a first part `key_part` does not write, a key with no separator or a
+    key of another prefix is read as a scope's."""
+    assert state_keys.scope_of(key, "p/") is None

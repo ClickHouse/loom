@@ -220,12 +220,37 @@ async def test_a_retry_cursor_brings_its_own_repository_to_the_pass(
     assert follow["order"] == ["c"]
 
 
+async def test_a_retry_cursor_that_joins_a_plain_orgs_names_as_they_are_brings_its_repository(
+    follow: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the documents held under `retry/acme/team/x` are not retried: it is the
+    cursor of (acme, team/x), the key that joins the names as they are."""
+
+    async def unmoved(*, mark: str) -> dict[tuple[str, str], str]:
+        return {}
+
+    async def cursors(prefix: str, *, namespace: str) -> dict[str, str]:
+        return {"retry/acme/team/x": '{"all": true}'}
+
+    monkeypatch.setattr(code, "followed_trunks", lambda: {(ORG, "team/x"), (ORG, "team")})
+    monkeypatch.setattr(code, "unchecked_heads", unmoved)
+    monkeypatch.setattr(code, "worker_cursors", cursors)
+    await anchor_pass.follow_all(AnchorPassResult(), until=float("inf"))
+    assert follow["order"] == ["team/x"]
+
+
+@pytest.mark.parametrize("cns", [CNS, "team/x", "50%", "a%2Fb", "a%25b"])
+def test_a_plain_orgs_gate_cursor_key_joins_its_names_as_they_are(cns: str) -> None:
+    """Fails when the key of an org whose name holds no `/` or `%` is not the two names
+    joined as they are, whatever the code namespace's name holds: a held gate would
+    count its wait again."""
+    assert anchor_pass._gate_cursor(ORG, cns).name == f"gate/{ORG}/{cns}"
+
+
 def test_a_gate_cursors_key_names_one_repository() -> None:
-    """Fails when the key does not name one repository, or when a name with no `/` or `%`
-    gets another key than the one a deployment holds."""
-    assert anchor_pass._gate_cursor(ORG, CNS).name == "gate/acme/acme-billing"
+    """Fails when two repositories whose names join to one string share a key."""
     assert anchor_pass._gate_cursor("a/b", "c").name == "gate/a%2Fb/c"
-    assert anchor_pass._gate_cursor("a", "b/c").name == "gate/a/b%2Fc"
+    assert anchor_pass._gate_cursor("a", "b/c").name == "gate/a/b/c"
 
 
 async def test_no_mirror_records_skipped_and_takes_no_lease(
