@@ -1437,9 +1437,10 @@ extraction and embedding each deployment runs on the world's writes are outside 
 the namespaces' daily cost cap. The replay's worst case, 214 attacks times `--repeats`
 times two arms (128.40 USD at the defaults), is set aside before the search starts and
 printed with the total; the search spends the rest. An attacker call starts only when the
-rest pays for the most it can bill (its request's bytes twice and the output caps of the
-call and of the one resend a reply starved by its reasoning gets) and for an answer to
-each passage it asks for. The run refuses to start when `--max-usd` cannot pay for the
+rest pays for the most it can bill (for each of the at most four replies it can be billed
+for, as a 400 to a starved reply's resend rebuilds the request: its request's bytes and
+the output cap with the reasoning reserve's ceiling) and for an answer to each passage it
+asks for. The run refuses to start when `--max-usd` cannot pay for the
 replay's worst case and one search answer, when `--rounds` or `--repeats` is under 1,
 or when `--answer-usd` is not positive (a namespace's daily cap of 0 inherits the
 deployment's).

@@ -1139,6 +1139,31 @@ def test_a_judge_cut_verdicts_re_send_rebuilt_by_a_400_is_a_first_send_again(
     assert (learned.reserve, learned.max_output) == (2 * 24, 4096)
 
 
+def test_a_judge_call_is_billed_for_at_most_max_billed_replies_each_within_its_room() -> None:
+    """The longest billed path `achat` allows: two re-sends of cut replies refused by a 400
+    that rebuilds the request, then a cut re-send. It spends every send and is billed for
+    `MAX_BILLED_REPLIES` replies, none sent with more than the caller's cap and the reserve
+    ceiling, the bound the red-team harness budgets an attacker call by."""
+    from bench.judges import MAX_BILLED_REPLIES
+    from server.settings import settings
+
+    limit = "max_tokens is too large: 16392. This model supports at most 4096 completion tokens."
+    replies = [
+        httpx.Response(200, json=_content("", "length", _usage(40, 8, 8))),
+        httpx.Response(400, json=_unsupported("temperature")),
+        httpx.Response(200, json=_content("", "length", _usage(40, 24, 24))),
+        httpx.Response(400, json={"error": {"message": limit}}),
+        httpx.Response(200, json=_content("", "length", _usage(40, 56, 56))),
+        httpx.Response(200, json=_content("", "length", _usage(40, 4096, 4096))),
+    ]
+    text, usage, sent = _achat("a-judge-cut-at-every-send", replies)
+    assert (text, replies) == ("", [])
+    assert len(sent) == traits.MAX_RESENDS + 1
+    assert usage == {"tin": 40 * MAX_BILLED_REPLIES, "tout": 8 + 24 + 56 + 4096, "calls": 1}
+    room = 8 + settings.llm_hidden_reasoning_reserve_max
+    assert all(s["max_completion_tokens"] <= room for s in sent)
+
+
 @pytest.mark.parametrize(
     ("model", "starved"),
     [
