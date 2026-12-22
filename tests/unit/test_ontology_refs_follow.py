@@ -9,8 +9,9 @@ quiet; a Markdown section reads Changed with its text; a ref whose code comes ba
 the stale states with nothing left over; a file ref is never Changed; and rows printed
 under other rules are printed again without a flag (a checked text gone with a rewrite
 reads as the baseline, and a change the older rules read settles as these read it), or
-baselined at head when their baseline cannot be printed again, while a change behind them
-is still found, also when the backlog outlasts a slice."""
+baselined at head when their baseline cannot be printed again (a flagged row keeps its flag
+until its code comes back), while a change behind them is still found, also when the
+backlog outlasts a slice."""
 
 from __future__ import annotations
 
@@ -32,7 +33,7 @@ from server.identity.app.ontology_refs import pending_row
 from server.identity.app.ontology_refs_follow import OntologyRefs, settle_owed
 from server.identity.app.ontology_refs_pass import RefsResult
 from server.identity.store import ontology_refs as store
-from server.identity.store.ontology_refs import ref_row
+from server.identity.store.ontology_refs import RefRow, ref_row
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clock_fake import ManualClock
 from tests.unit.git_repo import git
@@ -748,21 +749,32 @@ async def test_an_edit_after_an_exact_rename_is_read_against_the_renamed_text(
         checked = commit
 
 
+def _unprintable(row: dict[str, Any], gone: str) -> RefRow:
+    """`row` printed under older rules, which had no members print, whose baseline cannot
+    be printed again: its commit has left the mirror since, or does not hold it."""
+    commit, path, name = anchor_follow.baseline_source(ref_row(row))
+    if gone == "commit":
+        commit = "f" * 40
+    else:
+        name += "Gone"
+    return ref_row(
+        row,
+        prints_version=0,
+        members_sig_hash="",
+        checked_members_sig_hash="",
+        baseline_commit=commit,
+        baseline_path=path,
+        baseline_name=name,
+    )
+
+
 @pytest.mark.parametrize("gone", ["commit", "definition"])
 async def test_a_change_whose_baseline_cannot_be_printed_again_is_baselined_at_head(
     table: RefsTable, repo: _Repo, gone: str
 ) -> None:
     c0 = repo.commit({"a.py": ACCOUNT})
     row = await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
-    # printed under older rules, which had no members print, at a commit that has left
-    # the mirror since, or of a definition that commit does not hold
-    where: dict[str, Any] = {"anchored_commit": "f" * 40}
-    if gone == "definition":
-        missing = row["qualified_name"].replace("Account", "Gone")
-        where = {"baseline_commit": c0, "baseline_path": "a.py", "baseline_name": missing}
-    table.put(
-        ref_row(row, prints_version=0, members_sig_hash="", checked_members_sig_hash="", **where)
-    )
+    table.put(_unprintable(row, gone))
     c1 = repo.commit({"a.py": ACCOUNT.replace("return True", "return 1")})
     now, result = await _followed(table, c0, c1)
     # no old-rules print is compared with this build's: taken at head, flagging nothing
@@ -795,6 +807,89 @@ async def test_a_rehash_whose_baseline_left_the_mirror_is_baselined_at_head(
     )
     assert (result.rehashed, result.baselined_at_head) == (0, 1)
     assert result.errors and "cannot be printed again" in result.errors[0]
+
+
+@pytest.mark.parametrize("gone", ["commit", "definition"])
+async def test_a_flagged_change_whose_baseline_cannot_be_printed_again_keeps_its_flag(
+    table: RefsTable, repo: _Repo, gone: str
+) -> None:
+    c0 = repo.commit({"a.py": ACCOUNT})
+    await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    edited = ACCOUNT.replace("def close(", "def close_account(")
+    c1 = repo.commit({"a.py": edited})
+    flagged, _ = await _followed(table, c0, c1)
+    assert (flagged["shown_state"], flagged["change_kind"]) == ("changed", "members")
+    table.put(_unprintable(flagged, gone))
+    # a method body edit, then a docstring edit: there is no false flag to avoid, and no
+    # baseline to read either as quiet against, so the flag, its kind, its members and
+    # its commit stay
+    checked = c1
+    for old, new in (("return True", "return 1"), ("A billing", "One")):
+        edited = edited.replace(old, new)
+        commit = repo.commit({"a.py": edited})
+        now, result = await _followed(table, checked, commit)
+        assert (now["shown_state"], now["change_kind"], now["last_change_commit"]) == (
+            "changed",
+            "members",
+            c1,
+        )
+        assert (now["members_before"], now["state_since"]) == (
+            flagged["members_before"],
+            flagged["state_since"],
+        )
+        assert (result.quiet, result.flagged) == (0, 0)
+        assert await settle_owed(OntologyRefs(ORG, CNS, commit, _files(), result), until=math.inf)
+        checked = commit
+    # settled: no baseline prints under this build's rules, and its checked ones
+    (now,) = table.live()
+    assert (now["shown_state"], now["prints_version"]) == ("changed", PRINTS_VERSION)
+    assert _baseline_prints(now) == ("", "", "", "")
+    checked_prints = tuple(now[f"checked_{k}"] for k in _PRINT_KEYS)
+    assert checked_prints == await _printed_at(checked, "a.py", now["qualified_name"], "container")
+    # the code comes back to the text it was flagged against: the flag clears
+    c4 = repo.commit({"a.py": ACCOUNT})
+    back, _ = await _followed(table, checked, c4)
+    assert (back["shown_state"], back["change_kind"], back["last_change_commit"]) == (
+        "current",
+        "",
+        "",
+    )
+
+
+@pytest.mark.parametrize("shown", ["changed", "renamed", "missing"])
+async def test_a_flagged_rehash_whose_baseline_left_the_mirror_keeps_its_flag(
+    table: RefsTable, repo: _Repo, shown: str
+) -> None:
+    edits = {
+        "changed": ACCOUNT.replace("class Account:", "class Account(Base):"),
+        "renamed": ACCOUNT.replace("class Account:", "class Ledger:"),
+        "missing": None,  # its file removed
+    }
+    c0 = repo.commit({"a.py": ACCOUNT, "b.py": "TAX = 1\n"})
+    await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    c1 = repo.commit({"a.py": edits[shown]})
+    flagged, _ = await _followed(table, c0, c1)
+    assert flagged["shown_state"] == shown
+    table.put(_unprintable(flagged, "commit"))
+    result = RefsResult()
+    assert await settle_owed(OntologyRefs(ORG, CNS, c1, _files(), result), until=math.inf)
+    (now,) = table.live()
+    kept = ("state", "shown_state", "state_since", "change_kind", "last_change_commit")
+    place = ("path", "qualified_name", "anchored_path", "anchored_name", "anchored_commit")
+    for k in (*kept, *place, "body_hash", "checked_commit", "covered"):
+        assert now[k] == flagged[k], k
+    assert (now["prints_version"], _baseline_prints(now)) == (PRINTS_VERSION, ("", "", "", ""))
+    assert (result.rehashed, result.baselined_at_head, result.flagged) == (0, 0, 0)
+    assert result.errors and "its flag is kept" in result.errors[0]
+    text = edits[shown]
+    if text is None:
+        return
+    # a method body edit after it keeps the flag: a change is quiet only against a
+    # baseline, and a renamed ref takes its baseline at head under its new name
+    c2 = repo.commit({"a.py": text.replace("return True", "return 1")})
+    edited, result = await _followed(table, c1, c2)
+    for k in (*kept, "anchored_path", "anchored_name"):
+        assert edited[k] == flagged[k], k
 
 
 async def test_a_lost_rehash_whose_checked_commit_left_the_mirror_reads_the_baseline(
