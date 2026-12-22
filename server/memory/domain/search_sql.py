@@ -99,8 +99,11 @@ def label_of(q: SearchQuery) -> LabelScope:
     `retrieval.label.labelled` loads where a search starts. While a loader is installed, a
     query that skipped the load is refused, so no leg reads past the request's lapsed
     removals. Without one (unit tests, the CLI) it reads the namespace's plain filter, as
-    `label_scope.scope` answers there."""
+    `label_scope.scope` answers there. A scope loaded for another namespace is refused
+    either way: its condition would read that namespace's rows."""
     if q.label is not None:
+        if q.label.targets != (q.namespace,):
+            raise RuntimeError("a memory search leg read a label scope of another namespace")
         return q.label
     if label_scope.installed():
         raise RuntimeError("a memory search leg read a query whose label scope was not loaded")

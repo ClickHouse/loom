@@ -3,7 +3,7 @@ decision, each under its kind, most served key first.
 
 One statement per call. It reads `loom.memory` under FINAL without the value column,
 tags each row with the kinds whose predicate it meets, joins the key's served reads over
-the window (`served.BY_KEY_SQL`) and keeps `lim` rows of each kind after the order, with
+the window (`served.by_key_sql`) and keeps `lim` rows of each kind after the order, with
 the kind's whole count beside every row. Both reads of `loom.memory` take the request's
 namespace condition (`label_scope`) after the merge. The rows of the changed-evidence kind
 are those the caller names by id.
@@ -24,7 +24,7 @@ from server.memory.domain.capture_review import VISIBLE_PROPOSAL_SQL
 from server.memory.domain.temporal_sql import DUPLICATE_SQL
 from server.memory.domain.trust import STALE_SQL
 from server.memory.domain.worklist import DUPLICATE, EVIDENCE_CHANGED
-from server.memory.store.served import BY_KEY_SQL
+from server.memory.store.served import by_key_sql
 
 # Kind → the predicate over a live `loom.memory` row that puts it in the kind. The names
 # and their order are those of the `row` kinds of `server.memory.domain.worklist.KINDS`,
@@ -41,31 +41,6 @@ KIND_SQL: dict[str, str] = {
     "proposal": "status = 'proposed'",
     DUPLICATE: DUPLICATE_SQL,
 }
-
-# The limit binds as `lim`: the oldest supported native client refuses a parameter named
-# `limit`. The id is selected as `id`: an alias named memory_id would shadow the column.
-_RANKED_SQL = """
-    SELECT w.kind AS kind, toString(w.memory_id) AS id, w.memory_key AS memory_key,
-           w.agent AS agent, w.user_id AS user_id, w.session_id AS session_id,
-           w.version AS version, w.redacted_at AS redacted_at, w.memory_type AS memory_type,
-           w.source_class AS source_class, w.sensitivity AS sensitivity,
-           w.updated_at AS updated_at,
-           w.verified_by AS verified_by, w.verified_at AS verified_at,
-           ifNull(s.served, 0) AS served_count, ifNull(s.agents, 0) AS served_agents,
-           if(s.served > 0, s.last_at, NULL) AS last_served_at,
-           count() OVER (PARTITION BY w.kind) AS total
-    FROM (
-        SELECT memory_id, memory_key, agent, user_id, session_id, version, redacted_at,
-               memory_type, source_class, sensitivity, updated_at, verified_by, verified_at,
-               arrayJoin(arrayFilter(k -> k != '', [{kinds}])) AS kind
-        FROM loom.memory FINAL
-        WHERE org = {org:String} AND {names} AND tombstoned_at IS NULL
-          AND ({waiting}){scope}
-    ) AS w
-    LEFT JOIN ({served}) AS s ON s.memory_key = w.memory_key
-    ORDER BY served_count DESC, updated_at ASC, w.memory_id ASC
-    LIMIT {lim:UInt32} BY kind
-"""
 
 
 def _statement(
@@ -89,16 +64,35 @@ def _statement(
             f"memory_id IN {{{name}:Array(UUID)}}" for name in evidence
         )
     kinds = ", ".join(f"if({predicate}, '{kind}', '')" for kind, predicate in predicates.items())
-    return (
-        _RANKED_SQL.replace("{kinds}", kinds)
-        # Each predicate in its own parentheses: one may hold an OR of its own.
-        .replace("{waiting}", " OR ".join(f"({predicate})" for predicate in predicates.values()))
-        .replace("{served}", BY_KEY_SQL)
-        .replace("{names}", label_scope.namespaces_sql(label, params))
-        .replace("{keys}", label_scope.key_sql(label, params))
-        .replace("{served_keys}", label_scope.key_sql(label, params, alias="d"))
-        .replace("{scope}", scope_sql)
-    )
+    # Each predicate in its own parentheses: one may hold an OR of its own.
+    waiting = " OR ".join(f"({predicate})" for predicate in predicates.values())
+    names = label_scope.namespaces_sql(label, params)
+    served = by_key_sql(label, params, scope_sql)
+    # The limit binds as `lim`: the oldest supported native client refuses a parameter
+    # named `limit`. The id is selected as `id`: an alias named memory_id would shadow the
+    # column.
+    return f"""
+    SELECT w.kind AS kind, toString(w.memory_id) AS id, w.memory_key AS memory_key,
+           w.agent AS agent, w.user_id AS user_id, w.session_id AS session_id,
+           w.version AS version, w.redacted_at AS redacted_at, w.memory_type AS memory_type,
+           w.source_class AS source_class, w.sensitivity AS sensitivity,
+           w.updated_at AS updated_at,
+           w.verified_by AS verified_by, w.verified_at AS verified_at,
+           ifNull(s.served, 0) AS served_count, ifNull(s.agents, 0) AS served_agents,
+           if(s.served > 0, s.last_at, NULL) AS last_served_at,
+           count() OVER (PARTITION BY w.kind) AS total
+    FROM (
+        SELECT memory_id, memory_key, agent, user_id, session_id, version, redacted_at,
+               memory_type, source_class, sensitivity, updated_at, verified_by, verified_at,
+               arrayJoin(arrayFilter(k -> k != '', [{kinds}])) AS kind
+        FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL
+          AND ({waiting}){scope_sql}
+    ) AS w
+    LEFT JOIN ({served}) AS s ON s.memory_key = w.memory_key
+    ORDER BY served_count DESC, updated_at ASC, w.memory_id ASC
+    LIMIT {{lim:UInt32}} BY kind
+"""
 
 
 async def ranked(

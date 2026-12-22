@@ -562,7 +562,7 @@ async def user_file_dirs(
     return list(dirs)
 
 
-async def undecided_pr_decisions(pairs: Sequence[tuple[str, str]]) -> dict[tuple[str, str], int]:
-    """Per (org, trunk) with any, the live undecided decisions read back from merged PRs:
+async def undecided_pr_decisions(org: str, trunks: Sequence[str]) -> dict[str, int]:
+    """Per trunk of `org` with any, the live undecided decisions read back from merged PRs:
     the repository card's Review count."""
-    return await reads.undecided_pr_decisions(pairs)
+    return await reads.undecided_pr_decisions(org, trunks)

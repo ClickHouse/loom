@@ -93,6 +93,18 @@ def test_a_query_that_skipped_the_load_is_refused_under_a_loader(
     assert hiding == []
 
 
+async def test_a_query_moved_to_another_namespace_reads_that_namespaces_scope(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when a leg renders the scope a query was loaded with after the query moved to
+    another namespace: its condition would read the first namespace's rows."""
+    moved = replace(await labelled(_q()), namespace="docs")
+    with pytest.raises(RuntimeError, match="label scope of another namespace"):
+        _build_where(moved)
+    _, params = _build_where(await labelled(moved))
+    assert params["ls_t0"] == "docs" and hiding == [(ORG, (NS,)), (ORG, ("docs",))]
+
+
 async def test_the_list_and_its_count_test_the_removals_after_the_merge(
     hiding: list[tuple[str, tuple[str, ...]]],
 ) -> None:
@@ -247,20 +259,17 @@ async def test_the_code_plane_reads_test_the_removals_after_the_merge(
     assert "hasAny(reach_removed, {ls_u0:Array(String)})" in org_wide.sql
 
 
-async def test_the_repository_review_count_reads_each_org_under_its_own_scope(
+async def test_the_repository_review_count_tests_the_removals_after_the_merge(
     hiding: list[tuple[str, tuple[str, ...]]],
 ) -> None:
-    """Fails when one org's scope bounds another org's count, or when the condition is
-    read before the merge: the names prune, the removals are tested after it."""
+    """Fails when an org's count reads under a scope of other namespaces, or when the
+    condition is read before the merge: the names prune, the removals are tested after it."""
     from server.memory.store import code_plane_reads as reads
 
     ch = RecordingCH(strict=False)
-    await reads.undecided_pr_decisions([(ORG, NS), ("beta", NS), (ORG, "docs")], ch=ch)
-    assert sorted((s.params["org"], tuple(s.params["lk_n"])) for s in ch.calls) == [
-        (ORG, ("docs", NS)),
-        ("beta", (NS,)),
-    ]
-    assert sorted(hiding) == [(ORG, ("docs", NS)), ("beta", (NS,))]
-    for statement in ch.calls:
-        prewhere, where = statement.sql.split("WHERE", 2)[1:]
-        assert "reach_removed" not in prewhere and "hasAny(reach_removed" in where
+    await reads.undecided_pr_decisions(ORG, [NS, "docs"], ch=ch)
+    (statement,) = ch.calls
+    assert statement.params["org"] == ORG and statement.params["lk_n"] == ["docs", NS]
+    assert hiding == [(ORG, ("docs", NS))]
+    prewhere, where = statement.sql.split("WHERE", 2)[1:]
+    assert "reach_removed" not in prewhere and "hasAny(reach_removed" in where

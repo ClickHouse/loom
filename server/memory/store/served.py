@@ -4,7 +4,7 @@ One row per key an agent read op returned, on the newest live row of the key ins
 the reader's scope (`usage.newest_key_ids`); the SummingMergeTree folds them into one
 row per (memory, agent, day). Apart from `loom.memory_usage_events`, whose recall credits
 rank: no retrieval ranks on this table and the usage fold never reads it. The namespace
-worklist orders the rows that wait for a decision by it (`BY_KEY_SQL`).
+worklist orders the rows that wait for a decision by it (`by_key_sql`).
 """
 
 from __future__ import annotations
@@ -12,8 +12,10 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import naive_utc_now
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.store.usage import newest_key_ids
@@ -97,25 +99,29 @@ async def served_by_agent(
     return await ch.query_all(sql, params=params)
 
 
-# Served reads per key on the days after `since`: `served`, the distinct `agents` among
-# them and the newest read's `last_at`, over every live copy of the key that the namespace
-# condition `{names}` keeps inside `{scope}` (a read lands on one copy only, the newest
-# inside its reader's scope). The ledger holds no label column, so it takes the namespace
-# names alone (`{keys}`, and `{served_keys}` over `d`). The inner id list keeps the FINAL
-# read to the rows served in the window.
-BY_KEY_SQL = """
+def by_key_sql(label: LabelScope, params: dict[str, Any], scope: str) -> str:
+    """Served reads per key on the days after `since`: `served`, the distinct `agents` among
+    them and the newest read's `last_at`, over every live copy of the key that `label`'s
+    namespace condition keeps inside `scope`, a `scope_and` term (a read lands on one copy
+    only, the newest inside its reader's scope); the condition's values are bound in
+    `params`. The ledger holds no label column, so it takes the namespace names alone. The
+    inner id list keeps the FINAL read to the rows served in the window."""
+    names = label_scope.namespaces_sql(label, params)
+    keys = label_scope.key_sql(label, params)
+    served_keys = label_scope.key_sql(label, params, alias="d")
+    return f"""
     SELECT c.memory_key AS memory_key, sum(d.served) AS served,
            uniqExact(d.agent) AS agents, CAST(max(d.last_at) AS DateTime) AS last_at
     FROM loom.memory_served_daily AS d
     INNER JOIN (
         SELECT memory_id, memory_key FROM loom.memory FINAL
-        WHERE org = {org:String} AND {names} AND tombstoned_at IS NULL{scope}
+        WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL{scope}
           AND memory_id IN (
               SELECT memory_id FROM loom.memory_served_daily
-              WHERE org = {org:String} AND {keys} AND day > {since:Date}
+              WHERE org = {{org:String}} AND {keys} AND day > {{since:Date}}
           )
     ) AS c ON c.memory_id = d.memory_id
-    WHERE d.org = {org:String} AND {served_keys} AND d.day > {since:Date}
+    WHERE d.org = {{org:String}} AND {served_keys} AND d.day > {{since:Date}}
     GROUP BY c.memory_key
 """
 

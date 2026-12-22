@@ -141,9 +141,7 @@ _READ_BYTES = f"if({_WHOLE_ROW}, {{whole_bytes:UInt32}}, {_VALUE_BYTES})"
 def _select(scope: str, columns: str = "") -> str:
     """The rows read for a file, of the namespaces `scope` names, on the line
     `fact_scope.in_line_params` binds: a row off it, and with `standing_only` an undecided,
-    refuted or set-aside row, leaves before the LIMIT, so it takes no served row's place.
-    `_NAMES` in `scope` stands for the namespace condition the caller takes from
-    `label_scope` (`_with_names`)."""
+    refuted or set-aside row, leaves before the LIMIT, so it takes no served row's place."""
     return f"""
 SELECT
     memory_key, memory_type,
@@ -172,43 +170,45 @@ WHERE org = {{org:String}} AND {scope}
 """
 
 
-_NAMES = "__NAMES__"
-
-
-async def _with_names(sql: str, params: dict[str, Any], org: str, namespaces: list[str]) -> str:
-    """`sql` reading what the request may read of `namespaces` (`label_scope.where`)."""
-    return sql.replace(_NAMES, await label_scope.where(params, org=org, targets=namespaces))
-
-
-_SELECT = _select(_NAMES)
-# The caller's other namespaces in one statement: the rows the caller wrote there, under
-# any spelling of their principal; every row only for a call with no principal on a
-# deployment with auth off, where `any_actor` says so. Otherwise no spelling reads nothing.
-_OWN_SELECT = _select(
-    f"{_NAMES} AND ({{any_actor:UInt8}} = 1 OR actor IN {{actors:Array(String)}})",
-    ", CAST(namespace AS String) AS row_namespace",
-)
 _ORDER_BY = f"""
 ORDER BY has(tags, '{CONSTRAINT_TAG}') DESC, pinned DESC, confidence DESC, updated_at DESC
 """
 _ORDER = f"{_ORDER_BY}LIMIT {{lim:UInt32}}\n"
-_FILES_SQL = f"{_SELECT}  AND arrayExists(f -> {_FILE_MATCH}, files){_ORDER}"
-_LINKED_SQL = f"{_SELECT}  AND memory_id IN {{linked:Array(UUID)}}{_ORDER}"
-_OWN_FILES_SQL = f"{_OWN_SELECT}  AND arrayExists(f -> {_FILE_MATCH}, files){_ORDER}"
-_OWN_LINKED_SQL = f"{_OWN_SELECT}  AND memory_id IN {{linked:Array(UUID)}}{_ORDER}"
-# The namespaces the caller took up in one statement, each with the row bound of its own:
-# every writer's rows, as a team's are read. A row tagged for a repository is that
-# repository's alone, so it is read only for a request that carries its tag; a row with
-# no `repo:` tag is read by its path.
-_TAKEN_UP_SELECT = _select(
-    f"{_NAMES} AND (NOT arrayExists(t -> startsWith(t, 'repo:'), tags) "
-    "OR hasAny(tags, {repo_tags:Array(String)}))",
-    ", CAST(namespace AS String) AS row_namespace",
-)
-_TAKEN_UP_FILES_SQL = (
-    f"{_TAKEN_UP_SELECT}  AND arrayExists(f -> {_FILE_MATCH}, files)"
-    f"{_ORDER_BY}LIMIT {{lim:UInt32}} BY namespace\n"
-)
+# What a read keeps of its namespaces' rows: those naming the file, or those its code
+# links name.
+_NAMING_FILE = f"  AND arrayExists(f -> {_FILE_MATCH}, files)"
+_LINKED = "  AND memory_id IN {linked:Array(UUID)}"
+_ROW_NAMESPACE = ", CAST(namespace AS String) AS row_namespace"
+
+
+def _namespace_sql(names: str, kept: str) -> str:
+    """The caller's namespace's rows `kept` keeps (`_NAMING_FILE` or `_LINKED`), under
+    `names`, its namespace condition (`label_scope.where`)."""
+    return f"{_select(names)}{kept}{_ORDER}"
+
+
+def _own_sql(names: str, kept: str) -> str:
+    """The caller's other namespaces in one statement, under `names`, their namespace
+    condition: the rows `kept` keeps that the caller wrote there, under any spelling of
+    their principal; every row only for a call with no principal on a deployment with auth
+    off, where `any_actor` says so. Otherwise no spelling reads nothing."""
+    mine = f"{names} AND ({{any_actor:UInt8}} = 1 OR actor IN {{actors:Array(String)}})"
+    return f"{_select(mine, _ROW_NAMESPACE)}{kept}{_ORDER}"
+
+
+def _taken_up_sql(names: str) -> str:
+    """The namespaces the caller took up in one statement, under `names`, their namespace
+    condition, each with the row bound of its own: every writer's rows, as a team's are
+    read. A row tagged for a repository is that repository's alone, so it is read only for
+    a request that carries its tag; a row with no `repo:` tag is read by its path."""
+    repo = (
+        f"{names} AND (NOT arrayExists(t -> startsWith(t, 'repo:'), tags) "
+        "OR hasAny(tags, {repo_tags:Array(String)}))"
+    )
+    return (
+        f"{_select(repo, _ROW_NAMESPACE)}{_NAMING_FILE}"
+        f"{_ORDER_BY}LIMIT {{lim:UInt32}} BY namespace\n"
+    )
 
 
 def _whole_bytes() -> int:
@@ -1040,10 +1040,11 @@ async def _rows_for(
         "include_source_links": int(include_source_links),
         **fact_scope.in_line_params(line),
     }
-    files_sql = await _with_names(_FILES_SQL, params, input.org, [namespace])
-    linked_sql = await _with_names(_LINKED_SQL, params, input.org, [namespace])
+    names = await label_scope.where(params, org=input.org, targets=[namespace])
     ch = get_client()
-    found, read = await asyncio.gather(ch.query_all(files_sql, params), linked)
+    found, read = await asyncio.gather(
+        ch.query_all(_namespace_sql(names, _NAMING_FILE), params), linked
+    )
     links_of = read or {}
     if include_source_links:
         # A restored copy can retain an ID without owning the original link.
@@ -1056,7 +1057,9 @@ async def _rows_for(
     # a hot file's links are bound a slice at a time; the best of the files match and
     # of each slice's own top `lim` are the namespace's
     if ids:
-        found = found + await query_all_sliced(ch, linked_sql, params | {"linked": ids}, "linked")
+        found = found + await query_all_sliced(
+            ch, _namespace_sql(names, _LINKED), params | {"linked": ids}, "linked"
+        )
     unique = {
         (
             str(r["memory_id"]),
@@ -1360,20 +1363,21 @@ async def _read_own(
         "include_source_links": 0,
         **fact_scope.in_line_params(line),
     }
-    files_sql = await _with_names(_OWN_FILES_SQL, params, input.org, mine)
-    linked_sql = await _with_names(_OWN_LINKED_SQL, params, input.org, mine)
+    names = await label_scope.where(params, org=input.org, targets=mine)
     ch = get_client()
     # The memory and link statements end on ClickHouse at the bound the wait for them has.
     # The namespaces and the principal are resolved above, outside the scope: their loads
     # are shared with other requests.
     with statement_timeout(_OWN_ROWS_SECONDS):
         found, links = await asyncio.gather(
-            ch.query_all(files_sql, params), _linked(input, path, mine)
+            ch.query_all(_own_sql(names, _NAMING_FILE), params), _linked(input, path, mine)
         )
         links_of = links or {}
         ids = sorted(m for m, held in links_of.items() if {a["state"] for a in held} != {"missing"})
         # a hot file's links are bound a slice at a time
-        found = found + await query_all_sliced(ch, linked_sql, params | {"linked": ids}, "linked")
+        found = found + await query_all_sliced(
+            ch, _own_sql(names, _LINKED), params | {"linked": ids}, "linked"
+        )
     rows = []
     # One row a key in a namespace, the best first, as the request's own rows are told
     # apart; a copy restored into another namespace keeps its id, and a row's links are
@@ -1484,10 +1488,10 @@ async def _read_taken_up(
         "include_source_links": 0,
         **fact_scope.in_line_params(line),
     }
-    sql = await _with_names(_TAKEN_UP_FILES_SQL, params, input.org, namespaces)
+    names = await label_scope.where(params, org=input.org, targets=namespaces)
     # The statement ends on ClickHouse at the bound the wait for it has.
     with statement_timeout(_TAKEN_UP_SECONDS):
-        found = await get_client().query_all(sql, params)
+        found = await get_client().query_all(_taken_up_sql(names), params)
     # One row a key in a namespace, the best first, as the request's own rows are told
     # apart: the statement answers them in the block's order.
     best: dict[tuple[str, str], dict[str, Any]] = {}

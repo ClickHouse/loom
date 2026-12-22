@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core import pg
 from server.core.datetimes import to_naive_utc_second
@@ -77,13 +77,22 @@ def _chunk_candidates_sql(limit: int, agent_pred: str, *, with_writer: bool = Fa
     """
 
 
-def _chunk_parent_state(q: SearchQuery, params: dict[str, Any]) -> tuple[list[str], list[str]]:
+class _ParentTerms(NamedTuple):
+    """The terms of a read of the chunks' parents in `loom.memory` (`_chunk_parent_state`)."""
+
+    names: list[str]  # the org and the namespace names, which a read of the chunks takes too
+    identity: list[str]  # `names`, and the agent of a private, agent-bound read
+    state: list[str]  # what a parent the read serves holds
+
+
+def _chunk_parent_state(q: SearchQuery, params: dict[str, Any]) -> _ParentTerms:
     """Share the fact leg's status rules without depending on a vector projection. The
     identity names the namespace (`names_key_sql`); a row the read's label scope leaves
     out is one the read would not serve, so the namespace condition is a state term."""
     from server.memory.domain.temporal_sql import served_status_sql
 
-    identity = ["org = {org:String}", names_key_sql(q, params, alias="")]
+    names = ["org = {org:String}", names_key_sql(q, params, alias="")]
+    identity = list(names)
     if q.scope == "private" and q.agent not in ("*", "-"):
         identity.append("agent = {agent:String}")
         params["agent"] = q.agent
@@ -96,7 +105,7 @@ def _chunk_parent_state(q: SearchQuery, params: dict[str, Any]) -> tuple[list[st
         ),
         names_sql(q, params, alias=""),
     ]
-    return identity, state
+    return _ParentTerms(names, identity, state)
 
 
 # The chunks stage 2's two branches name, as `_chunk_parent_pred` takes them.
@@ -129,8 +138,8 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
     heads beside them (`_ParentHeads`), and the predicate holds the tag filter alone: the
     required tags' semi-join and the excluded keys' anti-join, over the mirror's tags.
     """
-    identity, state = _chunk_parent_state(q, params)
-    parent = "" if pg.enabled() else _unserved_parent_pred(identity, state, chunks)
+    terms = _chunk_parent_state(q, params)
+    parent = "" if pg.enabled() else _unserved_parent_pred(terms, chunks)
     hard = hard_tag_filter(q)
     if hard is None:
         return parent
@@ -139,7 +148,7 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
     bounds = read_bounds(q, params, alias="")
 
     def parents(test: str) -> str:
-        where = " AND ".join([*identity, *bounds, *state, test])
+        where = " AND ".join([*terms.identity, *bounds, *terms.state, test])
         return f"(SELECT memory_key FROM loom.memory_embeddings FINAL WHERE {where})"
 
     if hard.tags:
@@ -150,19 +159,18 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
     return parent
 
 
-def _unserved_parent_pred(identity: list[str], state: list[str], chunks: str) -> str:
+def _unserved_parent_pred(terms: _ParentTerms, chunks: str) -> str:
     """ClickHouse's exclusion of a chunk whose known parent in `loom.memory` the read
     would not serve (`_chunk_parent_pred`)."""
-    known = identity
+    known = terms.identity
     if chunks:
-        # identity[:2] is the org and the namespace names (`_chunk_parent_state`)
         known = [
-            *identity,
+            *terms.identity,
             "(agent, user_id, session_id, memory_key) IN (SELECT agent, "
             "arrayJoin(if(user_id IN ('', '-'), ['', '-'], [user_id])), "
             "arrayJoin(if(session_id IN ('', '-'), ['', '-'], [session_id])), "
             "parent_memory_key FROM loom.memory_chunks WHERE "
-            f"{' AND '.join(identity[:2])} AND {chunks})",
+            f"{' AND '.join(terms.names)} AND {chunks})",
         ]
     return (
         "AND (c.agent, if(c.user_id = '', '-', c.user_id), "
@@ -171,7 +179,7 @@ def _unserved_parent_pred(identity: list[str], state: list[str], chunks: str) ->
         "if(session_id = '', '-', session_id), memory_key FROM loom.memory FINAL WHERE "
         + " AND ".join(known)
         + " AND NOT ("
-        + " AND ".join(state)
+        + " AND ".join(terms.state)
         + "))"
     )
 

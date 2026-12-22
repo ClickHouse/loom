@@ -128,6 +128,32 @@ async def test_two_sessions_never_share_a_recent_dirs_cache_entry(
 
 
 @pytest.mark.asyncio
+async def test_two_label_scopes_never_share_a_recent_dirs_cache_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the directories read under one label scope serve a caller of the same
+    namespaces and read scope under another: the rows each may read differ."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from tests.unit.principals import acting_as, principal
+
+    handler, ch = _recent_dirs_setup(monkeypatch)
+    plain = LabelScope(targets=("ns1",))
+    hiding = LabelScope(targets=("ns1",), unheld={"ns1": ("finance#0:default_label",)})
+    current = [plain]
+
+    async def load(_org: str, _targets: tuple[str, ...] | None) -> LabelScope:
+        return current[0]
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    with acting_as(principal("viewer", org="o", namespaces=("ns1",))):
+        for scope in (plain, hiding, plain, hiding):
+            current[0] = scope
+            await handler._user_recent_dirs("o", "u")
+    assert ["reach_removed" in sql for sql, _ in ch.calls] == [False, True]
+
+
+@pytest.mark.asyncio
 async def test_an_unresolved_read_scope_personalizes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -269,25 +269,6 @@ async def find_chunks_by_identifier(
     )
 
 
-def _session_dates(dated_in: bool) -> str:
-    """The session digests of the namespace bound as `ns`: each session's date, or with
-    `dated_in` the sessions dated in [d0, d1]. The digests hold no label column; the chunks
-    they date carry the namespace condition."""
-    if dated_in:
-        return """
-                    SELECT session_id FROM loom.session_summaries
-                    WHERE org = {org:String} AND namespace = {ns:String}
-                      AND toDate(valid_at) BETWEEN toDate({d0:String}) AND toDate({d1:String})"""
-    return """
-            SELECT session_id AS ss_session_id, max(valid_at) AS session_date
-            FROM loom.session_summaries FINAL
-            WHERE org = {org:String}
-              AND namespace = {ns:String}
-              AND tombstoned_at IS NULL
-              AND valid_at IS NOT NULL
-            GROUP BY session_id"""
-
-
 async def find_chunks_by_session_date(
     *,
     org: str,
@@ -316,14 +297,17 @@ async def find_chunks_by_session_date(
         return []
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "lim": int(limit),
         "d0": str(start_date)[:10],
         "d1": str(end_date)[:10],
     }
+    label = await label_scope.scope(org, [namespace])
+    # The session digests hold no label column: they take the namespace names alone, and
+    # the chunks they date take the whole condition.
+    digests = f"org = {{org:String}} AND {label_scope.key_sql(label, params)}"
     where = [
         "c.org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace], alias="c"),
+        label_scope.namespaces_sql(label, params, alias="c"),
         "c.tombstoned_at IS NULL",
         "c.embedding_dim > 0",
         "toDate(ss.session_date) BETWEEN toDate({d0:String}) AND toDate({d1:String})",
@@ -352,12 +336,23 @@ async def find_chunks_by_session_date(
                toString(ss.session_date) AS created_at,
                toString(ss.session_date) AS valid_at
         FROM loom.memory_chunks AS c FINAL
-        INNER JOIN ({_session_dates(dated_in=False)}) AS ss ON ss.ss_session_id = c.session_id
+        INNER JOIN (
+            SELECT session_id AS ss_session_id, max(valid_at) AS session_date
+            FROM loom.session_summaries FINAL
+            WHERE {digests}
+              AND tombstoned_at IS NULL
+              AND valid_at IS NOT NULL
+            GROUP BY session_id
+        ) AS ss ON ss.ss_session_id = c.session_id
         WHERE {" AND ".join(where)}
           AND (c.org, c.namespace, c.session_id, c.chunk_index, c.content_sha256) IN (
               SELECT DISTINCT {_CHUNK_KEY} FROM loom.memory_chunks AS c
               WHERE {" AND ".join(chunk_where)}
-                AND c.session_id IN ({_session_dates(dated_in=True)})
+                AND c.session_id IN (
+                    SELECT session_id FROM loom.session_summaries
+                    WHERE {digests}
+                      AND toDate(valid_at) BETWEEN toDate({{d0:String}}) AND toDate({{d1:String}})
+                )
           )
         ORDER BY {order}
         LIMIT {{lim:UInt32}}

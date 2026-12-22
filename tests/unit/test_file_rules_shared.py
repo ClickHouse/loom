@@ -1873,8 +1873,8 @@ async def test_code_repos_rows_name_the_repositorys_primary_namespace(
     from server.code.app import pr_decisions_state
     from server.code.domain import pr_decisions
 
-    async def undecided(pairs: list[tuple[str, str]]) -> dict[tuple[str, str], int]:
-        return {("clickhouse", "code-loom"): 2}
+    async def undecided(org: str, trunks: list[str]) -> dict[str, int]:
+        return {"code-loom": 2} if org == "clickhouse" else {}
 
     async def uncapped(org: str, ns: str, **kw: Any) -> Any:
         return SimpleNamespace(cap_source="uncapped")

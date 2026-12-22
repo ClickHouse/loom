@@ -6,7 +6,6 @@ takes the request's namespace condition (`label_scope`) where versions are merge
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Sequence
 from typing import Any
 
@@ -196,27 +195,14 @@ async def scope_undecided_count(
 
 
 async def undecided_pr_decisions(
-    pairs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
-) -> dict[tuple[str, str], int]:
-    """Per (org, namespace) with any, the live undecided decisions the extractor wrote for
-    merged PRs: its team rows (`EXTRACTOR_AGENT`, user and session `-`, the whole sort-key
-    prefix) tagged `PR_SOURCE_TAG`, in the statuses `memory.list` serves, so that list of
-    the tag's undecided rows shows every row counted. Reads no row text. One statement per
-    org, each under the request's scope of that org's namespaces."""
-    by_org: dict[str, set[str]] = {}
-    for org, namespace in pairs:
-        by_org.setdefault(org, set()).add(namespace)
-    counted = await asyncio.gather(
-        *(_undecided_pr_decisions(org, nss, ch=ch) for org, nss in sorted(by_org.items()))
-    )
-    return {pair: n for counts in counted for pair, n in counts.items()}
-
-
-async def _undecided_pr_decisions(
-    org: str, namespaces: set[str], *, ch: _CHClient | None
-) -> dict[tuple[str, str], int]:
-    """`undecided_pr_decisions` of one org's namespaces: the names prune before the merge,
-    and the whole condition judges each key's merged row."""
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """Per namespace of `org`'s `namespaces` with any, the live undecided decisions the
+    extractor wrote for merged PRs: its team rows (`EXTRACTOR_AGENT`, user and session
+    `-`, the whole sort-key prefix) tagged `PR_SOURCE_TAG`, in the statuses `memory.list`
+    serves, so that list of the tag's undecided rows shows every row counted. Reads no
+    row text. The names prune before the merge, and the request's namespace condition
+    judges each key's merged row."""
     params: dict[str, Any] = {"org": org, "agent": EXTRACTOR_AGENT, "tag": PR_SOURCE_TAG}
     label = await label_scope.scope(org, namespaces)
     rows = await (ch or _default_client()).query_all(
@@ -231,4 +217,4 @@ async def _undecided_pr_decisions(
         """,
         params,
     )
-    return {(org, str(r["namespace"])): int(r["n"]) for r in rows}
+    return {str(r["namespace"]): int(r["n"]) for r in rows}
