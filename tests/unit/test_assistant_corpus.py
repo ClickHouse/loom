@@ -28,6 +28,7 @@ from server.assistant.app import (
 from server.assistant.domain import context, corpus, corpus_context, instructions
 from server.core import ttl_cache
 from server.core.errors import AssistantUpstreamError
+from server.core.read_envelope import LegCoverage, present_coverage
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.app import namespace_guide
 from server.llm import agent as model
@@ -381,7 +382,9 @@ def test_the_catalogue_read_names_each_namespace_once(monkeypatch: pytest.Monkey
     ]
     validate(bodies[0])
     size = len(json.dumps({"sources": [SOURCE]}))
-    assert read == catalogue.CatalogueRead((SOURCE,), more=False, failed=False, size=size)
+    assert read == catalogue.CatalogueRead(
+        (SOURCE,), more=False, failed=False, partial=False, size=size
+    )
 
     names = [f"team-{n}" for n in range(1, 26)]
     replies = [{"sources": [SOURCE]}, {"sources": [], "truncated": True}]
@@ -401,7 +404,7 @@ def test_a_failed_request_fails_the_whole_catalogue_read(monkeypatch: pytest.Mon
     refused = AssistantUpstreamError("an assistant read was refused", reason="tool_failed")
     read, bodies = _read(monkeypatch, names, [{"sources": [SOURCE]}, refused])
     assert len(bodies) == 2
-    assert read == catalogue.CatalogueRead((), more=False, failed=True, size=0)
+    assert read == catalogue.CatalogueRead((), more=False, failed=True, partial=False, size=0)
     assert not catalogue.corpus_of(read)
 
 
@@ -629,7 +632,7 @@ def _clocked(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
 
 def _guide_block(text: str) -> str:
     """The guide's block at the default bound, fenced with the nonce of its text."""
-    return corpus_context.render_guide(text, 8_000, prompt_fence.new_nonce(text))
+    return corpus_context.render_guide(text, 8_000, prompt_fence.new_nonce)
 
 
 def _opening(replay: Replay) -> tuple[str, str]:
@@ -653,10 +656,13 @@ def test_the_system_block_holds_the_catalogue_then_the_guide_and_the_time_ends_t
             service.current_definition().instructions,
             instructions.corpus_block(named),
             corpus_context.render_catalogue(
-                [DESCRIBED], settings.assistant_catalog_chars, more=False
+                [DESCRIBED],
+                settings.assistant_catalog_chars,
+                more=False,
+                nonce_of=prompt_fence.new_nonce,
             ),
             corpus_context.render_guide(
-                GUIDE, settings.assistant_guide_chars, prompt_fence.new_nonce(GUIDE)
+                GUIDE, settings.assistant_guide_chars, prompt_fence.new_nonce
             ),
         ]
     )
@@ -724,6 +730,50 @@ def test_a_failed_read_is_not_kept(offline: Seam, monkeypatch: pytest.MonkeyPatc
     assert _opening(read)[0].endswith(_guide_block(GUIDE))
 
 
+def _left_unread(reason: str) -> dict[str, Any]:
+    """The coverage of a catalogue reply that left `handbook` partly unread for `reason`,
+    as the op builds it."""
+    leg = LegCoverage(leg="catalog", state="partial", reason=reason, namespaces=["handbook"])
+    return present_coverage([leg], empty=False, view="summary").model_dump(mode="json")
+
+
+def test_a_read_left_partly_unread_is_read_again(
+    offline: Seam, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clocked(monkeypatch)
+    # The first read of a namespace starts the count of its document sets and serves none.
+    offline.catalogue = {"sources": [], "coverage": _left_unread("sets_pending")}
+    first = _run(monkeypatch, QUESTION)
+    assert first.catalogue.partial and not first.corpus
+    offline.catalogue = {"sources": [], "repository_sets": [REPOSITORY_SET]}
+    assert _run(monkeypatch, QUESTION).corpus
+    assert _run(monkeypatch, QUESTION).corpus
+    assert len(offline.reads) == 2
+
+
+@pytest.mark.parametrize(
+    ("reason", "kept"),
+    [
+        ("reach_unverified", False),
+        ("sources_unread", False),
+        ("cards_unread", False),
+        ("sets_unread", False),
+        ("sets_pending", False),
+        # A stats read cut at its bound is cut again on the next read.
+        ("hits", True),
+    ],
+)
+def test_a_read_left_partly_unread_is_kept_only_when_a_read_again_would_be(
+    offline: Seam, monkeypatch: pytest.MonkeyPatch, reason: str, kept: bool
+) -> None:
+    _clocked(monkeypatch)
+    offline.catalogue = {"sources": [SOURCE], "coverage": _left_unread(reason)}
+    state = _run(monkeypatch, QUESTION)
+    assert state.corpus and state.catalogue.partial is not kept
+    _run(monkeypatch, QUESTION)
+    assert len(offline.reads) == (1 if kept else 2)
+
+
 def test_failed_reads_leave_lines(offline: Seam, monkeypatch: pytest.MonkeyPatch) -> None:
     offline.catalogue = AssistantUpstreamError(
         "an assistant read was refused", reason="tool_failed"
@@ -747,10 +797,11 @@ def test_failed_reads_leave_lines(offline: Seam, monkeypatch: pytest.MonkeyPatch
     assert json.dumps(read.offered[0]) == json.dumps(unread.offered[0])
 
 
-def test_a_zero_guide_bound_reads_and_names_no_guide(
-    offline: Seam, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("bound", [0, corpus_context.GUIDE_MIN_CHARS - 1])
+def test_a_guide_bound_too_small_for_a_guide_reads_and_names_none(
+    offline: Seam, monkeypatch: pytest.MonkeyPatch, bound: int
 ) -> None:
-    monkeypatch.setattr(settings, "assistant_guide_chars", 0)
+    monkeypatch.setattr(settings, "assistant_guide_chars", bound)
     offline.guide = OSError("the store did not answer")
     replay = Replay()
     _run(monkeypatch, QUESTION, replay)
@@ -841,6 +892,38 @@ def test_a_kept_catalogue_serves_only_its_reader_and_mirror_admission(
 
     # Another reader, or the same reader under another mirror admission, reads its own.
     assert asyncio.run(views()) == ["item-1", "item-2", "item-3", "item-1", "item-2"]
+
+
+def test_an_answer_keeps_its_catalogue_by_its_tickets_reader_and_mirror_admission(
+    offline: Seam, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(model, "model_for", lambda *_: Replay())
+
+    def reads_after(reader: str, reads_mirrors: bool) -> int:
+        """How many catalogue reads were made once an answer under a ticket of `reader`,
+        whose token reads mirrors when `reads_mirrors`, has streamed."""
+        ticket = runtime.Ticket(
+            "acme",
+            "handbook",
+            "answer-token",
+            1,
+            "viewer",
+            reads_mirrors=reads_mirrors,
+            reader_digest=reader,
+        )
+
+        async def answer() -> None:
+            messages = [{"role": "user", "content": QUESTION}]
+            async for _ in runtime.stream(ticket, messages, runtime.Answer()):
+                pass
+
+        asyncio.run(answer())
+        return len(offline.reads)
+
+    tickets = [(READER, True), (READER, False), ("reader-b", True)]
+    # Each reader and mirror admission reads its own catalogue, then is served it.
+    assert [reads_after(*t) for t in tickets] == [1, 2, 3]
+    assert [reads_after(*t) for t in tickets] == [3, 3, 3]
 
 
 def test_the_kept_catalogues_weigh_the_bytes_they_were_read_from(

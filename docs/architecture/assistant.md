@@ -20,15 +20,15 @@ echoes it: a stream, a whole answer, a refusal and a 401 alike.
 
 The answer's options are one model, `AskOptions` (`server/assistant/api/models.py`):
 `assistant.ask` takes them as its own fields, and the chat route as the body's `loom`
-object. `answer_chars` asks for about that many characters: the question ends with
-"Write about N characters.", after the cached prefix, with N at most
-`assistant_max_output_chars`. It is a hint the model is told, never a cut. A `loom` value
-that is not an object, an option value the model refuses, or `loom` keys this build does
-not read that cannot all be listed (one is not valid UTF-8, or together they pass the
-bound on listed names, as the op transport refuses such argument names) is refused before
-anything is spent (`option_invalid`, below). Any other `loom` key this build does not read
-is named as `loom.<key>` in the answer's `ignored_args`, on `loom.done` and on the whole
-response.
+object. `answer_chars` asks for about that many characters: the hint "Write about N
+characters." follows the question, before the current time line, after the cached prefix,
+with N at most `assistant_max_output_chars`. It is a hint the model is told, never a cut.
+A `loom` value that is not an object, an option value the model refuses, or `loom` keys
+this build does not read that cannot all be listed (one is not valid UTF-8, or together
+they pass the bound on listed names, as the op transport refuses such argument names) is
+refused before anything is spent (`option_invalid`, below). Any other `loom` key this
+build does not read is named as `loom.<key>` in the answer's `ignored_args`, on
+`loom.done` and on the whole response.
 
 ### Turn keys
 
@@ -721,8 +721,11 @@ says when a reply was cut short that the catalogue lists more sources than the a
 read. When the source lines alone are over the bound, each description is clipped to an
 equal share; when they are over it without descriptions, the descriptions are left out
 and the sources listed in order until the bound, and the last line counts both. Card
-text is put on one line, so no card writes a line of its own. A registration card is
-not listed.
+text is put on one line, so no card writes a line of its own. A source's and an item's
+name are as the source reads them, written outside Loom, so the source and item lines
+sit inside a `data` fence (`prompt_fence.fence_data`) whose nonce is an HMAC of the
+lines, after a heading that says their names, tags and descriptions are data; the bound
+counts the fence, and the last line follows it. A registration card is not listed.
 
 The guide is the home namespace's current revision, read as its session-start pack reads
 it. Any writer of the namespace can save it, an agent's token among them, so it is
@@ -733,13 +736,13 @@ reach or limits. The fence's nonce is an HMAC of the guide's text, so the block 
 the same while the guide does and the guide's writer cannot forge the closing marker.
 It is cut to `assistant_guide_chars` (8,000 characters by default), fence included, at
 its last line break inside the bound when that keeps four fifths of it, else at the
-bound, with a note after the fence saying it was cut; 0 leaves it out and reads
-nothing. Only a corpus answer reads the guide, after the catalogue read decides the
-mode. Neither the guide nor the catalogue changes the tools, their forced arguments or
-any bound. A catalogue read that fails leaves a line saying the catalogue could not be
-read, and the answer runs outside corpus mode; a guide read that fails leaves a line
-saying the guide could not be read. Both bounds are read when the answer builds its
-context.
+bound, with a note after the fence saying it was cut; 0, or a bound too small to hold
+the heading, the fence and the note, leaves it out and reads nothing. Only a corpus
+answer reads the guide, after the catalogue read decides the mode. Neither the guide
+nor the catalogue changes the tools, their forced arguments or any bound. A catalogue
+read that fails leaves a line saying the catalogue could not be read, and the answer runs
+outside corpus mode; a guide read that fails leaves a line saying the guide could not be
+read. Both bounds are read when the answer builds its context.
 
 The system block is the same for every answer in the namespace while the cards and the
 guide are, so the prompt prefix the provider caches holds: cards in namespace and name
@@ -749,11 +752,15 @@ move it. Each process keeps a catalogue read for 60 seconds, by the org, the nam
 the reader and whether the answer's token reads mirrored documents, and a guide read for
 60 seconds by namespace. The reader is the caller's principal set digest
 (`server.auth.context.principal_of`), so two callers, or one caller acting for someone,
-never share a kept catalogue. A failed read is not kept. An edit of a card or the guide
-shows in answers within a minute; `process_cache_entries` bounds the two caches under
-`assistant.catalogue` and `assistant.guide`, 256 entries each by default. A kept
-catalogue is one reader's copy, so the kept catalogues also weigh at most 16 MB of the
-replies they were read from.
+never share a kept catalogue. A failed read is not kept, and neither is a catalogue read
+whose coverage left a part of a namespace unread for a cause that passes: a card, source
+or document set read that failed, reach not verified, or document sets not counted yet.
+Such a read serves its own answer, and the next answer reads again; a stats read cut at
+its bound would be cut again, so a read cut only that way is kept. An edit of a card or
+the guide shows in answers within a minute; `process_cache_entries` bounds the two
+caches under `assistant.catalogue` and `assistant.guide`, 256 entries each by default.
+A kept catalogue is one reader's copy, so the kept catalogues also weigh at most 16 MB of
+the replies they were read from.
 
 ## Loom's documentation
 

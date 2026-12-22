@@ -132,7 +132,7 @@
           "maximum": 32000,
           "minimum": 0,
           "type": "integer",
-          "description": "Characters of the namespace guide in a corpus answer's system block, cut at a line break with a note when longer; 0 leaves the guide out."
+          "description": "Characters of the namespace guide in a corpus answer's system block, its heading and fence included, cut at a line break with a note when longer; 0, or a bound too small to hold the heading and the fence, leaves the guide out."
         },
         "assistant_max_context_bytes": {
           "default": 100000,

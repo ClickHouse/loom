@@ -10,7 +10,7 @@ Each process keeps what it read for `_CONTEXT_TTL_S`, so answers asked together 
 catalogue and the guide once and send the same prompt prefix, and an edit of either
 shows in answers within that time. A catalogue is kept per reader (`read`), since the
 cards are what the answer's token may see, and the kept ones weigh `_KEPT_BYTES` at most;
-a failed read is never kept."""
+a failed read, or one that left a part unread for a cause that passes, is never kept."""
 
 from __future__ import annotations
 
@@ -41,6 +41,11 @@ _MAX_BYTES: Final = 2_000_000
 # The cards a corpus answer lists as sources it can search: a source's and a
 # repository document set's, not a live registration's.
 SEARCHABLE_CARDS: Final = frozenset({"source", "repository_set"})
+# The coverage reason of a reply that left a part of a namespace unread and will again
+# while the namespace stays as it is: a stats read cut at its bound. Every other reason
+# passes (a part whose read failed, reach not verified, document sets not counted yet),
+# so a read that names one serves its answer and is not kept.
+_STEADY_REASONS: Final = frozenset({"hits"})
 # How long a process keeps a catalogue or a guide it read.
 # not a setting: an edit of either shows in answers within it
 _CONTEXT_TTL_S: Final = 60.0
@@ -55,12 +60,14 @@ _KEPT_BYTES: Final = 16 << 20
 class CatalogueRead:
     """What the catalogue read returned: every card as served, of every type (`source`,
     `registration`, `repository_set`), whether a reply was cut short (`more`), whether
-    the read failed, in which case it holds no card, and the bytes of the replies it was
+    the read failed, in which case it holds no card, whether a reply left a part unread
+    for a cause that passes (`partial`, `_partial`), and the bytes of the replies it was
     read from (`size`), which weigh it while it is kept."""
 
     cards: tuple[Mapping[str, Any], ...]
     more: bool
     failed: bool
+    partial: bool
     size: int
 
 
@@ -84,14 +91,15 @@ async def read(
     """The catalogue of `namespaces` as `_read` reads it, kept for `_CONTEXT_TTL_S` by the
     org, the namespaces, `reader_digest` (who the answer reads as) and `mirrored` (whether
     its token reads mirrored documents), so two readers, or one reader whose answers read
-    other namespaces or another mirror admission, never share one. A failed read is not
-    kept, so an outage hides the catalogue no longer than it lasts."""
+    other namespaces or another mirror admission, never share one. A failed or partial
+    read is not kept, so an outage, or a count the catalogue has only started, hides
+    cards no longer than it lasts."""
     key = (tools.org, tuple(namespaces), reader_digest, mirrored)
     if (kept := _cards.get(key)) is not None:
         return kept
     started = time.monotonic()
     got = await _read(tools, namespaces)
-    if not got.failed:
+    if not (got.failed or got.partial):
         _cards.put(key, got, started=started)
     return got
 
@@ -99,8 +107,8 @@ async def read(
 async def _read(tools: Tools, namespaces: Sequence[str]) -> CatalogueRead:
     """The catalogue of `namespaces`, in set order, one `knowledge.catalog` request per
     1 + CATALOG_NAMESPACES_MAX names: the chunk's first name as `namespace` and the rest
-    as `namespaces`. A failed request fails the whole read, so a partial catalogue never
-    decides corpus mode."""
+    as `namespaces`. A failed request fails the whole read, so a catalogue missing a
+    chunk never decides corpus mode."""
     step = 1 + CATALOG_NAMESPACES_MAX
     replies: list[dict[str, Any]] = []
     size = 0
@@ -119,7 +127,7 @@ async def _read(tools: Tools, namespaces: Sequence[str]) -> CatalogueRead:
             size += n
     except Exception as e:  # noqa: BLE001 — an unread catalogue runs the plan outside corpus mode, never a wider one
         log.info("assistant catalogue unread: %s", error_summary(e))
-        return CatalogueRead((), more=False, failed=True, size=0)
+        return CatalogueRead((), more=False, failed=True, partial=False, size=0)
     cards = tuple(
         card
         for reply in replies
@@ -129,7 +137,21 @@ async def _read(tools: Tools, namespaces: Sequence[str]) -> CatalogueRead:
         if isinstance(card, dict)
     )
     more = any(r.get("truncated") is True for r in replies)
-    return CatalogueRead(cards, more, failed=False, size=size)
+    partial = any(map(_partial, replies))
+    return CatalogueRead(cards, more, failed=False, partial=partial, size=size)
+
+
+def _partial(reply: Mapping[str, Any]) -> bool:
+    """Whether `reply`'s coverage names a leg left partly or wholly unread for a reason
+    that passes: any but `_STEADY_REASONS`."""
+    coverage = reply.get("coverage")
+    legs = coverage.get("legs") if isinstance(coverage, dict) else None
+    return isinstance(legs, list) and any(
+        isinstance(leg, dict)
+        and leg.get("state") != "searched"
+        and leg.get("reason") not in _STEADY_REASONS
+        for leg in legs
+    )
 
 
 async def guide(org: str, namespace: str) -> str | None:
