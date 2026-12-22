@@ -407,36 +407,40 @@ def check_corpus(
     return sum(int(row.get("chunk_count") or 0) for row in rows)
 
 
-def check_reranked(rerank: str, rerankers: Counter[str], named_by: str = "the arm") -> None:
+def check_reranked(
+    rerank: str, in_force: Counter[str], reranked: int, named_by: str = "the arm"
+) -> None:
     """Fail an arm whose reranker did not run as `named_by` names it, given the answers
-    that name each reranker (`rerankers`): `none` with an answer naming a reranker; a
-    named reranker no answer names, such as `builtin:openai` on a read that may call no
-    model, or a recorded default the server refused; an answer naming another reranker,
-    such as the previous default on a replica that has not yet read a change. A reranker
-    that keeps the fused order names none, so a rerank arm needs one reranked answer, not
-    every one."""
-    reranked = rerankers.total()
+    under each reranker in force (`in_force`, "" for none) and the answers one reordered
+    (`reranked`): `none` with a reranked answer; a named reranker that reordered no
+    answer, such as `builtin:openai` on a read that may call no model, or a recorded
+    default the server refused; an answer under another reranker or none, such as one
+    from a replica that has not yet read a change of the default. A reranker that keeps
+    the fused order, or was skipped, reorders nothing, so a rerank arm needs one reranked
+    answer, not every one."""
     if rerank == "none" and reranked:
         raise SystemExit(f"{reranked} answers name a reranker, though {named_by} names none")
     if rerank != "none" and not reranked:
         raise SystemExit(
             f"no answer names a reranker, though {named_by} names {rerank!r}: it did not run"
         )
-    if others := sorted(set(rerankers) - {rerank}):
-        raise SystemExit(
-            f"answers name {others}, though {named_by} names {rerank!r}: another reranker ran"
-        )
+    if others := sorted(set(in_force) - {"" if rerank == "none" else rerank}):
+        served = [name or "none" for name in others]
+        raise SystemExit(f"answers ran under {served}, though {named_by} names {rerank!r}")
 
 
-def check_arm_reranked(sent: dict, rerankers: Counter[str], default: str | None) -> None:
+def check_arm_reranked(
+    sent: dict, in_force: Counter[str], reranked: int, default: str | None
+) -> None:
     """Hold an arm to the reranker it names: the `rerank` it sent, or, for a
     `search.query` arm that leaves it out, the default its report records
     (`QUERY_RERANK_SETTING`) when there is one, as the server serves it
     (`served_default_reranker`)."""
     if "rerank" in sent:
-        check_reranked(sent["rerank"], rerankers)
+        check_reranked(sent["rerank"], in_force, reranked)
     elif default is not None:
-        check_reranked(served_default_reranker(default), rerankers, QUERY_RERANK_SETTING)
+        named = served_default_reranker(default)
+        check_reranked(named, in_force, reranked, QUERY_RERANK_SETTING)
 
 
 def sent_params(op: Op, params: dict) -> dict:
@@ -450,11 +454,12 @@ def sent_params(op: Op, params: dict) -> dict:
 
 
 class Hits(NamedTuple):
-    """One search's hits, best first, the reranker that ordered them ("" when none) and
-    whether its literal passes ran."""
+    """One search's hits, best first, the reranker in force ("" when none), whether it
+    ordered them and whether its literal passes ran."""
 
     hits: list[dict]
-    reranked_by: str
+    reranker: str
+    reranked: bool
     literal_ran: bool
 
 
@@ -463,7 +468,9 @@ def search_hits(post: SyncPost, op: Op, body: dict[str, Any]) -> Hits:
     `knowledge.search`, the knowledge section's on a `search.query` asked for that section
     alone. The passes ran when the knowledge leg of the answer's coverage reads `literal`
     `first` or `none`; none run under `literal: "off"` or for a query that names no
-    identifier. An answer that ignored an argument or served one it was sent otherwise
+    identifier. The reranker in force is the endpoint of that leg's `rerank`, which the
+    leg carries whether the reranker reordered the head or was skipped, and leaves out
+    when none was in force. An answer that ignored an argument or served one it was sent otherwise
     (`applied`, such as `rewrite` on a deployment that turned it off), a section that
     failed, was cut off or was skipped, and literal passes that failed (`dropped`) fail the
     run: the arm did not run as sent."""
@@ -479,10 +486,16 @@ def search_hits(post: SyncPost, op: Op, body: dict[str, Any]) -> Hits:
     if unsearched := answer.get("error") or answer.get("cut_off") or answer.get("skipped"):
         raise SystemExit(f"the knowledge section was not searched: {unsearched}")
     legs = (out.get("coverage") or {}).get("legs", ())
-    literal = next((leg.get("literal") for leg in legs if leg["leg"] == "knowledge"), None)
+    leg = next((leg for leg in legs if leg["leg"] == "knowledge"), {})
+    literal = leg.get("literal")
     if literal == "dropped":
         raise SystemExit("the literal passes failed on a query: the arm did not run as sent")
-    return Hits(answer["results"], answer.get("reranked_by") or "", literal in ("first", "none"))
+    return Hits(
+        answer["results"],
+        (leg.get("rerank") or {}).get("endpoint", ""),
+        bool(answer.get("reranked_by")),
+        literal in ("first", "none"),
+    )
 
 
 def search(
@@ -501,7 +514,8 @@ def search(
     any_hits = False
     lexical_fired = 0  # queries with a hit the lexical leg scored
     literal_ran = 0  # queries whose literal passes ran
-    rerankers: Counter[str] = Counter()  # answers by the reranker they name
+    in_force: Counter[str] = Counter()  # answers by the reranker in force, "" for none
+    reranked = 0  # answers a reranker reordered
     sent = sent_params(op, params)
     no_hits = {"answerable": 0, "unanswerable": 0}
     for q in queries:
@@ -517,8 +531,8 @@ def search(
         hits = found.hits
         lexical_fired += any(h.get("lexical_score", 0) > 0 for h in hits)
         literal_ran += found.literal_ran
-        if found.reranked_by:
-            rerankers[found.reranked_by] += 1
+        in_force[found.reranker] += 1
+        reranked += found.reranked
         if not hits:
             no_hits["answerable" if q["gold"] else "unanswerable"] += 1
         elif q["gold"]:
@@ -536,7 +550,7 @@ def search(
     mode = params.get("search_mode", KnowledgeSearchInput.model_fields["search_mode"].default)
     if mode != "semantic" and not lexical_fired:
         raise SystemExit("the lexical leg never fired: the arm ran as semantic")
-    check_arm_reranked(sent, rerankers, rerank_default)
+    check_arm_reranked(sent, in_force, reranked, rerank_default)
     return {
         "params": sent,
         "metrics": mean_by_kind(rows),
@@ -550,7 +564,7 @@ def search(
         },
         "lexical_fired": lexical_fired,
         "literal_ran": literal_ran,
-        "reranked": rerankers.total(),
+        "reranked": reranked,
         "misses@5": [r["id"] for r in rows if not r["metrics"]["recall@5"]],
         "queries": rows,
     }

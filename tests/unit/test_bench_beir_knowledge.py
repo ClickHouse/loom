@@ -138,7 +138,9 @@ def test_the_search_scores_each_query_and_counts_what_ran() -> None:
     def post(path: str, body: dict) -> Any:
         sent.append(body)
         hits = [{"source_uri": "beir:d1", "lexical_score": 1.0}, {"source_uri": "beir:d1"}]
-        return {"results": hits, "reranked_by": "builtin:openai"}
+        rerank = {"endpoint": "builtin:openai", "state": "applied"}
+        legs = [{"leg": "knowledge", "state": "searched", "rerank": rerank}]
+        return {"results": hits, "reranked_by": "builtin:openai", "coverage": {"legs": legs}}
 
     params = {"rerank": "builtin:openai"}
     report = bk.search(post, "o", "beir-x", {"q1": "refund"}, {"q1": {"d1": 1}}, params)
@@ -285,8 +287,8 @@ def test_a_search_query_arm_scores_its_knowledge_section_at_the_op_defaults() ->
 def test_a_search_query_arm_is_held_to_its_named_reranker() -> None:
     """Fails when a `search.query` arm that names a reranker writes a report though no
     answer's knowledge section names one: the treatment did not run. An answer whose
-    section names the reranker is counted in `reranked`, and a reranked answer fails an
-    arm that names `none`."""
+    section names the reranker, and whose knowledge leg has it in force, is counted in
+    `reranked`, and a reranked answer fails an arm that names `none`."""
     hits = [{"source_uri": "beir:d1", "lexical_score": 1.0}]
     leg = {"leg": "knowledge", "state": "searched", "literal": "none"}
     answer = {"knowledge": {"results": hits}, "coverage": {"legs": [leg]}}
@@ -294,6 +296,7 @@ def test_a_search_query_arm_is_held_to_its_named_reranker() -> None:
     with pytest.raises(SystemExit, match="the arm names 'builtin:openai': it did not run"):
         bk.search(lambda p, b: answer, "o", "beir-x", queries, qrels, params, "search.query")
     answer["knowledge"]["reranked_by"] = "builtin:openai"
+    leg["rerank"] = {"endpoint": "builtin:openai", "state": "applied"}
     sent: list[dict] = []
 
     def post(path: str, body: dict) -> dict:
@@ -310,8 +313,8 @@ def test_a_search_query_arm_is_held_to_its_named_reranker() -> None:
 
 def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_default() -> None:
     """Fails when a `search.query` arm that leaves `rerank` out writes a report though no
-    answer names the default reranker the run recorded, or an answer names another: the
-    default did not run. An unset default names none, which an answer with no reranker
+    answer names the default reranker the run recorded, or an answer ran under another:
+    the default did not run. An unset default names none, which an answer with no reranker
     meets."""
     hits = [{"source_uri": "beir:d1", "lexical_score": 1.0}]
     leg = {"leg": "knowledge", "state": "searched", "literal": "none"}
@@ -330,8 +333,16 @@ def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_defau
             "search.query",
             rerank_default="builtin:openai",
         )
-    other = {**answer, "knowledge": {"results": hits, "reranked_by": "builtin:cohere"}}
-    with pytest.raises(SystemExit, match="names 'builtin:openai': another reranker ran$"):
+    rerank = {"endpoint": "builtin:cohere", "state": "applied"}
+    other = {
+        "knowledge": {"results": hits, "reranked_by": "builtin:cohere"},
+        "coverage": {"legs": [{**leg, "rerank": rerank}]},
+    }
+    with pytest.raises(
+        SystemExit,
+        match=r"^answers ran under \['builtin:cohere'\], though knowledge_search_rerank_default"
+        " names 'builtin:openai'$",
+    ):
         bk.search(
             lambda p, b: other,
             "o",

@@ -550,11 +550,12 @@ you name, search it once per arm and pass, and compare the reports:
 ```
 
 An arm on `knowledge.search` that leaves `rerank` out sends `rerank: "none"`, whatever the
-deployment default, and an arm whose answers contradict what it sent fails: answers that
-name a reranker under `none`, none under a named one, or another than the one named end
-the run, as does an answer that names a field the arm sent in `ignored_args`, or in
-`applied` as served otherwise (such as `rewrite` on a deployment that turned the leg off).
-A reranked search calls the server's `llm_model` once. The named namespace is kept: the
+deployment default, and an arm whose answers contradict what it sent fails: a reranked
+answer under `none`, a named reranker that reordered no answer, or an answer that ran
+under another reranker, or none (the knowledge leg's `rerank` in `coverage`), ends the
+run, as does an answer that names a field the arm sent in `ignored_args`, or in `applied`
+as served otherwise (such as `rewrite` on a deployment that turned the leg off). A
+reranked search calls the server's `llm_model` once. The named namespace is kept: the
 ingest prints the `loom namespaces-gc` command that erases it.
 
 `--compare` reads reports and asks no server. The first report is the baseline and each
@@ -573,8 +574,12 @@ a request knob both carry in `params` (`--arm-field rerank`), or a runtime setti
 between the two runs under equal `params` (`--arm-setting search_fusion_weights`). A
 setting arm needs each run to record the setting's value in force (`--setting`, with an
 admin token), and the gate refuses two runs that record one value or none, so a change
-that never reached the server cannot pass. The gate also refuses, before it asks for a
-missing record, a setting arm it knows the two runs cannot measure:
+that never reached the server cannot pass. Start each run once
+`runtime_overrides_refresh_seconds` has passed since `loom settings set`: until then a
+replica that has not read the change serves the previous value. A run of the default
+reranker fails on such an answer; a run of any other setting cannot tell. The gate also
+refuses, before it asks for a missing record, a setting arm it knows the two runs cannot
+measure:
 
 - the default reranker in runs that send `rerank`, as every `knowledge.search` run does:
   run each arm on `--op search.query` without `--param rerank`;
@@ -628,14 +633,14 @@ An arm that leaves `rerank` out reranks the section as the deployment does by de
 report counts the reranked answers in `reranked` and records the reranker in force
 (`knowledge_search_rerank_default`) in `settings`, an admin read as with `--setting`, so
 the gate refuses a pair whose reranker changed between the arms. The run fails when the
-answers disagree with that record: a reranker set that no answer names, because the server
-refused the name or a read that may call no model skipped it; none set though an answer
-names one; or an answer that names another reranker, as a replica answers that has not yet
-read a change of the setting. An arm that names a reranker, or `none`, fails the run when
-the answers say otherwise, as on `knowledge.search`. A reranker pair on `search.query`
-names `rerank` in both arms (`--param rerank=none` on the baseline, or the reranker in
-force): a baseline that leaves `rerank` out runs at the deployment default, which may be
-the treatment's reranker.
+answers disagree with that record: a reranker set that reordered no answer, because the
+server refused the name or a read that may call no model skipped it; none set though an
+answer was reranked; or an answer that ran under another reranker, or none, as one from a
+replica that has not yet read a change of the setting does. An arm that names a reranker,
+or `none`, fails the run when the answers say otherwise, as on `knowledge.search`. A
+reranker pair on `search.query` names `rerank` in both arms (`--param rerank=none` on the
+baseline, or the reranker in force): a baseline that leaves `rerank` out runs at the
+deployment default, which may be the treatment's reranker.
 
 On either op the report counts in `literal_ran` the queries whose literal passes ran
 (the knowledge leg's `literal` in `coverage` reads `first` or `none`), and a query whose

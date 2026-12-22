@@ -266,8 +266,8 @@ def search(
     """The report of `params` over `queries`, judged by `qrels`; `rerank_default` as in
     `knowledge_retrieval.search`."""
     rows = []
-    lexical_fired = literal_ran = 0
-    rerankers: Counter[str] = Counter()  # answers by the reranker they name
+    reranked = lexical_fired = literal_ran = 0
+    in_force: Counter[str] = Counter()  # answers by the reranker in force, "" for none
     sent = sent_params(op, params)
     # Each document scores once already; `search.query` keeps its default, as an agent gets it.
     fixed = {"collapse_sections": False} if op == "knowledge.search" else {}
@@ -282,8 +282,8 @@ def search(
             "top_k": DEPTH,
         }
         found = search_hits(post, op, body)
-        if found.reranked_by:
-            rerankers[found.reranked_by] += 1
+        in_force[found.reranker] += 1
+        reranked += found.reranked
         lexical_fired += any(h.get("lexical_score", 0) > 0 for h in found.hits)
         literal_ran += found.literal_ran
         ranked = ranked_docs(found.hits, qid)
@@ -294,13 +294,13 @@ def search(
     mode = params.get("search_mode", KnowledgeSearchInput.model_fields["search_mode"].default)
     if mode != "semantic" and not lexical_fired:
         raise SystemExit("the lexical leg never fired: the arm ran as semantic")
-    check_arm_reranked(sent, rerankers, rerank_default)
+    check_arm_reranked(sent, in_force, reranked, rerank_default)
     keys = rows[0]["metrics"]
     means = {k: round(sum(r["metrics"][k] for r in rows) / len(rows), 4) for k in keys}
     return {
         "params": sent,  # as sent
         "metrics": means,
-        "reranked": rerankers.total(),
+        "reranked": reranked,
         "lexical_fired": lexical_fired,
         "literal_ran": literal_ran,
         "queries": rows,
