@@ -127,7 +127,7 @@ def row_to_source(r: dict[str, Any]) -> DbSource:
         secure=bool(r.get("secure", True)),
         database=str(r.get("database") or ""),
         user=str(r.get("user") or ""),
-        password=decrypt_password(sealed),
+        password=unseal(_PASSWORD_PURPOSE, sealed, warn=False),  # warned of once, at the read
         namespaces=_namespaces_of(
             r.get("namespaces_json"), org=str(r.get("org") or ""), name=str(r.get("name") or "")
         ),
@@ -136,6 +136,24 @@ def row_to_source(r: dict[str, Any]) -> DbSource:
         created_at=r.get("created_at") if isinstance(r.get("created_at"), datetime) else None,
         password_enc=sealed,
     )
+
+
+# The registered sources whose stored password did not open at this process's last read.
+_UNOPENED: frozenset[tuple[str, str]] = frozenset()
+
+
+def _warn_of_unopened(read: list[DbSource]) -> None:
+    """One warning for each source whose stored password stopped opening since the last
+    read: a listing or a check of such a source reads the registry at every call."""
+    global _UNOPENED
+    unopened = frozenset((s.org, s.name) for s in read if s.password_unopened)
+    for org, name in sorted(unopened - _UNOPENED):
+        logger.warning(
+            "tracker source %s/%s: its stored password no longer decrypts (secret rotated?)",
+            org,
+            name,
+        )
+    _UNOPENED = unopened
 
 
 async def refresh_db_sources(*, force: bool = False, ch: Any | None = None) -> list[DbSource]:
@@ -159,7 +177,9 @@ async def refresh_db_sources(*, force: bool = False, ch: Any | None = None) -> l
         # the snapshot, so the read runs outside a best-effort lane.
         with shared_work(), sequential_reads() if force else contextlib.nullcontext():
             rows = await _read_rows(client)
-        sources.set_registered([row_to_source(r) for r in rows if r.get("name") and r.get("host")])
+        read = [row_to_source(r) for r in rows if r.get("name") and r.get("host")]
+        _warn_of_unopened(read)
+        sources.set_registered(read)
         _LOADED_AT = now
     except Exception as e:  # noqa: BLE001 — keep the last snapshot
         degradations.partial("tracker", "sources_registry_unread", e)
@@ -186,7 +206,8 @@ def find(org: str, name: str) -> DbSource | None:
 
 
 def reset_for_tests(rows: list[DbSource] | None = None) -> None:
-    global _LOADED_AT
+    global _LOADED_AT, _UNOPENED
+    _UNOPENED = frozenset()
     sources.set_registered(list(rows or []))
     _LOADED_AT = time.monotonic() if rows else 0.0
 
