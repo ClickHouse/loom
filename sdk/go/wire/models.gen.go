@@ -1098,6 +1098,7 @@ type CatalogCard struct {
 	Rate          Optional[KnowledgeSourceRate] `json:"rate,omitempty"`
 	Cost30D       Optional[CostView]            `json:"cost_30d,omitempty"`
 	Live          Optional[LiveCardView]        `json:"live,omitempty"`
+	ModeAdvice    Optional[ModeAdvice]          `json:"mode_advice,omitempty"`
 	Continued     *bool                         `json:"continued,omitempty"`
 }
 
@@ -8805,6 +8806,8 @@ type FetchItemOut struct {
 	Range            Optional[TextRange]                  `json:"range,omitempty"`
 	Complete         Optional[bool]                       `json:"complete,omitempty"`
 	Evidence         Optional[string]                     `json:"evidence,omitempty"`
+	Fresh            Optional[Fresh]                      `json:"fresh,omitempty"`
+	FreshUnavailable Optional[string]                     `json:"fresh_unavailable,omitempty"`
 	Found            Optional[bool]                       `json:"found,omitempty"`
 	SourceURI        string                               `json:"source_uri"`
 	Title            Optional[string]                     `json:"title,omitempty"`
@@ -8890,6 +8893,18 @@ type FindingSection struct {
 	Line        *int64  `json:"line,omitempty"`
 	Group       *int64  `json:"group,omitempty"`
 	Boilerplate *bool   `json:"boilerplate,omitempty"`
+}
+
+// Fresh is a model used by Loom operations.
+type Fresh struct {
+	ReadAt           string           `json:"read_at"`
+	Changed          bool             `json:"changed"`
+	State            string           `json:"state"`
+	Revision         Optional[string] `json:"revision,omitempty"`
+	SourceModifiedAt Optional[string] `json:"source_modified_at,omitempty"`
+	Status           Optional[string] `json:"status,omitempty"`
+	Title            Optional[string] `json:"title,omitempty"`
+	Permalink        Optional[string] `json:"permalink,omitempty"`
 }
 
 // Gap is a model used by Loom operations.
@@ -10848,6 +10863,7 @@ type KnowledgeGetInput struct {
 	Chars             Optional[CharRange]   `json:"chars,omitempty"`
 	ReplyUnit         Optional[string]      `json:"reply_unit,omitempty"`
 	Fields            Optional[[]string]    `json:"fields,omitempty"`
+	Fresh             *bool                 `json:"fresh,omitempty"`
 	IncludeHidden     *bool                 `json:"include_hidden,omitempty"`
 	IncludeTurns      *bool                 `json:"include_turns,omitempty"`
 	TurnsCursor       Optional[string]      `json:"turns_cursor,omitempty"`
@@ -10869,6 +10885,8 @@ type KnowledgeGetOutput struct {
 	Range            Optional[TextRange]                  `json:"range,omitempty"`
 	Complete         Optional[bool]                       `json:"complete,omitempty"`
 	Evidence         Optional[string]                     `json:"evidence,omitempty"`
+	Fresh            Optional[Fresh]                      `json:"fresh,omitempty"`
+	FreshUnavailable Optional[string]                     `json:"fresh_unavailable,omitempty"`
 	Found            bool                                 `json:"found"`
 	SourceURI        string                               `json:"source_uri"`
 	Title            Optional[string]                     `json:"title,omitempty"`
@@ -18385,6 +18403,23 @@ type MineEntry struct {
 	OpenMarks          Optional[int64]  `json:"open_marks,omitempty"`
 }
 
+// ModeAdvice is a model used by Loom operations.
+type ModeAdvice struct {
+	ComputedAt string      `json:"computed_at"`
+	WindowDays int64       `json:"window_days"`
+	Moves      *[]ModeMove `json:"moves,omitempty"`
+}
+
+// ModeMove is a model used by Loom operations.
+type ModeMove struct {
+	DataSet    string                       `json:"data_set"`
+	Current    RungView                     `json:"current"`
+	To         RungView                     `json:"to"`
+	Reasons    *[]string                    `json:"reasons,omitempty"`
+	Signals    Optional[map[string]float64] `json:"signals,omitempty"`
+	Applicable *bool                        `json:"applicable,omitempty"`
+}
+
 // ModeView is a model used by Loom operations.
 type ModeView struct {
 	Computed          RungView           `json:"computed"`
@@ -23573,7 +23608,8 @@ type SearchInput struct {
 	Kinds             *[]string          `json:"kinds,omitempty"`
 	Order             Optional[string]   `json:"order,omitempty"`
 	Recipe            *string            `json:"recipe,omitempty"`
-	Bodies            *string            `json:"bodies,omitempty"`
+	Bodies            Optional[string]   `json:"bodies,omitempty"`
+	BodyBudgetTokens  Optional[int64]    `json:"body_budget_tokens,omitempty"`
 	Explain           *bool              `json:"explain,omitempty"`
 	Live              *bool              `json:"live,omitempty"`
 	LiveDeadlineMs    Optional[int64]    `json:"live_deadline_ms,omitempty"`

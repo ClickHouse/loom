@@ -115,8 +115,8 @@ class LoomRecallPolicy:
                 user_id=self._user_id,
                 # Read the namespace this policy is bound to, whatever the deployment's default.
                 namespace_scope="this",
-                # Unpinned, a large top_k serves excerpts (above 15 by default)
-                # and drops each hit's explanation.
+                # Pinned: the stored clip with no ranking terms, whatever the namespace's
+                # search defaults, and from a server a release behind too.
                 bodies="full",
                 explain=False,
             )

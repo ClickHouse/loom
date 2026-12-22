@@ -4862,6 +4862,16 @@ fn knowledge_get() {
         "knowledge.get:evidence"
     );
     assert_eq!(
+        encoded["fresh"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:fresh"
+    );
+    assert_eq!(
+        encoded["fresh_unavailable"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:fresh_unavailable"
+    );
+    assert_eq!(
         encoded["title"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:title"

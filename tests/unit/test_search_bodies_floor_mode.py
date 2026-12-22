@@ -152,12 +152,15 @@ def test_search_input_carries_both_knobs_with_wire_safe_defaults():
     assert (s2.bodies, s2.floor_mode) == ("none", "drop")
 
 
-def test_mcp_search_tool_defaults_to_excerpt_bodies():
+def test_mcp_search_tool_leaves_an_unset_bodies_to_the_sections():
     import inspect
 
-    from server.transport import mcp_defaults, mcp_tools
+    from server.transport import mcp_tools
+    from server.transport.mcp_defaults import coerce_search_arguments
 
-    assert 'arguments.get("bodies") or "excerpt"' in inspect.getsource(mcp_defaults)
+    arguments: dict = {"query": "q"}
+    coerce_search_arguments(arguments)
+    assert "bodies" not in arguments
     assert '"bodies": {' in inspect.getsource(mcp_tools)
 
 

@@ -204,6 +204,8 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
             "rolling_decisions_marked",
             "rolling_decisions_held",
             "rolling_overdue",
+            "advice_namespaces",
+            "advice_moves",
         }
     ),
     "audit_verifier": frozenset({"lag_seconds", "pending_windows", "windows_closed"}),
