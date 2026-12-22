@@ -24,6 +24,7 @@ from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo, AuthorizationClaims, TokenError, mint_token, verify_token
 from server.core import grant_cache
 from server.operations.base import Role, grant_rank
+from tests.unit.delegation_tokens import CONSENT, delegation_token
 
 ORG, OTHER = "o", "other"
 # Taken before tests/unit/conftest.py stubs it out for the fakes that have no store.
@@ -219,6 +220,102 @@ async def test_a_child_of_a_ceiling_bound_call_stays_ceiling_bound(world, bound:
     assert claims.get("ceiling_bound") is (True if bound else None)
     assert verify_token(token).ceiling_bound is bound
     assert d.as_auth("sa:child-1").ceiling_bound is bound
+
+
+def _delegation_token(**over: Any) -> str:
+    """alice's delegation token for the bot `sa:helpdesk` under her consent, a writer in
+    `a`."""
+    return delegation_token("alice", ORG, ns_roles={"a": "writer"}, jti="deleg-1", **over)
+
+
+@pytest.mark.asyncio
+async def test_a_child_of_a_delegation_token_keeps_its_bot_and_consent_and_dies_with_it(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a token minted from a delegation token drops its bot or its consent: the
+    child would skip the checks of every request and outlive a revoked consent."""
+    parent = verify_token(_delegation_token())
+    d = await delegate(
+        parent,
+        org=ORG,
+        requested={"a": "viewer"},
+        scoped=True,
+        ttl_seconds=60,
+        is_service_account=False,
+    )
+    raw = d.mint("alice")
+    child = verify_token(raw)
+    assert (child.act, child.delegation_id, child.ceiling_bound) == ("sa:helpdesk", CONSENT, True)
+    assert child.parents == (CONSENT, "deleg-1") and child.creator == "alice"
+    assert not child.reads_as_creator  # only the exchange mints a reader
+    assert d.as_auth("alice").act == "sa:helpdesk"
+    monkeypatch.setattr(revocation, "_revoked_jtis", frozenset({CONSENT}))
+    with pytest.raises(TokenError, match="parent"):
+        verify_token(raw)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_for_a_delegation_token_reads_as_the_person_and_ends_with_the_consent(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chat route serves a delegation token that outlives an answer: at its default
+    lifetime (300 s) it is refused `token_expires_soon` under the default answer lifetime
+    (600 s), and at 900 s the answer's token is minted. That token reads mirrored documents
+    as the person, keeps the bot, the consent and the ceiling, and ends with the consent.
+    Fails when the answer drops the bot (its tool calls would skip each request's checks)
+    or reads mirrors as nobody."""
+    from server.assistant.app import runtime
+    from server.auth.reader_identity import reader_subject
+    from server.core.errors import AuthInsufficientError
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "assistant_enabled", True)
+    monkeypatch.setattr(settings, "assistant_answer_ttl_s", 600)
+    ttl = settings.auth_delegation_token_ttl_s
+    with pytest.raises(AuthInsufficientError) as soon:
+        await runtime.authorize(verify_token(_delegation_token(ttl_seconds=ttl)), ORG, "a")
+    assert soon.value.extra["reason"] == "token_expires_soon"
+
+    monkeypatch.setattr(settings, "auth_delegation_token_ttl_s", 900)
+    ttl = settings.auth_delegation_token_ttl_s
+    parent = verify_token(_delegation_token(ttl_seconds=ttl))
+    await runtime.authorize(parent, ORG, "a")
+    raw = await runtime.answer_token(parent, ORG, "a")
+    answer = verify_token(raw)
+    assert (answer.act, answer.delegation_id) == ("sa:helpdesk", CONSENT)
+    assert answer.ceiling_bound and answer.reads_as_creator and reader_subject(answer) == "alice"
+    assert answer.ns_roles == (("a", "viewer"),) and CONSENT in answer.parents
+    monkeypatch.setattr(revocation, "_revoked_jtis", frozenset({CONSENT}))
+    with pytest.raises(TokenError, match="parent"):
+        verify_token(raw)
+
+
+@pytest.mark.asyncio
+async def test_a_delegation_token_mints_no_service_account_token(world) -> None:
+    message = await _refused(verify_token(_delegation_token()), {"a": "viewer"})
+    assert "mints no service-account token" in message
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"act": "helpdesk"},  # not a bot's subject
+        {"act": "sa:"},
+        {"delegation_id": "not-a-consent"},
+        {"delegation_id": None},  # a bot without its consent
+        {"act": None},  # a consent without its bot
+        {"parents": ["f" * 32]},  # the consent is not its parent
+        {"parent_subjects": ["sa:other"]},  # nor the bot its parent subject
+        {"creator": "bob"},  # reads as another than its subject
+        {"ceiling_bound": False},
+    ],
+)
+def test_malformed_delegation_claims_are_refused(over: dict[str, Any]) -> None:
+    """Fails when a token that names a bot or a consent without the rest of the delegation
+    shape is served: it would read past the checks the shape brings."""
+    verify_token(_delegation_token())
+    with pytest.raises(TokenError, match="malformed delegation claims"):
+        verify_token(_delegation_token(**over))
 
 
 async def _reaches(token: AuthInfo, ns: str, role: Role = Role.VIEWER, org: str = ORG) -> bool:

@@ -1104,8 +1104,11 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.search" -H "Authorization: Bearer $END_USER
 - The request runs as `user:u-42` alone, in the token's org: an org member with no claim,
   reads pinned to that user's rows, reaching what grants give `user:u-42`, the groups that
   list it, the agent the token names, and `everyone`. A token with any other claim
-  (namespaces, roles, a read scope), an org its issuer does not list, no `jti` or a longer
-  life is refused, and the key verifies its own issuer's end-user tokens and nothing else.
+  (namespaces, roles, a read scope, or an actor: RFC 8693's `act`, or `delegation_id`), an
+  org its issuer does not list, no `jti` or a longer life is refused, and the key verifies
+  its own issuer's end-user tokens and nothing else. A token exchanged at the service's
+  identity provider for another party carries `act`; Loom would serve it as the user's
+  own, past any bound on that party, so it refuses it.
   Until an issuer's JWKS is first fetched, its tokens are answered 503 (retry). MCP,
   `/v1/me/*` and the admin routes refuse an end-user token.
 - Grants name these principals as subjects: `grants.create` with `subject: "user:u-42"`,
@@ -1226,7 +1229,9 @@ ClickHouse outage keeps the last good copy.
 3. `loom signing-key retire <kid>` stops the old key verifying, within one refresh
    interval. `default` can be retired too, for example in an RS256-only deployment; a
    retire that would leave no signing key is refused, and a second retire while one runs
-   anywhere in the deployment is refused with "retry in a moment".
+   anywhere in the deployment is refused with "retry in a moment". Retiring a key also
+   ends every refresh grant it signed, which cannot be re-minted: each bot that reads as
+   people then gets `invalid_grant`, and each person approves again through a new link.
 
 `loom signing-key list` shows the keys. Every replica reads the same table, so a rotation
 needs no step on them.
@@ -1256,11 +1261,11 @@ namespaces it asks for with a role on each, and the expiry, and approves or deni
 the page lists is the bot's roles on the namespaces the person reads themself, through
 their own grants, each at the lower of the bot's role and the person's: a namespace the
 person cannot read is not named, even to an org admin, whose role reaches past their
-grants. The consent records each namespace at the role shown. The consent lasts
-`LOOM_AUTH_DELEGATION_MAX_DAYS` (90 days by default), and the link
+grants. The consent records each namespace at the role shown: a token carries the lower
+of that role and the bot's role at its exchange, never above the person's. The consent
+lasts `LOOM_AUTH_DELEGATION_MAX_DAYS` (90 days by default), and the link
 `LOOM_AUTH_DELEGATION_LINK_TTL_S` (600 s). The feature is off until
-`LOOM_AUTH_DELEGATION_ENABLED` is on. No endpoint exchanges the approval's code for a token:
-Loom records the consent, and the bot reads with its own roles.
+`LOOM_AUTH_DELEGATION_ENABLED` is on.
 
 ```bash
 # the bot, with its own token
@@ -1284,6 +1289,83 @@ recorded. A link's state is at most 2048 characters, which a sign-in at an ident
 can carry, and the `platform_user_hint`, the return URL and the `client_state` share it:
 `delegation.consent_link` answers 422 with `reason: link_too_long` when the three make it
 longer.
+
+### Tokens that read as the person
+
+The approval sends the person's browser to the bot's return URL with a `code` that lasts
+60 seconds. The bot redeems it once at `/oauth/token`, proving its key as it does for its
+own tokens, with the verifier of the challenge it sent and the same return URL:
+
+```bash
+curl -s https://loom.example.com/oauth/token \
+  -d grant_type=authorization_code -d code=<code> -d client_id=helpdesk \
+  -d redirect_uri=https://helpdesk.example.com/loom/callback -d code_verifier=<verifier> \
+  -d client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer \
+  -d client_assertion=<a fresh assertion signed with the bot's key>
+```
+
+The answer holds an `access_token` and a `refresh_token`, the bot's refresh grant for this
+person, which it keeps. For each later token it exchanges the grant with a fresh assertion
+(RFC 8693 token exchange):
+
+```bash
+curl -s https://loom.example.com/oauth/token \
+  -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange -d client_id=helpdesk \
+  -d subject_token=<refresh grant> \
+  -d subject_token_type=urn:ietf:params:oauth:token-type:refresh_token \
+  -d actor_token=<a fresh assertion signed with the bot's key> \
+  -d actor_token_type=urn:ietf:params:oauth:token-type:jwt
+```
+
+An access token lasts `LOOM_AUTH_DELEGATION_TOKEN_TTL_S` (300 s by default, at most 900),
+never past the consent. Its subject is the person, with the bot in `act` and the consent in
+`delegation_id` (`/v1/whoami` shows both). It reaches the namespaces the person approved,
+at the lower of the role approved there and the bot's role then (viewer for a read-only
+bot), and only where the person still holds a grant, except an org-readable code repository inside the bot's roles, which it reads with
+no grant as anyone in the org does. It reads mirrored documents as the person. Its writes
+record `process:<person>` as their actor: the person's, made by an agent, so the bot is
+judged as an agent wherever Loom tells a person from one (document protection, hidden
+text, Agent drafts, draft and proposal decisions, verifying as a person). The request
+ledger records the person as `subject` and the bot as `impersonated_by`, and the bot's rate
+limit counts its calls for every person together.
+
+The token is served by the op endpoint over HTTP and MCP, downloads, uploads, the
+assistant's chat route, the task-watch stream and `/v1/whoami`. Every other route,
+`/v1/me/*` and the admin routes among them, answers it 403 `AUTH_INSUFFICIENT` with
+`reason: delegation_route`: those routes act for the person with no namespace to bound
+them, so the person's tokens, sharing and default namespace stay theirs alone.
+
+`assistant.ask` takes only a token that outlives an answer (`LOOM_ASSISTANT_ANSWER_TTL_S`,
+600 s by default), so it refuses a delegation token of the default lifetime with 403
+`reason: token_expires_soon`: an answer's token never outlives the token it was made from,
+and an answer cut off at that expiry would end half-read. A deployment whose bots ask the
+assistant sets `LOOM_AUTH_DELEGATION_TOKEN_TTL_S` above `LOOM_ASSISTANT_ANSWER_TTL_S` (for
+example 900 and 600), and the bot asks with a token it has just exchanged.
+
+The exchange answers `invalid_grant` for a revoked or expired consent (the person approves
+again through a new link), a code that is spent, expired, another bot's or sent with
+another verifier or return URL, and a refresh grant that is another bot's;
+`unauthorized_client` for a bot no longer registered with `--delegation consented` and
+while `LOOM_AUTH_DELEGATION_ENABLED` is off; 429 `temporarily_unavailable` once the bot's
+exchanges for all its people pass `LOOM_WORKLOAD_EXCHANGES_PER_TRUST` in 10 minutes; and
+503 `temporarily_unavailable` with `Retry-After: 30` during a rolling upgrade that has not
+reached every replica. A redemption answered 503 for a read that failed leaves the code
+unspent, so the bot sends it again.
+
+Each request with the token is checked again, and answers 401 `AUTH_INVALID` with one of
+three reasons once the token no longer stands:
+
+- `revoked`: the consent was revoked, the bot was disabled or replaced, or the person was
+  deactivated over SCIM, and the revocation list holds it;
+- `invalid`, with a message that the person is not actively provisioned: the identity
+  provider deactivated the person over SCIM;
+- `delegation_inactive`: delegation is turned off, or the bot or the person's account is
+  no longer active and the revocation list does not hold it yet.
+
+On any of the three the bot exchanges again, and asks the person to approve again when the
+exchange answers `invalid_grant`. A request answers 503 `AUTH_UNAVAILABLE` when the
+revocation list, the bot or the person's account cannot be read. How it is checked:
+[bots that read as a person](../architecture/delegation.md).
 
 ## Where to use it
 

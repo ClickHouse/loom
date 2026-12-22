@@ -208,6 +208,22 @@ _FLOOR_EXEMPT: dict[LiteralPass, frozenset[str]] = {
     "auto": frozenset({"literal", "words", "key"}),
     "off": frozenset({"literal"}),
 }
+# The match kinds that answer a query at any similarity, as `knowledge.search` counts
+# them (`knowledge_search.answered`): the knowledge-gap rule of `search.query`.
+ANSWER_MATCHES = _FLOOR_EXEMPT["off"] | {"key"}
+
+
+def clears_floor(
+    similarity: float | None, matched_by: Iterable[str], floor: float, exempt: frozenset[str]
+) -> bool:
+    """Whether a hit clears the similarity floor `floor`: it has no similarity, a match
+    kind in `exempt` found it, or its similarity reaches the floor; 0 clears every hit."""
+    return (
+        floor <= 0
+        or similarity is None
+        or not exempt.isdisjoint(matched_by)
+        or float(similarity) >= floor
+    )
 
 
 def knowledge_above_floor(
@@ -226,20 +242,15 @@ def knowledge_above_floor(
     if not isinstance(hits, list) or min_similarity <= 0:
         return knowledge, 0
     exempt = _FLOOR_EXEMPT[literal]
-
-    def clears(similarity: float | None, matched_by: Iterable[str]) -> bool:
-        return (
-            similarity is None
-            or not exempt.isdisjoint(matched_by)
-            or float(similarity) >= min_similarity
-        )
-
     kept = [
         h
         for h in hits
         if not isinstance(h, dict)
-        or clears(h.get("similarity"), h.get("matched_by") or ())
-        or any(clears(*rank) for rank in copies.get(str(h.get("ref")), ()))
+        or clears_floor(h.get("similarity"), h.get("matched_by") or (), min_similarity, exempt)
+        or any(
+            clears_floor(*rank, min_similarity, exempt)
+            for rank in copies.get(str(h.get("ref")), ())
+        )
     ]
     return {**knowledge, "results": kept}, len(hits) - len(kept)
 

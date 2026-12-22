@@ -367,7 +367,7 @@ async def _provisioning_decision(client: _SettingsRecorder) -> None:
         patch.setattr(client, "query_all", owners)
         patch.setattr(client, "query_one", one_row)
         patch.setattr(scim_people, "requires_provisioning", lambda: True)
-        patch.setattr(authz, "_remembered", unkept)
+        patch.setattr(authz, "remembered", unkept)
         assert await scim_people.refuses_subject("ada", org="globex", home="acme", issued_at=0)
     assert "loom.sso_links" in client.sent[-1][0]
 

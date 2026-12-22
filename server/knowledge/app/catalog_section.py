@@ -55,6 +55,7 @@ from server.core.hashing import sha256_text
 from server.core.read_envelope import LegCoverage, NextCall, fanout_leg
 from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
+from server.embedding.documents import fit_inputs
 from server.embedding.embedder import emitted_embedding_dim
 from server.knowledge.api.models_catalog import CatalogCard
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
@@ -527,7 +528,9 @@ async def _embed(
 ) -> bool:
     """Each changed line of `want`: those whose text has a stored vector, then the rest,
     one embed call and one write per INDEX_EMBED_BATCH texts, none started past
-    `stop_at`. False when it stopped there with lines left."""
+    `stop_at`. A line is bounded in characters, so one past the embedder's limit is
+    embedded cut (`fit_inputs`) and stored whole. False when it stopped there with lines
+    left."""
     if not want:
         return True
     embedder = get_embedder()
@@ -549,7 +552,7 @@ async def _embed(
     for batch in itertools.batched([t for t in by_text if t not in reused], INDEX_EMBED_BATCH):
         if time.monotonic() >= stop_at:
             return False
-        vectors = await embedder.embed_many(list(batch))
+        vectors = await embedder.embed_many(await fit_inputs(embedder, batch, path="catalog"))
         await _write(org, namespace, by_text, dict(zip(batch, vectors, strict=True)), model)
     return True
 
