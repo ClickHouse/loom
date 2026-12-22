@@ -81,7 +81,7 @@ class Probe:
     # None otherwise.
     users: int | None = None
     # Recording read by scope: the index in `config.users` of the first person looked up
-    # whom the store does not know; None when it knows each (`unknown_user`).
+    # whom the store does not know; None when it knows each (`unknown_user_refusal`).
     unknown_user: int | None = None
 
 
@@ -406,7 +406,7 @@ async def _probe_users(
     return [f for e in listing.meetings if (f := listing_entry(e, user_key="")) is not None]
 
 
-def unknown_user(found: Probe) -> BadConfigError | None:
+def unknown_user_refusal(found: Probe) -> BadConfigError | None:
     """The refusal of a probe that found a person the store does not know, naming their
     index in `config.users`, never their value; None when it found none. An add and an
     update refuse with it, and a check answers it as unreachable. A rotation goes on: the
@@ -592,5 +592,5 @@ __all__ = [
     "probe",
     "resolve",
     "sample",
-    "unknown_user",
+    "unknown_user_refusal",
 ]

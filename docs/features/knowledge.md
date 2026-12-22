@@ -3811,12 +3811,12 @@ meetings, so a pass that runs out of time keeps what the batches before it wrote
 listing walks every window again once `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`
 has passed since the last one ended, however many turns that one took. A full sync request
 starts one at the next turn; made while a full listing runs, it starts that listing again
-from the newest window. A person the store
-answers as unknown is counted in `users_not_found`; their stored copies stay, and they are
-asked about again at the next full listing. A page token the store answers as expired
-starts that person's window again, up to three times, after which the turn ends
-`page_token_expired`. Every recording source on the same store account and app shares one
-[upstream budget](../architecture/upstream-budgets.md).
+from the newest window, also while an earlier request that listing serves still waits. A
+person the store answers as unknown is counted in `users_not_found`; their stored copies
+stay, and they are asked about again at the next full listing. A page token the store
+answers as expired starts that person's window again, up to three times, after which the
+turn ends `page_token_expired`. Every recording source on the same store account and app
+shares one [upstream budget](../architecture/upstream-budgets.md).
 
 `knowledge.source.list` and `inspect` answer the progress in the sync block:
 `window_phase` (`backfill` until the first full listing is done, then `full` or

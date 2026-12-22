@@ -1,7 +1,8 @@
 """A recording source's scope, parsed and kept: its refusals in order, the config a row
 keeps (an id list exactly as a build before the scope reads it), the fleet gate, what
 widens the notice, the month windows of a listing, the cursor a state holds and what a
-reader sees of it, and the audit's and the notice's view of the people named."""
+reader sees of it, the full requests a walk has taken, and the audit's and the notice's
+view of the people named."""
 
 from __future__ import annotations
 
@@ -221,6 +222,25 @@ def test_a_reader_sees_the_phase_and_the_window_end() -> None:
         1,
     )
     assert "window_cursor" not in shown
+
+
+def test_a_full_request_waits_until_a_walk_that_began_after_it_takes_it() -> None:
+    began = datetime(2026, 12, 15, 9, tzinfo=UTC)
+    before, after = (began + timedelta(seconds=s) for s in (-1, 1))
+    running = {"window_cursor": rs.WindowCursor("full", began, 1, "", None).encoded()}
+    ended = {
+        "window_cursor": rs.WindowCursor("incremental", after, 0, "", began).encoded(),
+        "full_walked_from": began.isoformat(),
+    }
+    for walked in (running, ended):
+        assert rs.full_request_waits(walked | {"full": True, "requested_at": after.isoformat()})
+        assert not rs.full_request_waits(
+            walked | {"full": True, "requested_at": before.isoformat()}
+        )
+        assert not rs.full_request_waits(walked | {"requested_at": after.isoformat()})
+    # A state no walk wrote, as every source of another kind keeps.
+    assert rs.full_request_waits({"full": True, "requested_at": before.isoformat()})
+    assert not rs.full_request_waits({"full": True})
 
 
 def test_a_walk_reads_each_kept_user_once_by_key() -> None:

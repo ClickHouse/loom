@@ -13723,7 +13723,8 @@ in ClickHouse as before.
      resumes at the cursor.
      `tests/unit/test_knowledge_sources.py`, `tests/unit/test_recording_discovery.py`
      and `tests/unit/test_recording_budget_key.py` check N's side; the mixed-version
-     gate does not check this rule.
+     gate checks the add's refusal while N-1 serves, and that the add reaches the probe
+     once N-1 stops.
 
 ## What checks them
 
@@ -13804,6 +13805,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the base build has stopped, this build answers the empty dry run 422 `MODE_REQUIRED`
   with a positive `max_bytes` and `max_parts`, and beside a base build with the table it
   does so at once (rule 510);
+- while a base build without the recording scope's marker migration serves, this build
+  answers a `knowledge.source.add` of a recording source that reads people with a 503
+  `OVERLOADED` `rollout_incomplete` and a 30-second retry; once the base build has
+  stopped, the add passes the gate and the probe refuses its placeholder credential with
+  a 422 `CREDENTIAL_REFUSED` (`recording_scope_waits_for_the_fleet`, rule 596; skipped
+  where the base build has the migration);
 - while a base build without the access lists gate serves, this build answers
   `ops.capabilities` with `access_lists: pending`, refuses
   `knowledge.source.worker_assign` and its preview with `access: mirrored` with a 503

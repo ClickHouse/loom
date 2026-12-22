@@ -452,6 +452,25 @@ def test_a_full_walk_whose_last_turn_ends_short_is_not_walked_again(
     assert len(store.listings()) == 3 * len(USERS)
 
 
+def test_a_full_sync_asked_for_after_a_walk_ended_short_starts_another(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    """A full sync asked for once a walk's last turn ended short, the request that walk
+    served still recorded, is recorded in its place and walks every window again at the
+    next turn."""
+    world.sources = [_scoped()]
+    store.add_meeting(ORDER[0], store.meeting("m-broken", _days_ago(3)))
+    store.broken.add("m-broken")
+    asyncio.run(source_sync.run_sync(full=True))
+    served = _detail(world, NAME)["requested_at"]
+    assert _cursor(world).phase == "incremental"
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync(full=True))
+    assert len(store.listings()) == 3 * len(USERS)
+    assert _detail(world, NAME)["requested_at"] != served
+
+
 @pytest.mark.parametrize("short", [False, True], ids=["complete", "short"])
 def test_a_full_sync_asked_for_during_a_walk_starts_another_however_the_walk_ends(
     world: _World,  # noqa: F811
@@ -483,6 +502,40 @@ def test_a_full_sync_asked_for_during_a_walk_starts_another_however_the_walk_end
     store.requests.clear()
     asyncio.run(source_sync.run_sync())
     assert len(store.listings()) == len(USERS)  # one incremental window, not a third walk
+
+
+def test_a_full_sync_asked_for_during_a_walk_an_earlier_request_started_starts_another(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A full sync asked for while the walk an earlier request started runs, that request
+    still recorded, is recorded in its place and walks from the newest window at the next
+    turn; the turn that completes that walk settles it, and the turn after it lists
+    incrementally."""
+    world.sources = [_scoped()]
+    uncut = source_sync.Pass.cut_by
+    _cut_after(monkeypatch, 4, store)  # the first window, then the first user of the second
+    asyncio.run(source_sync.run_sync())
+    today = datetime.now(UTC).date().isoformat()
+    began, asked = _cursor(world).started_at, ""
+    for _ in range(2):
+        store.requests.clear()
+        _cut_after(monkeypatch, 1, store)  # the new walk's first user
+        asyncio.run(source_sync.run_sync(full=True))
+        assert [(user, to) for user, _, to, _ in store.listings()] == [(ORDER[0], today)]
+        cursor, detail = _cursor(world), _detail(world, NAME)
+        assert (cursor.phase, cursor.window, cursor.user_key) == ("full", 0, KEYS[0])
+        assert cursor.started_at > began and detail["requested_at"] != asked
+        began, asked = cursor.started_at, detail["requested_at"]
+    monkeypatch.setattr(source_sync.Pass, "cut_by", uncut)
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world, NAME)
+    assert (detail["status"], _cursor(world).phase) == ("ok", "incremental")
+    assert "requested_at" not in detail
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert len(store.listings()) == len(USERS)  # one incremental window, not another walk
 
 
 def test_a_walk_longer_than_the_full_interval_whose_last_turn_ends_short_is_not_walked_again(
@@ -727,7 +780,7 @@ def test_the_probe_looks_up_twenty_people_eight_at_once_and_names_an_unknown_one
     monkeypatch.setattr(recording, "get_client", lambda: client)
     config = _scoped(users=people).config
     found = asyncio.run(source_probes.probe("recording", config, ZOOM_KEY, items=[]))
-    refused = source_probes.unknown_user(found)
+    refused = source_probes.unknown_user_refusal(found)
     assert refused is not None
     detail = refused.to_detail()
     assert (detail["reason"], detail["index"]) == ("unknown_user", 4)

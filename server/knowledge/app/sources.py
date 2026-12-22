@@ -468,7 +468,7 @@ async def _probe_items(
     checked = source_probes.sample(items, kind)
     with _store_refusals(suffix):
         found = await source_probes.probe(kind, config, credential, items=checked)
-    if refused := source_probes.unknown_user(found):
+    if refused := source_probes.unknown_user_refusal(found):
         raise refused
     if found.trashed:
         message = f"the source could not be listed: file {found.trashed[0]}: in the trash"
@@ -2430,7 +2430,7 @@ async def _check(
         return KnowledgeSourceCheckOutput(
             name=src.name, reachable=False, summary=f"unreachable: {e}", checked_at=checked_at
         )
-    if refused := source_probes.unknown_user(found):
+    if refused := source_probes.unknown_user_refusal(found):
         # A recording scope's person the store no longer knows answers, as an unreachable
         # store does.
         return KnowledgeSourceCheckOutput(
@@ -4200,9 +4200,10 @@ async def request_full_turn(src: KnowledgeSource) -> None:
 
 
 def _full_request_waiting(state: dict[str, str]) -> bool:
-    """Whether a full sync request waits in `state` that no turn has finished yet."""
-    detail = domain.json_object(state.get("detail", ""))
-    return bool(detail.get("full") and detail.get("requested_at"))
+    """Whether a full sync request waits in `state` that no turn has finished yet. A
+    recording walk takes every request made before it began, so a request made while it
+    runs is recorded and starts another (`recording_scope.full_request_waits`)."""
+    return recording_scope.full_request_waits(domain.json_object(state.get("detail", "")))
 
 
 async def _read_state(src: KnowledgeSource) -> dict[str, str]:

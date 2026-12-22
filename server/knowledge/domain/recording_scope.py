@@ -146,6 +146,25 @@ def _time(raw: object) -> datetime | None:
     return at if at.tzinfo is not None else None
 
 
+def full_request_waits(detail: Mapping[str, Any]) -> bool:
+    """Whether sync state `detail` holds a full sync request that no full walk has taken:
+    one made after the running full walk began, or after the last one began when none
+    runs. A walk takes every request made before it began and serves it, also when its
+    last turn ends short and leaves that request recorded; one made after it began waits
+    for the next walk. A state no walk wrote holds every full request it records."""
+    asked = detail.get("requested_at")
+    if not (detail.get("full") and asked):
+        return False
+    cursor = decoded(detail.get("window_cursor"))
+    began = (
+        cursor.started_at
+        if cursor is not None and cursor.phase == "full"
+        else _time(detail.get("full_walked_from"))
+    )
+    at = _time(asked)
+    return began is None or (at is not None and at > began)
+
+
 def parse(config: Mapping[str, Any]) -> tuple[RecordingScope, bool]:
     """The scope a recording config asks for, and whether it states that the notice was
     given (`participants_notified`). BadConfigError naming the field, in this order: an
@@ -428,6 +447,7 @@ __all__ = [
     "config_sha256",
     "decoded",
     "first_named",
+    "full_request_waits",
     "gate_of",
     "incremental_window",
     "is_id_list",

@@ -13,7 +13,9 @@ copies at what it listed once a batch, and a pass bound reached while it lists c
 most one batch's listing. A full listing starts when one is due a full interval after the
 last full walk ended, when the source was paused past a window, and when its config
 changed. A full sync request is served by the first full walk that begins after it: one
-made while a walk runs starts another at the next turn, from wherever that walk stands.
+made while a walk runs starts another from the newest window at the next turn, wherever
+that walk stands, also while the request that walk took is still recorded
+(`recording_scope.full_request_waits`).
 
 The position is the last user whose window was listed to its end with every meeting
 written (`WindowCursor`, a user named by `user_key`). It moves in memory at each user, is
@@ -42,7 +44,6 @@ from typing import Any
 
 from server.clients import recording, upstream_draw
 from server.core.ch import query_tag
-from server.core.datetimes import parse_iso_aware
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app import sync_health
@@ -125,15 +126,10 @@ class _Walk:
             # It ends on the day it started, so a user it lists in a later turn is listed
             # to the day the next one reaches back from.
             window = incremental_window(cursor.listed_to or cursor.started_at, cursor.started_at)
-        began = (
-            cursor.started_at
-            if cursor is not None and cursor.phase == "full"
-            else parse_iso_aware(detail.get("full_walked_from"))
-        )
         if (
             cursor is None
             or changed
-            or _full_asked(detail, began)
+            or recording_scope.full_request_waits(detail)
             or (cursor.phase == "incremental" and (window is None or sync.full_due(detail)))
         ):
             # A changed config lists as a first listing does, so the people it adds read
@@ -234,15 +230,6 @@ class _Walk:
             self.src, {k: self.result.kind_state[k] for k in keys}
         ):
             raise sync.SourceGone(source_key(self.src.org, self.src.namespace, self.src.name))
-
-
-def _full_asked(detail: dict[str, Any], began: datetime | None) -> bool:
-    """Whether a full sync was asked for after `began`, the start of the running full walk
-    or of the last one. A walk serves the requests made before it began, also when its
-    last turn ends short and leaves the one it served standing; one made after it began is
-    served by the next walk."""
-    asked = parse_iso_aware(detail.get("requested_at"))
-    return bool(detail.get("full")) and (began is None or (asked is not None and asked > began))
 
 
 def _older(wait: object, oldest: date) -> bool:

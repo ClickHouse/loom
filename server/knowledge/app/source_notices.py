@@ -19,9 +19,9 @@ log = logging.getLogger("loom.knowledge.sources")
 
 NOTICE_REQUIRED = (
     "A recording source that reads more than listed meetings needs a person to confirm that "
-    "the notice in detail.notice was given to the people whose meetings it reads: tick the "
-    "notice in the dashboard, or run the command again with --participants-notified "
-    "(config.participants_notified: true over the API)."
+    "the notice in detail.notice was given to the people whose meetings it reads: run the "
+    "command again with --participants-notified (config.participants_notified: true over "
+    "the API)."
 )
 
 
