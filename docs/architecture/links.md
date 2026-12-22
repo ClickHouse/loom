@@ -536,16 +536,18 @@ Then, a page of items at a time in address order, three more tombstone each live
 the source classes, then each alias, then mark the page's records still `pending`
 `retracted`. Each statement of a page reads only the page's range of addresses and its
 items' rows. A page holds as many items as three million link rows allow (the tombstones
-and their end rows, `RETRACT_PAGE_ROWS`). The first page of an attempt counts each item
-at the per-item cap's upper bound, 20,000 links, since lowering the cap keeps the links
-an unchanged item holds (`first_page`), so it fits the statement deadline
-(`LOOM_CH_TIMEOUT_WRITE_S`). Each next page counts each item at the link rows per item of
-the page before, with at most four times its items and at most 50,000 (`next_page`). A
-dense run of items after a sparse one can still meet a page too large and be cut. A
-failed statement leaves the records of its page and of the pages after it `pending`. The
-retry starts at that page with a first page again and keeps what the failed attempt
-finished, so retries converge, and a removal that
-already ran writes no row. While the source stays, its syncs derive the items left again
+and their end rows, `RETRACT_PAGE_ROWS`). The first page of an attempt counts each item at
+the per-item cap's upper bound, 20,000 links, since lowering the cap keeps the links an
+unchanged item holds (`first_page`), so it fits the tightest bound a statement of it runs
+under: the per-statement bound of the turn lease or claim it runs in
+(`leases.statement_bound`, 18 s under the two-minute turn lease), or the statement
+deadline (`LOOM_CH_TIMEOUT_WRITE_S`) on a removal's own retraction. Each next page counts
+each item at the link rows per item of the page before, with at most four times its items
+and at most 50,000 (`next_page`). A dense run of items after a sparse one can still meet a
+page too large and be cut. A failed statement leaves the records of its page and of the
+pages after it `pending`. The retry starts at that page with a first page again and keeps
+what the failed attempt finished, so retries converge, and a removal that already ran
+writes no row. While the source stays, its syncs derive the items left again
 as they do a failed wave's. A record a wave wrote `current` while a page's statements
 ran stays `current`, since the wave's rows may have landed after the tombstones read, so
 the next pass selects it. The statements go with no deduplication token, and each
@@ -658,12 +660,13 @@ retraction failed or was cut (`source_governance._retired_links`).
   sources retired in the last day in an active namespace (the `removal` member alone),
   then those not done, oldest removal first. A budget that ends in an org leaves the pass
   behind, and the next pass starts at that org, so every org is reached in turn. The place
-  is a row of the worker's own in `loom.code_index_state` (org `''`), beside the pass
-  cursor the release leg keeps, so a new leader, after a handover, a restart or a deploy,
-  starts there too. It is read only when a source retired in the last day sits in an
-  active namespace, and written only when it moves; a failed write is noted, and the next
-  pass starts where this one did. One org's failed read is noted, and the pass goes on to
-  the next org.
+  is a row of the worker's own in `loom.code_index_state` (org `''`), so a new leader,
+  after a handover, a restart or a deploy, starts there too. It is not a key of the
+  worker's pass cursor in `loom.worker_status`, since the release leg writes that cursor
+  whole. It is read only when a source retired in the last day sits in an active
+  namespace, and written only when it moves; a failed write is noted, and the next pass
+  starts where this one did. One org's failed read is noted, and the pass goes on to the
+  next org.
 - **The retraction.** Each source is repaired under its turn lease, which every turn of
   the source holds, so no turn that raced the removal still writes, once the reads under
   the lease find no active source of the name, the mark still open, and no erasure opened

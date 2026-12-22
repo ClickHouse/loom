@@ -148,10 +148,9 @@ RETIRED_LINKS_FOR = timedelta(days=1)
 # not a setting: the share of the leg's time the removed sources' links take first, so a
 # backlog of the sources after them never starves them past RETIRED_LINKS_FOR
 RETIRED_LINKS_SHARE = 0.1
-# The org the next pass's link repair starts at: the one the last pass's budget ended in,
-# '' for the first, so every org's removals are reached in turn however long each org
-# takes, across a change of leader. A row of the worker's own beside the pass cursor the
-# release leg keeps.
+# The org the next pass's link repair starts at ('' for the first), kept across a change
+# of leader. Not under a key of the worker's pass cursor (loom.worker_status): the release
+# leg writes that cursor whole.
 _REPAIR_FROM: Cursor[str] = Cursor("links_repair_from", "", namespace=WORKER)
 CHECKED = (RETENTION_UNREADABLE, HOLDS_UNREADABLE, RULES_UNREADABLE)
 

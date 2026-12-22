@@ -594,19 +594,20 @@ async def retract_source_rows(
     `pending` first; then, a page of items at a time in address order, the page's link
     tombstones, its alias tombstones, and its records still `pending` marked `retracted`.
     The first page holds as many items with `links_per_item` links (the most an item may
-    hold) as one page's link rows allow (`first_page`), so it fits the statement deadline
-    (`LOOM_CH_TIMEOUT_WRITE_S`); each next one is sized from the link rows per item of the
-    page before (`next_page`). Each statement reads the page's range of addresses. A
-    failure leaves the records of the page it cut and of every page after it `pending`,
-    so a retry starts at the cut page with a first page again: each attempt keeps what
-    its whole pages wrote, and retries converge. While the source stays active, each sync
-    turn the server runs for it takes up the `pending` records left (`pending_items`); a
-    source assigned to a worker subject runs none, and its items wait for their next
+    hold) as one page's link rows allow (`first_page`), so it fits the per-statement bound
+    of a turn lease or claim (`leases.statement_bound`), and the statement deadline
+    (`LOOM_CH_TIMEOUT_WRITE_S`) outside one; each next one is sized from the link rows per
+    item of the page before (`next_page`). Each statement reads the page's range of
+    addresses. A failure leaves the records of the page it cut and of every page after it
+    `pending`, so a retry starts at the cut page with a first page again: each attempt keeps
+    what its whole pages wrote, and retries converge. While the source stays active, each
+    sync turn the server runs for it takes up the `pending` records left (`pending_items`);
+    a source assigned to a worker subject runs none, and its items wait for their next
     write. A record a wave wrote `current` meanwhile stays `current`, so the next call
     tombstones what the wave wrote after these statements read. A call after a whole one
-    with no wave between writes no row. Each tombstone keeps its owner's identity
-    columns, so it goes with the owner's user, and takes `actor`. Decision statements:
-    they choose what a removal retracts.
+    with no wave between writes no row. Each tombstone keeps its owner's identity columns,
+    so it goes with the owner's user, and takes `actor`. Decision statements: they choose
+    what a removal retracts.
     Sent with no deduplication token (`dedup=False`): each selects again what is left,
     which for the link statement includes the tombstones of a cut attempt on the same
     page, whose end rows it writes again. The rows written, the views' copies included."""

@@ -1505,7 +1505,8 @@ async def read_removal_marks(
     one (`REMOVAL_MARK`), `sources` being {(namespace, name): source id}, as
     `read_states_of` reads them. ClickHouse answers the member alone, not the rest of
     `detail` (its maps by document among it); a Postgres head's `detail` holds no map by
-    document, so `read_states_of` serves it."""
+    document, so `read_states_of` serves it. A decision statement: it chooses which
+    removed sources the governance pass retracts."""
     if not sources:
         return {}
     if pg.enabled():
@@ -1519,10 +1520,11 @@ async def read_removal_marks(
     keys = {(namespace, state_key(name)): (namespace, name) for namespace, name in sources}
     client = ch or _default_client()
     marks: dict[tuple[str, str], dict[str, Any]] = {}
-    for some in ch_params.chunks(list(keys)):
-        for r in await client.query_all(_REMOVAL_MARKS, params={"org": org, "keys": some}):
-            if mark := json_object(str(r.get("mark") or "")):
-                marks[keys[(str(r["namespace"]), str(r["state_key"]))]] = mark
+    with decision_reads():
+        for some in ch_params.chunks(list(keys)):
+            for r in await client.query_all(_REMOVAL_MARKS, params={"org": org, "keys": some}):
+                if mark := json_object(str(r.get("mark") or "")):
+                    marks[keys[(str(r["namespace"]), str(r["state_key"]))]] = mark
     return marks
 
 

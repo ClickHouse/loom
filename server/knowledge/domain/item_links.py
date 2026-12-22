@@ -661,8 +661,9 @@ def statements[R: Mapping[str, Any]](
 
 
 # The rows the link statement of one page of a source's retraction writes at most, its
-# tombstones and their end rows: a few seconds of a loaded server, far inside the
-# statement deadline (`LOOM_CH_TIMEOUT_WRITE_S`).
+# tombstones and their end rows: a few seconds of a loaded server, inside the tightest
+# bound a statement of it runs under, the per-statement bound of a turn lease or claim
+# (`leases.statement_bound`, 18 s under the two-minute turn lease).
 RETRACT_PAGE_ROWS: Final = 3_000_000  # not a setting: bounds one statement's work
 RETRACT_PAGE_MAX: Final = 50_000  # not a setting: the items of one page at most
 # A page holds at most this many times the items of the page before: after a short run
@@ -690,8 +691,8 @@ class WriteCounts:
     """What one write of an owner's links did: the rows written and tombstoned, the
     assertions refused as invalid (attribute, address, validity) and by the registry by
     reason, those past the per-item cap, and every reason counted (the invalid ones, a
-    signature stripped, a contributor's drops). A failed wave's `pending` record carries
-    the `FAILED_ALONE` marker in `reasons` instead."""
+    signature stripped, a contributor's drops). The `pending` record of a catch-up copy
+    whose derive failed alone carries the `FAILED_ALONE` marker in `reasons` instead."""
 
     written: int = 0
     retracted: int = 0
