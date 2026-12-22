@@ -222,14 +222,14 @@ stack it is already the embedder ([keep it](#recommended-use-the-dashboard)).
 The two multilingual models are larger and slower. `local:arctic-m-v2` takes about
 2.2 GB in each server process once loaded, and its files state 512 tokens, not the 8192
 its card names. `local:qwen3-0.6b` takes about 2 GB in each server process and pins 2048
-of the 32,768 tokens its files state, since a longer input needs gigabytes of memory on a
-CPU. Size the memory for them by the
-[deployment guide](../operations/deployment.md#local-embedding-models), which gives each
-server process about 4 GiB for `local:qwen3-0.6b` and 4.5 GiB for `local:arctic-m-v2`.
-Both embed a search query with the instruction their card gives and a stored text as it
-is.
+of the 32,768 tokens its files state, since a longer input needs gigabytes of memory on
+a CPU. Size the memory for them by the [deployment
+guide](../operations/deployment.md#local-embedding-models), which gives each server
+process about 4 GiB for `local:qwen3-0.6b` and 4.5 GiB for `local:arctic-m-v2`. Both
+embed a search query with the instruction their card gives and a stored text as it is.
 The Matryoshka column names the widths a `prefix:<dim>:` vector leg keeps the model's
-quality at ([second vector legs](../architecture/llm-architecture.md#protocol-and-paths)).
+quality at ([second vector
+legs](../architecture/llm-architecture.md#protocol-and-paths)).
 
 For another service that implements the OpenAI embeddings API, configure its API
 root, model ID and native output width:
