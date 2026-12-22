@@ -155,6 +155,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.code.api.models_repos:CodeRepoDocuments.notice": "server_text",
     "server.code.api.models_repos:CodeRepoDocuments.paths": "config",
     "server.code.api.models_repos:CodeRepoDocuments.unavailable": "enum",
+    "server.code.api.models_repos:CodeRepoPinOutput.store": "id",
     "server.code.api.models_repos:CodeRepoPrDecisions.inactive_lines": "server_text",
     "server.code.api.models_repos:CodeRepoPrDecisions.read_back_since": "time",
     "server.code.api.models_repos:CodeRepoPrDecisionsEffects.offers": "server_text",
