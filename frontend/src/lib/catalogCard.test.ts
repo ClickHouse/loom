@@ -13,6 +13,7 @@ import {
   failureWords,
   hitAt1Line,
   mergeCatalog,
+  moveLine,
   probeLines,
   summaryFor,
   tagProblem,
@@ -166,6 +167,29 @@ describe("the admin lines", () => {
       "List changes: declared, not proven (no_report)",
     ]);
     expect(wordLines({ search: { declared: false, proven: false, proven_at: null, reason: "" } })).toEqual([]);
+  });
+});
+
+describe("moveLine", () => {
+  const move = card().mode_advice!.moves[0];
+
+  // Fails when a move's rungs read as codes, an admin's figures are lost, a viewer is told
+  // a figure, or a reason this build has no words for reads as anything but itself.
+  it("words a move with the figures the answer carries", () => {
+    expect(moveLine(move)).toBe(
+      "Move documents from rolling (28 days) to live: copies read 0.2 times a week, $6.50 to keep them",
+    );
+    expect(moveLine(VIEWER.sources[0].mode_advice!.moves[0])).toBe(
+      "Move documents from rolling (28 days) to live: copies seldom read, copies cost to keep",
+    );
+    const cut = { ...move, to: { name: "rolling", days: 28, ttl_s: null }, signals: null };
+    expect(
+      moveLine({
+        ...cut,
+        current: { name: "live", days: null, ttl_s: null },
+        reasons: ["reads_high", "capped_by_terms", "new_code"],
+      }),
+    ).toBe("Move documents from live to rolling (28 days): read live often, as far as the terms allow, new_code");
   });
 });
 

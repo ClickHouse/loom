@@ -64,6 +64,7 @@ from tests._per_item_scope import handlers_run_as_a_read  # noqa: E402, F401 —
 
 if TYPE_CHECKING:
     from server.clients.upstream_draw import DrawScope
+    from tests.unit.claims_fake import FakeLockTable
     from tests.unit.clock_fake import ManualClock
     from tests.unit.upstream_budget_fake import FakeBudgets
 
@@ -1272,6 +1273,19 @@ async def pg_clock(
             task.cancel()
         await asyncio.gather(*leaked, return_exceptions=True)
     assert not leaked, f"the test left tasks on its loop: {leaked}"
+
+
+@pytest.fixture
+def lease_table(monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock) -> FakeLockTable:
+    """The lock table, `leases` and the send deadlines of `rmt_carry` on the clock the
+    test's loop runs on (`pg_clock`), which moves only while every task waits: a claim's
+    bound is no race with a loaded host."""
+    from server.core import leases, rmt_carry
+    from tests.unit.claims_fake import FakeLockTable
+
+    for module in (leases, rmt_carry):
+        monkeypatch.setattr(module, "time", types.SimpleNamespace(monotonic=pg_clock.monotonic))
+    return FakeLockTable(pg_clock.monotonic)
 
 
 @pytest.fixture(autouse=True)

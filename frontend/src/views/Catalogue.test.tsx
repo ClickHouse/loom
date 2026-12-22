@@ -1,8 +1,9 @@
 // The Library's Catalogue tab over a fake `fetch`: what a viewer and a namespace admin see
 // of the same catalogue and what each read asks for, the empty state for each, the reads
 // again on Refresh and after an Edit card dialog closes, a failed read with its request id,
-// a server without the op, and every page read through `next.cursor`. The pages are the
-// server-written answers of catalog.fixture.json.
+// a server without the op, every page read through `next.cursor`, and the read again after
+// a move of a card's mode advice is applied. The pages are the server-written answers of
+// catalog.fixture.json.
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KnowledgeCatalogOutput } from "../api/catalog";
@@ -27,9 +28,12 @@ const VIEWER: KnowledgeCatalogOutput = fixture.viewer;
 const EMPTY: KnowledgeCatalogOutput = { sources: [], repository_sets: [], pushed_sets: [], summary: [], next: null };
 const WAIT = { timeout: 5000 };
 
-// Each call's answer in order; the last answers every later call.
+// Each call's answer in order; the last answers every later call. An applied move's update
+// is taken as sent.
 let answers: Array<() => Response>;
+const UPDATE = "/v1/knowledge.source.update";
 const fetchMock = vi.fn(async (path: string, _init: { body: string }) => {
+  if (path === UPDATE) return Response.json({ name: "runbooks" });
   if (path !== "/v1/knowledge.catalog") throw new Error(`unexpected call: ${path}`);
   const next = (answers.length > 1 ? answers.shift() : answers[0]) ?? page(EMPTY);
   return next();
@@ -42,11 +46,12 @@ const sent = () =>
     return body;
   });
 
+const onApplied = vi.fn();
 const onAbsent = vi.fn();
 const show = (admin: boolean) =>
   render(
     <main>
-      <Catalogue org="acme" namespace="eng" admin={admin} onAbsent={onAbsent} />
+      <Catalogue org="acme" namespace="eng" admin={admin} onApplied={onApplied} onAbsent={onAbsent} />
     </main>,
   );
 
@@ -117,6 +122,31 @@ describe("the Catalogue tab", () => {
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  // Fails when an applied move does not read the tab again or tell the page, or the card
+  // still shows the advice the server cleared, or another card's part is lost in the read,
+  // or the focus leaves with the panel rather than staying on the card's name.
+  it("reads again once a move of a card's advice is applied, and the move is gone", async () => {
+    const [runbooks, ...rest] = ADMIN.sources;
+    answers = [page(ADMIN), page({ ...ADMIN, sources: [{ ...runbooks, mode_advice: null }, ...rest] })];
+    const user = userEvent.setup();
+    show(true);
+    const card = await screen.findByRole("region", { name: "runbooks" }, WAIT);
+    await user.click(within(card).getByRole("button", { name: "Apply" }));
+    await user.click(within(card).getByRole("button", { name: "Confirm" }));
+    await vi.waitFor(() => expect(within(card).queryByRole("heading", { name: "Mode advice" })).toBeNull());
+    const calls = fetchMock.mock.calls.map(([path]) => path);
+    expect(calls).toEqual(["/v1/knowledge.catalog", UPDATE, "/v1/knowledge.catalog"]);
+    expect(onApplied).toHaveBeenCalledTimes(1);
+    expect(sent()[1]).toEqual({
+      org: "acme",
+      namespace: "eng",
+      name: "runbooks",
+      modes: { documents: runbooks.mode_advice?.moves[0].to },
+    });
+    expect(within(card).getByText(/^Rate:/)).toBeInTheDocument();
+    expect(within(card).getByRole("heading", { name: "runbooks" })).toHaveFocus();
   });
 
   // Fails when a failed read hides its request id or shows an empty catalogue.

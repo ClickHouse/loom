@@ -3066,6 +3066,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("chars", ""),
             ("draft", ""),
             ("draft_id", ""),
+            ("fresh", ""),
             ("include_hidden", ""),
             ("include_turns", ""),
             ("items", "items"),
@@ -6005,6 +6006,56 @@ pub enum KnowledgeGetOutputEvidence {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum FreshState {
+    #[serde(rename = "present")]
+    Present,
+    #[serde(rename = "gone")]
+    Gone,
+    #[serde(rename = "moved")]
+    Moved,
+    #[serde(rename = "no_access")]
+    NoAccess,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Fresh {
+    pub read_at: String,
+    pub changed: bool,
+    pub state: FreshState,
+    #[serde(default = "default_fresh_revision")]
+    pub revision: Option<String>,
+    #[serde(default = "default_fresh_source_modified_at")]
+    pub source_modified_at: Option<String>,
+    #[serde(default = "default_fresh_status")]
+    pub status: Option<String>,
+    #[serde(default = "default_fresh_title")]
+    pub title: Option<String>,
+    #[serde(default = "default_fresh_permalink")]
+    pub permalink: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeGetOutputFreshUnavailable {
+    #[serde(rename = "no_binding")]
+    NoBinding,
+    #[serde(rename = "rate_limited")]
+    RateLimited,
+    #[serde(rename = "deadline")]
+    Deadline,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    #[serde(rename = "not_permitted")]
+    NotPermitted,
+    #[serde(rename = "excluded")]
+    Excluded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum KnowledgeGetOutputAuthority {
     #[serde(rename = "primary")]
     Primary,
@@ -6985,6 +7036,23 @@ pub enum FetchItemOutEvidence {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum FetchItemOutFreshUnavailable {
+    #[serde(rename = "no_binding")]
+    NoBinding,
+    #[serde(rename = "rate_limited")]
+    RateLimited,
+    #[serde(rename = "deadline")]
+    Deadline,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    #[serde(rename = "not_permitted")]
+    NotPermitted,
+    #[serde(rename = "excluded")]
+    Excluded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum FetchItemOutAuthority {
     #[serde(rename = "primary")]
     Primary,
@@ -7033,6 +7101,10 @@ pub struct FetchItemOut {
     pub complete: Option<bool>,
     #[serde(default = "default_fetch_item_out_evidence")]
     pub evidence: Option<FetchItemOutEvidence>,
+    #[serde(default = "default_fetch_item_out_fresh")]
+    pub fresh: Option<Fresh>,
+    #[serde(default = "default_fetch_item_out_fresh_unavailable")]
+    pub fresh_unavailable: Option<FetchItemOutFreshUnavailable>,
     #[serde(default = "default_fetch_item_out_found")]
     pub found: Option<bool>,
     pub source_uri: String,
@@ -7171,6 +7243,10 @@ pub struct KnowledgeGetOutput {
     pub complete: Option<bool>,
     #[serde(default = "default_knowledge_get_output_evidence")]
     pub evidence: Option<KnowledgeGetOutputEvidence>,
+    #[serde(default = "default_knowledge_get_output_fresh")]
+    pub fresh: Option<Fresh>,
+    #[serde(default = "default_knowledge_get_output_fresh_unavailable")]
+    pub fresh_unavailable: Option<KnowledgeGetOutputFreshUnavailable>,
     pub found: bool,
     pub source_uri: String,
     #[serde(default = "default_knowledge_get_output_title")]
@@ -7519,6 +7595,12 @@ pub struct KnowledgeGetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub fresh: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub include_hidden: Option<bool>,
     #[serde(
         default,
@@ -7580,6 +7662,7 @@ impl KnowledgeGetInput {
             chars: None,
             reply_unit: None,
             fields: None,
+            fresh: None,
             include_hidden: None,
             include_turns: None,
             turns_cursor: None,
@@ -7691,6 +7774,10 @@ impl KnowledgeGetInput {
     }
     pub fn fields_null(mut self) -> Self {
         self.fields = Some(None);
+        self
+    }
+    pub fn fresh(mut self, fresh: bool) -> Self {
+        self.fresh = Some(fresh);
         self
     }
     pub fn include_hidden(mut self, include_hidden: bool) -> Self {
@@ -50611,6 +50698,29 @@ pub struct LiveCardView {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ModeMove {
+    pub data_set: String,
+    pub current: RungView,
+    pub to: RungView,
+    #[serde(default = "default_mode_move_reasons")]
+    pub reasons: Vec<String>,
+    #[serde(default = "default_mode_move_signals")]
+    pub signals: Option<std::collections::HashMap<String, f64>>,
+    #[serde(default = "default_mode_move_applicable")]
+    pub applicable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ModeAdvice {
+    pub computed_at: String,
+    pub window_days: Integer,
+    #[serde(default = "default_mode_advice_moves")]
+    pub moves: Vec<ModeMove>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CatalogCard {
     #[serde(rename = "type", default = "default_catalog_card_type")]
     pub r#type: CatalogCardType,
@@ -50666,6 +50776,8 @@ pub struct CatalogCard {
     pub cost_30d: Option<CostView>,
     #[serde(default = "default_catalog_card_live")]
     pub live: Option<LiveCardView>,
+    #[serde(default = "default_catalog_card_mode_advice")]
+    pub mode_advice: Option<ModeAdvice>,
     #[serde(default = "default_catalog_card_continued")]
     pub continued: bool,
 }
@@ -121079,9 +121191,15 @@ pub struct SearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
+        deserialize_with = "present_nullable"
     )]
-    pub bodies: Option<SearchInputBodies>,
+    pub bodies: Option<Option<SearchInputBodies>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub body_budget_tokens: Option<Option<Integer>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -121288,6 +121406,7 @@ impl SearchInput {
             order: None,
             recipe: None,
             bodies: None,
+            body_budget_tokens: None,
             explain: None,
             live: None,
             live_deadline_ms: None,
@@ -121467,7 +121586,19 @@ impl SearchInput {
         self
     }
     pub fn bodies(mut self, bodies: SearchInputBodies) -> Self {
-        self.bodies = Some(bodies);
+        self.bodies = Some(Some(bodies));
+        self
+    }
+    pub fn bodies_null(mut self) -> Self {
+        self.bodies = Some(None);
+        self
+    }
+    pub fn body_budget_tokens(mut self, body_budget_tokens: impl Into<Integer>) -> Self {
+        self.body_budget_tokens = Some(Some(body_budget_tokens.into()));
+        self
+    }
+    pub fn body_budget_tokens_null(mut self) -> Self {
+        self.body_budget_tokens = Some(None);
         self
     }
     pub fn explain(mut self, explain: bool) -> Self {
@@ -133737,6 +133868,27 @@ fn default_knowledge_get_output_complete() -> Option<bool> {
 fn default_knowledge_get_output_evidence() -> Option<KnowledgeGetOutputEvidence> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_fresh_revision() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fresh_source_modified_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fresh_status() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fresh_title() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fresh_permalink() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_fresh() -> Option<Fresh> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_fresh_unavailable() -> Option<KnowledgeGetOutputFreshUnavailable> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_get_output_title() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -134323,6 +134475,12 @@ fn default_fetch_item_out_complete() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_fetch_item_out_evidence() -> Option<FetchItemOutEvidence> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_fresh() -> Option<Fresh> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_fresh_unavailable() -> Option<FetchItemOutFreshUnavailable> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_fetch_item_out_found() -> Option<bool> {
@@ -141442,6 +141600,21 @@ fn default_live_card_view_ad_hoc_sql() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_catalog_card_live() -> Option<LiveCardView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_mode_move_reasons() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_mode_move_signals() -> Option<std::collections::HashMap<String, f64>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_mode_move_applicable() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_mode_advice_moves() -> Vec<ModeMove> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_catalog_card_mode_advice() -> Option<ModeAdvice> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_catalog_card_continued() -> bool {
