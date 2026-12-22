@@ -106,22 +106,32 @@ VALUES_S: Final = 20.0
 VALUE_SCAN_ROWS: Final = 100_000
 # not a setting: tries to take the live.cards claim after a change
 CARDS_LEASE_TRIES: Final = 3
-CARDS_LEASE_WAIT_S: Final = 10.0  # not a setting: the wait between those tries
+# not a setting: the wait between those tries, from which a refused remove's
+# `retry_after_s` is derived
+CARDS_LEASE_WAIT_S: Final = 10.0
 # not a setting: a run's waits in a row for a card owed to ClickHouse
 OWED_WAITS: Final = 3
-OWED_WAIT_S: Final = 10.0  # not a setting: each one's length
+# not a setting: each wait is for the knowledge delivery worker to publish the card, and
+# matches that worker's default idle interval (`pg_delivery_idle_interval_seconds`)
+# without reading it; a refused remove's `retry_after_s` is derived from it
+OWED_WAIT_S: Final = 10.0
 # not a setting: cards steps, a run's value reads among them, one process makes at once; a
 # burst of schema changes queues
 CARDS_STEPS_AT_ONCE: Final = 2
 # not a setting: an applied remove's inline retirement of every schema card, below the
 # op's client timeout
 RETIRE_S: Final = 150.0
-RETIRE_WAIT_S: Final = 20.0  # not a setting: its wait for a cards step that holds the claim
+# not a setting: its wait for a cards step that holds the claim; the `_removing` mark's
+# lease is derived from it and RETIRE_S, whose sum stays under `live.source.remove`'s
+# client timeout of 180 s
+RETIRE_WAIT_S: Final = 20.0
 # not a setting: schema cards one retirement deletes at once
 RETIRE_AT_ONCE: Final = 4
 # not a setting: a page of the stored cards under a source's prefix
 _PAGE: Final = 500
-_PAGES_MAX: Final = 4  # not a setting: the pages one read of them takes
+# not a setting: four pages of _PAGE hold the cards of OBJECTS_MAX tables, with room for
+# cards still waiting to be retired
+_PAGES_MAX: Final = 4
 # not a setting: the catalogue's spec reads are kept as long as a registration head
 _OPS_TTL_S: Final = 5.0
 # Each value is cut on the target one character past VALUE_MAX_CHARS, which still marks
