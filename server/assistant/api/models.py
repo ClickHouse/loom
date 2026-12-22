@@ -16,7 +16,7 @@ from server.assistant.domain.limits import (
 from server.assistant.domain.outcomes import AnswerOutcome
 from server.assistant.domain.steps import LABEL_MAX
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_docset import DateBasis
 from server.operations.arguments import PerItemInput
 
@@ -70,7 +70,7 @@ class AskOptions(BaseModel):
 NO_OPTIONS: Final = AskOptions()
 
 
-class _AskFields(PerItemInput):
+class _AskFields(PerItemInput, AudienceInput):
     org: str
     namespace: str
     question: str = Field(
@@ -323,7 +323,7 @@ class AssistantNotChecked(BaseModel):
     )
 
 
-class AssistantAskOutput(BaseModel):
+class AssistantAskOutput(AudienceEcho):
     mirrored: bool = Field(
         default=False,
         description=(

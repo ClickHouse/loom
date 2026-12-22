@@ -8,10 +8,11 @@ from typing import Annotated
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
 
 
-class KnowledgeGapsListInput(PerItemInput):
+class KnowledgeGapsListInput(PerItemInput, AudienceInput):
     """The questions people keep asking in a namespace that nothing answers.
 
     No memory or document answered them; the daily knowledge_gaps worker groups them.
@@ -39,7 +40,7 @@ class _KnowledgeGap(BaseModel):
     last_at: datetime
 
 
-class KnowledgeGapsListOutput(BaseModel):
+class KnowledgeGapsListOutput(AudienceEcho):
     # Most askers first, then most asks.
     gaps: list[_KnowledgeGap] = Field(default_factory=list)
     # When the worker built this list; null before its first build, and while capturing is false.

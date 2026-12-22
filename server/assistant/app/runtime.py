@@ -45,7 +45,7 @@ from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
 from server.assistant.domain.searched import coverage_union, searched
 from server.assistant.domain.steps import host_step, step_of
 from server.assistant.domain.support import UNCHECKED
-from server.auth import fail_closed, sharing
+from server.auth import fail_closed, reach, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
 from server.auth.authz import CachedGate, check_authorized
 from server.auth.context import principal_of
@@ -270,14 +270,22 @@ def refuse_self_call(auth: AuthInfo) -> None:
         raise AssistantSelfCallError("an assistant answer's token cannot ask the assistant")
 
 
-async def authorize(auth: AuthInfo, org: str, namespace: str) -> None:
+async def authorize(auth: AuthInfo, org: str, namespace: str, *, audience_header: str = "") -> None:
     """The refusals that need no model spend read: no assistant here, a token that may
-    not ask, a caller without `viewer`. A caller's rate-limit buckets are drawn after
-    these, and the cost checks after them (`open_answer`)."""
+    not ask, an audience, a caller without `viewer`. A caller's rate-limit buckets are
+    drawn after these, and the cost checks after them (`open_answer`).
+    `audience_header`: the chat route's `X-Loom-Audience`, which binds no reach."""
     if not settings.assistant_enabled:
         raise AssistantUnavailableError("the native assistant is disabled", reason="not_configured")
     refuse_org_wide(auth)
     refuse_self_call(auth)
+    if reach.narrowed() or auth.aud_principal or audience_header.strip():
+        # An answer's tool calls do not yet keep to an audience, so none is taken.
+        raise AuthInsufficientError(
+            "this server does not answer the assistant under an audience yet; "
+            "ops.capabilities reports assistant_audience",
+            reason="assistant_audience_unsupported",
+        )
     if request_read_narrowed(auth):
         raise AuthInsufficientError(
             "a token whose reads are narrower than its namespace cannot ask the assistant",

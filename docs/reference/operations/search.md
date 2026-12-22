@@ -16,6 +16,7 @@ Search every plane of the caller's Loom content in one call.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -107,6 +108,7 @@ Options both take that this op reads otherwise than [`knowledge.search`](knowled
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `coverage` | `Coverage \| None` | What the answer covers: each section's leg (searched, partly searched past a namespace limit, cut off by the deadline, unavailable, or skipped by the request), the hits held back behind a leading answer, and one sentence. |
 | `namespaces_unread_count` | `int \| None` | How many names of the request's `namespaces` were not searched because the caller cannot read them or they do not exist, counted alike and never named. |
 | `tracker` | `dict[str, Any] \| None` | Issue/PR matches, less the `duplicate_dropped` rows that a served knowledge hit names, or a scoped defect report's duplicate-check verdict even with no matches; absent for empty general search or an unavailable, failed or timed-out leg. |

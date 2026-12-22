@@ -13,6 +13,7 @@ from pydantic import AfterValidator, BaseModel, Field, PrivateAttr, field_valida
 
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
+from server.core.read_envelope import AudienceEcho, AudienceInput
 
 # A wire model alone, so the live plane still loads no knowledge app module at import time.
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
@@ -105,7 +106,7 @@ class LiveLimits(ClosedModel):
     )
 
 
-class LiveSourceAddInput(PerItemInput):
+class LiveSourceAddInput(PerItemInput, AudienceInput):
     """Register a ClickHouse or Postgres database for live reads, or re-add one to change
     it. Loom runs the checklist (the host, TLS, the login and the user's or role's
     read-only checks) before it stores anything, and seals the credential. On a re-add,
@@ -199,7 +200,7 @@ class LiveSourceAddInput(PerItemInput):
         return value
 
 
-class LiveSourceRotateInput(PerItemInput):
+class LiveSourceRotateInput(PerItemInput, AudienceInput):
     """Replace a live source's credential. Loom runs the checklist (the host, TLS, the login
     and the user's read-only checks) with the new credential before it stores anything; a
     failed check keeps the old one."""
@@ -235,7 +236,7 @@ class LiveSourceRemoveInput(BaseModel):
     )
 
 
-class LiveSourceCheckInput(PerItemInput):
+class LiveSourceCheckInput(PerItemInput, AudienceInput):
     """Run a live source's checklist again with its stored credential, and store what it
     found: a passing run keeps the source serving for live_registration_check_max_age_s,
     a failing one refuses it until a run passes."""
@@ -334,7 +335,7 @@ class LivePendingSpec(BaseModel):
     set_at: datetime | None = None
 
 
-class LiveSourceRow(ProjectedRow):
+class LiveSourceRow(ProjectedRow, AudienceEcho):
     name: str
     source_id: str
     engine: str
@@ -401,7 +402,7 @@ class LiveSourceRow(ProjectedRow):
     rate: KnowledgeSourceRate | None = None
 
 
-class LiveSourceListInput(ReplyResume, PerItemInput):
+class LiveSourceListInput(ReplyResume, PerItemInput, AudienceInput):
     """List the namespace's live sources. Connection details and checks are shown to
     namespace admins only, as are each source's breaker, outcomes, rate and the spec
     waiting for approval."""
@@ -414,7 +415,7 @@ class LiveSourceListInput(ReplyResume, PerItemInput):
     )
 
 
-class LiveSourceListOutput(BaseModel):
+class LiveSourceListOutput(AudienceEcho):
     sources: list[LiveSourceRow] = Field(default_factory=list)
 
 
@@ -476,7 +477,7 @@ class LiveSourceSetSpecOutput(BaseModel):
     hosts_added: list[str] = Field(default_factory=list)
 
 
-class LiveSourceApproveInput(PerItemInput):
+class LiveSourceApproveInput(PerItemInput, AudienceInput):
     """Approve a live source's pending spec by its digest. Loom runs each operation with
     its golden parameters on the source and checks it returns its declared columns; on a
     pass the spec serves and the source is ready once every other check passes."""

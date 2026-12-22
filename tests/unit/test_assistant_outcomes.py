@@ -109,6 +109,13 @@ _SENTENCES: dict[str, tuple[str, str, bool | None, str | None]] = {
         False,
         "configuration",
     ),
+    "assistant_audience_unsupported": (
+        "misconfigured",
+        "This server does not answer under an audience yet; ask without one, or ask again "
+        "once ops.capabilities reports assistant_audience as enforced.",
+        False,
+        "configuration",
+    ),
     "disabled": ("disabled", "Answers are switched off right now.", False, "configuration"),
     "misconfigured": (
         "misconfigured",
@@ -534,7 +541,14 @@ def test_every_raise_names_a_known_reason() -> None:
             raised += 1
             assert _reasons_of(call) <= known, f"{path}:{call.lineno}"
     assert raised > 40
-    access = {"subject_refused", "token_expires_soon", "narrowed", "org_wide", "no_read"}
+    access = {
+        "subject_refused",
+        "token_expires_soon",
+        "narrowed",
+        "org_wide",
+        "no_read",
+        "assistant_audience_unsupported",
+    }
     for path in assistant:
         for call in _calls_of(ast.parse(path.read_text()), "AuthInsufficientError"):
             reasons = _reasons_of(call)

@@ -2,7 +2,7 @@
 item is named by login and keyed by its upstream author id, the turn's writes go through
 `native_write`, which drops the turns of a person an entry matches by either, and a
 version the entry erased whole is held while it writes one of the person's forms. Over
-the sync world of test_knowledge_source_sync and the GitHub fake."""
+the sync world of test_knowledge_source_sync, the GitHub fake and the tracker fake."""
 
 from __future__ import annotations
 
@@ -15,16 +15,22 @@ from server.erasure.app import speaker_entries
 from server.erasure.domain import keep_out
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
+from server.knowledge.api.models_sources import KnowledgeSourceSyncNowInput
 from server.knowledge.app import source_sync
+from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import discussion
 from server.knowledge.domain.kinds import github
+from server.knowledge.domain.kinds import linear as linear_kind
 from server.knowledge.domain.kinds.issues import IgnoreLists, compose_issue
 from tests.unit.github_issues_fake import FakeGitHub, at
+from tests.unit.linear_fake import ORG_ID, FakeTracker, uid
 from tests.unit.test_knowledge_source_sync import ORG, _World
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 from tests.unit.test_knowledge_source_sync_github import _github, _item
 from tests.unit.test_knowledge_source_sync_github import key as key  # the fixture
+from tests.unit.test_linear_teams_turn import _team, _teams_source
+from tests.unit.test_linear_teams_turn import tracker as tracker  # the fixture
 
 REPO = "acme/api"
 URI = "github://acme/api/issues/1"
@@ -174,3 +180,92 @@ def test_a_version_writing_the_person_s_form_at_an_erased_address_is_held(
     hub.issue(REPO, 2, updated=11, body="Nothing about anyone.")
     _sync()
     assert [inp.source_uri for inp, _ in world.upserts] == ["github://acme/api/issues/2"]
+
+
+# The tracker's commenter 1 and 2 (`FakeTracker.comment`), keyed by their user ids.
+KEPT_OUT, OTHER = uid(601), uid(602)
+
+
+def _tracker_issue(world: _World, tracker: FakeTracker) -> str:
+    """A team source with one issue that commenters 1 and 2 answered; its address."""
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.comment(1, 1, updated=11, body="Ben says the planner is fine.")
+    tracker.comment(1, 2, updated=12, body="Cy says it is not.")
+    world.sources = [_teams_source(_team(eng))]
+    return linear_kind.address(ORG_ID, "issue", uid(1))
+
+
+def _written(world: _World, uri: str) -> str:
+    [content] = [inp.content for inp, _ in world.upserts if inp.source_uri == uri]
+    return content
+
+
+def test_every_tracker_participant_is_keyed_by_its_user_id(
+    world: _World, tracker: FakeTracker
+) -> None:
+    assert "linear" in discussion.UID_KINDS
+    uri = _tracker_issue(world, tracker)
+    _sync()
+    keys = set(world.turn_maps[uri].speaker_keys())
+    assert {f"uid:linear:{uid(501)}", f"uid:linear:{KEPT_OUT}", f"uid:linear:{OTHER}"} <= keys
+
+
+def test_a_kept_out_tracker_commenter_is_left_out_of_the_stream_s_write(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _keep_out(monkeypatch, _entry(uids=(f"linear:{KEPT_OUT}",)))
+    uri = _tracker_issue(world, tracker)
+    _sync()
+    content = _written(world, uri)
+    assert "Cy says it is not." in content and "Ben says" not in content
+
+
+@pytest.mark.parametrize("request_full", ["full_sync_request", "sync_now_full"])
+def test_a_kept_out_tracker_commenter_is_left_out_of_the_full_listing_s_fetch(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch, request_full: str
+) -> None:
+    uri = _tracker_issue(world, tracker)
+    _sync()
+    assert "Ben says" in world.docs[uri]["content"]
+    # The copy is lost, and the stream has nothing newer to read: the full listing finds
+    # the listed issue without a copy and fetches it by id after the entry was recorded.
+    world.docs.pop(uri)
+    world.upserts.clear()
+    _keep_out(monkeypatch, _entry(uids=(f"linear:{KEPT_OUT}",)))
+    if request_full == "full_sync_request":
+        asyncio.run(source_ops.request_full_sync(world.sources[0]))
+    else:
+
+        async def _no_marker(src: Any, state: Any) -> str:
+            return ""
+
+        async def _namespace(org: str, namespace: str) -> None:
+            return None
+
+        monkeypatch.setattr(source_ops, "start_soon", _no_marker)
+        monkeypatch.setattr(source_ops, "_require_source_namespace", _namespace)
+        src = world.sources[0]
+        body = KnowledgeSourceSyncNowInput(
+            org=src.org, namespace=src.namespace, name=src.name, full=True
+        )
+        asyncio.run(source_ops.handle_knowledge_source_sync_now(body))
+    _sync()
+    content = _written(world, uri)
+    assert "Cy says it is not." in content and "Ben says" not in content
+
+
+def test_a_project_update_writing_the_person_s_form_at_an_erased_address_is_held(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.node("project_updates", 1, updated=10, body="Write to ana@example.com for access.")
+    tracker.node("project_updates", 2, updated=11, body="Nothing about anyone.")
+    erased = linear_kind.address(ORG_ID, "project-update", uid(8001))
+    forms = keep_out.form_sha256(ORG, keep_out.Identifiers(emails=["ana@example.com"]), [])
+    _keep_out(monkeypatch, _entry(added=(erased,), forms=forms))
+    world.sources = [_teams_source(_team(eng, include=["project_updates"]))]
+    _sync()
+    assert [inp.source_uri for inp, _ in world.upserts] == [
+        linear_kind.address(ORG_ID, "project-update", uid(8002))
+    ]

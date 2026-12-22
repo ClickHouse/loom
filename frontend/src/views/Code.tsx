@@ -62,7 +62,7 @@ import { IconButton } from "../components/IconButton";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { RowSkeleton, Skeleton, SkeletonCard } from "../components/Skeleton";
-import { toast, toastError, type ToastKind, type ToastOpts } from "../components/Toast";
+import { errorToastMs, toast, toastError, type ToastKind, type ToastOpts } from "../components/Toast";
 import { ListPager, usePageSize } from "../components/ui/ListPager";
 import { ListState } from "../components/ui/ListState";
 import { ListToolbar } from "../components/ui/ListToolbar";
@@ -165,6 +165,7 @@ import {
   Alert,
   Chip,
   ExternalLink,
+  described,
   fieldError,
   ListRow,
   ListTime,
@@ -1367,6 +1368,13 @@ const PRODUCERS: ReadonlyArray<{ value: Producer; label: string }> = [
   { value: "jvm", label: "Java / Kotlin / Scala (scip-java)" },
 ];
 
+/** A name for an index's namespace as the server takes it: the form sends no other. */
+const INDEX_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const INDEX_NAME_MAX = 56;
+/** Text that typing can still make such a name: one, or one with the hyphen before its next part. */
+const INDEX_NAME_SO_FAR = /^[a-z0-9]+(-[a-z0-9]+)*-?$/;
+const INDEX_NAME_RULE = `Lowercase letters, digits and single hyphens between them, at most ${INDEX_NAME_MAX} characters.`;
+
 /** Two questions a person keeps apart: whether the Git host lets the indexer fetch the source
  *  (public: no token; private: a fine-grained token with read access to Contents), and
  *  who may READ the index in Loom (open / restricted). The token is asked for only after
@@ -1374,6 +1382,8 @@ const PRODUCERS: ReadonlyArray<{ value: Producer; label: string }> = [
  *  (`REMOTE_REFUSED`) — or when the person says up front that the repository is private.
  *  The one user of a single-user server may name a checkout on the server's disk
  *  instead (`isPath`): it takes no token, and a refusal is shown in the server's words.
+ *  Under Advanced, a name stands in each index's namespace in place of the repository's
+ *  own, which is how a repository whose namespace is taken is added.
  *  Exported for its test. */
 export function AddRepositoryDialog({
   open,
@@ -1400,6 +1410,10 @@ export function AddRepositoryDialog({
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState("");
   const [advanced, setAdvanced] = useState(false);
+  const [name, setName] = useState("");
+  // The text of Index name stands as it is: since its last change the field lost the focus
+  // or took Enter.
+  const [nameDone, setNameDone] = useState(false);
   const [prefixes, setPrefixes] = useState("");
   const [exclude, setExclude] = useState("");
   // Indexing knobs: skip generated files, and the compiler-tier producer
@@ -1418,6 +1432,8 @@ export function AddRepositoryDialog({
     setPicked(new Set());
     setSearch("");
     setAdvanced(false);
+    setName("");
+    setNameDone(false);
     setPrefixes("");
     setExclude("");
     setSkipGenerated(true);
@@ -1452,7 +1468,19 @@ export function AddRepositoryDialog({
       : (chosen[0] ?? "")
     : branch.trim();
   const overCap = remote !== null && chosen.length > Math.max(0, remote.cap);
-  const valid = repoValid && (!showToken || token.trim().length > 0) && (remote ? chosen.length > 0 && !overCap : true);
+  const cleanName = name.trim();
+  // A name the server would refuse is never sent. The rule is said under the field for text
+  // that no further typing makes a name, so not while a hyphen waits for a next part there
+  // is room for; and for any refused text that stands, when nothing else on screen would say
+  // what holds the Add button.
+  const nameRefused = cleanName !== "" && (cleanName.length > INDEX_NAME_MAX || !INDEX_NAME.test(cleanName));
+  const nameRuleShown =
+    nameRefused && (nameDone || !(INDEX_NAME_SO_FAR.test(cleanName) && cleanName.length < INDEX_NAME_MAX));
+  const valid =
+    repoValid &&
+    !nameRefused &&
+    (!showToken || token.trim().length > 0) &&
+    (remote ? chosen.length > 0 && !overCap : true);
   /** Ask the remote which branches exist (the first 60 matching `q`; default and
    *  indexed always ride); a refusal becomes the token step. A search the shown page
    *  cannot answer asks the server again with the query. */
@@ -1529,6 +1557,8 @@ export function AddRepositoryDialog({
         exclude_generated: skipGenerated,
         scip_producer: producer,
         branches: others,
+        // Sent only when filled: an add with no name is taken by every server.
+        ...(cleanName ? { name: cleanName } : {}),
       });
       const n = 1 + (out.also?.length ?? 0);
       const skipped = out.skipped?.length
@@ -1541,10 +1571,13 @@ export function AddRepositoryDialog({
           : out.classification === "restricted" && rule !== "restricted"
             ? "; restricted, as its namespace was"
             : "";
-      toast(
-        `Added ${out.repo} — ${n} branch${n === 1 ? "" : "es"} indexing within two minutes; you maintain them${kept}${skipped}`,
-        "ok",
-      );
+      // With a name, the namespace the index got is said: it is what the name was given for.
+      const line = `Added ${out.repo}${cleanName ? ` as ${out.namespace}` : ""} — ${n} branch${n === 1 ? "" : "es"} indexing within two minutes; you maintain them${kept}${skipped}`;
+      // A server one release behind reads no name and adds the index under the repository's own.
+      if (cleanName && (out.ignored_args ?? []).includes("name")) {
+        const unnamed = `${line}. This server did not take the name ${cleanName}: it is one release behind.`;
+        toast(unnamed, "info", { durationMs: errorToastMs(unnamed) });
+      } else toast(line, "ok");
       onOpenChange(false);
       reset();
       onAdded();
@@ -1829,12 +1862,37 @@ export function AddRepositoryDialog({
             htmlType="button"
             iconLeft={advanced ? "chevron-down" : "chevron-right"}
             aria-expanded={advanced}
-            onClick={() => setAdvanced((v) => !v)}
+            // A name the server would refuse keeps its field on screen: with the section
+            // closed, nothing would show what holds the Add button.
+            onClick={() => setAdvanced((v) => !v || nameRefused)}
           >
             Advanced
           </Button>
           {advanced && (
             <div className="grid sm:grid-cols-2 gap-3">
+              <div className="sm:col-span-2">
+                <TextField
+                  id="add-name"
+                  label="Index name"
+                  value={name}
+                  onChange={(v) => {
+                    setName(v);
+                    setNameDone(false);
+                  }}
+                  onBlur={() => setNameDone(true)}
+                  // Add is unavailable for a refused name, so Enter sends nothing: the rule answers it.
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") setNameDone(true);
+                  }}
+                  placeholder="team-widgets"
+                  {...described("add-name-hint", fieldError("add-name-error", nameRuleShown ? INDEX_NAME_RULE : null))}
+                />
+                <div id="add-name-hint" className="text-xs text-text-muted mt-1">
+                  Each branch's index gets the namespace <Mono>code-&lt;name&gt;</Mono>, or{" "}
+                  <Mono>code-&lt;name&gt;-&lt;branch&gt;</Mono> for a branch other than main or master, cut at 63
+                  characters. Empty means {isPath ? "the name of the checkout's folder" : "the repository's own name"}.
+                </div>
+              </div>
               <div>
                 <TextField
                   id="add-prefixes"
@@ -1923,7 +1981,29 @@ export function AddRepositoryDialog({
   );
 }
 
-function AddBranchDialog({
+/** The `repo` the server gives an entry added by path. No remote is named so, and such an
+ *  entry stores no token. */
+const PATH_REPO = /^local\/[0-9a-f]{10}\/[a-z0-9._-]+$/;
+
+/** What a branch added from the entry `src` takes from it, as the server reads the entry at
+ *  the add: closed to joins where the entry is, open where it is open and not restricted,
+ *  approval otherwise; the entry's restriction; its path rules; and the access token it
+ *  stores. The listing does not say whether an entry stores one, so the text names the
+ *  token on that condition, and not at all for an entry added by path, which has none. */
+function branchTakes(src: CodeRepoSummary): string {
+  const restricted = src.classification === "restricted";
+  const rule =
+    src.join_policy === "closed" ? "closed" : src.join_policy === "open" && !restricted ? "open" : "approval";
+  const held = restricted ? "It is restricted, as this entry is, and takes its" : "It takes this entry's";
+  const more =
+    src.source === "registry" && PATH_REPO.test(src.repo)
+      ? " and its path rules, and is read from the same checkout with no token"
+      : ", its path rules and its access token, if it stores one";
+  return `Same repository, another branch, its own index. ${held} join rule (${rule})${more}; you maintain it.`;
+}
+
+/** Exported for its test. */
+export function AddBranchDialog({
   group,
   onOpenChange,
   onAdded,
@@ -1968,7 +2048,7 @@ function AddBranchDialog({
       open={group !== null}
       onOpenChange={onOpenChange}
       title={`Add a branch of ${group?.repo ?? ""}`}
-      description={`Same repository, another branch, its own index. It inherits the join rule (${group?.restricted ? "restricted" : "open"}), the paths and the token; you maintain it.`}
+      description={src ? branchTakes(src) : undefined}
       className="max-w-[440px] w-full"
     >
       {group && src && (
