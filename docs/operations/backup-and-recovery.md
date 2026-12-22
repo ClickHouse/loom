@@ -1192,8 +1192,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   Without one its entry says `unproven`: the apply leaves the copy's head of
   its key, names the line of the file that holds the entry, and exits 3; delete the key if
   its writer did. When the copy holds no live row of the key, and rows a backup copied
-  before the delete hold its value, it leaves them, names the line and exits 3 too; write
-  the key again and delete it if its writer did, which retires them.
+  before the delete hold its value, it leaves them, names the line and exits 3 too, unless
+  a delete of the key the file proves is as late; write the key again and delete it if its
+  writer did, which retires them. The live search rows of a summary built from the key
+  that the copy holds tombstoned go either way, as that tombstone removed the summary.
   A delete no op call made (the extraction's forget, a procedure's
   supersession), or older than the audit log keeps, is unproven too. A delete of a row stored with no hash is told by the hash of its value;
   once a redaction replaced that value, any such tombstone in a scope with a point refusal
@@ -1464,11 +1466,13 @@ second, a later write's in that second too, and the live search rows of a summar
 from the key that the copy holds tombstoned; the dry run counts them), retires so, within
 the delete's own version and time, what a backup that copied the derived tables before a
 delete and `loom.memory` after a later write of the key holds of the deleted value, and
-keeps that later head and its chunks, retires with a `memory.delete_version` it carries
-over a head older than the version it checked, and with a `memory.delete`, whose head may
-be of a type that writes no chunks, the key's `memory.set` chunks no live head of the copy
-writes, created by the delete's time, which a backup that copied `loom.memory` before the
-removed value was written and the chunks after holds, and scrubs again a version the
+keeps that later head and its chunks (a `memory.delete_version` removed no write after its
+check, which is put back above its tombstone: under a head between the two, the bound is
+that head's version), retires with a `memory.delete_version` it carries over a head older
+than the version it checked, and with a `memory.delete`, whose head may be of a type that
+writes no chunks, the key's `memory.set` chunks no live head of the copy writes, created
+by the delete's time, which a backup that copied `loom.memory` before the removed value
+was written and the chunks after holds, and scrubs again a version the
 copy holds unredacted, or holds scrubbed by a redaction that may not have reached its
 derived rows and no apply has ended since, in place when it is the copy's head (the write
 that replaced it was lost with the restore), read by the head's own mark when the copy

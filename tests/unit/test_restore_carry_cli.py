@@ -1077,10 +1077,11 @@ def test_a_delete_of_a_key_the_copy_holds_no_live_row_of_retires_what_was_derive
 
     key = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-", "memory_key": "k1"}
     first_run = {"namespace": "n", "memory_key": "k1", "first": _iso(AFTER - timedelta(hours=1))}
+    made = {"first": _iso(AFTER - timedelta(hours=1))}  # the chunks' oldest, before the delete
     ch = _copy(
         RecordingCH()
         .on("AS lowest FROM loom.memory_embeddings", [key | v for v in vectors])
-        .on("parent_memory_key AS memory_key", [key | c for c in chunks])
+        .on("parent_memory_key AS memory_key", [key | made | c for c in chunks])
         .on("AS lowest FROM loom.memory_records", [key | {"lowest": 3}])
         .on("FROM loom.procedure_runs", [first_run])
     )
@@ -1133,6 +1134,41 @@ def test_a_key_the_copy_holds_no_row_of_retires_what_each_of_its_deletes_removed
     assert f"v10 at {_iso(later)}: {_NO_KEY}\n" in out
     bound = later.replace(tzinfo=None, microsecond=0)
     assert asked == [(frozenset({"semantic", "procedural"}), 10, bound)]
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_an_unproven_delete_after_a_proven_one_of_its_key_counts_what_it_alone_removed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    left: bool,
+) -> None:
+    """k1 was deleted at version 8, a delete the record proves, written again and deleted
+    at 10, which it does not, and the copy holds no row of it. The first entry retires
+    below its own tombstone; the second counts what its own delete would retire above that,
+    and when the copy holds any it names its line and the apply exits 3."""
+    from server.memory.app import handlers
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def retire(key: Any, kinds: Any, *, version: int, apply: bool, **_: Any) -> bool:
+        asked.append((version, apply))
+        return version == 8 or left
+
+    made = {"first": _iso(AFTER - timedelta(hours=1))}
+    key = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-", "memory_key": "k1"}
+    ch = _copy(RecordingCH().on("parent_memory_key AS memory_key", [key | made]))
+    copy = _Copy(monkeypatch, ch)
+    monkeypatch.setattr(handlers, "retire_headless", retire)
+    proven = _delete(AFTER, "k1", version=8)
+    unproven = _delete(AFTER + timedelta(seconds=5), "k1", version=10) | {"unproven": True}
+    rc = _run(_record(tmp_path, proven, unproven), apply=True, ch=copy.ch)
+    out = capsys.readouterr().out
+    assert rc == (restore_carry.UNCARRIED_EXIT if left else 0), out
+    assert f"v8 at {_iso(AFTER)}: {_RETIRED}\n" in out, out
+    later = next(x for x in out.splitlines() if " v10 at " in x)
+    assert ("not carried: " in later and "line 3 of the record" in later) is left, later
+    assert asked == [(8, True), (10, False)]
 
 
 def test_held_rows_are_skipped_and_a_partly_held_refusal_writes_the_rest(

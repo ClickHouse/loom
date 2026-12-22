@@ -472,10 +472,11 @@ _CARRIED_BY_APPLY = (
     "{keys:Array(Tuple(String, String, String, String, String, String, String))} "
     "GROUP BY event_type, namespace, agent, user_id, session_id, memory_key, pattern_id"
 )
-# Of the keys the copy holds no live row of, those with a live search row, by the oldest's
-# version, and those whose memory.set chunks hold a live row, by its user: a backup that
-# copied loom.memory before a key was written, or the derived tables before its delete and
-# loom.memory after, holds them (`_headless`, `_unheaded`). The columns of
+# Of the keys whose deleted value the copy holds no live row of (`_bound`), those with a
+# live search row, by the oldest's version, and those whose memory.set chunks hold a live
+# row, by its user and the oldest's time: a backup that copied loom.memory before a key
+# was written, or the derived tables before its delete and loom.memory after, holds them
+# (`_headless`, `_later_head`). The columns of
 # each row's versions alike go in PREWHERE, before FINAL: the search rows' sort-key
 # columns, and a chunk's parent key, which its session (`memory.set:<key>`, a sort-key
 # column) names; `tombstoned_at` after it.
@@ -488,10 +489,11 @@ _HEADLESS_VECTORS = (
     "GROUP BY namespace, agent, user_id, session_id, memory_key"
 )
 _HEADLESS_CHUNKS = (
-    "SELECT DISTINCT namespace, parent_memory_key AS memory_key, user_id "
+    "SELECT namespace, parent_memory_key AS memory_key, user_id, min(created_at) AS first "
     "FROM loom.memory_chunks FINAL PREWHERE org = {org:String} "
     "AND (namespace, session_id, parent_memory_key) IN "
-    "{keys:Array(Tuple(String, String, String))} WHERE tombstoned_at IS NULL"
+    "{keys:Array(Tuple(String, String, String))} WHERE tombstoned_at IS NULL "
+    "GROUP BY namespace, memory_key, user_id"
 )
 # And of those keys, the oldest active typed record of each writer, and the first run of
 # each procedure key: what `retire_headless` closes and deletes of a kind's or a
@@ -2671,12 +2673,13 @@ async def _heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
             carried[(org, *(str(r[c]) for c in _CARRIED_KEY))] = as_aware_utc(r["last"])
     bounds = [_bound(run, e, h) for e, h in zip(entries, heads, strict=True)]
     bounded = [(e, b) for e, b in zip(entries, bounds, strict=True) if b is not None]
-    held = await _derived_held(run, bounded)
+    held, stale = await _derived_held(run, bounded)
     return [
         _KeyHead(
             h,
             h is not None and _row_since_tombstone(carried.get(_carry_key(e)), h),
             derived=b if _entry_at(e) in held else None,
+            summarized=(str(e["org"]), str(e["namespace"]), str(e["memory_key"])) in stale,
         )
         for e, h, b in zip(entries, heads, bounds, strict=True)
     ]
@@ -2740,30 +2743,34 @@ def _entry_at(e: dict[str, Any]) -> tuple[Any, ...]:
 
 class _KeyHead(NamedTuple):
     """The copy's head of a delete entry's key (`_heads`): whether an apply finished the
-    entry's carry since the head's tombstone, and, for a value the copy holds no live row
-    of, the bound of its rows the copy may hold (`_bound`), else None."""
+    entry's carry since the head's tombstone; for a value the copy holds no live row of,
+    the bound of its rows the copy may hold (`_bound`), else None; and whether the copy
+    holds a tombstoned summary built from the key with a live search row."""
 
     head: Any
     carried: bool = False
     derived: _Bound | None = None
+    summarized: bool = False
 
 
 async def _derived_held(
     run: _Apply, bounded: list[tuple[dict[str, Any], _Bound]]
-) -> set[tuple[Any, ...]]:
+) -> tuple[set[tuple[Any, ...]], set[tuple[str, str, str]]]:
     """Of the entries of `bounded`, by `_entry_at`, those whose key the copy may hold rows
-    derived from below each one's bound (`_headless`, `_later_head`): a live search row
-    below its version, a live memory.set chunk of its user or of none, an active typed
-    record of its writer below its version, a procedure's run by its time, the last two
-    read only for a kind's key or a procedure's, by the types of the rows its deletes
-    removed, or a live search row of a summary built from the key that the copy holds
-    tombstoned. `retire_headless` reads each again, by the key's types."""
+    derived from within each one's bound (`_headless`, `_later_head`): a live search row
+    below its version, a live memory.set chunk of its user or of none made by its time, an
+    active typed record of its writer below its version, a procedure's run by its time,
+    the last two read only for a kind's key or a procedure's, by the types of the rows its
+    deletes removed, or a live search row of a summary built from the key that the copy
+    holds tombstoned; and the (org, namespace, key) of those last (`_stale_summaries`).
+    `retire_headless` reads each again, by the key's types."""
     from server.core.repo_base import query_all_sliced
     from server.memory.domain.memory_types import KIND_TYPES
     from server.memory.domain.set_chunk_session import set_chunk_session_id
     from server.memory.store.rows import identity_key
 
     held: set[tuple[Any, ...]] = set()
+    stale: set[tuple[str, str, str]] = set()
     by_org: dict[str, list[tuple[dict[str, Any], _Bound]]] = {}
     for e, b in bounded:
         by_org.setdefault(str(e["org"]), []).append((e, b))
@@ -2776,7 +2783,9 @@ async def _derived_held(
         sessions = sorted({(k[0], set_chunk_session_id(k[4]), k[4]) for k in keys})
         params = {"org": org, "keys": sessions}
         chunked = {
-            (str(r["namespace"]), str(r["memory_key"]), str(r["user_id"]))
+            (str(r["namespace"]), str(r["memory_key"]), str(r["user_id"])): to_naive_utc(
+                _at(r["first"])
+            )
             for r in await query_all_sliced(run.ch, _HEADLESS_CHUNKS, params, "keys")
         }
         kinds = [e for e, b in part if b.types & KIND_TYPES]
@@ -2794,17 +2803,19 @@ async def _derived_held(
             for r in await query_all_sliced(run.ch, _HEADLESS_RUNS, params, "keys"):
                 ran[(str(r["namespace"]), str(r["memory_key"]))] = to_naive_utc(_at(r["first"]))
         summarized = await _stale_summaries(run, org, {(k[0], k[4]) for k in keys})
+        stale |= {(org, *source) for source in summarized}
         for e, b in part:
             key = identity_key(e)
             ns, user, memory_key = key[1], key[3], key[5]
             below = key in lowest and lowest[key] < b.version
-            chunks = any((ns, memory_key, u) in chunked for u in ("-", user or "-"))
+            made = (chunked.get((ns, memory_key, u)) for u in ("-", user or "-"))
+            chunks = any(first is not None and first <= b.before for first in made)
             records = bool(b.types & KIND_TYPES) and recorded.get(key, b.version) < b.version
             first = ran.get((ns, memory_key))
             runs = "procedural" in b.types and first is not None and first <= b.before
             if below or chunks or records or runs or (ns, memory_key) in summarized:
                 held.add(_entry_at(e))
-    return held
+    return held, stale
 
 
 async def _stale_summaries(
@@ -2879,8 +2890,8 @@ def _newest_deletes(path: Path) -> dict[tuple[str, ...], tuple[int, int | None]]
 def _deletes_of_keys(path: Path) -> dict[tuple[str, ...], tuple[datetime, frozenset[str]]]:
     """The time of the record's last delete of each key it proves, as naive UTC, and the
     types of the rows its deletes removed: what a delete of a key the copy holds no live
-    row of retires is bounded by them (`_headless`), and the chunks a carried delete
-    retires of a value the copy lacks by the time (`_carried`)."""
+    row of retires is bounded by them (`_bound`), and the chunks a carried delete retires
+    of a value the copy lacks by the time (`_carried`)."""
     from server.memory.store.rows import identity_key
 
     deleted: dict[tuple[str, ...], tuple[datetime, frozenset[str]]] = {}
@@ -2970,21 +2981,23 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
     from server.memory.domain import lock
     from server.memory.store.rows import identity_key
 
-    head, carried, derived = held
+    head, carried, derived, summarized = held
     if head is None:
-        return await _headless(run, e, derived=derived)
+        return await _headless(run, e, derived=derived, summarized=summarized)
     if identity_key(e) in run.failed_keys:  # its head may have moved since the batch's read
         return "failed: an earlier entry of the key failed; run again"
-    if identity_key(e) in run.tombstoned:
+    # An unproven entry's bound is above every delete of the key the record proves
+    # (`_bound`): what an earlier one of them retired leaves its rows to count.
+    if identity_key(e) in run.tombstoned and not (e.get("unproven") and derived is not None):
         return "skipped: deleted in the copy"
     if head.tombstoned_at is not None:
         if not _record_tombstone(run, e, head):  # the store's
-            return await _headless(run, e, derived=derived, deleted=True)
+            return await _headless(run, e, derived=derived, summarized=summarized, deleted=True)
         if carried or not _own_tombstone(run, e, head):
             return "skipped: deleted in the copy"
         return await _carried(run, e, head, finish=True)
     if int(head.version) > _removed(e):
-        return await _later_head(run, e, head, derived)
+        return await _later_head(run, e, head, derived, summarized)
     if e.get("unproven"):
         newest = run.newest.get(identity_key(e))
         if newest is not None and _removed({"version": newest[0], "checked": newest[1]}) >= int(
@@ -3004,7 +3017,12 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
 
 
 async def _headless(
-    run: _Apply, e: dict[str, Any], *, derived: _Bound | None, deleted: bool = False
+    run: _Apply,
+    e: dict[str, Any],
+    *,
+    derived: _Bound | None,
+    summarized: bool = False,
+    deleted: bool = False,
 ) -> str:
     """A delete of a key the copy holds no live row of (`_unheaded`): what a backup that
     copied loom.memory before the key was written holds derived from it, or, under a
@@ -3015,7 +3033,9 @@ async def _headless(
     batch's read found any may be held (`derived`). Once a key: a later entry of it finds
     that done, in the dry run as in the apply. An entry the record does not prove leaves
     them, as it leaves a head: it counts those its own delete would retire and, when the
-    copy holds any, names its line for the operator to carry."""
+    copy holds any, names its line for the operator to carry. A summary built from the key
+    that the copy holds tombstoned is removed whatever removed the key: its live search
+    rows go either way (`summarized`)."""
     import server.memory.store as memory_repo
     from server.memory.app import handlers
     from server.memory.store.rows import identity_key
@@ -3024,9 +3044,9 @@ async def _headless(
     left = "skipped: deleted in the copy" if deleted else "skipped: the copy does not hold the key"
     if key in run.failed_keys:
         return "failed: an earlier entry of the key failed; run again"
-    if derived is None or key in run.tombstoned:
-        return left
     unproven = bool(e.get("unproven"))
+    if derived is None or (key in run.tombstoned and not unproven):
+        return left
     found = await handlers.retire_headless(
         key,
         derived.types,
@@ -3034,23 +3054,23 @@ async def _headless(
         before=derived.before,
         checked=derived.checked,
         apply=run.apply and not unproven,
-        summaries=not unproven,
+        summaries=summarized and not unproven,
     )
     if unproven:
-        # A summary the copy holds tombstoned is removed whatever removed the key.
-        summarized = await memory_repo.retire_tombstoned_dependents(
+        retired = summarized and await memory_repo.retire_tombstoned_dependents(
             key[0], key[1], key[5], ch=run.ch, apply=run.apply
         )
+        done = f"{ISSUED if run.apply else WOULD}, {_SUMMARY_ROWS}" if retired else ""
         if not found:
-            done = f"{ISSUED if run.apply else WOULD}, {_SUMMARY_ROWS}"
-            return done if summarized else left
+            return done or left
         run.deletes_left.add(key)
         line = run.lines[_entry_at(e)]
+        also = f"; {done}" if done else ""
         return (
             "not carried: no mark and no call of its writer's in the store's audit log proves "
             "it a delete, and an expiry or a supersession keeps a value another key's delete "
             "refused: the rows derived from the key are left; if its writer deleted it, "
-            f"write the key again and delete it, line {line} of the record names it"
+            f"write the key again and delete it, line {line} of the record names it{also}"
         )
     run.tombstoned.add(key)
     if not found:
@@ -3058,7 +3078,9 @@ async def _headless(
     return f"{ISSUED if run.apply else WOULD}, {_DELETED_ROWS if deleted else _DERIVED_ROWS}"
 
 
-async def _later_head(run: _Apply, e: dict[str, Any], head: Any, derived: _Bound | None) -> str:
+async def _later_head(
+    run: _Apply, e: dict[str, Any], head: Any, derived: _Bound | None, summarized: bool
+) -> str:
     """A delete of a key whose live head in the copy is a later write: the head stays, as
     the delete never removed it, and what a backup that copied the derived tables before
     the delete and loom.memory after holds of the value it removed is retired within the
@@ -3078,6 +3100,7 @@ async def _later_head(run: _Apply, e: dict[str, Any], head: Any, derived: _Bound
         checked=derived.checked,
         apply=run.apply,
         head=head,
+        summaries=summarized,
     )
     if not found:
         return later
