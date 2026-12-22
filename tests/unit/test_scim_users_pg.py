@@ -69,6 +69,8 @@ class _Postgres:
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         for name in ("fetch", "fetchrow", "fetchval", "execute"):
             monkeypatch.setattr(pg, name, getattr(self, name))
+        # The upsert commits in a transaction of its own: recorded as its one statement.
+        monkeypatch.setattr(pg, "fetchrow_in_transaction", self.fetchrow)
 
     def _answer(self, sql: str, args: tuple[Any, ...]) -> Any:
         self.sent.append((sql, args))

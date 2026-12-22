@@ -110,7 +110,7 @@ async def upsert(row: dict[str, Any]) -> None:
     await mode_steps.ready(STEP)
     values = refuse(row)
     updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in _WRITTEN[2:])
-    await pg.execute(
+    await pg.execute_in_transaction(
         f"INSERT INTO loom.service_accounts ({', '.join(_WRITTEN)}) "
         f"VALUES ({', '.join(f'${i}' for i in range(1, len(_WRITTEN) + 1))}) "
         f"ON CONFLICT (org, name) DO UPDATE SET {updates}",
@@ -121,7 +121,7 @@ async def upsert(row: dict[str, Any]) -> None:
 async def revoke(org: str, name: str, *, revoked_at: datetime, revoked_by: str) -> None:
     """Mark the row of `name` revoked, in place; one revoked already keeps its revocation."""
     await mode_steps.ready(STEP)
-    await pg.execute(
+    await pg.execute_in_transaction(
         "UPDATE loom.service_accounts SET revoked_at = $3, revoked_by = $4 "
         "WHERE org = $1 AND name = $2 AND revoked_at IS NULL",
         org,
@@ -133,7 +133,7 @@ async def revoke(org: str, name: str, *, revoked_at: datetime, revoked_by: str) 
 
 async def set_lineage(org: str, name: str, lineage: list[str]) -> None:
     await mode_steps.ready(STEP)
-    await pg.execute(
+    await pg.execute_in_transaction(
         "UPDATE loom.service_accounts SET lineage = $3 WHERE org = $1 AND name = $2",
         org,
         name,

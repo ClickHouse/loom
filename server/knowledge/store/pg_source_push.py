@@ -57,7 +57,7 @@ async def put(row: Mapping[str, Any]) -> None:
     names = ", ".join(COLUMNS)
     values = ", ".join(f"${n}" for n in range(1, len(COLUMNS) + 1))
     updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in COLUMNS[4:])
-    await pg.execute(
+    await pg.execute_in_transaction(
         f"INSERT INTO {TABLE} ({names}, source_class, updated_at) "
         f"VALUES ({values}, 'derived', now()) ON CONFLICT (org, namespace, source_id) "
         f"DO UPDATE SET name = EXCLUDED.name, {updates}, updated_at = EXCLUDED.updated_at",

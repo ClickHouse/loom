@@ -682,6 +682,7 @@ async def test_a_name_postgres_cannot_store_has_no_state_and_sends_nothing(
 
     monkeypatch.setattr(pg, "fetch", record)
     monkeypatch.setattr(pg, "execute", record)
+    monkeypatch.setattr(pg, "execute_in_transaction", record)
     bad = "a\x00b"
     assert await pg_state.read_state(bad) == []
     assert await pg_state.org_build_states(bad) == []

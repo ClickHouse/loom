@@ -74,7 +74,7 @@ async def record_root(kid: str, record: str, *, force: bool) -> None:
     `force`). A retired root stays retired: only the record changes, and its created_at,
     which says since when that root is the deployment's (`loom secrets reseal` counts the
     sessions sealed before it)."""
-    await pg.execute(
+    await pg.execute_in_transaction(
         "INSERT INTO loom.signing_keys (kid, algorithm, sealed_key, activate_at) "
         "VALUES ($1, 'HS256', $2, 'epoch') "
         "ON CONFLICT (kid) DO UPDATE SET sealed_key = EXCLUDED.sealed_key, "
@@ -89,7 +89,7 @@ async def record_root(kid: str, record: str, *, force: bool) -> None:
 
 async def insert(row: dict[str, Any]) -> None:
     """A rotation's new key."""
-    await pg.execute(
+    await pg.execute_in_transaction(
         f"INSERT INTO loom.signing_keys ({_COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6, $7)",
         row["kid"],
         row["algorithm"],
@@ -104,7 +104,7 @@ async def insert(row: dict[str, Any]) -> None:
 async def retire(kid: str, at: datetime, *, root_record: str) -> None:
     """Set the retired_at of `kid` to `at` in place. Only the root's kid can have no row;
     the row a retire writes for it then holds `root_record`."""
-    await pg.execute(
+    await pg.execute_in_transaction(
         "INSERT INTO loom.signing_keys (kid, algorithm, sealed_key, activate_at, retired_at) "
         "VALUES ($1, 'HS256', $2, 'epoch', $3) "
         "ON CONFLICT (kid) DO UPDATE SET retired_at = EXCLUDED.retired_at",

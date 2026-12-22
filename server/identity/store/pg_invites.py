@@ -73,7 +73,7 @@ async def put(invite: Invite) -> None:
     """Write the invitation's state in place of the one its key held. Called under the
     invitation's claim."""
     await mode_steps.ready(STEP)
-    await pg.execute(_UPSERT, *refuse(invite))
+    await pg.execute_in_transaction(_UPSERT, *refuse(invite))
 
 
 async def get(org: str, namespace: str, invite_id: str) -> Invite | None:

@@ -3276,12 +3276,13 @@ A statement sent outside a transaction commits on its own. When its commit's ans
 cannot tell it from a statement that never ran, and the call answers 503
 `POSTGRES_UNAVAILABLE` with `outcome_unknown: false`. That suits what a failover may lose:
 a lease, a claim, the state of a job or a delivery, a counter, a cursor, a sweep's
-deletion. A write in a transaction (`pg.transaction()`, or `pg.execute_in_transaction` for
-one statement) answers a lost commit with `outcome_unknown: true`, and so does one whose
+deletion. A write in a transaction (`pg.transaction()`, or for one statement
+`pg.execute_in_transaction`, `pg.fetchrow_in_transaction` or `pg.fetchval_in_transaction`)
+answers a lost commit with `outcome_unknown: true`, and so does one whose
 claim's bound cut the commit's wait (`leases.holding`, `leases.holding_all`): that 503 is
 `BACKEND_UNAVAILABLE`. An op that answers a claim's expiry with an error of its own
-carries that error's fields instead. Some writes a failover must not lose are sent alone too, among them a
-signing key, a service account, a governance record and the OAuth store's rows: for those,
+carries that error's fields instead. Some writes a failover must not lose are sent alone
+too, among them an erasure's ledger row and a document original's catalog row: for those,
 `outcome_unknown: false` does not say that nothing was written.
 
 The settings an org's admin writes commit in a transaction: `org.sso.set`, `org.sso.delete`,
@@ -3309,6 +3310,41 @@ with the same idempotency key too, and a call that answers writes its audit row.
 - `org.scim.issue` keeps no replay and issues another token at each call, so the first one
   may be live though nobody was shown it, and no audit row names it. Its error carries that
   token's `token_id`: revoke it with `org.scim.revoke`, then issue again.
+
+A credential, a grant, a record or a registration written as one statement commits in a
+transaction too: a signing key, a revocation, a service account token, a provisioned user,
+the OAuth store's clients, refresh grants and owed revocations, an org admin's grant and
+revocation, the cell's record that it holds an org, a control-state row, a governance record
+written outside its change's transaction, a namespace's vector search method, a namespace
+invite, a namespace's mirrors, a source's registration, exclusions, push registration and
+crawl approvals, and a record schema. The op behind one answers a lost commit with 503
+`POSTGRES_UNAVAILABLE` and `outcome_unknown: true`. Read what the op writes and send the call
+again: most of them write the same row in place, or find it and write nothing. These do not:
+
+- `loom signing-key rotate` makes a new key at each run, so a rotation whose first run landed
+  leaves two. `loom signing-key list` shows both, and `loom signing-key retire` retires one.
+- `grants.invite` makes a new invitation at each call. The first one stays open, with a link
+  nobody was sent, until `grants.cancel_invite` closes it; `grants.list_invites` shows it.
+- A token name whose row landed is taken: `/v1/me/service_accounts.create` answers 409
+  `TOKEN_NAME_TAKEN` for it. Revoke that token, or create one under another name. A create
+  that names no token makes a second one.
+- `knowledge.source.add` answers 422 `SOURCE_EXISTS` once the source landed, and
+  `knowledge.source.push_confirm` answers 422 once the setup it confirms is active.
+- `loom revoke-token` says that the revocation may be recorded; run again, it finds the
+  revocation or writes it.
+
+Four paths answer in their own form, so the flag is not on the wire:
+
+- The OAuth token endpoint answers `temporarily_unavailable` for any failure and puts the
+  spent code, device grant or refresh token back. The client's retry mints another token; a
+  grant that landed names a token nobody was shown, and expires.
+- The SCIM routes answer SCIM's 503. A create sent again answers 409 once the user landed,
+  an update finds the row as sent and writes nothing, and a delete answers 404.
+- The tenancy check answers 503 `BACKEND_UNAVAILABLE` (operation `tenancy`) with
+  `outcome_unknown: false`: the call it gates did not run. The retry reads the cell's row.
+- A governance record written before its change answers 503 `BACKEND_UNAVAILABLE`
+  (`reason: "governance_outbox_unavailable"`) with `outcome_unknown: false`: the change was
+  not made. A record that landed for it restricts at a restore, and nothing else.
 
 ## No impact between modes
 
@@ -3564,8 +3600,11 @@ authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
    (the `control_state` migration in `schemas/pg_migrations`) written by
    `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3`, imported only under `pg.enabled()`.
 
-A write checks the write deadline once before its statement, and `mutate` calls `before_write`
-(a seeder's entry lease) once before each write.
+A write checks the write deadline before its statement, and `mutate` calls `before_write`
+(a seeder's entry lease) once before each write. A Postgres write commits in a transaction of
+its own, so a commit whose answer was lost raises 503 `POSTGRES_UNAVAILABLE` with
+`outcome_unknown: true`: the change may be in the key, and a `mutate` run again decides from
+the key as it is.
 
 `tests/integration/test_control_state_live_ch.py` holds every backend to the same promises and
 races two writers on each. A deployment that moves from the ClickHouse authority to Postgres

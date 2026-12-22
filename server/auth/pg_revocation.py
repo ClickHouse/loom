@@ -194,7 +194,7 @@ async def write(
     stored as the write's time, so the sweep keeps each row `KEPT_DAYS` past its write and
     a delta can tell it swept from lost (`swept`)."""
     kind, stored = split(key)
-    row = await pg.fetchrow(
+    row = await pg.fetchrow_in_transaction(
         f"{NEXT_SEQ}INSERT INTO loom.revoked_tokens AS r ({_COLUMNS}, folded, seq) "
         "VALUES ($1, $2, clock_timestamp(), GREATEST($3::timestamptz, clock_timestamp()), "
         "$4, $5, $6, "

@@ -14,7 +14,8 @@ revoked in their token lists, freeing their names, as a SCIM deactivation does
 
 `record` writes the revocation (or finds one that already covers it) and
 `finish` counts and marks what it ends and audits it: a failure in `record`
-wrote nothing, one in `finish` left the revocation in force.
+wrote nothing unless its error says `outcome_unknown`, one in `finish` left the
+revocation in force.
 """
 
 from __future__ import annotations
@@ -96,8 +97,10 @@ async def record(
     `cutoff`), on the cutoff key beside it, unless that key already holds a
     later cutoff. The subject's own row is never touched by a cutoff, so an
     outright revocation stays, a time-boxed one until it lapses. Returns the row
-    in force for the request and whether it was there already. Raises, having
-    written nothing that lands, when the revocation cannot be written."""
+    in force for the request and whether it was there already. Raises when the
+    revocation cannot be written: nothing was written, unless the error says
+    `outcome_unknown` (a commit whose answer was lost), and then a second call
+    finds the row or writes it."""
     subject = subject.strip()  # as `revocation.revoke` keys it
     if at is not None:
         return await revocation.record_cutoff(

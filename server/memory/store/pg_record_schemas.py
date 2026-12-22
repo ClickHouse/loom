@@ -140,13 +140,14 @@ async def by_name(org: str, namespace: str, name: str) -> dict[str, Any] | None:
 async def register(schema: Mapping[str, Any], fields: Sequence[Mapping[str, Any]]) -> None:
     """Make `schema` with `fields` the schema of its name."""
     _refuse_unstorable(schema)
-    await pg.execute(_REGISTER, *_values(schema, fields, _WRITTEN))
+    await pg.execute_in_transaction(_REGISTER, *_values(schema, fields, _WRITTEN))
 
 
 async def propose(schema: Mapping[str, Any], fields: Sequence[Mapping[str, Any]]) -> bool:
     """`register`, unless an active schema holds the name: whether it wrote."""
     _refuse_unstorable(schema)
-    return await pg.fetchval(_PROPOSE, *_values(schema, fields, _WRITTEN)) is not None
+    wrote = await pg.fetchval_in_transaction(_PROPOSE, *_values(schema, fields, _WRITTEN))
+    return wrote is not None
 
 
 async def approve(
@@ -154,7 +155,7 @@ async def approve(
 ) -> bool:
     """Set the name's schema to `status`, stamped by `created_by`: whether it has one."""
     _refuse_unstorable({"org": org, "namespace": namespace, "name": name})
-    found = await pg.fetchval(
+    found = await pg.fetchval_in_transaction(
         _APPROVE, org, namespace, name, status, version, json.dumps(created_by)
     )
     return found is not None

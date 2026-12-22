@@ -1097,6 +1097,7 @@ def _recording_cell(monkeypatch: pytest.MonkeyPatch) -> set[str]:
     monkeypatch.setattr(cell, "mode", lambda: "recording")
     monkeypatch.setattr(cell_router, "directory_answer", AsyncMock(return_value="attaching"))
     monkeypatch.setattr(pg, "fetchval", _fetchval)
+    monkeypatch.setattr(pg, "fetchval_in_transaction", _fetchval)
     return recorded
 
 

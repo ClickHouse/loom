@@ -267,7 +267,7 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
         await _require_attaching(org)
         try:
             # Recorded now, or by another process a moment ago (the insert then conflicts).
-            if await pg.fetchval(_RECORD, org) or await pg.fetchval(_HOLDS, org):
+            if await pg.fetchval_in_transaction(_RECORD, org) or await pg.fetchval(_HOLDS, org):
                 _held.add(org)
                 return
         except Exception as e:  # re-raised as 503: an unread tenancy refuses, never serves
@@ -300,14 +300,14 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
             operation="placement",
         )
     try:
-        await pg.execute(TENANCY_ADD, org)
+        await pg.execute_in_transaction(TENANCY_ADD, org)
     except TenancyRefusedError:
         raise  # the `loom.tenancy` guard: this process's sessions lost the marker; no retry
     except Exception as e:  # re-raised as 503: the placement stands; the row lands on retry
-        log.warning("tenancy: %s placed here, row unwritten: %s", log_value(org), log_value(e))
+        log.warning("tenancy: %s placed here, row unconfirmed: %s", log_value(org), log_value(e))
         raise BackendUnavailableError(
-            f"org {quoted_name(org)} is placed in this cell but its row is not written yet: "
-            f"{caller_text(e)}",
+            f"org {quoted_name(org)} is placed in this cell but its row is not confirmed "
+            f"written yet: {caller_text(e)}",
             operation="tenancy",
         ) from e
     _held.add(org)

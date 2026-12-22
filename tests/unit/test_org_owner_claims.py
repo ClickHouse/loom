@@ -915,6 +915,23 @@ async def test_an_idp_bind_whose_grant_fails_says_the_claim_is_spent_and_revokes
     assert revoked == [] and cell_writes.events == []
 
 
+async def test_an_idp_bind_whose_grants_commit_answer_was_lost_says_it_may_be_in_force(
+    directory: _Directory,
+    cell_writes: _Cell,
+    identities: _Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _grant(org: str, subject: str) -> None:
+        raise pg.PostgresUnavailableError("the commit's answer was lost", outcome_unknown=True)
+
+    monkeypatch.setattr(org_admins, "grant", _grant)
+    identities.add("acme", _base(), "owner@x.com")
+    page = await _idp_redeem(directory)
+    assert page.status_code == 503 and b"you may be the org's admin" in page.body
+    assert b"not made the org's admin" not in page.body
+    assert "/claimed" in directory.calls and cell_writes.events == []
+
+
 @pytest.mark.parametrize("why", ["revoked", "scim", "reserved_handle"])
 async def test_an_idp_redeem_refuses_an_sso_account_that_cannot_sign_in(
     directory: _Directory, cell_writes: _Cell, identities: _Accounts, why: str
@@ -2364,15 +2381,20 @@ async def test_on_a_cell_an_admin_write_is_one_postgres_statement_and_takes_no_l
     async def _execute(sql: str, *args: Any) -> None:
         sent.append(sql)
 
-    async def _fetchval(sql: str, *args: Any) -> datetime:
-        sent.append(sql)
-        return datetime.now(UTC)
+    class _Conn:
+        async def fetchval(self, sql: str, *args: Any) -> datetime:
+            sent.append(sql)
+            return datetime.now(UTC)
+
+    @contextlib.asynccontextmanager
+    async def _transaction() -> AsyncIterator[_Conn]:
+        yield _Conn()
 
     def _none(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("no lease and no ClickHouse statement on a cell")
 
-    monkeypatch.setattr(pg, "execute", _execute)
-    monkeypatch.setattr(pg, "fetchval", _fetchval)
+    monkeypatch.setattr(pg, "execute_in_transaction", _execute)
+    monkeypatch.setattr(pg, "transaction", _transaction)
     monkeypatch.setattr(leases, "holding", _none)
     monkeypatch.setattr(org_admins, "get_client", _none)
     await org_admins.grant("acme", "ann")

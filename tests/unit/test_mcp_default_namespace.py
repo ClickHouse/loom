@@ -1294,6 +1294,7 @@ def test_a_refused_platform_admins_default_records_no_org_on_a_recording_cell(
         cell_router, "directory_answer", AsyncMock(return_value=cell_router.ATTACHING)
     )
     monkeypatch.setattr(pg, "fetchval", _fetchval)
+    monkeypatch.setattr(pg, "fetchval_in_transaction", _fetchval)
     monkeypatch.setattr(scim, "refuses_auth", _deactivated)
     _grants(monkeypatch, {"team": 2})
     _inputs["kinds"].update({"team": "memory"})
