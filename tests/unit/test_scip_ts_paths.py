@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
 
 
@@ -69,6 +71,32 @@ def test_the_converter_maps_packages_through_the_shared_list(tmp_path: Path) -> 
         "web": "web",
     }
     assert conv.ts_package_dirs(None) == {} and conv.ts_package_dirs(tmp_path / "no") == {}
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        b'{ // a fixture\n  "name": "@x/lib",\n}\n',
+        b'\xef\xbb\xbf{"name": "@x/lib"}',
+        b"\xff\xfe" + '{"name": "@x/lib"}'.encode("utf-16-le"),
+        b'{"name": "@x/lib", "weight": NaN}',
+    ],
+    ids=["jsonc", "utf8-byte-order-mark", "utf16-byte-order-mark", "nan"],
+)
+def test_the_converter_reads_a_package_json_as_scip_typescript_does(
+    tmp_path: Path, fixture: bytes
+) -> None:
+    """scip-typescript names a file's package by the nearest `package.json`, parsed as
+    strict JSON from its text as UTF-8 (`Packages.symbol`, `JSON.parse`), and gives a file
+    under one that fails, as one with a comment, a trailing comma, a byte order mark or
+    `NaN` does, the anonymous package. So `packages/lib/__fixtures__/package.json`, which
+    names `@x/lib` too and comes first in path order, maps no name, and `@x/lib` maps to
+    `packages/lib`."""
+    lib = tmp_path / "packages" / "lib"
+    (lib / "__fixtures__").mkdir(parents=True)
+    (lib / "package.json").write_text(json.dumps({"name": "@x/lib"}))
+    (lib / "__fixtures__" / "package.json").write_bytes(fixture)
+    assert _load("scip_to_delta").ts_package_dirs(tmp_path) == {"@x/lib": "packages/lib"}
 
 
 def _proc(root: Path, *flags: str, timeout: float | None = None):

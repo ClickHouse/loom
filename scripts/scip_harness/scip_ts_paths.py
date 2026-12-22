@@ -34,9 +34,9 @@ import json
 import os
 import re
 import sys
-from collections.abc import Container, Iterable, Iterator
+from collections.abc import Callable, Container, Iterable, Iterator
 from pathlib import Path
-from typing import Any, NamedTuple, Protocol
+from typing import Any, NamedTuple, NoReturn, Protocol
 
 _BUILD_DIRS = ("dist", "build", "lib", "out", "esm", "cjs")
 _SRC_EXTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
@@ -131,20 +131,42 @@ def manifest(data: bytes) -> Any:
     return _jsonc(decoded(data))
 
 
-def workspace_packages(root: Path) -> list[tuple[str, Path, dict]]:
+def indexed_manifest(data: bytes) -> Any:
+    """A `package.json`'s bytes as scip-typescript reads them to name the package of the
+    files below it (`Packages.symbol`): their text as UTF-8, a byte that is none read as
+    U+FFFD and a byte order mark kept, parsed as strict JSON (`JSON.parse`), which a byte
+    order mark, a comment, a trailing comma or `NaN` fails; None where it fails, where
+    scip-typescript gives those files the anonymous package."""
+    try:
+        return json.loads(data.decode("utf-8", "replace"), parse_constant=_no_constant)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _no_constant(name: str) -> NoReturn:
+    raise ValueError(f"{name} is no JSON")
+
+
+def workspace_packages(
+    root: Path, read: Callable[[bytes], Any] = manifest
+) -> list[tuple[str, Path, dict]]:
     """(name, directory, package.json) for every named package.json under
     `root` outside node_modules and dot-directories, sorted by path so every
-    run sees the packages in the same order. The converter maps symbols to
-    directories through the same list."""
-    return [package for package in package_scopes(root) if package[0]]
+    run sees the packages in the same order (`package_scopes`, each read by `read`).
+    The converter maps symbols to directories through the same list, each manifest read
+    as scip-typescript reads it (`indexed_manifest`)."""
+    return [package for package in package_scopes(root, read) if package[0]]
 
 
-def package_scopes(root: Path) -> list[tuple[str, Path, dict]]:
+def package_scopes(
+    root: Path, read: Callable[[bytes], Any] = manifest
+) -> list[tuple[str, Path, dict]]:
     """(name, directory, package.json) for every package.json under `root` outside
     node_modules and dot-directories that holds an object, its name "" where it names
     none, sorted by path: the package scopes the compiler finds a file's nearest
     `package.json` in, whose `imports` a `#` import resolves by, named or not. Each is
-    read as the compiler decodes it (`manifest`), past a byte order mark."""
+    read by `read`, by default as the compiler reads it (`manifest`), past a byte order
+    mark."""
     found = []
     for top, dirs, files in os.walk(root):
         # the walk does not go into what the list leaves out
@@ -154,7 +176,7 @@ def package_scopes(root: Path) -> list[tuple[str, Path, dict]]:
     out = []
     for pj in sorted(found):
         try:
-            data = manifest(pj.read_bytes())
+            data = read(pj.read_bytes())
         except OSError:
             continue
         if isinstance(data, dict):
