@@ -4,9 +4,10 @@ embedded, on an entry the path add did not name by its path, on a first index th
 in an error or never ends, on a search, a definition or a caller that is not the
 fixture's, on a server that does not say its outbound host check is enforced, on a
 refused call counted before the check's own, on a webhook that is not refused and on a
-Health or a ledger that counts more or less than that one call. Its `op` sends again
-only what the server calls retryable, and its stop reaches a server that leads a
-session of its own."""
+Health or a ledger that counts more or less than that one call, and on a process that
+kept another group or may gain a privilege. Its `op` sends again only what the server
+calls retryable, and its stop reaches a server that leads a session of its own, waits
+for it within a bound and names one that survives."""
 
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from scripts.gates import no_network_smoke as smoke
+from server.cli import lite
 from server.observability import egress
 from server.settings import ENDPOINT_SETTINGS, Settings
 from tests.unit.clock_fake import ManualClock
@@ -59,9 +61,9 @@ def server(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> dict[str, Any
     body, a status and a text, or a list of those for its successive calls. `health` and
     `ledger` are the successive reads of Health's unlisted-host sentences and of the
     ledger's rows; a read of Health that is an exception is not answered, and one that
-    is a number is answered with that status. The last of a
-    list is repeated. `asked` names each call, and `clickhouse` holds the address the
-    ledger was last read at. A case changes one answer."""
+    is a number is answered with that status. The last of a list is repeated. `asked`
+    names each call, and `clickhouse` holds the address the ledger was last read at. A
+    case changes one answer."""
     state: dict[str, Any] = {
         "memory.search": {"results": [{"memory_key": "deploys"}, {"memory_key": "harbour"}]},
         "knowledge.add": dict(smoke.EMBEDDER),
@@ -106,8 +108,11 @@ def server(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> dict[str, Any
     return state
 
 
-def check(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, launcher: str = "source") -> None:
-    """`main` against the fixture's server: nothing is started and no repository is made."""
+def check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, launcher: str = "source", *fence: str
+) -> None:
+    """`main` against the fixture's server, whose process id is 1: nothing is started
+    and no repository is made. `fence` is the flag of a run inside the fence."""
 
     @contextlib.contextmanager
     def served(*_: Any) -> Iterator[tuple[str, int]]:
@@ -116,7 +121,8 @@ def check(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, launcher: str = "sour
     monkeypatch.setattr(smoke, "served", served)
     monkeypatch.setattr(smoke, "fixture", lambda src: src / "fixture")
     work = ["--work", str(tmp_path / "work"), "--models", str(tmp_path)]
-    monkeypatch.setattr(sys, "argv", ["no_network_smoke.py", "--server", launcher, *work])
+    argv = ["no_network_smoke.py", "--server", launcher, *work, *fence]
+    monkeypatch.setattr(sys, "argv", argv)
     smoke.main()
 
 
@@ -398,59 +404,119 @@ def test_op_fails_at_once_on_an_answer_the_server_does_not_call_retryable(
 
 
 @pytest.mark.parametrize(
-    ("gids", "passes"),
-    [
-        ("1001\t1001\t1001\t1001", True),
-        ("1000\t1001\t1001\t1001", False),
-        ("1001\t1000\t1001\t1001", False),
-        ("1001\t1001\t1000\t1001", False),
-        ("1001\t1001\t1001\t1000", False),
-    ],
-    ids=["all four", "real", "effective", "saved", "file system"],
+    ("fence", "read"),
+    [(("--fence-gid", "1001"), [(1001, os.getpid()), (1001, 1)]), ((), [])],
+    ids=["inside the fence", "outside it, the flag left out"],
 )
-def test_a_process_is_in_the_fenced_group_only_with_all_four_of_its_group_ids(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, gids: str, passes: bool
+def test_a_run_inside_the_fence_reads_the_status_of_its_own_process_and_of_the_server(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    server: dict[str, Any],
+    fence: tuple[str, ...],
+    read: list[tuple[int, int]],
 ) -> None:
-    """A process that kept another saved group could take it back."""
+    statuses: list[tuple[int, int]] = []
+    monkeypatch.setattr(smoke, "in_group", lambda gid, pid: statuses.append((gid, pid)))
+    check(monkeypatch, tmp_path, "source", *fence)
+    assert statuses == read
+
+
+@pytest.mark.parametrize("outside", [os.getpid(), 1], ids=["the script", "the server"])
+def test_a_process_outside_the_fence_fails_the_check_before_anything_is_started_or_written(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server: dict[str, Any], outside: int
+) -> None:
+    def in_group(gid: int, pid: int) -> None:
+        assert pid != outside, f"process {pid} is outside the fence"
+
+    monkeypatch.setattr(smoke, "in_group", in_group)
+    with pytest.raises(AssertionError, match=f"process {outside} is outside the fence"):
+        check(monkeypatch, tmp_path, "source", "--fence-gid", "1001")
+    # The script's own process is read before the run makes its directory, the server's
+    # before the first write.
+    assert (tmp_path / "work").exists() == (outside == 1)
+    assert server["asked"] == []
+
+
+# The status of a process as `no_network_fence.sh run` starts one in group 1001.
+STATUS = "Name:\tpython\nUid:\t7\t7\t7\t7\nGid:\t{gids}\nGroups:\t{groups} \nNoNewPrivs:\t{privs}\n"
+FENCED = {"gids": "1001\t1001\t1001\t1001", "groups": "", "privs": "1"}
+
+
+@pytest.mark.parametrize(
+    ("changed", "line"),
+    [
+        ({}, ""),
+        ({"groups": "1001"}, ""),
+        ({"gids": "1000\t1001\t1001\t1001"}, "Gid"),
+        ({"gids": "1001\t1000\t1001\t1001"}, "Gid"),
+        ({"gids": "1001\t1001\t1000\t1001"}, "Gid"),
+        ({"gids": "1001\t1001\t1001\t1000"}, "Gid"),
+        ({"groups": "118"}, "Groups"),
+        ({"groups": "118 1001"}, "Groups"),
+        ({"privs": "0"}, "NoNewPrivs"),
+    ],
+    ids=[
+        "no other group",
+        "the fenced group listed",
+        "real",
+        "effective",
+        "saved",
+        "file system",
+        "another group",
+        "another group beside the fenced one",
+        "a privilege to gain",
+    ],
+)
+def test_a_process_is_fenced_only_in_the_one_group_with_no_privilege_to_gain(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, changed: dict[str, str], line: str
+) -> None:
+    """A process that kept another saved group could take it back, one with another
+    group opens what that group may, and one without `no_new_privs` leaves the group
+    through a setuid program. The failure names the status line that says so."""
     status = tmp_path / "status"
-    status.write_text(f"Name:\tpython\nUid:\t7\t7\t7\t7\nGid:\t{gids}\nGroups:\t4 1000\n")
+    status.write_text(STATUS.format(**{**FENCED, **changed}))
     monkeypatch.setattr(smoke, "Path", lambda path: status if path == "/proc/42/status" else None)
-    if passes:
+    if not line:
         smoke.in_group(1001, 42)
-    else:
-        with pytest.raises(AssertionError, match="process 42 runs in groups .* not in 1001"):
-            smoke.in_group(1001, 42)
+        return
+    said = rf"process 42 is outside the fence: the {line} line of its status holds \[.+\], where"
+    with pytest.raises(AssertionError, match=said):
+        smoke.in_group(1001, 42)
 
 
 class _Started:
-    """A started server that ends only once its process group is killed."""
+    """A started server that ends once its process group is killed, unless it
+    `survives`. `steps` holds what the stop did to it, in order."""
 
     pid = 4242
     returncode: int | None = None
+    survives = False
 
     def __init__(self) -> None:
-        self.asked = False
-        self.killed: list[int] = []
-        self.waits: list[float | None] = []
+        self.steps: list[tuple[str, float | None]] = []
 
     def poll(self) -> int | None:
         return self.returncode
 
     def terminate(self) -> None:
-        self.asked = True
+        self.steps.append(("asked", None))
 
     def wait(self, timeout: float | None = None) -> int:
-        self.waits.append(timeout)
-        if self.returncode is None and self.pid not in self.killed:
+        self.steps.append(("waited", timeout))
+        ended = self.returncode is not None or ("killed", self.pid) in self.steps
+        if self.survives or not ended:
             raise subprocess.TimeoutExpired("server", timeout or 0)
         return -9 if self.returncode is None else self.returncode
 
     def stopped(self, groups: set[int]) -> None:
-        """The server was asked to stop, each of `groups` was killed once and nothing
-        else, and no wait for it was without a bound."""
-        assert self.asked
-        assert sorted(self.killed) == sorted(groups)
-        assert self.waits and all(bound is not None for bound in self.waits)
+        """The server was asked to stop and waited for, for `STOP_WAIT_S`; then each of
+        `groups` was killed once; then it was waited for again, for `STOP_WAIT_S`. The
+        stop did nothing else. The first wait is what Loom Lite's supervisor needs to
+        stop its own children; the second is over at once for a killed process."""
+        waited = ("waited", smoke.STOP_WAIT_S)
+        assert self.steps[:2] == [("asked", None), waited]
+        assert sorted(self.steps[2:-1]) == sorted(("killed", group) for group in groups)
+        assert self.steps[-1] == waited
 
 
 @pytest.fixture
@@ -460,7 +526,7 @@ def started(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> _Started:
     process = _Started()
 
     def killpg(leader: int, _: int) -> None:
-        process.killed.append(leader)
+        process.steps.append(("killed", leader))
         if leader != process.pid:
             raise ProcessLookupError
 
@@ -482,7 +548,7 @@ def test_the_stop_kills_the_group_of_the_started_process_and_of_the_server_it_na
     launch = smoke.Launch(["server"], {}, lambda _: (URL, server_pid))
     with smoke.served(launch, tmp_path, tmp_path) as found:
         assert found == (URL, server_pid)
-        assert not started.asked and not started.killed
+        assert started.steps == []
     started.stopped(groups)
 
 
@@ -506,15 +572,40 @@ def test_a_server_that_never_serves_fails_at_its_bound_and_is_stopped(
     started.stopped({started.pid})
 
 
+@pytest.mark.parametrize("fails", [False, True], ids=["a check that passed", "one that failed"])
+def test_a_server_that_survives_the_kill_is_named_and_the_outcome_stays_the_checks(
+    tmp_path: Path, started: _Started, capsys: pytest.CaptureFixture[str], fails: bool
+) -> None:
+    """The wait after the kill is bounded too, and its end is no failure of its own: a
+    check that passed passes, and one that failed fails with its own assertion."""
+    started.survives = True
+    launch = smoke.Launch(["server"], {}, lambda _: (URL, started.pid))
+
+    def checked() -> None:
+        with smoke.served(launch, tmp_path, tmp_path):
+            assert not fails, "the check's own failure"
+
+    if fails:
+        with pytest.raises(AssertionError, match="the check's own failure"):
+            checked()
+    else:
+        checked()
+    started.stopped({started.pid})
+    left = f"process {started.pid} had not ended {smoke.STOP_WAIT_S} s after it was killed"
+    assert left in capsys.readouterr().err
+
+
 def test_the_waits_and_the_one_row_rest_on_the_intervals_of_the_server() -> None:
     """Health keeps its read of the rows `_HEALTH_TTL_S`: an answer later than that after
     a step comes from a read made after it, and a read made before a row landed is gone
     within the time the script asks again. A process records a host once every
-    `_RECORD_EVERY_S`, the minute the script's `ledger` names: one refused call, one row."""
+    `_RECORD_EVERY_S`, a minute: one refused call, one row. Loom Lite's supervisor kills
+    its children `_STOP_S` after it is asked to stop: the stop waits longer than that
+    before it kills the supervisor."""
     assert smoke.HEALTH_READ_S > egress._HEALTH_TTL_S
     assert smoke.HEALTH_WAIT_S > egress._HEALTH_TTL_S
     assert egress._RECORD_EVERY_S == 60
-    assert "one row a minute" in str(smoke.ledger.__doc__)
+    assert smoke.STOP_WAIT_S > lite._STOP_S
 
 
 def test_the_refused_host_is_the_default_of_an_endpoint_setting() -> None:

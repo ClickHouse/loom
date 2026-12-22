@@ -15,10 +15,11 @@ starts, so the tables get the local model's width. It needs `LOOM_CH_HOST` and
 `clickhouse-loom-lite --ephemeral` from PATH. Neither gets another `LOOM_*` variable of
 the caller's. `--work` is a directory this run makes; `--models` holds the local
 embedding model's files, which neither start fetches. `--fence-gid` is the group
-scripts/gates/no_network_fence.sh fences: this process and the server must run in it.
+scripts/gates/no_network_fence.sh fences: this process and the server must run as that
+script's `run` starts a command, in that group and no other, with `no_new_privs` set.
 
-The script changes no firewall rule and runs no sudo. Without the fence it shows what
-the settings refuse, not that nothing else was tried.
+The script changes no firewall rule and runs no sudo. A run outside the fence leaves
+`--fence-gid` out: it shows what the settings refuse, not that nothing else was tried.
 """
 
 from __future__ import annotations
@@ -257,9 +258,13 @@ def served(launch: Launch, work: Path, models: Path) -> Iterator[tuple[str, int]
         for leader in {server.pid, found[1] if found else server.pid}:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(leader, signal.SIGKILL)
-        # A killed process ends at once; one that does not is left to the runner.
-        with contextlib.suppress(subprocess.TimeoutExpired):
+        # A killed process ends at once. One that does not is named and left to the
+        # runner: the check's outcome stays its own.
+        try:
             server.wait(STOP_WAIT_S)
+        except subprocess.TimeoutExpired:
+            left = f"process {server.pid} had not ended {STOP_WAIT_S} s after it was killed"
+            print(left, file=sys.stderr)
 
 
 def fixture(src: Path) -> Path:
@@ -279,12 +284,23 @@ def fixture(src: Path) -> Path:
 
 
 def in_group(gid: int, pid: int) -> None:
-    """The process `pid` runs in the group `gid`, real, effective, saved and for files:
-    the fence matches a socket by its group, and a process that kept another group
-    could take it back."""
-    status = Path(f"/proc/{pid}/status").read_text().splitlines()
-    (groups,) = [line.split()[1:] for line in status if line.startswith("Gid:")]
-    assert set(groups) == {str(gid)}, f"process {pid} runs in groups {groups}, not in {gid}"
+    """The process `pid` runs as the fence starts a command: in the group `gid`, real,
+    effective, saved and for files, in no other group, and with `no_new_privs` set. The
+    fence matches a socket by its group: a process that kept another group could take
+    it back or open what that group may, and one that may gain a privilege could leave
+    the group through a setuid or setgid program."""
+    lines = Path(f"/proc/{pid}/status").read_text().splitlines()
+    status = {name: said.split() for name, _, said in (line.partition(":") for line in lines)}
+    fenced = {
+        "Gid": (set(status["Gid"]) == {str(gid)}, f"{gid} four times"),
+        "Groups": (set(status["Groups"]) <= {str(gid)}, f"no group but {gid}"),
+        "NoNewPrivs": (status["NoNewPrivs"] == ["1"], "1"),
+    }
+    for line, (holds, wanted) in fenced.items():
+        assert holds, (
+            f"process {pid} is outside the fence: the {line} line of its status holds "
+            f"{status[line]}, where the fence leaves {wanted}"
+        )
 
 
 def memories_and_documents(url: str) -> None:
