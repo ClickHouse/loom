@@ -55,6 +55,7 @@ async fn knowledge_pages_continue_after_a_resumable_cut() {
                     "reason": "reply_budget", "dropped": 2,
                     "next": {"op": "knowledge.list", "arguments": {"cursor": "after-first"}}
                 },
+                "ignored_args": null,
                 "next_cursor": "after-first"
             }),
             "",
@@ -114,9 +115,12 @@ async fn conversation_and_audit_pages_reject_cursors_past_dropped_rows() {
         "rows": [], "next_cursor": "after-uncut-page", "truncated": true,
         "cut": {"reason": "reply_budget", "dropped": 6}
     });
+    let mut audit_cut_page = cut_page.clone();
+    audit_cut_page["ignored_args"] = Value::Null;
     let server = Server::new(vec![
         response(200, &cut_page, ""),
-        response(200, &cut_page, ""),
+        response(200, &audit_cut_page, ""),
+        response(200, json!({"rows": [], "next_cursor": null}), ""),
     ]);
     let client = server.client();
     let mut conversation =
@@ -124,9 +128,18 @@ async fn conversation_and_audit_pages_reject_cursors_past_dropped_rows() {
     let mut audit = client.audit_list_pages(AuditListInput::new().reply_chars(1500));
 
     let conversation_result = conversation.next_page().await;
-    let audit_result = audit.next_page().await;
     assert!(matches!(conversation_result, Err(Error::TruncatedPage)));
+    assert_eq!(
+        server.request().await.line,
+        "POST /v1/conversation.list HTTP/1.1"
+    );
+    let audit_result = audit.next_page().await;
     assert!(matches!(audit_result, Err(Error::TruncatedPage)));
+    let failed = server.request().await;
+    assert_eq!(failed.line, "POST /v1/audit.list HTTP/1.1");
+    assert!(audit.next_page().await.unwrap().is_some());
+    assert_eq!(server.request().await.body, failed.body);
+    assert!(audit.next_page().await.unwrap().is_none());
 }
 
 #[tokio::test]

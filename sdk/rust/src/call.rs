@@ -3,7 +3,7 @@ use std::time::Duration;
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 
-use crate::{Error, RetryPolicy};
+use crate::{session_protection::decode_answer, Error, RetryPolicy};
 
 /// Overrides for one logical call. Unset fields use the client's defaults.
 ///
@@ -124,6 +124,10 @@ struct Notes {
     degraded: Vec<String>,
     #[serde(default)]
     ignored_args: Vec<String>,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct PaginationEnvelope {
     #[serde(default)]
     truncated: Value,
     #[serde(default)]
@@ -132,7 +136,7 @@ struct Notes {
     next_cursor: Value,
 }
 
-impl Notes {
+impl PaginationEnvelope {
     fn reply_cut(&self, op: &str) -> ReplyCut {
         if self.truncated.as_bool() != Some(true) {
             return ReplyCut::None;
@@ -183,9 +187,16 @@ impl CallMetadata {
     /// Reads the answer's notes, defaulting to none if they cannot be decoded.
     pub(crate) fn record_notes(&mut self, op: &str, body: &[u8]) {
         let notes: Notes = serde_json::from_slice(body).unwrap_or_default();
-        self.reply_cut = notes.reply_cut(op);
         self.degraded = notes.degraded;
         self.ignored_args = notes.ignored_args;
+        self.reply_cut = match op {
+            "knowledge.list" | "conversation.list" | "audit.list" => {
+                decode_answer::<PaginationEnvelope>(body)
+                    .unwrap_or_default()
+                    .reply_cut(op)
+            }
+            _ => ReplyCut::None,
+        };
     }
 }
 
