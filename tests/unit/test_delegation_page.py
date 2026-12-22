@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 
-from server.auth import authz, consent, fail_closed, machines, oauth, scim, tenancy
+from server.auth import authz, claims, consent, fail_closed, login, machines, oauth, scim, tenancy
 from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import token_id
 from server.core.errors import BackendTimeoutError, GrantBusyError
@@ -444,6 +444,28 @@ def test_a_read_past_its_deadline_shows_the_page_and_saves_no_ticket(
     monkeypatch.setattr(machines, "live_roles", timed_out)
     page = _sign_in(_client(), _link())
     assert page.status_code == 503 and page.headers["content-type"].startswith("text/html")
+    assert "req-1" in page.text and 'name="ticket"' not in page.text
+
+
+@pytest.mark.parametrize("failing", ["scim_check", "page", "ticket_save"])
+def test_a_store_that_fails_before_the_person_answers_asks_for_a_new_link_only(
+    site: dict[str, Any], monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """Fails when a failure before anything was shown to approve answers "Not recorded"
+    and asks the person to approve again: the SCIM check at the password form, a read
+    while the page is built, and the save of the page's ticket."""
+    if failing == "scim_check":
+        monkeypatch.setattr(scim, "refuses_subject", AsyncMock(side_effect=login.SignInUnavailable))
+    elif failing == "page":
+        timed_out = AsyncMock(side_effect=BackendTimeoutError("read ran past 30 s"))
+        monkeypatch.setattr(machines, "live_roles", timed_out)
+    else:
+        busy = AsyncMock(side_effect=claims.Busy("the ticket store is away"))
+        monkeypatch.setattr(oauth.store, "save_pending", busy)
+    page = _sign_in(_client(), _link())
+    assert page.status_code == 503 and page.headers["content-type"].startswith("text/html")
+    assert "Not available right now" in page.text and "Ask the bot for a new link." in page.text
+    assert "Not recorded" not in page.text and "approve again" not in page.text
     assert "req-1" in page.text and 'name="ticket"' not in page.text
 
 

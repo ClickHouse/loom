@@ -57,7 +57,7 @@ from server.auth import (
     reader_identity,
     revocation,
 )
-from server.auth.grant_claims import bot_change, consent_change
+from server.auth.grant_claims import bot_change, consent_change, to_its_end_within_claims
 from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, open_artifact, sign_artifact
 from server.core import ch, governance_journal
 from server.core.background import bounded_gather
@@ -278,7 +278,12 @@ async def _write(row: dict[str, Any], stored: Consent | None) -> None:
 
     async def write() -> None:
         version = await next_version(client, TABLE, key)
-        await client.insert(TABLE, [{**row, "version": version}])
+        # Cut off, the insert may still commit: it runs to its end, and past the claims'
+        # end they are left to expire, so no disable or revoke reads before it lands.
+        await to_its_end_within_claims(
+            client.insert(TABLE, [{**row, "version": version}]),
+            name=f"consent {row['consent_id']}",
+        )
 
     held = [] if stored is None else [_row(stored)]
     with _unavailable("record the consent"):
@@ -311,28 +316,15 @@ def _audited(consent: Consent, *, renewed: bool) -> dict[str, Any]:
     }
 
 
-async def grant(
-    org: str,
-    bot: str,
-    person: str,
-    *,
-    roles: list[tuple[str, str]],
-    days: int,
-) -> Consent:
-    """Record the person's consent for the bot on `roles`, each namespace at the role shown
-    on it, lasting `days` (`_record`), then its audit row, whose actor is the person."""
-    consent, renewed = await _record(org, bot, person, roles=roles, days=days)
-    await _announce(consent, renewed=renewed)
-    return consent
-
-
-async def _record(
+async def record(
     org: str, bot: str, person: str, *, roles: list[tuple[str, str]], days: int
 ) -> tuple[Consent, bool]:
-    """The consent and whether it renews one: a new version of the person's live consent,
-    which keeps its id, or else a new consent. The person approves it, so the row names no
-    approver of its own. The row, then its widening record. The read and the write hold
-    the pair's claim, so two approvals at once write versions of one consent."""
+    """Record the person's consent for the bot on `roles`, each namespace at the role shown
+    on it, lasting `days`, and say whether it renews one: a new version of the person's
+    live consent, which keeps its id, or else a new consent. The person approves it, so the
+    row names no approver of its own. The row, then its widening record; `announce` writes
+    the audit row. The read and the write hold the pair's claim, so two approvals at once
+    write versions of one consent."""
     async with consent_change(org, bot, person):
         current = await live(org, bot, person)
         now = as_aware_utc(naive_utc_now_ms())  # what the DateTime64(3) column keeps
@@ -350,7 +342,8 @@ async def _record(
     return consent, current is not None
 
 
-async def _announce(consent: Consent, *, renewed: bool) -> None:
+async def announce(consent: Consent, *, renewed: bool) -> None:
+    """The audit row of a consent `record` wrote, whose actor is the person."""
     await audit.emit(
         "auth.delegation_granted",
         org=consent.org,
@@ -709,7 +702,7 @@ async def approve(
     )
     roles = await shown(m)
     spent = False
-    made: list[tuple[Consent, bool]] = []
+    recorded: tuple[Consent, bool] | None = None
     try:
         async with bot_change(state.bot):
             m = await returning_bot(state)
@@ -724,14 +717,12 @@ async def approve(
             if not await _spend(state):
                 raise LinkSpent("this approval link was used already")
             spent = True
-            made.append(
-                await _record(
-                    org, state.bot, person, roles=roles, days=settings.auth_delegation_max_days
-                )
+            recorded = await record(
+                org, state.bot, person, roles=roles, days=settings.auth_delegation_max_days
             )
     # The claim's bound raises at its block's end, past any handler inside it.
     except LoomServerError as e:
-        if made:  # recorded: the claim's end changes nothing the bot gets
+        if recorded is not None:  # the claim's end changes nothing the bot gets
             log.warning("delegation consent: the bot's claim ended badly: %s", e.code)
         elif not spent or e.status_code < 500:
             raise
@@ -740,12 +731,14 @@ async def approve(
             raise LinkSpentUnrecorded(
                 "Loom may not have recorded your approval, and this link is used up; ask the "
                 "bot for a new link",
+                outcome_unknown=True,  # a write cut off may still land
                 reason="not_recorded",
                 retryable=False,
                 retry_after_s=None,
             ) from e
-    consent, renewed = made[0]  # the block records the consent or raises
-    await _announce(consent, renewed=renewed)
+    assert recorded is not None  # the block records the consent or raises
+    consent, renewed = recorded
+    await announce(consent, renewed=renewed)
     try:
         code = _code(consent, state, now)
     except Exception as e:  # the consent is recorded: any failure answers BotNotTold

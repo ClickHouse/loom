@@ -46,6 +46,8 @@ from server.observability import metrics
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from server.auth.login import Identity
 
 log = logging.getLogger(__name__)
@@ -128,14 +130,30 @@ def _not_sent(request_id: str, shown: str = "") -> Response:
     )
 
 
-def _failed(e: LoomServerError, request_id: str, shown: str, *, denying: bool = False) -> Response:
-    """The page for a coded error a step past the checks raised: a store that failed,
-    stayed busy or ran out of time (5xx) records nothing, and the browser is told so in a
-    page, never answered the error's JSON; a Deny's page says the bot was not told. Any
-    other is raised."""
+def _not_now(request_id: str, shown: str = "") -> Response:
+    """A store failure before the person answered: nothing was asked of them yet."""
+    return _page(
+        "<h2>Not available right now</h2><p>Loom could not show this approval now. Ask the "
+        "bot for a new link.</p>"
+        f"<p>Request id: <code>{html.escape(request_id)}</code></p>",
+        503,
+        shown=shown,
+    )
+
+
+def _failed(
+    e: LoomServerError,
+    request_id: str,
+    shown: str,
+    page: Callable[[str, str], Response] = _unrecorded,
+) -> Response:
+    """`page` for a coded error a step past the checks raised: a store that failed, stayed
+    busy or ran out of time (5xx) records nothing, and the browser is told so in a page,
+    never answered the error's JSON: `_not_now` before the person answered, `_not_sent`
+    for a Deny, `_unrecorded` for an Approve. Any other is raised."""
     if e.status_code < 500:
         raise e
-    return _not_sent(request_id, shown) if denying else _unrecorded(request_id, shown)
+    return page(request_id, shown)
 
 
 def _used(shown: str) -> Response:
@@ -269,7 +287,7 @@ async def delegate_password(request: Request) -> Response:
         if await scim.refuses_subject(identity[0], org=identity[1]):
             return _said("Sign-in denied", "This account is not allowed to sign in.", 403)
     except SignInUnavailable:
-        return _unrecorded(rid)
+        return _not_now(rid)
     return await consent_page({"kind": KIND, "link": state}, identity, "", request_id=rid)
 
 
@@ -333,7 +351,7 @@ async def consent_page(
     except consent.BotNotConsented:
         return _bot_gone(shown)
     except LoomServerError as e:
-        return _failed(e, rid, shown)
+        return _failed(e, rid, shown, _not_now)
     if not roles:
         return _nothing(shown)
     ticket = secrets.token_urlsafe(32)
@@ -352,7 +370,7 @@ async def consent_page(
             },
         )
     except claims.Busy:
-        return _unrecorded(rid, shown)
+        return _not_now(rid, shown)
     until = now + timedelta(days=settings.auth_delegation_max_days)
     rows = "".join(
         f"<tr><td>{html.escape(ns)}</td><td>{html.escape(role)}</td></tr>" for ns, role in roles
@@ -413,7 +431,7 @@ async def decide(request: Request) -> Response:
         except consent.BotNotConsented:
             return _bot_gone(shown)
         except LoomServerError as e:
-            return _failed(e, rid, shown, denying=True)
+            return _failed(e, rid, shown, _not_sent)
         await _take(tid)
         metrics.record_delegation(outcome="denied")
         return RedirectResponse(denied, 303)

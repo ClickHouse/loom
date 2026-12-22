@@ -837,8 +837,8 @@ class PreconditionFailedError(LoomServerError):
     commit}`: read those changes and confirm again).
     `delegation.grant` answers it with `reason: "link_expired"` for a consent link past its
     expiry and `reason: "link_spent"` for one used already, by an approval, a denial or an
-    approval that could not be recorded: nothing was recorded now; ask the bot for a new
-    link. `delegation.consent_link` answers it with `reason:
+    approval that may not have been recorded: nothing was recorded now; ask the bot for a
+    new link. `delegation.consent_link` answers it with `reason:
     "no_public_address"` on a server that names no address of its own
     (`public_base_url`, `oauth_issuer`), where a link would be a path no person can open:
     an operator sets one.
