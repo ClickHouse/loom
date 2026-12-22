@@ -393,10 +393,15 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         # Who called, in the client's own tag, and the class the call ran in.
         "consumer",
         "traffic_class",
-        # How much was asked for.
+        # How much was asked for, and where a call that continues a cut reply reads on:
+        # counts, which name nothing.
         "limit",
         "offset",
         "page_offset",
+        "reply_offset",
+        "reply_item_offset",
+        "reply_participant_offset",
+        "snippet_chars",
         "top_k",
         "top_k_ceiling",
         "token_budget",
@@ -410,9 +415,11 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "expected_revision",
         "session_document_tokens",
         "offer_shown_at",
-        # Flags and modes of the call.
+        # Flags and modes of the call, and the form of its reply or rendering (`format`),
+        # one of a fixed set of words: `profile.render` refuses any other it is sent.
         "action",
         "mode",
+        "format",
         "kind",
         "role",
         "scope",

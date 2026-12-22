@@ -6,7 +6,9 @@ no budget it is served whole. A budget with no room for the longest participant 
 beside a page of text is refused for one that serves a page, and a walk at it reaches the
 end. A read of a span that holds no text continues by the participant offset alone,
 which tells each later page from a first page. A continuation that names no participant
-offset, as a build that served the participants on every page names it, serves none."""
+offset, as a build that served the participants on every page names it, serves none.
+`fields` that leave `discussion` out page no participant, and `fields` that leave
+`content` out serve every one left."""
 
 from __future__ import annotations
 
@@ -138,10 +140,11 @@ def test_a_read_of_an_empty_span_continues_by_its_participant_offset(
     monkeypatch: pytest.MonkeyPatch, text: str, span: dict[str, Any]
 ) -> None:
     """A read whose span holds no text serves the participants alone: each `cut.next`
-    names a `reply_offset` of 0, which names no position, and the participant offset,
-    which tells the page it reads from a first page (`read_envelope.continues`), so it is
-    not recorded or counted as one. The walk serves each participant once, in order, every
-    page within the ceiling; the read of an empty text is complete on its last page."""
+    names a `reply_offset` of 0, which names no position, and the participant offset, by
+    which `read_envelope.continues` tells the page it reads from a first page, as the
+    per-document read count (`documents.agent_opens`) does. The walk serves each
+    participant once, in order, every page within the ceiling; the read of an empty text
+    is complete on its last page."""
     _copied_document(monkeypatch, text, people=MAX_PARTICIPANTS)
     pages = _walk(_claude_code(monkeypatch), {**_ASKED, **span})
     sent = [page["structuredContent"] for page in pages]
@@ -316,6 +319,45 @@ def test_a_turns_page_after_the_first_serves_no_participants() -> None:
     assert held(reply_offset=0, reply_participant_offset=3) == (people[3:], 3)
     with pytest.raises(ValueError, match="reply_participant_offset continues a page"):
         held(reply_participant_offset=3)
+
+
+def test_a_read_whose_fields_leave_out_the_discussion_holds_no_room_for_participants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`fields` that leave `discussion` out send no participant: a page of a copied meeting
+    of `MAX_PARTICIPANTS` participants is measured, paged and refused as a document's with
+    none. Its text, which fits one page over MCP, is served whole with no cut, and a
+    budget with room for a page of text but not the longest participant serves it too."""
+    text = _meeting_text(100)
+    _copied_document(monkeypatch, text, people=MAX_PARTICIPANTS)
+    call = _claude_code(monkeypatch)
+    try:
+        page = call("loom_fetch", {**_ASKED, "fields": ["content"]})["structuredContent"]
+    finally:
+        mcp_tools._INSTRUCTED.clear()
+    assert "discussion" not in page and "cut" not in page
+    assert (_unfenced(page["content"]), page["complete"]) == (text, True)
+    _long_named(monkeypatch, _meeting_text(400))
+    try:
+        page = call("loom_fetch", {**_ASKED, "fields": ["content"], "reply_chars": 4_000})
+    finally:
+        mcp_tools._INSTRUCTED.clear()
+    sent = page["structuredContent"]
+    assert not page.get("isError") and "discussion" not in sent
+    assert "reply_participant_offset" not in sent["cut"]["next"]["arguments"]["arguments"]
+
+
+def test_a_read_whose_fields_leave_out_the_content_holds_every_participant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`fields` that leave `content` out serve the rest of the span as one page, which
+    holds every participant left: no cut, and the read is complete."""
+    _copied_document(monkeypatch, _meeting_text(1_500), people=50)
+    page = asyncio.run(_read(20_000, fields=["discussion"]))
+    assert page.discussion is not None
+    assert [p.name for p in page.discussion.participants] == _names(50)
+    assert (page.cut, page.complete) == (None, True)
+    assert "content" not in page.model_dump(mode="json")
 
 
 def _long_named(monkeypatch: pytest.MonkeyPatch, text: str) -> None:

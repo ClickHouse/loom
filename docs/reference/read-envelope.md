@@ -508,7 +508,9 @@ Over MCP the refusal is an `isError` result with this body in `structuredContent
 or refused reply records no read receipt for an item it leaves out, and the ledger row of
 the call records the budget (`args.reply_chars`), the cut (`args.cut`, as
 `<reason>:<dropped>:<clipped>`) and, for a call that continues a cut, its position
-(`args.reply_offset`), which `skill.usage` and `knowledge.reads` count no call by.
+(`args.reply_offset`, and on a `knowledge.get` page of a meeting's or chat's participants
+`args.reply_participant_offset`), which `skill.usage` and `knowledge.reads` count no call
+by.
 
 ### Parked continuation
 

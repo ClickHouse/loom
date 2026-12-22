@@ -1126,8 +1126,10 @@ def resume_point(input_obj: BaseModel) -> ResumeAt | None:
     (`read_envelope.continues`)."""
     if not continues(input_obj):
         return None
-    # A call that names a position is of a `ReplyResume` input, which has all three and
-    # holds a `reply_offset` whenever it holds a `reply_item_offset`.
+    # A call that continues one is of a `ReplyResume` input, which has all three and
+    # holds a `reply_offset` whenever it holds a `reply_item_offset`, or the
+    # `reply_participant_offset` alone that a `knowledge.get` page beside a span with no
+    # text continues by: its input refuses that offset without a `reply_offset`.
     offset, item_offset, digest = (getattr(input_obj, name) for name in RESUME_ARGS)
     return ResumeAt(offset, item_offset or 0, digest)
 
