@@ -10331,6 +10331,8 @@ export interface KnowledgeSearchInput {
   collapse_documents?: boolean;
   dedupe?: boolean;
   exclude?: string[];
+  prefer?: Array<"recent" | "current" | "authoritative">;
+  rewrite?: "off" | "on";
   uri_prefix?: string[];
   session_ids?: string[];
   source_classes?: string[];
@@ -21790,6 +21792,8 @@ export interface SearchQueryInput {
   exclude?: string[];
   dedupe?: boolean;
   collapse_documents?: boolean;
+  prefer?: Array<"recent" | "current" | "authoritative">;
+  rewrite?: "off" | "on";
   include_per_item?: boolean | "own" | null;
 }
 

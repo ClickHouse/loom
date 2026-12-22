@@ -217,7 +217,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # serves hits already seen and every passage of a document, and names `exclude` and
     # `collapse_documents`; `dedupe` is not checked, since serving the copies unfolded is
     # the answer `dedupe: false` gives. One before `machine_authored` ranks the passages
-    # bots and agents wrote as `include` does.
+    # bots and agents wrote as `include` does. Neither ranking hint is checked: a server a
+    # release behind ranks as `prefer: []` does, an order that drops no hit, and serves
+    # no rewrite, the answer a deployment with the rewrite leg off gives.
     "knowledge.search": {
         "collapse_documents": "",
         "contains_whole": "",
@@ -307,8 +309,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # knowledge.search. A server a release behind gives the live sources its own deadline
     # and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
     # without the literal filters, and names `contains`, `contains_whole`, `match` and
-    # `uri_prefix` in `ignored_args`, and answers past `reply_chars`. `exclude` and
-    # `collapse_documents` as for knowledge.search.
+    # `uri_prefix` in `ignored_args`, and answers past `reply_chars`. `exclude`,
+    # `collapse_documents` and the unchecked `prefer` and `rewrite` as for knowledge.search.
     "search.query": {
         "collapse_documents": "",
         "contains": "",

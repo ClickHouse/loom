@@ -28,7 +28,9 @@ A search over a namespace that does not hold exactly this corpus, embedded with
 the server's current model, fails the run, and so does one that finds nothing.
 `--param KEY=VALUE` sets one ranking knob of `knowledge.search`, as
 `knowledge_retrieval.py` does, except `collapse_sections`, which the harness
-fixes; filters, scope, depth and order are refused. An arm that names no reranker
+fixes; filters, scope, depth and order are refused. `--setting NAME` records the value
+in force of a runtime setting in the report, as `knowledge_retrieval.py` does, for an
+arm set through `loom settings set`. An arm that names no reranker
 runs with `rerank="none"`, whatever the deployment default. A run records the
 server's embedding model and build and the corpus, queries and judgements it
 scored, and refuses a fake embedder; a hybrid or lexical arm whose lexical leg
@@ -74,6 +76,7 @@ from bench.knowledge_retrieval import (
     digest,
     listed_documents,
     parse_params,
+    read_settings,
     require_real_embedder,
     run_namespace,
 )
@@ -302,6 +305,14 @@ def main() -> int:
     )
     ap.add_argument("--phase", choices=("ingest", "search", "both"), default="both")
     ap.add_argument("--param", action="append", default=[], help="ranking knob KEY=VALUE")
+    ap.add_argument(
+        "--setting",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="record the value in force of runtime setting NAME in the report (needs an "
+        "admin token), the arm `retrieval_gate.py --arm-setting` compares",
+    )
     ap.add_argument("--out", type=Path, help="write the full report (per query) as JSON")
     args = ap.parse_args()
     if args.fetch:
@@ -340,8 +351,9 @@ def main() -> int:
             if args.phase == "ingest":
                 return 0
             instrument["chunks"] = check_corpus(post, args.org, namespace, docs, tag)
+            recorded = read_settings(post, args.setting)
             report = search(post, args.org, namespace, queries, qrels, params)
-    report = {"instrument": instrument, **report}
+    report = {"instrument": instrument, "settings": recorded, **report}
     if args.out:
         args.out.write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps({k: v for k, v in report.items() if k != "queries"}, indent=1))

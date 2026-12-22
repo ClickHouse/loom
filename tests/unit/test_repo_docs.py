@@ -569,6 +569,43 @@ def test_a_merge_the_repository_adds_nothing_to_is_the_base_answer() -> None:
 
 
 @pytest.mark.asyncio
+async def test_both_searches_fuse_the_one_rewrite_leg_the_request_resolved(monkeypatch) -> None:
+    """The rewrite leg adds its term to the fused score of each hit it ranks, and the
+    merge orders the two searches' hits by that score. Fails when the repository search
+    runs without the leg the base search fused, so its hit falls below a base hit it
+    outranks, when the request asks the model for its rewrite more than once, or when the
+    model call, which here outlasts the repository's deadline, counts against it."""
+    from server.knowledge.app import knowledge_search, rewrite_leg
+
+    resolved = rewrite_leg.Rewrite([0.5, 0.5], None)
+    asked: list[str] = []
+    fused: dict[str, tuple[str, rewrite_leg.Rewrite | None]] = {}
+    found = {"me": _hit("notes://a", 0.030, "me"), "code-kj": _hit("doc://repo", 0.031)}
+
+    async def resolve(inp: KnowledgeSearchInput) -> rewrite_leg.Rewrite:
+        asked.append(inp.namespace)
+        await asyncio.sleep(0.2)
+        return resolved
+
+    async def run(request: Any, plan: Any) -> knowledge_search.CheckedSearch:
+        ns = request.input.namespace
+        fused[ns] = (request.input.rewrite, request.rewrite)
+        term = 1 / 61 if request.rewrite is not None and request.rewrite.vec else 0.0
+        hit = found[ns].model_copy(update={"score": found[ns].score + term})
+        out = KnowledgeSearchOutput(results=[hit], embedding_model="fake")
+        return knowledge_search.CheckedSearch(out, None, SimpleNamespace(marked=False), [], 0)
+
+    monkeypatch.setattr(rewrite_leg, "resolve", resolve)
+    monkeypatch.setattr(knowledge_search, "run_checked_search", run)
+    monkeypatch.setattr(rd.settings, "knowledge_repo_docs_timeout_s", 0.1)
+    rewritten = BASE.model_copy(update={"rewrite": "on"})
+    out = await rd.knowledge_with_repo_docs(rewritten, repo_namespace="code-kj")
+    assert asked == ["me"]
+    assert fused == {"me": ("on", resolved), "code-kj": ("on", resolved)}
+    assert [h.source_uri for h in out.results] == ["doc://repo", "notes://a"]
+
+
+@pytest.mark.asyncio
 async def test_a_copy_one_search_finds_of_the_others_hit_folds_into_it(monkeypatch) -> None:
     """Fails when a repository copy of a base hit's text is served beside it rather than
     listed in its `alternates` with the copies it lists, when the page is not filled from

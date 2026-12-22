@@ -404,7 +404,7 @@ async def _ordinary_knowledge(
             await wider.ordinary()
             served_wider = True
             return wider.output
-        request = first.request.wider(k)
+        request = first.wider(k)
         # The saved authorized scopes run without any new mirror discovery.
         ordinary = await repo_docs.run_repo_search(request, ReadPlan(request.base.input.org))
         return await ordinary.current()
@@ -426,7 +426,7 @@ async def _knowledge_section(
 
     async def expanded(k: int) -> KnowledgeSearchOutput:
         nonlocal wider
-        wider = await repo_docs.run_repo_search(first.request.wider(k), read)
+        wider = await repo_docs.run_repo_search(first.wider(k), read)
         return wider.output
 
     async def eager(k: int) -> KnowledgeSearchOutput:
