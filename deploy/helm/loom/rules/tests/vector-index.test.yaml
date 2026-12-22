@@ -147,7 +147,7 @@ tests:
               index: chunk_vectors
             exp_annotations:
               summary: "A chunk_vectors build failed its recall check"
-              description: "A vector index or clustered copy build fell below its recall floor against the exact scan on its namespace's own chunks. The namespace's searches use the exact read; its status names the namespace and the recall."
+              description: "A vector index or clustered copy build fell below its recall floor against the exact scan on its namespace's own chunks. The namespace's searches scan its chunks instead (an ivf namespace's whole coded copy); its status names the namespace and the recall."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorbuildfailed
       - eval_time: 80m
         alertname: LoomVectorBuildFailed

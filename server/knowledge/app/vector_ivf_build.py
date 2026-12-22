@@ -8,8 +8,9 @@ the build:
 
 - A build begins when the row is of no build of the newest reset and the serving model.
   It takes a slot of the builds in flight, or waits `queued` (`budget.Flights`), and
-  writes `clustering`, in phase `train` when the namespace's live rows reach the scan
-  threshold (`thresholds.scan_rows`) or it is clustered already, else `fill`.
+  writes `clustering`, in phase `train` when the namespace's stored chunk rows
+  (`copy_repo.CHUNK_ROWS`) reach the scan threshold (`thresholds.scan_rows`) or it is
+  clustered already, else `fill`.
 - `train` writes a new generation of centroids whole (`vector_centroids`): mini-batch
   k-means on a sample, numbered above every cluster id the copy holds; a namespace
   clustered already keeps its ids and moves each centroid to the mean of the rows left
@@ -18,14 +19,17 @@ the build:
   (`budget.allocate_band`) and records the answer in its `table/documents` row.
 - `fill` completes the copy (`vector_copy_fill.walk`), each row with its cluster.
 - `rewrite` moves the copy rows of no cluster of the generation (the fresh tier, and the
-  ids of a generation that failed) into their cluster, in key order.
-- `verify` checks recall@10 of the clustered read against an exact scan of the copy,
-  raising the codes multiplier, then the probes, until it reaches
+  ids of a generation that failed) into their cluster, in key order, a batch at a time,
+  each deleting its moved rows by a delete ClickHouse applies after it answers; a batch
+  waits while `REWRITE_DELETES_AHEAD` of them are unapplied.
+- `verify` waits until every one is applied, then checks recall@10 of the clustered read
+  (the one a search reads, `ivf.probe_ids`) against an exact scan of the copy, raising
+  the codes multiplier, then the probes, until it reaches
   `vi.RECALL_FLOOR_METHOD` or the clamp would cut the probes. Then the `generation`
   row names the generation and the build is `ready`; below the floor it is `failed`,
   counted for `LoomVectorBuildFailed`, and the namespace is read as one cluster until
-  the build begins again a day later. The generations below are deleted once no read
-  can still route by them.
+  the build begins again a day later, numbered above it on a new sample. The
+  generations below are deleted once no read can still route by them.
 - A namespace below the threshold is `ready` at generation 0 (`one_cluster`) once its
   copy is complete: its reads scan the whole copy. An hourly look begins the build again
   once it has grown past the threshold. So is a clustered namespace a retrain finds no
@@ -84,6 +88,14 @@ ONE_CLUSTER: Final = "one_cluster"
 # Copy rows one rewrite batch reads.
 # not a setting: it bounds a batch's memory.
 REWRITE_BATCH_ROWS: Final = 4_096
+# The deletes of a namespace's rewritten rows ClickHouse may hold unapplied before its
+# rewrite waits: each batch queues one, and a table past `number_of_mutations_to_delay`
+# unapplied mutations delays every insert into it.
+# not a setting: it bounds the mutations one build queues.
+REWRITE_DELETES_AHEAD: Final = 8
+# How often a rewrite or a check waiting for those deletes reads them again.
+# not a setting: one read of system.mutations.
+_DELETES_POLL_SECONDS: Final = 1.0
 # What is left of the pass's budget for a training to begin: its sample's read, its
 # seeds and its steps, which stop at the pass's deadline.
 # not a setting: a training begun with less would serve centroids of few steps.
@@ -101,6 +113,10 @@ _CURSOR: Final = "cursor"
 # What a recall check that a pass's budget cut kept: its sampled keys, and the exact
 # neighbours of those it scanned so far.
 _RECALL: Final = "recall_reference"
+# The highest generation number the namespace's builds used, carried from each build to
+# the next: a generation is numbered, and its samples drawn, above it, so a build begun
+# again after a failure, whose generations were all deleted, trains on a new sample.
+_NUMBERED: Final = "numbered"
 
 
 @dataclass
@@ -173,16 +189,17 @@ class _Turn:
             now.method == vi.IVF and now.reset == self.detail.get("reset") and not now.reset_pending
         )
 
-    async def generation(self) -> ivf.Centroids:
+    async def generation(self, *, fresh_rows: int = 0) -> ivf.Centroids:
         """The centroids of the generation the build trained, as a read will route by
-        them, with the probes and multiplier its check settled on so far."""
+        them once it serves: with the probes and multiplier its check settled on so far,
+        and `fresh_rows` in the fresh tier, as `_serve` records them."""
         g = int(self.detail["generation"])
         held = await vector_centroids.read_generation(
             self.org, self.namespace, _CLASS, "", model=self.env.model, generation=g
         )
         if held is None:
             raise LookupError(f"generation {g} of the build is gone")
-        return ivf_routers.centroids_of(held, g, self.detail)
+        return ivf_routers.centroids_of(held, g, {**self.detail, "fresh_rows": fresh_rows})
 
     def log(self, what: str, **facts: Any) -> None:
         log.info(
@@ -214,12 +231,14 @@ async def _begin(t: _Turn) -> str:
     the setting whose slots are taken; then the first phase in this turn. A build
     under way, begun again for a newer reset, keeps the slot it holds."""
     env, state = t.env, t.state
+    numbered = max(int(state.detail.get(k) or 0) for k in ("generation", _NUMBERED))
+    carried = {_NUMBERED: numbered} if numbered else {}
     if not budget.in_flight(state):
         wait = env.flights.wait(t.org)
         if wait:
             if state.build == vi.QUEUED and state.detail.get(vi.LIMIT) == wait:
                 return vi.QUEUED
-            t.detail = {"method": vi.IVF, vi.LIMIT: wait}
+            t.detail = {"method": vi.IVF, vi.LIMIT: wait, **carried}
             stamp = () if state.build == vi.QUEUED else (vi.QUEUED_AT,)
             return await t.write(vi.QUEUED, *stamp)
         env.flights.take(t.org)
@@ -231,6 +250,7 @@ async def _begin(t: _Turn) -> str:
         "model": env.model,
         "rows": rows,
         "phase": vi.PHASE_TRAIN if train else vi.PHASE_FILL,
+        **carried,
     }
     t.log("begins", rows=rows, phase=t.detail["phase"])
     await t.write(vi.CLUSTERING, vi.STARTED_AT)
@@ -244,8 +264,7 @@ async def _advance(t: _Turn) -> str:
             case vi.PHASE_TRAIN:
                 if t.env.deadline - time.monotonic() < TRAIN_SECONDS:
                     return vi.CLUSTERING
-                if not await _train(t):
-                    return vi.CLUSTERING
+                await _train(t)
             case vi.PHASE_FILL:
                 done = await _fill(t)
                 if done is not None:
@@ -260,11 +279,12 @@ async def _advance(t: _Turn) -> str:
                 return await _begin(t)
 
 
-async def _train(t: _Turn) -> bool:
+async def _train(t: _Turn) -> None:
     """Write the build's generation of centroids and the namespace's band, and go on
     to `fill`. A sample with no row leaves the namespace one cluster: a clustered one is
-    read as one cluster again. False when the pass's budget ran out before a training
-    step: the next pass trains again."""
+    read as one cluster again. The generation is numbered above every one the
+    namespace's builds used (`_NUMBERED`), and its sample is drawn under its number, so
+    a build begun again after a failure trains on a new sample."""
     env, d = t.env, t.detail
     org, namespace, model = t.org, t.namespace, env.model
     serving = t.serving
@@ -276,7 +296,7 @@ async def _train(t: _Turn) -> bool:
         else None
     )
     latest = await vector_centroids.latest_generation(org, namespace, _CLASS, "")
-    g = max(serving, latest) + 1
+    g = max(serving, latest, int(d.get(_NUMBERED) or 0)) + 1
     began = time.monotonic()
     capped: str | None = None
     if held is not None:
@@ -293,7 +313,7 @@ async def _train(t: _Turn) -> bool:
             await _unserve(t, below=g)
             t.log("no row left in its clusters: read as one cluster")
             d["phase"] = vi.PHASE_FILL
-            return True
+            return
         matrix = await asyncio.to_thread(ivf.recentre, sample, cids, ids)
         sizes = await copy_repo.cluster_sizes(org, namespace, model=model)
         rows = [sizes.get(int(c), 0) for c in ids]
@@ -315,11 +335,9 @@ async def _train(t: _Turn) -> bool:
         )
         if not len(sample):
             d["phase"] = vi.PHASE_FILL
-            return True
+            return
         k = min(k, len(sample))
         trained = await asyncio.to_thread(ivf.train, sample, k, seed=g, deadline=env.deadline)
-        if not trained.steps:
-            return False
         matrix = trained.centroids
         first = ivf.next_cid(await copy_repo.cluster_sizes(org, namespace, model=model))
         ids = np.arange(first, first + k, dtype=np.uint32)
@@ -357,7 +375,6 @@ async def _train(t: _Turn) -> bool:
         seconds=round(time.monotonic() - began, 1),
     )
     await t.write(vi.CLUSTERING)
-    return True
 
 
 async def _unserve(t: _Turn, *, below: int) -> None:
@@ -439,6 +456,8 @@ async def _rewrite(t: _Turn) -> str | None:
     s, c, u, i, v = d.get(_CURSOR) or (0, 0, "", 0, 0)
     after = (int(s), int(c), str(u), int(i), int(v))
     while not env.spent():
+        if not await _deletes_within(t, REWRITE_DELETES_AHEAD - 1):
+            break
         if not await t.batch_begins():
             return "waiting"
         began = time.monotonic()
@@ -476,11 +495,14 @@ async def _rewrite(t: _Turn) -> str | None:
 
 async def _verify(t: _Turn) -> str:
     """Check the generation's recall, raising the multiplier and then the probes below
-    the floor, and serve it, or fail the build. A check the pass's budget cut keeps
-    what it found in the detail and goes on from there."""
+    the floor, and serve it, or fail the build. It begins once ClickHouse has applied
+    every delete of the rewrite, which until then reads a moved row twice. A check the
+    pass's budget cut keeps what it found in the detail and goes on from there."""
     env, d = t.env, t.detail
-    cents = await t.generation()
+    if not await _deletes_within(t, 0):
+        return vi.VERIFYING
     sizes = await copy_repo.cluster_sizes(t.org, t.namespace, model=env.model)
+    cents = await t.generation(fresh_rows=sizes.get(0, 0))
     probes = max(settings.vector_ivf_probes, int(d.get("probes") or 0))
     multiplier = max(settings.vector_ivf_codes_multiplier, int(d.get("codes_multiplier") or 0))
     reference = await _reference(t, sum(sizes.values()))
@@ -491,16 +513,27 @@ async def _verify(t: _Turn) -> str:
         if env.spent():
             d.update(probes=probes, codes_multiplier=multiplier)
             return await t.write(vi.VERIFYING)
-        recall, strict = await _recall(t, cents, sizes, sample, exact, probes, multiplier)
+        recall, strict = await _recall(t, cents, sample, exact, probes, multiplier)
         d.update(probes=probes, codes_multiplier=multiplier, recall=recall, recall_strict=strict)
         if recall >= vi.RECALL_FLOOR_METHOD:
             return await _serve(t, sizes)
         if multiplier < MAX_CODES_MULTIPLIER:
             multiplier = min(MAX_CODES_MULTIPLIER, multiplier * 2)
-        elif _widens(cents, sizes, probes):
+        elif _widens(cents, probes):
             probes = min(len(cents.ids), probes * 2)
         else:
             return await _fail(t)
+
+
+async def _deletes_within(t: _Turn, most: int) -> bool:
+    """Wait until at most `most` deletes of the namespace's rewritten rows are left
+    unapplied, reading them again while the pass's budget lasts; False when it ran out
+    first."""
+    while await copy_repo.rewrites_unapplied(t.org, t.namespace) > most:
+        if t.env.spent():
+            return False
+        await asyncio.sleep(_DELETES_POLL_SECONDS)
+    return True
 
 
 Reference = tuple[list[tuple[copy_repo.Key, list[float]]], list[dict[copy_repo.Key, float]]]
@@ -558,20 +591,19 @@ def _kept_reference(held: object) -> tuple[list[copy_repo.Key], list[dict[copy_r
     return keys, exact[: len(keys)]
 
 
-def _widens(cents: ivf.Centroids, sizes: dict[int, int], probes: int) -> bool:
+def _widens(cents: ivf.Centroids, probes: int) -> bool:
     """Whether twice the probes are more clusters that the clamp would not cut: the
     fresh tier and the largest clusters of that many stay within the scan threshold."""
     wider = min(len(cents.ids), probes * 2)
     if wider == probes:
         return False
-    largest = sorted((sizes.get(int(c), 0) for c in cents.ids), reverse=True)[:wider]
-    return sizes.get(0, 0) + sum(largest) <= thresholds.scan_rows(_CLASS)
+    largest = sorted((cents.sizes.get(int(c), 0) for c in cents.ids), reverse=True)[:wider]
+    return cents.sizes.get(0, 0) + sum(largest) <= thresholds.scan_rows(_CLASS)
 
 
 async def _recall(
     t: _Turn,
     cents: ivf.Centroids,
-    sizes: dict[int, int],
     sample: Sequence[tuple[copy_repo.Key, list[float]]],
     exact: Sequence[dict[copy_repo.Key, float]],
     probes: int,
@@ -585,7 +617,6 @@ async def _recall(
             t.org,
             t.namespace,
             cents,
-            sizes,
             model=t.env.model,
             vector=vec,
             count=vi.RECALL_NEIGHBOURS + 1,
@@ -608,7 +639,6 @@ async def read_candidates(
     org: str,
     namespace: str,
     cents: ivf.Centroids,
-    sizes: dict[int, int],
     *,
     model: str,
     vector: Sequence[float],
@@ -616,18 +646,11 @@ async def read_candidates(
     probes: int,
     multiplier: int,
 ) -> list[dict[str, Any]]:
-    """The clustered read the check measures: the query's nearest `probes` clusters,
-    clamped, with the fresh tier and the emptied ids."""
-    routed = ivf.route(np.asarray(vector, dtype=np.float32), cents.matrix, probes, cents.ids)
-    kept, _clamped = ivf.clamp(routed, sizes, thresholds.scan_rows(_CLASS))
+    """The clustered read the check measures, as a search reads (`ivf.probe_ids`): the
+    query's nearest `probes` clusters, clamped, with the fresh tier and the emptied ids."""
+    cids, _clamped = ivf.probe_ids(vector, cents, probes, thresholds.scan_rows(_CLASS))
     return await copy_repo.candidates_ivf(
-        org,
-        namespace,
-        model=model,
-        vector=vector,
-        cids=[0, *cents.empty, *kept],
-        count=count,
-        multiplier=multiplier,
+        org, namespace, model=model, vector=vector, cids=cids, count=count, multiplier=multiplier
     )
 
 

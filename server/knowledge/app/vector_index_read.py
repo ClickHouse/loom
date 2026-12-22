@@ -57,8 +57,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
-import numpy as np
-
 from server.core import label_scope
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
@@ -444,15 +442,13 @@ async def _clustered_candidates(
     cids: list[int] | None = None
     clamped = None
     if cents is not None:
-        probes = max(settings.vector_ivf_probes, cents.probes)
         multiplier = max(multiplier, cents.codes_multiplier)
-        routed = ivf.route(
-            np.asarray(q.query_vec, dtype=np.float32), cents.matrix, probes, cents.ids
+        cids, clamped = ivf.probe_ids(
+            q.query_vec,
+            cents,
+            max(settings.vector_ivf_probes, cents.probes),
+            thresholds.scan_rows("documents"),
         )
-        kept, cut = ivf.clamp(routed, cents.sizes, thresholds.scan_rows("documents"))
-        cids = [0, *cents.empty, *kept]
-        if cut:
-            clamped = (len(routed), len(kept))
     rows = await copy_repo.candidates_ivf(
         q.org,
         namespace,

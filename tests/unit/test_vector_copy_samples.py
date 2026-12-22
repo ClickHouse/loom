@@ -8,8 +8,9 @@ A defect these fail on: a vector whose values land in another row, or past a chu
 end; a row of another width read as one of the layout's; a sample that holds the floats
 of its response as Python objects or keeps more rows than asked; a rewrite batch that
 reads the copy from its start; a rewrite that loses a row's set or label columns; a
-batch's moved rows deleted in more than one statement; and a generation read back in
-another order or with another value.
+batch's moved rows deleted in more than one statement, or by a delete system.mutations
+does not name by its namespace's tag; and a generation read back in another order or
+with another value.
 """
 
 from __future__ import annotations
@@ -222,6 +223,27 @@ async def test_a_rewrite_keeps_a_rows_set_and_label_columns(tmp_path: Path) -> N
 
 
 @local
+async def test_a_rewrites_deletes_are_named_in_system_mutations_by_their_namespaces_tag(
+    tmp_path: Path,
+) -> None:
+    kept = KeptCH(tmp_path, *SETUP)
+    await kept.insert("loom.chunk_ivf", [_copy_row("doc://a"), _copy_row("doc://b")])
+
+    await copy_repo.delete_rewritten(ORG, NS, model=MODEL, keys=[(0, 0, "doc://a", 0, 1)], ch=kept)
+
+    tagged = (
+        "SELECT is_done FROM system.mutations WHERE database = 'loom' AND table = 'chunk_ivf' "
+        "AND position(command, {tag:String}) > 0"
+    )
+    assert await kept.query_all(tagged, {"tag": copy_repo.rewrite_tag(ORG, NS)}) == [{"is_done": 1}]
+    assert await kept.query_all(tagged, {"tag": copy_repo.rewrite_tag(ORG, "other")}) == []
+    # applied: none is left unapplied
+    assert await copy_repo.rewrites_unapplied(ORG, NS, ch=kept) == 0
+    rows = await kept.query_all("SELECT source_uri FROM loom.chunk_ivf")
+    assert rows == [{"source_uri": "doc://b"}]
+
+
+@local
 async def test_a_rewrite_batch_reads_from_its_cursor_in_key_order(tmp_path: Path) -> None:
     kept = KeptCH(tmp_path, *SETUP)
     await kept.execute(
@@ -274,6 +296,8 @@ async def test_a_rewrite_batchs_moved_rows_go_in_one_statement() -> None:
     [(sql, params, form)] = sent
     assert form and sql.startswith("DELETE FROM loom.chunk_ivf WHERE org = {org:String}")
     assert "lightweight_deletes_sync = 0" in sql and "<keys>" not in sql
+    assert "({tag:String} = {tag:String})" in sql
+    assert params["tag"] == copy_repo.rewrite_tag(ORG, NS) != copy_repo.rewrite_tag(ORG, "other")
     bound = [k for name, v in params.items() if name.startswith("keys") for k in v]
     assert bound == keys
     assert sum(ch_params.rendered_width(k) for k in keys) <= copy_repo.REWRITE_DELETE_BYTES

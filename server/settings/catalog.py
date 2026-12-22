@@ -3335,8 +3335,9 @@ class KnowledgeSettings(BaseModel):
     # Live chunks a namespace must hold before knowledge.vector_search_set accepts
     # `hnsw`: below it brute force is as fast.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
-    # The method of a document namespace with no `method` row: `exact`, `codes_first`,
-    # `hnsw` or `ivf` (once every live process serves it). No build begins from it.
+    # The default vector search method of documents: `exact`, `codes_first`, `hnsw` or
+    # `ivf` (`ivf` once every live process serves it). Reported only: a search reads the
+    # namespace's `method` row, brute force with none, and no build begins from it.
     vector_method_default_documents: Annotated[
         Literal["exact", "codes_first", "hnsw", "ivf"], LIVE
     ] = "hnsw"
@@ -3377,27 +3378,32 @@ class KnowledgeSettings(BaseModel):
     vector_method_threshold_documents: Annotated[int, LIVE] = Field(
         default=2_200_000, ge=10_000, le=50_000_000
     )
-    # The scan threshold of memories, as vector_method_threshold_documents.
+    # The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it yet.
     vector_method_threshold_memory: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
     )
-    # The scan threshold of a code branch's chunks, summaries and answers.
+    # The scan threshold of a code branch's chunks, summaries and answers, 10,000 to
+    # 50,000,000. Reserved: nothing reads it yet.
     vector_method_threshold_code: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
     )
-    # The scan threshold of conversations and session summaries.
+    # The scan threshold of conversations and session summaries, 10,000 to 50,000,000.
+    # Reserved: nothing reads it yet.
     vector_method_threshold_conversations: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
     )
-    # The scan threshold of entities.
+    # The scan threshold of entities, 10,000 to 50,000,000. Reserved: nothing reads it
+    # yet.
     vector_method_threshold_entities: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
     )
-    # The scan threshold of tracker items.
+    # The scan threshold of tracker items, 10,000 to 50,000,000. Reserved: nothing reads
+    # it yet.
     vector_method_threshold_tracker: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
     )
-    # The scan threshold of categories, query nodes and events.
+    # The scan threshold of categories, query nodes and events, 10,000 to 50,000,000.
+    # Reserved: nothing reads it yet.
     vector_method_threshold_other: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
     )

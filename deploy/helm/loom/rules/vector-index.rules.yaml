@@ -39,9 +39,9 @@ groups:
           description: "Builds past vector_index_builds_in_flight, or vector_index_builds_in_flight_per_org for their org, wait as queued, and their namespaces' searches scan until they are built."
           runbook_url: __RUNBOOK_URL__#loomvectorbuildsqueued
       # A build wrote `failed` for its recall check in the last hour: its namespace's
-      # searches keep the exact read (an `ivf` namespace's whole coded copy) until it is
-      # built again. Each process exports its own count from 0, so a restart reads as no
-      # failure.
+      # searches scan its chunks (an `ivf` namespace's whole coded copy, codes first)
+      # until it is built again. Each process exports its own count from 0, so a restart
+      # reads as no failure.
       - alert: LoomVectorBuildFailed
         expr: |
           max by (index) (increase(loom_vector_index_failed_builds_total{job="__JOB__",reason="recall_check_failed"}[1h])) > 0
@@ -50,7 +50,7 @@ groups:
           job: __JOB__
         annotations:
           summary: "A {{ $labels.index }} build failed its recall check"
-          description: "A vector index or clustered copy build fell below its recall floor against the exact scan on its namespace's own chunks. The namespace's searches use the exact read; its status names the namespace and the recall."
+          description: "A vector index or clustered copy build fell below its recall floor against the exact scan on its namespace's own chunks. The namespace's searches scan its chunks instead (an ivf namespace's whole coded copy); its status names the namespace and the recall."
           runbook_url: __RUNBOOK_URL__#loomvectorbuildfailed
       # Once a replica holds a namespace's graphs, a read misses only on a part a merge or
       # an insert made since; a replica that cannot hold them misses on every part a read

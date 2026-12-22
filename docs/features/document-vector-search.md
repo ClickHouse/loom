@@ -241,8 +241,9 @@ purges, erasure and the chunks' retention remove its rows with their chunks
 A namespace whose method row says `ivf` is read through its coded copy, which the
 `knowledge_vector_index` worker completes and clusters:
 
-- Below `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` live chunks with a vector, a search
-  scans the whole copy, codes first, as one cluster. An hourly look starts the
+- Below `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` stored chunks with a vector, the
+  chunks of a retired ingestion among them as the copy holds them, a search scans the
+  whole copy, codes first, as one cluster. An hourly look starts the
   clustering once the namespace has grown past it.
 - Past it, the build trains centroids on a sample of the namespace's vectors (one
   cluster for each `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS` rows, at most 32,768), moves

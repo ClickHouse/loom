@@ -11,6 +11,7 @@ own request: a lightweight `DELETE` of whole generations, which no read waits fo
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -74,10 +75,12 @@ async def write_generation(
     ch: _CHClient | None = None,
 ) -> None:
     """The whole generation in one insert, committed before it returns: one row per
-    cluster id, its centroid and the rows assigned to it."""
-    await (ch or _default_client()).insert(
-        TABLE,
-        [
+    cluster id, its centroid and the rows assigned to it. The rows are built in a
+    thread, a centroid's floats at a time (`tolist`), so the event loop takes the GIL
+    back between two: a generation holds up to 32,768 centroids."""
+
+    def built() -> list[dict[str, Any]]:
+        return [
             {
                 "org": org,
                 "namespace": namespace,
@@ -86,13 +89,15 @@ async def write_generation(
                 "embedding_model": model,
                 "generation": generation,
                 "cid": int(cid),
-                "centroid": [float(v) for v in vector],
+                "centroid": vector.tolist(),
                 "rows": int(n),
                 "sample_seed": seed,
             }
-            for cid, vector, n in zip(ids, matrix, rows, strict=True)
-        ],
-        settings=committed_insert_settings(),
+            for cid, vector, n in zip(ids, np.asarray(matrix, dtype=np.float32), rows, strict=True)
+        ]
+
+    await (ch or _default_client()).insert(
+        TABLE, await asyncio.to_thread(built), settings=committed_insert_settings()
     )
 
 

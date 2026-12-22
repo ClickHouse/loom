@@ -6,7 +6,9 @@ authority); and the build's turns for that one namespace, run in the test's proc
 against the test's stores. Each is called inside `tests.integration._in_process`, which
 connects the client and closes the Postgres pool. `audit_due` makes the ready index's
 hourly audit due at its next turn. `ivf_until_ready` runs the `ivf` build's turns for a
-namespace below the scan threshold until its coded copy is complete.
+namespace until it is `ready`: as one cluster below the scan threshold, past it once its
+clusters pass their recall check. `ivf_turn` runs one more, and `fills_aged` makes the
+build's last fill batch two hours old, so an erasure waits out none.
 """
 
 from __future__ import annotations
@@ -120,21 +122,44 @@ async def audit_due(org: str, namespace: str) -> None:
     )
 
 
-async def ivf_until_ready(org: str, namespace: str) -> list[str]:
-    """The `ivf` build's turns for a namespace below the scan threshold until it is
-    `ready` as one cluster: a walk that copies the chunks the copy lacks, its catch-up
-    walk, and `ready`. The test is the namespace's only writer, so the walk does not
-    wait out its settle."""
+async def ivf_until_ready(org: str, namespace: str, *, turns: int = 8) -> list[str]:
+    """The `ivf` build's turns for a namespace until it is `ready`: below the scan
+    threshold a walk that copies the chunks the copy lacks, its catch-up walk, and
+    `ready` as one cluster; past it a training, the walk, the rewrite into the clusters
+    and the recall check first. The test is the namespace's only writer, so the walk
+    does not wait out its settle."""
     settle_ms, vector_copy_fill.settle_ms = vector_copy_fill.settle_ms, lambda: 0
     try:
         outcomes: list[str] = []
-        while vi.READY not in outcomes[-1:] and len(outcomes) < 8:
-            state = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
-            env = await vector_ivf_build.read_pass(
-                engine.AfterPass([state], time.monotonic(), [], None)
-            )
-            outcomes.append(await vector_ivf_build.turn(state, env))
+        while vi.READY not in outcomes[-1:] and len(outcomes) < turns:
+            outcomes.append(await ivf_turn(org, namespace))
         assert outcomes[-1] == vi.READY, outcomes
         return outcomes
     finally:
         vector_copy_fill.settle_ms = settle_ms
+
+
+async def ivf_turn(org: str, namespace: str) -> str:
+    """One turn of the namespace's `ivf` build, in a pass of its own. No other org's
+    build holds a slot of the builds in flight: those of other tests' orgs are none of
+    this one's."""
+    state = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
+    env = await vector_ivf_build.read_pass(
+        engine.AfterPass([state], time.monotonic(), [], budget.Flights())
+    )
+    return await vector_ivf_build.turn(state, env)
+
+
+async def fills_aged(org: str, namespace: str) -> None:
+    """Write the namespace's build row again as its last fill batch began two hours ago:
+    an erasure then waits out no batch of it."""
+    state = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
+    old = stamp(await store_now_ms() - 2 * 3600 * 1000)
+    await index_state.write_build(
+        DOCUMENT_INDEX,
+        org,
+        namespace,
+        state.build,
+        detail=json.dumps({**state.detail, vi.FILL_STARTED_AT: old}),
+        actor="test",
+    )

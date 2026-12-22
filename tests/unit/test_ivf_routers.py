@@ -3,8 +3,9 @@
 shared by the callers that miss together and kept, a failed one remembered as none.
 
 A defect these fail on: callers that miss together each reading the generation; a load
-that fails failing the read or the write that asked; and a newer serving generation
-answered with the centroids of the one before.
+that fails failing the read or the write that asked; a newer serving generation
+answered with the centroids of the one before; and a generation loaded with the probes,
+multiplier and fresh tier its `generation` row records for another.
 """
 
 from __future__ import annotations
@@ -17,7 +18,9 @@ import numpy as np
 import pytest
 
 from server.core.vectors.index import budget, ivf
+from server.core.vectors.index import state as index_state
 from server.knowledge.app import ivf_routers
+from server.knowledge.store import vector_centroids
 
 ORG, NS, MODEL = "acme", "docs", "m1"
 
@@ -94,3 +97,33 @@ async def test_a_newer_serving_generation_is_loaded_apart(store: _Store) -> None
 
     assert (await ivf_routers.centroids(ORG, NS, MODEL)).generation == 3  # type: ignore[union-attr]
     assert store.loads == [2, 3]
+
+
+async def test_a_generation_takes_the_detail_its_row_records_for_it_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller whose cached state names generation 2 loads it after the row moved on to
+    3: the row's probes, multiplier and fresh tier are 3's, so 2 takes the settings'."""
+    row = {"value": "2", "detail": {"probes": 96, "codes_multiplier": 80, "fresh_rows": 7}}
+
+    async def read_slots(spec: Any, slots: Any, *, org: Any = None, namespace: Any = None) -> Any:
+        return [{"org": ORG, "namespace": NS, "slot": slots[0], **row}]
+
+    async def read_generation(*args: Any, generation: int, **kw: Any) -> Any:
+        return vector_centroids.Generation(
+            ids=np.asarray([1, 2], dtype=np.uint32),
+            matrix=np.eye(2, dtype=np.float32),
+            rows={1: 5, 2: 6},
+        )
+
+    monkeypatch.setattr(index_state, "read_slots", read_slots)
+    monkeypatch.setattr(vector_centroids, "read_generation", read_generation)
+
+    named = await ivf_routers._load(ORG, NS, MODEL, 2)
+    assert named is not None
+    assert (named.probes, named.codes_multiplier, named.sizes[0]) == (96, 80, 7)
+
+    row["value"] = "3"
+    passed = await ivf_routers._load(ORG, NS, MODEL, 2)
+    assert passed is not None and passed.generation == 2
+    assert (passed.probes, passed.codes_multiplier, passed.sizes) == (0, 0, {1: 5, 2: 6, 0: 0})

@@ -199,21 +199,25 @@ def train(
     batch: int = BATCH,
     iters: int = ITERATIONS,
 ) -> Trained:
-    """Unit centroids of `sample` (float16 or float32 rows), by k-means++ seeds, then
-    mini-batch steps until `iters` or `deadline` (`time.monotonic()`); a cluster no step
-    has reached yet is reseeded from that step's row farthest from its centroid. When the
-    steps leave time for it before `deadline`, at their own pace, a last exact step
-    makes each centroid the mean of the sample rows nearest it. Deterministic for a seed,
+    """Unit centroids of `sample` (float16 or float32 rows), by k-means++ seeds picked
+    within half the time left before `deadline` (`time.monotonic()`), then mini-batch
+    steps until `iters` or `deadline`; a cluster no step has reached yet is reseeded
+    from that step's row farthest from its centroid. The first step runs whatever the
+    time, so a training always gives centroids: a step's cost is bounded, BATCH rows
+    against at most TRAIN_SAMPLE_BYTES' worth of centroids. When the steps leave time
+    for it before `deadline`, at their own pace, a last exact step makes each centroid
+    the mean of the sample rows nearest it. Deterministic for a seed, the seeds picked,
     the steps run and whether the exact step ran."""
     if clusters < 1 or len(sample) == 0:
         raise ValueError("training needs a cluster and a row")
     rng = np.random.default_rng(seed)
-    centroids = _seed(sample, clusters, rng, deadline)
+    began = time.monotonic()
+    centroids = _seed(sample, clusters, rng, began + max(0.0, deadline - began) / 2)
     counts = np.zeros(clusters, dtype=np.int64)
     steps = 0
     n = len(sample)
     stepped = time.monotonic()
-    while steps < iters and time.monotonic() < deadline:
+    while steps < iters and (not steps or time.monotonic() < deadline):
         rows = unit_rows(sample[rng.choice(n, size=min(batch, n), replace=False)])
         labels, cosines = _nearest(rows, centroids)
         sums, taken = _sums(rows, labels, clusters)
@@ -227,8 +231,6 @@ def train(
             centroids[empty[: len(far)]] = rows[far]
         centroids = unit_rows(centroids)
         steps += 1
-    if not steps:
-        return Trained(centroids, counts, steps)
     # The exact step costs about one step a `batch` rows of the sample.
     pace = (time.monotonic() - stepped) / steps
     if time.monotonic() + pace * -(-n // batch) > deadline:
@@ -324,3 +326,16 @@ def clamp(
         kept.append(cid)
         total += sizes.get(cid, 0)
     return kept, False
+
+
+def probe_ids(
+    query: Sequence[float], centroids: Centroids, probes: int, scan_threshold: int
+) -> tuple[list[int], tuple[int, int] | None]:
+    """The cluster ids a clustered read of `query` reads: the fresh tier, the emptied
+    ids and the `probes` clusters nearest it, cut to `scan_threshold` by their rows in
+    `centroids.sizes` (`clamp`); and, when the clamp cut them, the probes routed and
+    kept. The search read and the build's recall check both read through it, so the
+    check measures the read that serves."""
+    routed = route(np.asarray(query, dtype=np.float32), centroids.matrix, probes, centroids.ids)
+    kept, cut = clamp(routed, centroids.sizes, scan_threshold)
+    return [0, *centroids.empty, *kept], (len(routed), len(kept)) if cut else None

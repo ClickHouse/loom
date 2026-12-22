@@ -1140,7 +1140,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG` | `int` | `1` | live | Of those, builds of one org at once, 1 to 32. |
 | `LOOM_VECTOR_INDEX_PART_BUDGET` | `int` | `2500` | live | Active parts one vector index or coded copy table may take, 10 to 10,000; on a managed service, whose part limit counts every table, the service's active parts within 4 times this. A clustered copy gets partitions of its own only within it. |
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` | `int` | `200000` | live | Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`: below it brute force is as fast. |
-| `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS` | `'exact' \| 'codes_first' \| 'hnsw' \| 'ivf'` | `'hnsw'` | live | The method of a document namespace with no `method` row: `exact`, `codes_first`, `hnsw` or `ivf` (once every live process serves it). No build begins from it. |
+| `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS` | `'exact' \| 'codes_first' \| 'hnsw' \| 'ivf'` | `'hnsw'` | live | The default vector search method of documents: `exact`, `codes_first`, `hnsw` or `ivf` (`ivf` once every live process serves it). Reported only: a search reads the namespace's `method` row, brute force with none, and no build begins from it. |
 | `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of memories: `exact` or `codes_first` (exact on a table without a codec). Only the write-time conflict check's candidate read takes it, for a namespace with no `method` row; no search reads it. |
 | `LOOM_VECTOR_METHOD_DEFAULT_CODE` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of a code branch's chunks, summaries and answers: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
 | `LOOM_VECTOR_METHOD_DEFAULT_CONVERSATIONS` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of conversations and session summaries: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
@@ -1151,12 +1151,12 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS` | `int` | `10000` | live | Rows per cluster an `ivf` training aims for, 1,000 to 1,000,000: clusters = rows / this, at most 32,768. |
 | `LOOM_VECTOR_IVF_CODES_MULTIPLIER` | `int` | `50` | live | Codes an `ivf` read rescores, as a multiple of its candidates, 1 to 100, until a build's recall check raises it for the namespace. |
 | `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` | `int` | `2200000` | live | The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it. |
-| `LOOM_VECTOR_METHOD_THRESHOLD_MEMORY` | `int` | `1070000` | live | The scan threshold of memories, as vector_method_threshold_documents. |
-| `LOOM_VECTOR_METHOD_THRESHOLD_CODE` | `int` | `1070000` | live | The scan threshold of a code branch's chunks, summaries and answers. |
-| `LOOM_VECTOR_METHOD_THRESHOLD_CONVERSATIONS` | `int` | `1070000` | live | The scan threshold of conversations and session summaries. |
-| `LOOM_VECTOR_METHOD_THRESHOLD_ENTITIES` | `int` | `1070000` | live | The scan threshold of entities. |
-| `LOOM_VECTOR_METHOD_THRESHOLD_TRACKER` | `int` | `1070000` | live | The scan threshold of tracker items. |
-| `LOOM_VECTOR_METHOD_THRESHOLD_OTHER` | `int` | `1070000` | live | The scan threshold of categories, query nodes and events. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_MEMORY` | `int` | `1070000` | live | The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_CODE` | `int` | `1070000` | live | The scan threshold of a code branch's chunks, summaries and answers, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_CONVERSATIONS` | `int` | `1070000` | live | The scan threshold of conversations and session summaries, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_ENTITIES` | `int` | `1070000` | live | The scan threshold of entities, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_TRACKER` | `int` | `1070000` | live | The scan threshold of tracker items, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_OTHER` | `int` | `1070000` | live | The scan threshold of categories, query nodes and events, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
 | `LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS` | `int` | `604800` | live | Seconds a replaced chunk version of a document of class `imported` is kept before knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version. |
 | `LOOM_KNOWLEDGE_RETIRED_PURGE_BEHIND_INTERVAL_SECONDS` | `int` | `300` |  | Seconds knowledge_retired_purge waits, instead of its 3600, after a pass that stopped at its 16 lists of versions or at its time budget (1 to 3600). |
 | `LOOM_KNOWLEDGE_DOCUMENT_PURGE_BEHIND_INTERVAL_SECONDS` | `int` | `30` |  | Seconds knowledge_document_purge waits, instead of its 600, after a pass that left due records: 16 batches done, the page cut, or the deadline share reached (1 to 600). |

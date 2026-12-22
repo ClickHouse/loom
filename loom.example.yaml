@@ -3796,8 +3796,9 @@ settings:
   # below it brute force is as fast. [live]
   # knowledge_vector_index_min_chunks: 200000
 
-  # The method of a document namespace with no `method` row: `exact`, `codes_first`,
-  # `hnsw` or `ivf` (once every live process serves it). No build begins from it. [live]
+  # The default vector search method of documents: `exact`, `codes_first`, `hnsw` or
+  # `ivf` (`ivf` once every live process serves it). Reported only: a search reads the
+  # namespace's `method` row, brute force with none, and no build begins from it. [live]
   # vector_method_default_documents: "hnsw"
 
   # The default vector search method of memories: `exact` or `codes_first` (exact on a
@@ -3843,22 +3844,28 @@ settings:
   # [live]
   # vector_method_threshold_documents: 2200000
 
-  # The scan threshold of memories, as vector_method_threshold_documents. [live]
+  # The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it
+  # yet. [live]
   # vector_method_threshold_memory: 1070000
 
-  # The scan threshold of a code branch's chunks, summaries and answers. [live]
+  # The scan threshold of a code branch's chunks, summaries and answers, 10,000 to
+  # 50,000,000. Reserved: nothing reads it yet. [live]
   # vector_method_threshold_code: 1070000
 
-  # The scan threshold of conversations and session summaries. [live]
+  # The scan threshold of conversations and session summaries, 10,000 to 50,000,000.
+  # Reserved: nothing reads it yet. [live]
   # vector_method_threshold_conversations: 1070000
 
-  # The scan threshold of entities. [live]
+  # The scan threshold of entities, 10,000 to 50,000,000. Reserved: nothing reads it
+  # yet. [live]
   # vector_method_threshold_entities: 1070000
 
-  # The scan threshold of tracker items. [live]
+  # The scan threshold of tracker items, 10,000 to 50,000,000. Reserved: nothing reads
+  # it yet. [live]
   # vector_method_threshold_tracker: 1070000
 
-  # The scan threshold of categories, query nodes and events. [live]
+  # The scan threshold of categories, query nodes and events, 10,000 to 50,000,000.
+  # Reserved: nothing reads it yet. [live]
   # vector_method_threshold_other: 1070000
 
   # Seconds a replaced chunk version of a document of class `imported` is kept before

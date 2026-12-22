@@ -4,9 +4,9 @@ model, generation) and kept in this process.
 
 A generation is written whole and never changed, so a loaded one stays right for as
 long as the row names it; the row is read from the org's cached state
-(`STATE_CACHE_SECONDS`). A loaded one is still kept only ROUTER_CACHE_SECONDS: a
-namespace whose generations were all deleted (an erasure, a failed build) numbers its
-next one from 1 again. The concurrent reads and writes of a namespace that miss share
+(`STATE_CACHE_SECONDS`). A loaded one is still kept only ROUTER_CACHE_SECONDS: an
+erasure of a namespace deletes its state rows with its generations, and its next build
+numbers from 1 again. The concurrent reads and writes of a namespace that miss share
 one load, which reads the centroids off the response straight into a matrix.
 
 With no serving generation, with every index turned off for the deployment (the memory
@@ -105,12 +105,15 @@ async def _cached_load(key: Key) -> ivf.Centroids | None:
 
 
 async def _load(org: str, namespace: str, model: str, generation: int) -> ivf.Centroids | None:
-    """The generation's centroids, with the band and fresh tier its `generation` row
-    recorded; None when the table holds none of `model`."""
+    """The generation's centroids, with the band, fresh tier, probes and multiplier its
+    `generation` row recorded while the row names it; with the settings' once the row
+    names another (`centroids_of` of no detail). None when the table holds none of
+    `model`."""
     rows = await index_state.read_slots(
         DOCUMENT_INDEX, [GENERATION_SLOT], org=org, namespace=namespace
     )
-    detail = rows[0]["detail"] if rows else {}
+    names = bool(rows) and methods.generation_of(str(rows[0]["value"])) == generation
+    detail = rows[0]["detail"] if names else {}
     held = await vector_centroids.read_generation(
         org, namespace, "documents", "", model=model, generation=generation
     )

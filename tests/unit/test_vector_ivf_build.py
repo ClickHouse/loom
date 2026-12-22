@@ -5,11 +5,13 @@ A defect these fail on: a phase run out of order, a build that takes a slot no s
 free for or takes a second one for a newer reset, a `generation` row written before its
 recall check, a generation deleted while a read may still route by it, a check that
 fails before raising the multiplier and then the probes, a check cut by the pass's
-budget that scans again what it scanned, a failure left uncounted or never retried, a
-small namespace clustered, a retrain that moves an id, drops what capped the clusters or
-fails on clusters left with no row, a training past the pass's deadline, a turn taken
-with every index turned off or beside a process below the centroids' migration, and a
-batch that writes copy rows after an erasure's reset.
+budget that scans again what it scanned, a failure left uncounted, never retried or
+retried on the sample it failed on, a rewrite that queues its deletes without bound or
+a check begun before they are applied, a small namespace clustered, a retrain that
+moves an id, drops what capped the clusters or fails on clusters left with no row, a
+training past the pass's deadline, a turn taken with every index turned off or beside a
+process below the centroids' migration, and a batch that writes copy rows after an
+erasure's reset.
 """
 
 from __future__ import annotations
@@ -94,6 +96,15 @@ class _World:
         self.reset_at_phase = ""  # an erasure's reset lands once the build writes this phase
         self.exact_scans: list[tuple[str, int, int]] = []
         self.deletes: list[int] = []  # the keys of each delete of rewritten rows
+        # The deletes of rewritten rows ClickHouse has not applied; it applies one each
+        # `apply_every` reads of them.
+        self.unapplied = 0
+        self.apply_every = 1
+        self.unapplied_reads = 0
+        self.unapplied_seen: list[int] = []
+        self.unapplied_at_delete: list[int] = []
+        self.unapplied_at_exact: list[int] = []
+        self.sample_seeds: list[int] = []  # the seed of each training sample and recall sample
 
     # --- the state rows ---
 
@@ -204,6 +215,7 @@ class _World:
     async def sample_vectors(
         self, org, namespace, *, model, dim, rows, of, seed, from_copy, ch=None
     ):
+        self.sample_seeds.append(seed)
         if from_copy:
             found = [(r["cid"], r["embedding"]) for r in self.copy.values()]
         else:
@@ -235,8 +247,18 @@ class _World:
 
     async def delete_rewritten(self, org, namespace, *, model, keys, ch=None):
         self.deletes.append(len(keys))
+        self.unapplied_at_delete.append(self.unapplied)
+        self.unapplied += 1
         for k in keys:
             self.copy.pop(tuple(k), None)
+
+    async def rewrites_unapplied(self, org, namespace, *, ch=None):
+        held = self.unapplied
+        self.unapplied_seen.append(held)
+        self.unapplied_reads += 1
+        if held and self.unapplied_reads % self.apply_every == 0:
+            self.unapplied -= 1
+        return held
 
     def _live(self) -> dict[tuple[str, int, int], np.ndarray]:
         return {
@@ -245,6 +267,7 @@ class _World:
         }
 
     async def recall_sample(self, org, namespace, *, model, vectors, of, seed, ch=None):
+        self.sample_seeds.append(seed)
         return [(key, list(map(float, v))) for key, v in sorted(self._live().items())[:vectors]]
 
     async def recall_vectors(self, org, namespace, *, model, keys, ch=None):
@@ -253,6 +276,7 @@ class _World:
 
     async def exact_copy_neighbours(self, org, namespace, *, model, of, vector, count, ch=None):
         self.exact_scans.append(of)
+        self.unapplied_at_exact.append(self.unapplied)
         q = np.asarray(vector, dtype=np.float32)
         near = sorted((_cosine(q, v), key) for key, v in self._live().items() if key != of)
         return {key: d for d, key in near[:count]}
@@ -305,6 +329,7 @@ def world(monkeypatch: pytest.MonkeyPatch):
             "sample_clusters",
             "rewrite_rows",
             "delete_rewritten",
+            "rewrites_unapplied",
             "recall_sample",
             "recall_vectors",
             "exact_copy_neighbours",
@@ -317,7 +342,10 @@ def world(monkeypatch: pytest.MonkeyPatch):
 
         monkeypatch.setattr(budget, "allocate_band", allocate_band)
         monkeypatch.setattr(vector_copy_fill, "settle_ms", lambda: 0)
-        monkeypatch.setattr(settings, "vector_method_threshold_documents", 200)
+        monkeypatch.setattr(ivf_build, "_DELETES_POLL_SECONDS", 0.0)
+        # Two of the four clusters stay within it as their rows are estimated at
+        # training (each within a tenth of PER_BLOB), and three never do.
+        monkeypatch.setattr(settings, "vector_method_threshold_documents", 250)
         monkeypatch.setattr(settings, "vector_ivf_target_cluster_rows", 100)
         return w
 
@@ -571,6 +599,27 @@ async def _served(w: _World) -> None:
     w.reset += 1
 
 
+async def test_a_rewrite_bounds_its_unapplied_deletes_and_the_check_waits_for_all(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ClickHouse applies a delete every third read of them: the rewrite waits while
+    `REWRITE_DELETES_AHEAD` are unapplied, and the check begins once none is, since
+    until then a moved row is read under both its clusters."""
+    w = world()
+    half = sorted(w.chunks)[::2]
+    await w.insert_copy_rows(vector_copy.copy_rows([_chunk(u, w.chunks[u]) for u in half]))
+    monkeypatch.setattr(ivf_build, "REWRITE_BATCH_ROWS", 20)
+    monkeypatch.setattr(ivf_build, "REWRITE_DELETES_AHEAD", 3)
+    w.apply_every = 3
+
+    assert (await _turns(w))[-1] == vi.READY
+
+    assert w.deletes == [20] * 10
+    # no batch began with three deletes unapplied, and one waited at the bound
+    assert max(w.unapplied_at_delete) == 2 and max(w.unapplied_seen) == 3
+    assert w.unapplied_at_exact and set(w.unapplied_at_exact) == {0}
+
+
 async def test_a_retrain_after_an_erasure_keeps_the_ids_and_empties_a_cluster(
     world: Any,
 ) -> None:
@@ -655,17 +704,6 @@ async def test_a_training_begins_with_time_left_and_stops_at_the_passs_deadline(
     assert await ivf_build.turn(w.state(), env) == vi.CLUSTERING
     assert deadlines == [env.deadline] and list(w.gens) == [1]
 
-    # a training the deadline cut before its first step writes no generation
-    w2 = world()
-
-    def unstepped(sample: np.ndarray, clusters: int, *, seed: int, deadline: float) -> ivf.Trained:
-        trained = real(sample, clusters, seed=seed, deadline=deadline)
-        return trained._replace(steps=0)
-
-    monkeypatch.setattr(ivf, "train", unstepped)
-    assert await ivf_build.turn(w2.state(), w2.env()) == vi.CLUSTERING
-    assert w2.gens == {} and w2.build["detail"]["phase"] == vi.PHASE_TRAIN
-
 
 async def _until_checked(w: _World, env: ivf_build.Pass) -> str:
     """Turns under `env` until the build has begun its check."""
@@ -720,8 +758,9 @@ async def test_a_failed_build_begins_again_a_day_after_its_failure(
 
     assert await ivf_build.turn(w.state(build_age_ms=retry_ms), w.env()) == vi.FAILED
 
-    # trained again, and counted again
-    assert list(w.gens) == [1] and failed == [vi.RECALL_CHECK_FAILED] * 2
+    # trained again, numbered and sampled above the failed one, and counted again
+    assert list(w.gens) == [2] and failed == [vi.RECALL_CHECK_FAILED] * 2
+    assert w.sample_seeds == [1, 1, 2, 2]
 
 
 async def test_the_queued_builds_of_every_method_reach_the_gauge(

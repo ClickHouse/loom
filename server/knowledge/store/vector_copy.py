@@ -13,6 +13,8 @@ pick, the hidden flag, the label columns and the vector are the chunk rows' own.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Sequence
 from typing import Any, Final, Protocol
 
@@ -20,6 +22,7 @@ import numpy as np
 
 from server.core import ch_params, ch_stream, label_scope
 from server.core.ch import statement_timeout
+from server.core.ch_names import split_table
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client
 from server.core.retention_stamps import STAMP_COLUMNS
@@ -223,9 +226,18 @@ REWRITE_SETTINGS: Final = {
 }
 # The rows a rewrite inserted again, by their literal key and former cluster: a range
 # would also delete a row a writer added after the rewrite read its batch. `<keys>` is
-# the keys' term over as many parameters as they need (`ch_params.one_of`).
+# the keys' term over as many parameters as they need (`ch_params.one_of`). The
+# namespace's tag (`rewrite_tag`) is a term that holds for every row and that
+# system.mutations keeps in the delete's command, where `REWRITES_UNAPPLIED` finds it.
 DELETE_REWRITTEN: Final = (
-    f"DELETE FROM {COPY_TABLE} WHERE {_NS} AND <keys> SETTINGS lightweight_deletes_sync = 0"
+    f"DELETE FROM {COPY_TABLE} WHERE {_NS} AND ({{tag:String}} = {{tag:String}}) AND <keys> "
+    "SETTINGS lightweight_deletes_sync = 0"
+)
+# The deletes of a namespace's rewritten rows ClickHouse has not applied yet: until it
+# has, a moved row is read under its former cluster too.
+REWRITES_UNAPPLIED: Final = (
+    "SELECT count() AS n FROM system.mutations WHERE database = {db:String} "
+    "AND table = {t:String} AND is_done = 0 AND position(command, {tag:String}) > 0"
 )
 _REWRITTEN_KEY = "(set_id, cid, source_uri, chunk_idx, doc_version)"
 _REWRITTEN_TYPE = "Tuple(UInt64, UInt32, String, UInt32, UInt64)"
@@ -246,8 +258,9 @@ SAMPLE_CHUNKS: Final = (
     f"WHERE {_NS} AND {_CARRIES_VECTOR} AND embedding_dim = {{dim:UInt32}} "
     f"AND doc_superseded_at IS NULL AND {_SAMPLED} LIMIT {{n:UInt32}}"
 )
-# The live chunk rows of a namespace that hold a vector: what decides whether it is
-# clustered.
+# The stored chunk rows of a namespace that hold a vector and carry no erasure stamp,
+# the rows of retired ingestions among them, as the copy holds them: what decides
+# whether it is clustered.
 CHUNK_ROWS: Final = (
     f"SELECT count() AS n FROM loom.chunks WHERE {_NS} AND {_CARRIES_VECTOR} "
     "AND doc_superseded_at IS NULL"
@@ -374,6 +387,12 @@ async def rewrite_rows(
         )
 
 
+def rewrite_tag(org: str, namespace: str) -> str:
+    """The tag the deletes of the namespace's rewritten rows carry."""
+    key = json.dumps([org, namespace])
+    return "ivf_rewrite:" + hashlib.sha256(key.encode()).hexdigest()[:32]
+
+
 async def delete_rewritten(
     org: str,
     namespace: str,
@@ -384,19 +403,30 @@ async def delete_rewritten(
 ) -> None:
     """Delete the copy rows a rewrite inserted again, by (set, former cluster, address,
     chunk, version): one statement for the keys of REWRITE_DELETE_BYTES, their
-    parameters sent as form fields."""
+    parameters sent as form fields. ClickHouse applies each one after it answers."""
     client = ch or _default_client()
+    tag = rewrite_tag(org, namespace)
     for some in ch_params.chunks(keys, limit=REWRITE_DELETE_BYTES):
         term, params = ch_params.one_of(_REWRITTEN_KEY, some, "keys", of=_REWRITTEN_TYPE)
         await client.execute(
             DELETE_REWRITTEN.replace("<keys>", term),
-            params={**_ns(org, namespace, model), **params},
+            params={**_ns(org, namespace, model), "tag": tag, **params},
             form_params=True,
         )
 
 
+async def rewrites_unapplied(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
+    """The deletes of the namespace's rewritten rows (`delete_rewritten`) ClickHouse
+    has not applied yet."""
+    db, table = split_table(COPY_TABLE)
+    row = await (ch or _default_client()).query_one(
+        REWRITES_UNAPPLIED, {"db": db, "t": table, "tag": rewrite_tag(org, namespace)}
+    )
+    return int((row or {}).get("n") or 0)
+
+
 async def chunk_rows(org: str, namespace: str, *, model: str, ch: _CHClient | None = None) -> int:
-    """The namespace's live chunk rows of `model` that hold a vector."""
+    """The namespace's stored chunk rows of `model` that hold a vector (`CHUNK_ROWS`)."""
     with statement_timeout(FILL_SECONDS):
         row = await (ch or _default_client()).query_one(CHUNK_ROWS, _ns(org, namespace, model))
     return int((row or {}).get("n") or 0)

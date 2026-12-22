@@ -3,11 +3,13 @@ assignment, routing, the probe clamp, the cluster count and the retrain's means;
 band allocation over a fake `system.parts` (`budget.allocate_band`).
 
 A defect these fail on: a training that differs between runs of one seed, ignores its
-deadline or runs its exact step past it, a centroid that is not unit length, a row
-assigned to another blob's cluster, a route that is not nearest first, a clamp that
-drops the nearest probe or keeps one past the threshold, a cluster count past either
-cap, a retrain that moves a cluster's id or keeps a centroid of a cluster no row is left
-in, and a band taken from a partition that still holds parts or past the part budget.
+deadline, runs its exact step past it, lets its seeds take the time of its steps or
+gives no centroids at all, a centroid that is not unit length, a row assigned to
+another blob's cluster, a route that is not nearest first, a clamp that drops the
+nearest probe or keeps one past the threshold, a read that leaves out the fresh tier or
+an emptied cluster, a cluster count past either cap, a retrain that moves a cluster's
+id or keeps a centroid of a cluster no row is left in, and a band taken from a partition
+that still holds parts or past the part budget.
 """
 
 from __future__ import annotations
@@ -46,10 +48,36 @@ def test_training_is_deterministic_for_a_seed_and_returns_unit_rows() -> None:
     assert int(first.counts.sum()) == len(rows)
 
 
-def test_training_stops_at_its_deadline() -> None:
+def test_a_training_past_its_deadline_still_takes_one_step() -> None:
     rows, _ = _blobs()
     trained = ivf.train(rows, 20, seed=1, deadline=time.monotonic() - 1)
-    assert trained.steps == 0 and trained.centroids.shape == (20, 32)
+    assert trained.steps == 1 and trained.centroids.shape == (20, 32)
+    assert np.allclose(np.linalg.norm(trained.centroids, axis=1), 1.0, atol=1e-5)
+
+
+def test_the_seeds_take_half_the_time_left_and_a_step_follows_however_long_they_took(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The seeds are given half of the ten seconds left; here they take the whole budget
+    and more, and the training still steps once."""
+    rows, _ = _blobs()
+    clock = ManualClock(t=100.0)
+    monkeypatch.setattr(ivf.time, "monotonic", clock.monotonic)
+    real = ivf._seed
+    given: list[float] = []
+
+    def seed(sample: np.ndarray, clusters: int, rng: Any, deadline: float) -> np.ndarray:
+        given.append(deadline)
+        clock.t = deadline + 60.0
+        return real(sample, clusters, rng, deadline)
+
+    monkeypatch.setattr(ivf, "_seed", seed)
+    trained = ivf.train(rows, 20, seed=1, deadline=110.0)
+    assert given == [105.0]
+    assert trained.steps == 1 and trained.centroids.shape == (20, 32)
+    # a deadline already passed gives the seeds no time
+    assert ivf.train(rows, 20, seed=1, deadline=50.0).steps == 1
+    assert given[-1] == clock.t - 60.0
 
 
 def test_the_exact_step_runs_only_when_it_ends_before_the_deadline(
@@ -106,6 +134,23 @@ def test_the_clamp_keeps_the_nearest_counts_the_fresh_tier_and_cuts_the_tail() -
     assert ivf.clamp([1, 2, 3], sizes, 900) == ([1, 2], True)
     # the fresh tier alone past the threshold: the nearest is still read
     assert ivf.clamp([3, 1], {0: 5_000, 1: 10, 3: 10}, 1_000) == ([3], True)
+
+
+def test_a_read_probes_the_fresh_tier_the_emptied_ids_and_its_kept_probes() -> None:
+    matrix = ivf.unit_rows(np.array([[1, 0], [0, 1], [-1, 0], [0, 0]], dtype=np.float32))
+    ids = np.array([5, 6, 7, 8], dtype=np.uint32)
+    cents = ivf.Centroids(
+        generation=2,
+        matrix=matrix,
+        ids=ids,
+        sizes={0: 10, 5: 100, 6: 100, 7: 100},
+        band=0,
+        empty=ivf.empty_ids(ids, matrix),
+    )
+    query = [1.0, 0.2]
+    assert ivf.probe_ids(query, cents, 2, 1_000) == ([0, 8, 5, 6], None)
+    # past the threshold the tail is cut, and the probes routed and kept are named
+    assert ivf.probe_ids(query, cents, 3, 150) == ([0, 8, 5], (3, 1))
 
 
 def test_the_cluster_count_hits_both_caps() -> None:
