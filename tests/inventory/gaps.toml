@@ -145,6 +145,13 @@
 "setting:extraction_queue_interval_seconds" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:insights_agents_connected_ttl_s" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:knowledge_bm25_corpus_ttl_s" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
+"setting:knowledge_mode_advice_cache_repeat_share" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
+"setting:knowledge_mode_advice_demote_min_cost_usd" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
+"setting:knowledge_mode_advice_demote_reads_per_week" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
+"setting:knowledge_mode_advice_latency_share" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
+"setting:knowledge_mode_advice_promote_reads_per_day" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
+"setting:knowledge_mode_advice_rate_limited_share" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
+"setting:knowledge_mode_advice_window_days" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:knowledge_repo_docs_list_ttl_s" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:knowledge_repo_docs_timeout_s" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:knowledge_source_sync_held_interval_seconds" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }

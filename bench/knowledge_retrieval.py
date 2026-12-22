@@ -312,7 +312,7 @@ def read_settings(post: SyncPost, names: list[str]) -> dict[str, Any]:
     return out
 
 
-# The default reranker, if one is set, of a `search.query` arm that leaves `rerank` out.
+# The setting that holds the default reranker of a `search.query` arm that leaves `rerank` out.
 QUERY_RERANK_SETTING = "knowledge_search_rerank_default"
 
 

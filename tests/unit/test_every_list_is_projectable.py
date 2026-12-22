@@ -99,12 +99,11 @@ PROJECTED = {
 
 
 def _list_inputs() -> dict[str, str]:
-    """{class name: body} for every list-shaped input model on the wire."""
+    """{class name: body} for each list-shaped input model on the wire whose first base is a
+    plain model, the code identity or one of the reply and per-item mixins."""
     out: dict[str, str] = {}
-    # A list input's bases: a plain model, the code identity or one of the reply and
-    # per-item mixins first, then any further bases. An input led by another base
-    # (`_Caller`, `_Identity`, `CellActionInput`) is outside the census, and several of
-    # those take `limit` without `fields` or a reason named here.
+    # An input led by another base (`_Caller`, `_Identity`, `CellActionInput`) is outside
+    # the census, and several of those take `limit` without `fields` or a reason named here.
     pat = re.compile(
         r"^class (\w*(?:List|Threads|Repos|History|Search)\w*Input)"
         r"\((?:BaseModel|_CodeIdentity|ReplyChars|ReplyResume|PerItemInput)(?:, \w+)*\):\n"
