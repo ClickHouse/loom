@@ -18,6 +18,7 @@ import ipaddress
 import itertools
 import json
 import logging
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -1330,6 +1331,27 @@ class ClickHouseSettings(BaseModel):
 
 # ===== Code ===================================================================
 
+# What no listed directory's entry holds: a control character, or half of a surrogate
+# pair, which is how a byte of the environment that is not UTF-8 is read.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+
+
+@functools.lru_cache(maxsize=4)
+def _local_roots(raw: str) -> tuple[str, ...]:
+    """`code_local_roots` as directories: each entry with `~/` expanded and its links
+    resolved, once per value, and of two where one is under the other, the outer one.
+    The outer one lists what the inner one holds, and a path is walked from its listed
+    directory through no link: a directory under a listed one is a part of that walk,
+    never its start. The validator calls it at load, so no clone, fetch or gate expands
+    or resolves the list again."""
+    entries = (e.strip() for e in raw.split(","))
+    resolved = dict.fromkeys(os.path.realpath(os.path.expanduser(e)) for e in entries if e)
+    return tuple(
+        d
+        for d in resolved
+        if not any(d != outer and d.startswith(outer.rstrip("/") + "/") for outer in resolved)
+    )
+
 
 class CodeSettings(BaseModel):
     """The code plane: ingest, indexes, search, ask, review."""
@@ -1455,6 +1477,30 @@ class CodeSettings(BaseModel):
     # a token that wields platform_admin (docs/architecture/security.md, who wields
     # platform_admin). False: each op's own role decides.
     code_self_service_platform_admin_only: bool = False
+    # Directories a path given to code.repo.add may sit under on a single-user server:
+    # comma-separated, absolute or `~/`, the outer of nested ones kept; empty refuses all.
+    code_local_roots: str = ""
+
+    @field_validator("code_local_roots")
+    @classmethod
+    def _check_local_roots(cls, value: str) -> str:
+        """Each entry is an absolute directory or starts with `~/` and holds no control
+        character and no half of a surrogate pair; the directories are then resolved,
+        at load (`_local_roots`)."""
+        for entry in (e.strip() for e in value.split(",")):
+            if entry and (not entry.startswith(("/", "~/")) or _CONTROL.search(entry)):
+                raise ValueError(
+                    f"LOOM_CODE_LOCAL_ROOTS entry {entry!r} must be an absolute directory or "
+                    "start with ~/"
+                )
+        _local_roots(value)
+        return value
+
+    def code_local_root_dirs(self) -> tuple[str, ...]:
+        """`code_local_roots` as directories, each expanded and with its links resolved,
+        none under another."""
+        return _local_roots(self.code_local_roots)
+
     # Where the code ingest worker clones a self-service entry's bare mirror (one per
     # repository of an org, shared by its branches) and keeps its compiler-tier checkout
     # (one per entry).

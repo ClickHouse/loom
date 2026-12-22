@@ -580,8 +580,9 @@ async def _run_repo(
 
         present, failed = await clone_in_background(cfg, repo)
         if failed:
-            result.errors.append(f"{cfg.label}: clone failed (retrying): {failed}")
-            result.tier_failed(cfg, "fetch", f"clone {cfg.git_remote}: {failed}")
+            remote, why = gitrepo.failed_read(cfg, failed)
+            result.errors.append(f"{cfg.label}: clone failed (retrying): {why}")
+            result.tier_failed(cfg, "fetch", f"clone {remote}: {why}")
         if not present:
             result.note = f"{cfg.label}: cloning into {git_dir}"
             return None
