@@ -627,14 +627,14 @@ def test_an_assistant_connection_fits_the_widest_worklist_answer_to_the_tool_res
 
 
 def test_an_assistant_worklist_call_that_names_no_kind_lists_none(offline: list) -> None:
-    async def scenario() -> Receipt:
+    async def scenario() -> tools.CallRecord:
         tool = tools.Tools("org", "ns", "t", "r")
         return await tool_call(tool, "loom_namespace_worklist", {}, origin="host_context")
 
-    receipt = asyncio.run(scenario())
+    record = asyncio.run(scenario())
     # The request and the receipt carry the empty list: the answer holds the totals alone.
     assert offline[0][1]["kinds"] == [] and offline[0][1]["limit"] == 5
-    assert receipt.arguments["kinds"] == []
+    assert record.receipt is not None and record.receipt.arguments["kinds"] == []
 
 
 def test_an_assistant_worklist_call_that_names_one_kind_keeps_it(offline: list) -> None:

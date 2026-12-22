@@ -207,7 +207,7 @@ async def test_an_answer_is_cut_at_its_ttl_and_its_tool_calls_see_that_cut(
         org: str, namespace: str, token: str, asker: str, messages: Any, state: Any, **kw: Any
     ) -> AsyncIterator[dict[str, Any]]:
         record = CallRecord("c1", "memory.search", {}, "model", "ok")
-        prepared = Prepared(record, "loom_memory_search", "", None, None)
+        prepared = Prepared(record, "loom_memory_search", "", "", None, None)
         await agent._dispatch(_Tools(), prepared, state)  # type: ignore[arg-type]
         return
         yield {}

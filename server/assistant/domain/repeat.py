@@ -4,16 +4,15 @@ that already ran. Pure (docs/architecture/assistant.md#repeats)."""
 
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Mapping
 from typing import Any, Final
 
 from server.assistant.domain.searched import SEARCH_FILTERS, page_handle, search_filters
+from server.core.hashing import sha256_value
 
-# The arguments a search widens by: a call that differs from an earlier one only by a
-# larger value of one returns just the hits the earlier ones did not.
-WIDEN_FIELDS: Final = ("top_k", "limit")
+# The argument a search widens by: a call that differs from an earlier one only by a
+# larger value of it returns just the hits the earlier ones did not.
+WIDEN_FIELD: Final = "top_k"
 WIDENABLE_OPS: Final = frozenset({"search.query", "memory.search", "knowledge.search"})
 # The arguments whose text is compared as words: case and spacing do not change a search.
 _FOLDED: Final = frozenset({"query", "question"})
@@ -40,7 +39,7 @@ def repeat_key(op: str, arguments: Mapping[str, Any]) -> str:
             if v is not None and k not in filters and k != "page"
         }
         sent |= search_filters(op, arguments)
-    return _digest([op, sent])
+    return sha256_value([op, sent])
 
 
 def sent_key(op: str, arguments: Mapping[str, Any]) -> str:
@@ -49,23 +48,21 @@ def sent_key(op: str, arguments: Mapping[str, Any]) -> str:
     folds values the op refuses (a blank `since`, a `date` it does not take) into the key
     of the call without them. Only an identical resend repeats the refusal; its correction
     is sent."""
-    return _digest(["sent", op, dict(arguments)])
+    return sha256_value(["sent", op, dict(arguments)])
 
 
-def widen_key(
-    op: str, arguments: Mapping[str, Any], defaults: Mapping[str, Any]
-) -> tuple[str, int] | None:
-    """The key of the call without its width (`WIDEN_FIELDS`) and the width: the one the
-    call names, else the one `op` runs a call naming none at (`defaults`, by field). None
-    for a call of any other op and for a page."""
+def widen_key(op: str, arguments: Mapping[str, Any], default: Any) -> tuple[str, int] | None:
+    """The key of the call without its width (`WIDEN_FIELD`) and the width: the one the
+    call names, else `default`, the one `op` runs a call naming none at. None for a call
+    of any other op and for a page."""
     if op not in WIDENABLE_OPS or page_handle(arguments):
         return None
-    width = next(
-        (v for f in WIDEN_FIELDS if type(v := arguments.get(f, defaults.get(f))) is int), None
-    )
+    width = arguments.get(WIDEN_FIELD)
     if width is None:
+        width = default
+    if type(width) is not int:
         return None
-    rest = {k: v for k, v in arguments.items() if k not in WIDEN_FIELDS}
+    rest = {k: v for k, v in arguments.items() if k != WIDEN_FIELD}
     return repeat_key(op, rest), width
 
 
@@ -95,11 +92,6 @@ def unseen(result: Mapping[str, Any], seen: frozenset[str]) -> tuple[dict[str, A
     return out, removed
 
 
-def _digest(value: Any) -> str:
-    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(canonical.encode()).hexdigest()
-
-
 def _hits(result: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     lists = [result.get(name) for name in _HIT_LISTS]
     lists += [s.get("results") for n in _SECTIONS if isinstance(s := result.get(n), Mapping)]
@@ -120,7 +112,7 @@ def _identity(hit: Mapping[str, Any]) -> str:
 
 __all__ = [
     "WIDENABLE_OPS",
-    "WIDEN_FIELDS",
+    "WIDEN_FIELD",
     "hit_ids",
     "repeat_key",
     "sent_key",

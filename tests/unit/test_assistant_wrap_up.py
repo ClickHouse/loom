@@ -34,6 +34,11 @@ HIT = {
 ANSWER = f"Deploys freeze from Friday noon {CITED}."
 # A price reference with a rate, so the cost budget is projected.
 PRICED = "claude-haiku-4-5"
+# A first turn's usage, and what it costs at `PRICED`.
+HEAVY = model.Usage(400_000, 10)
+HEAVY_USD = cost_accumulator.turn_cost_usd(
+    PRICED, input_tokens=HEAVY.input, output_tokens=HEAVY.output
+)
 
 
 class _Recording(ScriptedModel):
@@ -130,6 +135,9 @@ def test_a_call_past_the_tool_share_is_refused_and_the_answer_wraps_up(
     label = AssistantNotChecked(op="knowledge.search", label="Searching documents")
     assert answer.wrapped_up and answer.not_checked == [label]
     citations = _of(events, "loom.citations")[0]
+    # The answer cites a search sent before the wrap-up, and that citation backs it.
+    (cited,) = answer.citations
+    assert cited.verified and citations["support"] == "supported"
     assert citations["wrapped_up"] is True
     assert citations["not_checked"] == [label.model_dump()]
     phases = [s["phase"] for s in citations["steps"]]
@@ -255,17 +263,13 @@ def test_cost_past_its_share_wraps_up(monkeypatch: pytest.MonkeyPatch) -> None:
     would take the spend past it, so that turn is asked to finish, and still fits under
     the ceiling."""
     ticks = _wrap_ups(monkeypatch)
-    usage = model.Usage(400_000, 10)
-    spent = cost_accumulator.turn_cost_usd(
-        PRICED, input_tokens=usage.input, output_tokens=usage.output
-    )
     answer, events = run_answer(
         monkeypatch,
         "When do deploys freeze?",
-        turns=[Turn(calls=[(SEARCH, {"query": "a"})], usage=usage), ANSWER],
+        turns=[Turn(calls=[(SEARCH, {"query": "a"})], usage=HEAVY), ANSWER],
         tools_answer=_sent([]),
         assistant_price_model=PRICED,
-        assistant_answer_ceiling_usd=spent / 0.8,
+        assistant_answer_ceiling_usd=HEAVY_USD / 0.8,
     )
     assert ticks == ["cost"]
     assert answer.wrapped_up and _completion(events)["outcome"] == "ok_partial"
@@ -313,29 +317,61 @@ def test_an_answer_that_fits_its_budgets_never_wraps_up(monkeypatch: pytest.Monk
 
 
 @pytest.mark.parametrize(
-    ("overrides", "turns", "reason"),
+    ("overrides", "turns", "trigger", "reason"),
     [
-        ({"assistant_max_steps": 1}, [_searches("a")], "step_budget"),
-        ({"assistant_max_tool_calls": 1}, [ANSWER], "tool_budget"),
-        ({"assistant_answer_ceiling_usd": 0.0}, [ANSWER], "cost_ceiling"),
-        ({"assistant_max_context_bytes": 4096}, [ANSWER], "context_bound"),
+        ({"assistant_max_steps": 1}, [_searches("a")], "steps", "step_budget"),
+        # A host plan longer than the budget: the model's calls never reach it, since the
+        # share refuses them first.
+        ({"assistant_max_tool_calls": 1}, [ANSWER], None, "tool_budget"),
+        # The first turn leaves the spend just under the ceiling: the next turn's
+        # reservation crosses the share and then the ceiling.
+        (
+            {"assistant_price_model": PRICED, "assistant_answer_ceiling_usd": HEAVY_USD * 1.01},
+            [Turn(calls=[(SEARCH, {"query": "a"})], usage=HEAVY), ANSWER],
+            "cost",
+            "cost_ceiling",
+        ),
+        ({"assistant_max_context_bytes": 4096}, [ANSWER], "tokens", "context_bound"),
+        # The first turn's tokens fit, and the next turn's projection crosses the share
+        # and then the budget.
         (
             {"assistant_max_tokens": 1_000_000},
-            [Turn(calls=[(SEARCH, {"query": "a"})], usage=model.Usage(2_000_000, 10))],
+            [Turn(calls=[(SEARCH, {"query": "a"})], usage=model.Usage(999_000, 10)), ANSWER],
+            "tokens",
             "token_budget",
         ),
-        ({}, [Turn(text=ANSWER, usage=model.Usage(100, 5000))], "output_token_cap"),
-        ({"assistant_max_output_chars": len(ANSWER) - 1}, [ANSWER], "output_bound"),
         (
-            {"assistant_answer_ttl_s": 0.05, "clock": ManualClock(t=1000.0)},
-            [Turn(text="ok", stall=30)],
+            {"assistant_max_steps": 2},
+            [_searches("a"), Turn(text=ANSWER, usage=model.Usage(100, 5000))],
+            "steps",
+            "output_token_cap",
+        ),
+        (
+            {"assistant_max_steps": 2, "assistant_max_output_chars": len(ANSWER) - 1},
+            [_searches("a"), ANSWER],
+            "steps",
+            "output_bound",
+        ),
+        # Half the time on the first turn: the next is asked to finish and outlasts it.
+        (
+            {"assistant_answer_ttl_s": 100, "clock": ManualClock(t=1000.0)},
+            [Turn(calls=[(SEARCH, {"query": "a"})], stall=50), Turn(text="ok", stall=60)],
+            "time",
             "deadline",
         ),
     ],
 )
-def test_the_hard_budgets_still_end_an_answer_that_does_not_fit(
-    monkeypatch: pytest.MonkeyPatch, overrides: dict[str, Any], turns: list[Any], reason: str
+def test_the_hard_budgets_still_end_a_wrap_up_that_does_not_fit(
+    monkeypatch: pytest.MonkeyPatch,
+    overrides: dict[str, Any],
+    turns: list[Any],
+    trigger: str | None,
+    reason: str,
 ) -> None:
+    """The answer is asked to finish, and the turn that would finish fails its hard
+    budget: the answer ends with that budget's reason, and no completion is sent. Only the
+    host's plan reaches the tool budget, before any wrap-up."""
+    ticks = _wrap_ups(monkeypatch)
     _, events = run_answer(
         monkeypatch,
         "When do deploys freeze?",
@@ -345,3 +381,6 @@ def test_the_hard_budgets_still_end_an_answer_that_does_not_fit(
         **overrides,
     )
     assert events[-1]["error"]["reason"] == reason
+    assert not any(isinstance(e, dict) and "completion" in e for e in events)
+    assert [e["trigger"] for e in _of(events, "loom.wrap_up")] == ticks
+    assert ticks == ([trigger] if trigger else [])

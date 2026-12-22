@@ -23,7 +23,7 @@ from server.assistant.domain.recoverable import (
     schema_refusal,
 )
 from server.assistant.domain.repeat import (
-    WIDEN_FIELDS,
+    WIDEN_FIELD,
     hit_ids,
     repeat_key,
     sent_key,
@@ -348,11 +348,12 @@ class Tools:
             }
         )
         record.arguments = args
-        key = repeat_key(op.name, args)
+        width_key = widen_key(op.name, args, _default_width(op))
+        # A search sends one request whether it names its op's default width or none.
+        key = repeat_key(op.name, {**args, WIDEN_FIELD: width_key[1]} if width_key else args)
         if (first := self.seen.get(key) or self.seen.get(sent_key(op.name, args))) is not None:
             record.outcome, record.result = "repeat", {"repeat_of": first.call_id}
             return record
-        width_key = widen_key(op.name, args, _default_widths(op))
         widest = self.widths.get(width_key[0]) if width_key else None
         narrower = widest if width_key and widest and widest.width < width_key[1] else None
         # A repeat costs nothing, so the budget is checked only for a call that is sent.
@@ -427,7 +428,7 @@ class Tools:
             if width > widest.width:
                 widest = widest._replace(width=width, call_id=record.call_id)
             self.widths[base] = widest._replace(hits=widest.hits | hit_ids(result))
-        record.result = result
+        record.outcome, record.result = "ok", result
         record.receipt = Receipt(
             record.op,
             record.arguments,
@@ -586,10 +587,11 @@ def _next_call(result: dict[str, Any]) -> str:
     return _signature(tool, arguments)
 
 
-def _default_widths(op: Operation) -> dict[str, Any]:
-    """The width a call of `op` naming none searches at, by `repeat.WIDEN_FIELDS` name."""
-    fields = op.input_model.model_fields
-    return {f: fields[f].default for f in WIDEN_FIELDS if f in fields}
+def _default_width(op: Operation) -> Any:
+    """The width (`repeat.WIDEN_FIELD`) a call of `op` naming none searches at, None for
+    an op without one."""
+    width = op.input_model.model_fields.get(WIDEN_FIELD)
+    return None if width is None else width.default
 
 
 def _next_page(result: dict[str, Any]) -> str:

@@ -709,12 +709,12 @@ the search refuses, a blank `since` or a `date` it does not take, so sending the
 call again repeats the refusal, and its correction runs. One the host refused before
 sending holds no key, so it is refused and counted again.
 
-A `search.query`, `memory.search` or `knowledge.search` call that differs from earlier
-ones only by a larger `top_k` or `limit` (a call that names neither searches at the op's
-default) runs, and its result holds only the hits no earlier one returned, with
-`widens`, the id of the widest earlier call, and `already_returned`, how many hits it
-left out. A hit is known by its `ref`, else its memory key and version, else its
-document address, section and chunk.
+A `search.query`, `memory.search` or `knowledge.search` call that names no `top_k`
+searches at the op's default and is keyed at it, so it repeats one that names the
+default. One that differs from earlier ones only by a larger `top_k` runs, and its
+result holds only the hits no earlier one returned, with `widens`, the id of the widest
+earlier call, and `already_returned`, how many hits it left out. A hit is known by its
+`ref`, else its memory key and version, else its document address, section and chunk.
 
 ### Corpus mode
 

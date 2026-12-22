@@ -17,7 +17,8 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit._assistant_script import Turn, run_answer, tool_call
 
 SEARCH = "loom_knowledge_search"
-WIDTHS = {"top_k": 5}
+# The width a `knowledge.search` naming none searches at.
+DEFAULT_WIDTH = 5
 
 
 @pytest.mark.parametrize(
@@ -55,15 +56,16 @@ def test_calls_that_send_another_request_differ(
 
 
 def test_a_wider_search_shares_the_key_of_its_narrower_one() -> None:
-    five = widen_key("knowledge.search", {"query": "q", "top_k": 5}, WIDTHS)
-    ten = widen_key("knowledge.search", {"query": "q", "top_k": 10}, WIDTHS)
+    five = widen_key("knowledge.search", {"query": "q", "top_k": 5}, DEFAULT_WIDTH)
+    ten = widen_key("knowledge.search", {"query": "q", "top_k": 10}, DEFAULT_WIDTH)
     assert five is not None and ten is not None
     assert (five[0], five[1], ten[1]) == (ten[0], 5, 10)
     # A call that names no width searches at its op's default.
-    assert widen_key("knowledge.search", {"query": "q"}, WIDTHS) == five
-    assert widen_key("knowledge.search", {"query": "q"}, {}) is None
-    assert widen_key("knowledge.search", {"page": "p-1", "top_k": 5}, WIDTHS) is None
-    assert widen_key("knowledge.get", {"source_uri": "a", "limit": 5}, {"limit": 5}) is None
+    assert widen_key("knowledge.search", {"query": "q"}, DEFAULT_WIDTH) == five
+    assert widen_key("knowledge.search", {"query": "q", "top_k": None}, DEFAULT_WIDTH) == five
+    assert widen_key("knowledge.search", {"query": "q"}, None) is None
+    assert widen_key("knowledge.search", {"page": "p-1", "top_k": 5}, DEFAULT_WIDTH) is None
+    assert widen_key("knowledge.get", {"source_uri": "a", "top_k": 5}, DEFAULT_WIDTH) is None
 
 
 def test_a_hit_is_known_by_its_ref_key_or_address() -> None:
@@ -112,6 +114,35 @@ def test_a_wider_search_returns_only_the_hits_not_returned(
 
     asyncio.run(scenario())
     assert native.calls_used == 3
+
+
+# A search naming its op's default width sends the request one naming none does.
+@pytest.mark.parametrize(
+    ("first", "again"),
+    [
+        ({"query": "q"}, {"query": "q", "top_k": DEFAULT_WIDTH}),
+        ({"query": "q", "top_k": DEFAULT_WIDTH}, {"query": "q"}),
+    ],
+)
+def test_a_search_at_its_default_width_repeats_one_naming_none(
+    monkeypatch: pytest.MonkeyPatch, first: dict[str, Any], again: dict[str, Any]
+) -> None:
+    sent: list[dict[str, Any]] = []
+
+    async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        sent.append(args)
+        return {"results": _hits(DEFAULT_WIDTH)}
+
+    monkeypatch.setattr(tools.Tools, "_request", request)
+    native = tools.Tools("acme", "acme-handbook", "t", "r")
+
+    async def scenario() -> None:
+        await tool_call(native, SEARCH, first, origin="model_tool", call_id="c1")
+        repeat = await tool_call(native, SEARCH, again, origin="model_tool", call_id="c2")
+        assert (repeat.outcome, repeat.result) == ("repeat", {"repeat_of": "c1"})
+
+    asyncio.run(scenario())
+    assert (len(sent), native.calls_used) == (1, 1)
 
 
 def test_a_repeat_is_neither_sent_nor_counted(monkeypatch: pytest.MonkeyPatch) -> None:
