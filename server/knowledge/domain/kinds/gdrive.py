@@ -69,7 +69,7 @@ ROLLING_REDERIVE = OptionSpec(
 
 
 def check(merged: Mapping[str, Any]) -> str | None:
-    """What refuses a window past the terms' ceiling on a source without a terms
+    """The refusal of a window past the terms' ceiling on a source without a terms
     attestation; None for any other options."""
     days = merged.get(rolling.DAYS_KEY)
     if type(days) is int and days > rolling.CEILING_DAYS and not rolling.attested(merged):
