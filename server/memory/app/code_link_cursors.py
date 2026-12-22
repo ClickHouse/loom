@@ -11,9 +11,10 @@ The worker's state namespace (`memory_links.MEMORY_CURSOR_NS`, org '') holds:
   `loom.memory` still to rescan, with the identity its rescan has read to (`after`);
 - `revisions`: the first pass has run. The pass then drops the view that fills the queue,
   as a later boot or migrate run does (`server.core.schema.link_queue_view`).
-Each name of a key is written as `state_keys.key_part` writes it, so a key names one
-scope. A `seq/` or `rescan/` key of another spelling names none (`scope_of`): the worker
-reads none, and deletes one only with a deleted org's keys (`drop_deleted_orgs`).
+A key writes its org as `state_keys.key_part` writes it and its namespace as it is, so
+it names one scope. A `seq/` or `rescan/` key whose first part is no org's names none
+(`state_keys.scope_of`): the worker reads none, and deletes one only when that part names
+no live org (`drop_deleted_orgs`).
 Only the worker writes them, under its `code_links/queue` lease, which the erasure steps
 of the link tables also take.
 """
@@ -36,15 +37,10 @@ from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.ch_params import fitting
 from server.core.schema import link_queue_view
+from server.core.state_keys import scope_of
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app import code_links
-from server.memory.domain.code_link_keys import (
-    RESCAN_PREFIX,
-    SEQ_PREFIX,
-    rescan_key,
-    scope_of,
-    seq_key,
-)
+from server.memory.domain.code_link_keys import RESCAN_PREFIX, SEQ_PREFIX, rescan_key, seq_key
 from server.memory.store import code_links as store
 from server.memory.store import pg_memory
 from server.memory.store.pg_memory import LinkShare, LinkWatermark

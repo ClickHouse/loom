@@ -38,7 +38,7 @@ from server.code.domain.successor import (
     retaken,
     successor,
 )
-from server.core.state_keys import key_part
+from server.core.state_keys import scope_key
 from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 
 
@@ -124,27 +124,21 @@ class _Read[R: FollowRow]:
 LOST_STATES = ("unresolved", "missing")
 
 
-def _cursor_name(kind: str, org: str, cns: str) -> str:
-    """The state key of a repository's cursor of `kind`: each name as `key_part` writes
-    it, so no two repositories share one."""
-    return f"{kind}/{key_part(org)}/{key_part(cns)}"
-
-
 def progress_cursor(namespace: str, org: str, cns: str) -> Cursor[dict[str, str]]:
     """The cursor a repository's recheck records its head and last path done in."""
-    return Cursor(_cursor_name("recheck", org, cns), {}, namespace=namespace)
+    return Cursor(scope_key("recheck/", org, cns), {}, namespace=namespace)
 
 
 def unparsed_cursor(namespace: str, org: str, cns: str) -> Cursor[list[str]]:
     """The paths of a repository whose links are owed a recheck: their file did not
     parse."""
-    return Cursor(_cursor_name("unparsed", org, cns), [], namespace=namespace)
+    return Cursor(scope_key("unparsed/", org, cns), [], namespace=namespace)
 
 
 def unparsed_after_cursor(namespace: str, org: str, cns: str) -> Cursor[str]:
     """The last parked path a retry cut at its deadline reached: the next retry starts
     after it."""
-    return Cursor(_cursor_name("unparsed_after", org, cns), "", namespace=namespace)
+    return Cursor(scope_key("unparsed_after/", org, cns), "", namespace=namespace)
 
 
 async def follow_to[R: FollowRow](
@@ -437,7 +431,7 @@ async def catch_up[R: FollowRow](
     covered, a page of the batch size per pass in key order; a link whose file does not
     parse stays uncovered and is retried."""
     seen = Cursor[dict[str, Any]](
-        _cursor_name("seen", org, cns), {}, namespace=subject.cursor_namespace
+        scope_key("seen/", org, cns), {}, namespace=subject.cursor_namespace
     )
     cursor = await seen.read()
     after = tuple(cursor["after"]) if cursor.get("after") else None

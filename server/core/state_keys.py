@@ -1,17 +1,33 @@
-"""A name's part of a worker state key.
+"""A worker state key of an org and a namespace.
 
 A worker keeps its cursors as rows of `loom.code_index_state` under org '' and a state
-namespace of its own, each under a key that joins a prefix and the names of its scope
-with `/`. An org name and a namespace name may hold `/`, so a key that joins two names
-writes each through `key_part`: two scopes never share a key, and the key names its scope
-whichever characters the names hold. `urllib.parse.unquote` of one part gives its name
-back.
+namespace of its own, each under a key that joins a prefix, an org name and a namespace
+name with `/`. Either name may hold `/`, so a key writes its org through `key_part` and
+its namespace, last, as it is: the first `/` after the prefix ends the org's part, no two
+scopes share a key, and the key of an org whose name holds neither `/` nor `%` is the
+two names joined as they are.
 """
 
 from __future__ import annotations
 
+from urllib.parse import unquote
+
 
 def key_part(name: str) -> str:
-    """`name` as one part of a worker state key: `%` written `%25` and `/` written `%2F`,
-    every other character as it is, so a name that holds neither is its own part."""
+    """`name` as the org's part of a key: `%` written `%25` and `/` written `%2F`, every
+    other character as it is, so a name that holds neither is its own part and `unquote`
+    gives the name back."""
     return name.replace("%", "%25").replace("/", "%2F")
+
+
+def scope_key(prefix: str, org: str, namespace: str) -> str:
+    """The key of (org, namespace) under `prefix`, which ends with `/`."""
+    return f"{prefix}{key_part(org)}/{namespace}"
+
+
+def scope_of(key: str, prefix: str) -> tuple[str, str] | None:
+    """The (org, namespace) `key` names under `prefix`, split at its first `/`; None for a
+    key `scope_key` does not write, whose first part is no org's."""
+    part, _, namespace = key[len(prefix) :].partition("/")
+    scope = unquote(part), namespace
+    return scope if scope_key(prefix, *scope) == key else None

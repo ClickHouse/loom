@@ -40,7 +40,7 @@ from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import caller_text
-from server.core.state_keys import key_part
+from server.core.state_keys import scope_key
 from server.knowledge.app import anchor_baselines, mark_writes
 from server.knowledge.app.anchor_subject import MIRROR_LIMITS, DocumentAnchors, Edit, retry_cursor
 from server.knowledge.domain import anchor_check, anchor_grammar, hidden_text
@@ -139,9 +139,8 @@ def lease_name(org: str, cns: str) -> str:
 
 
 def _gate_cursor(org: str, cns: str) -> Cursor[dict[str, str]]:
-    """When the documents clause first held the repository's gate. Its key holds each name
-    as `key_part` writes it, so no two repositories share one."""
-    return Cursor(f"gate/{key_part(org)}/{key_part(cns)}", {}, namespace=CURSOR_NS)
+    """When the documents clause first held the repository's gate."""
+    return Cursor(scope_key("gate/", org, cns), {}, namespace=CURSOR_NS)
 
 
 @dataclass(frozen=True)
