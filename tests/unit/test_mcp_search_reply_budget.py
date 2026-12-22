@@ -15,10 +15,10 @@ import pytest
 
 from server.code.domain.units import reply_chars
 from server.core import request_work
-from server.core.read_envelope import Coverage, LegCoverage
+from server.core.read_envelope import Coverage, LegCoverage, NextCall
 from server.memory.app.ask.reader_render import reader_block
 from server.memory.app.loom_search import handler as handler_mod
-from server.transport import mcp_tools
+from server.transport import mcp_outcome, mcp_tools, reply_budget
 from server.transport.mcp_runs import caller_session
 from tests.unit.test_loom_search_mcp_render import _make_harness, _principal
 
@@ -161,9 +161,26 @@ def test_a_cut_answers_text_names_the_cut_and_counts_what_it_left_out(
     assert dropped == 10 - served
     assert (
         f"Cut to fit its reply_chars: {dropped} hits left out. "
-        "Narrow the call with top_k or sections or bodies."
+        "Narrow the call with top_k or sections or bodies or snippet_chars."
     ) in text
     assert "guide-" not in text, "a document hit the reply left out was named"
+
+
+def test_a_refusal_offers_only_the_fields_that_fit_more_hits(
+    search: tuple[Any, dict[str, Any], list[Any]],
+) -> None:
+    """Fails when a `loom_search` refusal offers `fields` to narrow by, which
+    `search.query` offers over HTTP: the fit measures each hit whole, as the text summary
+    prints it, so a projection fits no more hits, and a caller who follows the hint is
+    refused again."""
+    call, held, _ = search
+    held["payload"]["knowledge"] = {"results": _documents(4, 600)}
+    result = call("s5", {"query": "q", "reply_chars": 50, "fields": ["title"]}, "full")
+    assert result["isError"] is True
+    detail = result["structuredContent"]
+    assert detail["reason"] == "reply_budget_too_small"
+    assert detail["narrow"] == ["top_k", "sections", "bodies", "snippet_chars"]
+    assert "fields" not in result["content"][0]["text"]
 
 
 def test_an_answer_that_is_not_cut_names_no_cut(
@@ -193,3 +210,60 @@ def test_a_marked_calls_flag_is_measured_with_its_answer(
     assert len(flag["text"]) + len(block["text"]) <= budget
     assert reply_chars(structured) <= budget
     assert structured["cut"]["dropped"] >= 1
+
+
+def test_a_shaped_answer_is_parked_once_when_its_text_binds(
+    search: tuple[Any, dict[str, Any], list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`fields` and a table make the structured block smaller than the text summary, which
+    prints each hit from the hit whole: fails when the fit counts each hit by its shaped
+    form, so that, the text binding, it gives the hits back one at a time and parks the
+    rest again for each."""
+    call, held, _ = search
+    held["payload"] = _answer(0, 0)
+    held["payload"]["knowledge"] = {
+        "results": [{**hit, "title": f"Guide {i}"} for i, hit in enumerate(_documents(12, 600))]
+    }
+    parks: list[int] = []
+
+    def parker(result: Any, auth: Any, input: Any) -> Any:
+        async def park(dropped: list[Any], kept: int) -> NextCall | None:
+            parks.append(len(dropped))
+            return NextCall(op="search.query", arguments={"page": "page/0"}) if dropped else None
+
+        return park
+
+    monkeypatch.setitem(reply_budget.PARKERS, "search.query", parker)
+    asked = {"query": "q", "top_k": 12, "fields": ["title"], "format": "table"}
+    whole = call("w0", asked, "full")
+    text = whole["content"][0]["text"]
+    assert reply_chars(whole["structuredContent"]) < len(text), "the text does not bind"
+    for chars in range(len(text) // 2, len(text), 97):
+        parks.clear()
+        result = call("w1", {**asked, "reply_chars": chars}, "full")
+        assert result["isError"] is False, chars
+        structured = result["structuredContent"]
+        assert len(result["content"][0]["text"]) <= chars and reply_chars(structured) <= chars
+        assert parks == [structured["cut"]["dropped"]], (chars, parks)
+
+
+def test_a_seeded_answer_is_shaped_only_when_it_is_measured_or_sent() -> None:
+    """Fails when the answer the text was rendered from is shaped before the fit measures
+    it: a fit that measures another payload, one a clamped budget named, leaves the seed's
+    shaping unused. The seed is shaped once, and its text is not rendered again."""
+    shaped: list[Any] = []
+
+    def shape(payload: Any) -> Any:
+        shaped.append(payload)
+        return payload
+
+    seed: dict[str, Any] = {"results": []}
+    clamped: dict[str, Any] = {"results": [], "applied": []}
+    sent = mcp_outcome._SentText(lambda p, _: f"text of {sorted(p)}", shape, seed=(seed, "seed"))
+    assert shaped == []
+    sent.measure(clamped)
+    assert shaped == [clamped]
+    sent = mcp_outcome._SentText(lambda p, _: f"text of {sorted(p)}", shape, seed=(seed, "seed"))
+    sent.measure(seed)
+    assert sent.blocks(seed) == ("seed", seed)
+    assert shaped == [clamped, seed]

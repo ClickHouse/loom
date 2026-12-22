@@ -79,6 +79,7 @@ def world(monkeypatch):
             consumer,
             jti,
             reads_as_creator=False,
+            reads_as_bot=False,
             session_protection=False,
             answer_mirrors=False,
             traffic_class=None,

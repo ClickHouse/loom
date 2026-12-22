@@ -57,8 +57,8 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from server.core import governance_journal, pg, pg_cursors
 from server.core import object_store as objects
-from server.core import pg, pg_cursors
 from server.core.background import gather_or_cancel
 from server.knowledge.app import legal_holds
 from server.knowledge.domain.legal_holds import HoldsUnreadable
@@ -310,7 +310,12 @@ async def _sweep_namespaces(min_age_s: int) -> tuple[int, int]:
 
 async def run_pass() -> BlobGcResult:
     min_age = int(settings.document_blob_min_age_seconds)
-    with record_pass("document_blob_gc") as rec:
+    # The path around the whole pass: every delete it sends from a content table is the
+    # sweep's.
+    with (
+        record_pass("document_blob_gc") as rec,
+        governance_journal.not_journalled("knowledge.blob_gc"),
+    ):
         # The bucket walk first: it is bounded (its pages), the namespace walk is
         # not, and a pass cut at its deadline must not starve the walk for good.
         swept = await _sweep_bucket(min_age) if settings.document_s3_bucket else 0

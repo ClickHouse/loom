@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import json
 import logging
 import time
 import uuid
@@ -146,6 +147,7 @@ from server.knowledge.domain import failures, kinds, rate_budget, recording_scop
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import source_exclusions as exclusions
+from server.knowledge.domain import source_probe_state as probe_state
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain import store_check as check_domain
@@ -1263,6 +1265,21 @@ async def _admin_reads(src: KnowledgeSource, viewer: _WorkerViewer) -> bool:
     return request_work.mark_mirrored() and await viewer.admin(src)
 
 
+async def _reads_as_shown(
+    src: KnowledgeSource, viewer: _WorkerViewer
+) -> dict[str, list[str]] | None:
+    """The source's `reads_as` mapping as inspect answers it: to an administrator of its
+    namespace, since its principals name people its lists name, on a deployment that
+    requires sign-in and a call that carries a principal (with sign-in off the grant check
+    passes any role). None for a source that maps no label, which reads no role, and for
+    anyone else."""
+    if not src.reads_as or not settings.auth_actually_required() or current_auth() is None:
+        return None
+    if not await viewer.admin(src):
+        return None
+    return {label: list(named) for label, named in src.reads_as.items()}
+
+
 async def _owner_shown(src: KnowledgeSource, details: bool, viewer: _WorkerViewer) -> str:
     """`owner_subject` as list and inspect answer it: to a caller shown the source's
     details, and a connected source's to an administrator of its namespace, who is shown
@@ -1639,6 +1656,7 @@ async def handle_knowledge_source_inspect(
             ),
             mine_decisions=domain.mines(src),
             discover_org_wide=src.discover_org_wide,
+            reads_as=await _reads_as_shown(src, viewer),
             repo=src.repo,
             **options_shown(src, shown=details),
             worker=registration.worker,
@@ -2605,7 +2623,9 @@ async def release_disabled(src: KnowledgeSource, checked_at: str) -> None:
     def release(detail: dict[str, Any]) -> bool:
         if not domain.clear_disabled(detail):
             return False
-        detail["probe"] = {"status": "ok", "at": checked_at, "failures": 0, "reason": ""}
+        # A passing probe's record owes nothing to the last one.
+        passed = probe_state.next_record(None, "ok", "", datetime.fromisoformat(checked_at))
+        detail["probe"] = probe_state.as_detail(passed)
         detail.update(release_request(detail))
         return True
 
@@ -2645,15 +2665,20 @@ def _probed_of(src: KnowledgeSource) -> int:
     return len(domain.channel_items(src.items)) if src.kind == "slack" else len(src.items)
 
 
-async def probe_config(src: KnowledgeSource) -> dict[str, Any]:
+async def probe_config(
+    src: KnowledgeSource, detail: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """The config a probe of a stored source checks against: a slack source's from its
     row or its sync state's copy (`slack_sources.config_of`), so a token of another
-    workspace is refused even after an older build rewrote the row."""
+    workspace is refused even after an older build rewrote the row. `detail`, the members
+    of that state a caller already read, spares the read."""
     if src.kind != "slack":
         return src.config
     from server.knowledge.app.slack_sources import config_of
 
-    return config_of(src, domain.json_object((await _read_state(src)).get("detail", "")))
+    if detail is None:
+        detail = domain.json_object((await _read_state(src)).get("detail", ""))
+    return config_of(src, detail)
 
 
 async def handle_knowledge_source_rotate(
@@ -2753,6 +2778,8 @@ async def _update(
     # any other change is.
     if catalog_admin.card_fields_sent(input):
         return await catalog_admin.update_card(src, input)
+    if input.reads_as is not None:
+        return await _set_reads_as(src, input, input.reads_as)
     if input.discover_org_wide is not None:
         return await _set_discovery(src, input, input.discover_org_wide)
     # Before `paused`, which a source assigned to a worker takes beside it.
@@ -2984,6 +3011,73 @@ async def _set_discovery(
         if fresh.discover_org_wide != on:
             await store.insert_source(dataclasses.replace(fresh, discover_org_wide=on))
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
+
+
+async def _set_reads_as(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput, sent: Mapping[str, Sequence[str]]
+) -> KnowledgeSourceUpdateOutput:
+    """Set the source's `reads_as` mapping, sent with no other change, for a namespace
+    administrator: on a mirrored source shared by the namespace or assigned to a worker
+    subject, under the sources lease; a mapping the source holds writes nothing, but any
+    mapping replaces a stored one that does not read, so `{}` clears it too. A source
+    assigned to a worker keeps it in its stored options (`assigned_sources.set_reads_as`),
+    a native one in its row's. The answer names each label no active bot of the org
+    declares, so a typo is told at once; the mapping is stored either way, since a bot may
+    declare the label later."""
+    if other := sorted(catalog_admin.sent_fields(input) - {"reads_as"}):
+        raise BadConfigError(
+            f"reads_as is changed on its own: send it without {', '.join(other)}",
+            reason="reads_as_alone",
+        )
+    await _require_source_admin(input.org, input.namespace)
+    mapping = domain.parse_reads_as(sent)
+    async with sources_lease(input.org, input.namespace):
+        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        _require_mappable(fresh)
+        if fresh.reads_as != mapping or fresh.reads_as_unread:
+            if domain.is_assigned(fresh):
+                from server.knowledge.app.assigned_sources import set_reads_as
+
+                await set_reads_as(fresh, mapping)
+            else:
+                await store.insert_source(
+                    dataclasses.replace(fresh, reads_as=mapping, reads_as_unread=False)
+                )
+    return KnowledgeSourceUpdateOutput(
+        name=fresh.name,
+        reads_as={label: list(named) for label, named in mapping.items()},
+        labels_without_bot=await _labels_without_bot(input.org, mapping),
+    )
+
+
+def _require_mappable(src: KnowledgeSource) -> None:
+    """A `reads_as` mapping belongs to a mirrored source whose copies a namespace shares or
+    a worker subject uploads: a namespace-wide source is read by the namespace's readers,
+    and a connected, crawl or source worker's own source through its owner."""
+    if src.access != domain.MIRRORED_ACCESS:
+        raise BadConfigError(
+            "reads_as applies to a mirrored source: a namespace-wide source is read by the "
+            "namespace's readers"
+        )
+    if not domain.is_assigned(src) and (
+        src.credential_mode != "shared" or domain.is_worker_source(src)
+    ):
+        raise BadConfigError(
+            "reads_as applies to a shared source or one assigned to a worker subject"
+        )
+
+
+async def _labels_without_bot(org: str, mapping: Mapping[str, Sequence[str]]) -> list[str] | None:
+    """The labels of `mapping` no active bot of `org` declares, sorted; None when the bots
+    cannot be read, which refuses nothing. It names labels the caller sent, never a bot."""
+    if not mapping:
+        return []
+    try:
+        declared = await machines.declared_labels(org)
+    except Exception as e:  # noqa: BLE001 — a hint must not fail a stored mapping
+        log.warning("reads_as: the bots could not be read for the label hint: %s", type(e).__name__)
+        return None
+    return sorted(set(mapping) - declared)
 
 
 async def _set_assigned_rate_budget(
@@ -4610,9 +4704,10 @@ async def _retirement_pending(src: KnowledgeSource) -> bool:
 
 
 async def retire_sources_of(org: str, namespaces: list[str], *, wait_s: float) -> int:
-    """Retire the sources of `namespaces` (an erasure's) and wait for every sync turn of
-    theirs still running; every lease wait (an add's, the retirement's, each sync turn's)
-    shares one `wait_s` deadline. A source add while the saga runs is refused
+    """Retire the sources of `namespaces` (an erasure's), and on ClickHouse each inactive
+    row that still holds a reads_as mapping (`store.retire_mapped`), and wait for every
+    sync turn of theirs still running; every lease wait (an add's, the retirement's, each
+    sync turn's) shares one `wait_s` deadline. A source add while the saga runs is refused
     (`ERASURE_RUNNING`) under the namespace's lease, so once no add holds that lease, one
     sequential read finds every source an add wrote."""
     deadline = time.monotonic() + wait_s
@@ -4629,6 +4724,9 @@ async def retire_sources_of(org: str, namespaces: list[str], *, wait_s: float) -
     for namespace in sorted({ns for ns, _ in found}):
         async with sources_lease(org, namespace, wait_s=max(0.0, deadline - time.monotonic())):
             names = await deactivate_namespace_sources(org, namespace)
+            if not pg.enabled():
+                # The Postgres leg's own statement clears these (`pg_knowledge_sources.retire`).
+                retired += await store.retire_mapped(org, [namespace])
         retired += len(names)
         waits.update((namespace, name) for name in names)
     # Wait out turns that read their source before the retirement: inactive names too,
@@ -4696,6 +4794,17 @@ def _screening_audit(input: KnowledgeSourceUpdateInput) -> dict[str, Any]:
     if input.exclude_authors is not None:
         out["exclude_author_count"] = len(input.exclude_authors)
     return out
+
+
+def _reads_as_audit(mapping: Mapping[str, Sequence[str]]) -> dict[str, Any]:
+    """A stored `reads_as` mapping as its audit row records it: each label with how many
+    principals it maps, and a hash of the whole that tells two mappings apart; never a
+    principal, since the audit log outlives the people the principals name."""
+    canonical = json.dumps(mapping, sort_keys=True, separators=(",", ":"))
+    return {
+        "reads_as": {label: len(named) for label, named in mapping.items()},
+        "reads_as_sha256": sha256_text(canonical),
+    }
 
 
 def _option_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -> dict[str, Any]:
@@ -4795,6 +4904,13 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         return {"org": input.org, "namespace": input.namespace, "name": response["name"], **card}
     if policy := _screening_audit(input):
         return {"org": input.org, "namespace": input.namespace, "name": response["name"], **policy}
+    if (mapping := response.get("reads_as")) is not None:
+        return {
+            "org": input.org,
+            "namespace": input.namespace,
+            "name": response["name"],
+            **_reads_as_audit(mapping),
+        }
     # `paused` and `discover_org_wide` are flags and a declared rate a limit, not content:
     # a marked request's row names them too.
     paused = {} if input.paused is None else {"paused": input.paused}

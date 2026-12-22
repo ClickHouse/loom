@@ -148,10 +148,10 @@ async def _repositories(run: TuneRun, out: NamespaceTuneOutput) -> list[Reposito
             *(readable_repository(i.org, repo=r, namespace="") for r in i.code_repos)
         )
         named: dict[str, Repository] = {}
-        for written, f in zip(i.code_repos, found, strict=True):
+        for entry, f in zip(i.code_repos, found, strict=True):
             if f is None:
-                line = f"repository {written} is unknown or not readable"
-                _skip(run, out, "repository_unknown", line, written)
+                line = f"repository {entry} is unknown or not readable"
+                _skip(run, out, "repository_unknown", line, entry)
             else:
                 named.setdefault(f.repository.repo_id, f.repository)
         return list(named.values())

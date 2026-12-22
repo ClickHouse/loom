@@ -19,6 +19,7 @@ from pydantic import (
 from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
+from server.core.principals import READS_AS_MAX_LABELS
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import (
     ArchivedOnField,
@@ -57,6 +58,7 @@ from server.knowledge.domain.slack import EXCLUDE_AUTHOR_RE, EXCLUDE_AUTHORS_MAX
 from server.knowledge.domain.source_controls import MAX_RETENTION_DAYS
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
+from server.knowledge.domain.source_probe_state import ProbeStatus
 from server.knowledge.domain.source_rules import MAX_RULE_CHANGES, NOTE_CHARS
 from server.knowledge.domain.sources import (
     MAX_BACKFILL_DAYS,
@@ -69,6 +71,7 @@ from server.knowledge.domain.sources import (
     MAX_PROJECTS,
     MAX_SLACK_CHANNELS,
     MAX_WALK_FOLDERS,
+    READS_AS_MAX_PRINCIPALS,
 )
 from server.operations.arguments import PerItemInput
 from server.operations.base import CREDENTIAL
@@ -685,6 +688,12 @@ _OPTOUT_REACTION = (
     "thread out of Loom; '' when none is set, for other kinds, and when the source's "
     "controls cannot be read."
 )
+_READS_AS = (
+    "Namespace admins only, on a mirrored source shared or assigned to a worker subject: bot "
+    "identity labels, each mapped to the principals its documents' lists name (user:<email> "
+    "or group:<name>), so a bot that declares a label reads, on its own token, a copy whose "
+    "list names one of them"
+)
 _DISCOVER_ORG_WIDE = (
     "Namespace admins only, and on a crawl source one who also holds org_admin or "
     "platform_admin: true shows the source's org-wide and link-shared copies in search and "
@@ -827,6 +836,31 @@ class KnowledgeSourceDisabled(BaseModel):
     at: str = Field(..., description="When Loom recorded the disabled answer, ISO UTC.")
 
 
+class ProbeOut(BaseModel):
+    """A document source's last probe (`source_probe_state.ProbeRecord`)."""
+
+    status: ProbeStatus = Field(
+        ...,
+        description="How the probe ended: ok, failed, timeout (past its bound), unconfigured "
+        "(the source's kind has no probe) or skipped (it told nothing of whether the upstream "
+        "works: the budget refused it, the upstream throttled it or the budget's store did "
+        "not answer).",
+    )
+    at: str = Field(..., description="When the probe ended, ISO UTC.")
+    failures: int = Field(
+        0,
+        ge=0,
+        description="The failed and timed-out probes since the last passing probe or the "
+        "last turn that ended ok, whichever is later.",
+    )
+    reason: str = Field(
+        "",
+        description="A fixed code: credential_invalid, credential_refused, unreachable, "
+        "unknown_user, upstream_disabled, timeout, rate_limited, budget_unavailable or "
+        "kind_unsupported; '' for a passing probe. Never upstream text.",
+    )
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -844,14 +878,14 @@ class KnowledgeSourceSync(BaseModel):
     # so nothing was sent; the next pass retries), dependency_hold (a dependency did not
     # answer, so the pass stopped and charged no item: see `dependency_hold`),
     # upstream_disabled (the upstream's admin turned its API off: no turn runs until an
-    # admin updates the source, asks for a sync or a check of the upstream API passes;
-    # `disabled` names what to do), or blocked while Loom cannot read what governs the
-    # source's documents (nothing is fetched, written or deleted until it can); for a
-    # source assigned to a worker subject ok, importing (the listing goes on in the next
-    # sync pass), failed (retried by itself), needs_reconnect, blocked or
+    # admin updates the source, asks for a sync, or a check or scheduled probe of the
+    # upstream API passes; `disabled` names what to do), or blocked while Loom cannot read
+    # what governs the source's documents (nothing is fetched, written or deleted until it
+    # can); for a source assigned to a worker subject ok, importing (the listing goes on
+    # in the next sync pass), failed (retried by itself), needs_reconnect, blocked or
     # upstream_disabled (a person must act, then ask for a sync) or revoked (access was
     # withdrawn at the provider: assign the source again); '' = never run, or released by
-    # a passing check and not synced since.
+    # a passing check or probe and not synced since.
     status: str = ""
     # Why the source is `blocked`: retention_unreadable, exclusion_rules_unreadable,
     # holds_unreadable or suppression_unreadable for a source whose copies live in the
@@ -1196,6 +1230,12 @@ class KnowledgeSourceSync(BaseModel):
         default=None,
         description="With status upstream_disabled: the reason, what an admin does and when "
         "it was recorded; null otherwise.",
+    )
+    probe: ProbeOut | None = Field(
+        default=None,
+        description="The source's last probe: a passing check that released it from "
+        "upstream_disabled, or a scheduled probe while its last turn failed or its upstream "
+        "API is turned off; null before one.",
     )
     failed_counts: FailedCountsOut | None = Field(
         default=None,
@@ -2022,7 +2062,9 @@ class KnowledgeSourceUpdateInput(PerItemInput):
     built (`mode_not_built`), and a bound or terms looser than the spec's are refused.
     `rate_budget` sets the source's declared upstream rate, for a namespace admin, and
     for a connected source its owner, sent with no other change but `paused` on a source
-    assigned to a worker subject."""
+    assigned to a worker subject. `reads_as` maps bot identity labels to the principals a
+    mirrored source's lists name, for a namespace admin, sent with no other change; the
+    answer names each label no active bot of the org declares (`labels_without_bot`)."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -2211,6 +2253,15 @@ class KnowledgeSourceUpdateInput(PerItemInput):
     discover_org_wide: bool | None = Field(
         None, description=_DISCOVER_ORG_WIDE + "; null leaves it as stored."
     )
+    reads_as: dict[str, Annotated[list[str], Field(max_length=READS_AS_MAX_PRINCIPALS)]] | None = (
+        Field(
+            None,
+            max_length=READS_AS_MAX_LABELS,
+            fail_fast=True,
+            description=_READS_AS + ", sent with no other change; {} clears it and null leaves it "
+            "as stored.",
+        )
+    )
 
 
 class KnowledgeSourceUpdateOutput(BaseModel):
@@ -2279,6 +2330,16 @@ class KnowledgeSourceUpdateOutput(BaseModel):
         default=None,
         description="The source's contract after the call; null when the call set no "
         "contract field.",
+    )
+    reads_as: dict[str, list[str]] | None = Field(
+        default=None,
+        description="The source's reads_as mapping as stored after a call that sent it; null "
+        "for any other call.",
+    )
+    labels_without_bot: list[str] | None = Field(
+        default=None,
+        description="The labels of the reads_as mapping a call sent that no active bot of the "
+        "org declares, sorted; null when the bots could not be read, and for any other call.",
     )
 
 
@@ -2492,6 +2553,10 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # every reader their access list admits (`discover_org_wide`); false while they show
     # them only to a reader the list names.
     discover_org_wide: bool = False
+    # The bot identity labels the source maps to principals its lists name (`reads_as`),
+    # answered to a namespace administrator alone; None for a source that maps none, and
+    # to anyone else.
+    reads_as: dict[str, list[str]] | None = None
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
