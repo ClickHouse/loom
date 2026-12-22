@@ -69,7 +69,7 @@ Search every plane of the caller's Loom content in one call.
 | `abstain_code` | `str \| None` | `page_expired` when the request's `page` is unknown, expired or parked for another caller, with no hits: run the search again. |
 | `set_changed` | `bool \| None` | On a later page of a search ordered by date: true when a document it lists was written, or its scope (namespaces, sources) changed, since the first page was read, so the pages may miss or repeat a document; false when neither. |
 | `memory` | `SearchSection` | The `memory.search` result plus the scoped repository's decisions, rendered as a reader block, without the hits the calibration flagged below its threshold (unless every hit is flagged). |
-| `knowledge` | `SearchSection` | The `knowledge.search` result plus the scoped repository's documents, hits below the knowledge similarity floor (`min_similarity`) dropped and counted in `below_floor_dropped` (absent when none was), a literal match never among them. |
+| `knowledge` | `SearchSection` | The `knowledge.search` result plus the scoped repository's documents, less the hits under the similarity floor (`min_similarity`), which keeps a literal match and, under the default `literal: "auto"`, a match by words or by key. |
 | `profile` | `dict[str, Any]` | Profile sections whose label or text matches the query words, then by meaning. |
 | `conversations` | `dict[str, Any]` | The `conversation.search` hits under `results`. |
 | `catalog` | `CatalogSearchSection \| None` | Catalogue cards the query names, then those whose line it means at the catalogue similarity floor (`mcp_loom_search_catalog_min_similarity`) or above, each as its reader is shown it. |

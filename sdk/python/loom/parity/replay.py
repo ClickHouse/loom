@@ -7,18 +7,20 @@ token, namespace, address and time. Phase 2 (retrieval) runs each query with
 to documents and compares Loom's first k with the baseline's. Each cell counts, by reason,
 the gaps the answers' coverage blocks named (a retention window, history not yet
 retained), so a document Loom lacks reads apart from one the server said it may have left
-out. Every request of the default replay carries `known_as_of`, and every request the
-consumer `parity-replay` and a request id derived from the inputs, so a second run of the
-same inputs sends the same requests. At most `IN_FLIGHT` requests of a run are in flight.
-No clock is read and every result is gathered under a deterministic key, so the report's
-bytes depend only on the inputs and the answers.
+out. Every request carries the consumer `parity-replay` and a request id derived from the
+inputs, so a second run of the same inputs sends the same requests; each request of the
+default replay also carries `known_as_of`. At most `IN_FLIGHT` requests of a run are in
+flight. No clock is read and every result is gathered under a deterministic key, so the
+report's bytes depend only on the inputs and the answers.
 
 With `op` `search.query`, phase 2 asks `search.query` for its knowledge section in place
 of `knowledge.search`, ranked by that op's own defaults, and neither phase sends
 `known_as_of`: both read at the present time, since a search at a past time runs none of
 the literal passes `search.query` runs by default. It sends `dedupe` false, as
 `knowledge.search` defaults it, so every copy of a passage is a hit at its own rank. A
-section that was not searched in full, or whose literal passes failed, stops the run.
+section that was not searched in full, or whose literal passes failed, stops the run. A
+query with no word, which `search.query` refuses or lists newest first in place of
+ranking, is not comparable.
 
 Exit codes of `run`: 0 every gate passed; 1 a gate failed, or the run was refused or not
 answered; 2 bad flags or input, an `--out` the report cannot be written to among them;
@@ -130,6 +132,9 @@ CORE_FIELDS: Final = (
 # The keys of a `search.query` section that was not searched in full: it failed, was cut
 # off by the deadline or was skipped.
 UNSEARCHED: Final = ("error", "cut_off", "skipped")
+# The code `search.query` refuses a query with no word and no filter with; it lists one
+# with a filter newest first, its `applied` naming `order` served `recent`.
+NO_WORD: Final = "ORDER_RECENT_NEEDS_A_WORD"
 # Coverage states whose documents a search should rank as the baseline did.
 COMPARED: Final = frozenset({"present", "not_found", "not_readable"})
 # Coverage states of a document still upstream that the query's principal cannot read.
@@ -171,6 +176,11 @@ class InputError(ValueError):
 
     def __init__(self, why: str) -> None:
         super().__init__(f"parity: {why}")
+
+
+class _NoWord(Exception):
+    """A `search.query` whose query holds no word: refused, or listed newest first where
+    the replay scores a ranking."""
 
 
 class _Interrupted(Exception):
@@ -312,6 +322,15 @@ def _gaps(op: str, answer: Mapping[str, Any] | None) -> frozenset[str]:
     return frozenset(r for r in reasons if isinstance(r, str) and r not in CONTENT_GAPS)
 
 
+def _listed_by_date(answer: Mapping[str, Any]) -> bool:
+    """Whether a `search.query` answer listed its hits newest first in place of ranking
+    them: its `applied` names `order` served `recent`."""
+    return any(
+        a.get("field") == "order" and a.get("served") == "recent"
+        for a in answer.get("applied") or ()
+    )
+
+
 def _total(counters: Iterable[Counter[str]]) -> Counter[str]:
     total: Counter[str] = Counter()
     for counter in counters:
@@ -411,8 +430,9 @@ class _Run:
         self, label: str, op: str, body: dict[str, Any], rid: str, query_id: str
     ) -> tuple[dict[str, Any] | None, list[str]]:
         """The answer and the sent fields it did not apply; (None, []) for a 403 or 404,
-        which reads as nothing there for this token. Anything else that is not an answer
-        stops the run."""
+        which reads as nothing there for this token. A `search.query` whose query holds no
+        word raises `_NoWord`, refused or listed by date. Anything else that is not an
+        answer stops the run."""
         logger.debug("%s %s %s rid=%s", op, label, body["namespace"], rid)
         answer: dict[str, Any] | None = None
         try:
@@ -424,6 +444,8 @@ class _Run:
         except PastTimeNotAnswered as e:
             raise ReplayStopped(_not_applied_line(e.fields)) from e
         except ValidationError as e:
+            if op == "search.query" and e.code == NO_WORD:
+                raise _NoWord from e
             raise ReplayStopped(
                 f"query {query_id}: {op} refused the request ({e.code}); fix the recording"
             ) from e
@@ -439,6 +461,8 @@ class _Run:
             raise ReplayStopped(f"query {query_id}: {op} failed ({e.code})") from e
         else:
             answer = result.data
+            if op == "search.query" and _listed_by_date(answer):
+                raise _NoWord
             ignored = not_applied(answer, body)
         if core := [f for f in ignored if f in CORE_FIELDS]:
             raise ReplayStopped(_not_applied_line(core))
@@ -589,7 +613,11 @@ class _Run:
         for namespace in q.namespaces:
             ids.append(request_id(self.digest, "search", label, f"{q.query_id}|{namespace}"))
             body = self._body(q, namespace, as_of)
-            answer, ignored = await self._call(label, op, body, ids[-1], q.query_id)
+            try:
+                answer, ignored = await self._call(label, op, body, ids[-1], q.query_id)
+            except _NoWord:
+                self.retrieval[i] = _Retrieval("not_comparable:no_word", tuple(ids))
+                return
             if ignored:
                 self.retrieval[i] = _Retrieval("not_comparable:filter_not_applied", tuple(ids))
                 return

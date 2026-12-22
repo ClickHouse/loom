@@ -363,6 +363,38 @@ async def test_a_knowledge_section_whose_literal_passes_failed_stops_the_run(
     assert not (tmp_path / "out").exists()
 
 
+@pytest.mark.parametrize(
+    "refused",
+    [
+        httpx.Response(
+            422, json={"detail": {"code": "ORDER_RECENT_NEEDS_A_WORD", "message": "no word"}}
+        ),
+        None,
+    ],
+)
+async def test_a_search_query_with_no_word_is_not_comparable(
+    srv: ParityServer, tmp_path: Path, refused: httpx.Response | None
+) -> None:
+    """A query with no word, which `search.query` refuses with no filter and lists newest
+    first under one: fails when the refusal stops the run or the listing is scored as a
+    ranking."""
+    text = next(q["query"] for q in queries() if q["query_id"] == "s1")
+
+    def no_word(path: str, body: dict[str, Any], token: str) -> httpx.Response | None:
+        if path != QUERY or body["query"] != text:
+            return None
+        if refused is not None:
+            return refused
+        answer = srv.answer(path, body, token).json()
+        listed = {"field": "order", "requested": None, "served": "recent", "reason": "no_query"}
+        return httpx.Response(200, json={**answer, "applied": [listed]})
+
+    srv.override = no_word
+    assert await run(tmp_path, "--op", "search.query") == 1
+    row = next(q for q in json.loads(written(tmp_path)[0])["queries"] if q["query_id"] == "s1")
+    assert (row["outcome"], len(row["request_ids"])) == ("not_comparable:no_word", 1)
+
+
 def answer_for(query_id: str, response: httpx.Response) -> Any:
     """An override that answers the search of one query with `response`."""
     text = next(q["query"] for q in queries() if q["query_id"] == query_id)

@@ -463,10 +463,11 @@ class SearchOutput(BaseModel):
     # reader block, without the hits the calibration flagged below its threshold
     # (unless every hit is flagged).
     memory: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
-    # The `knowledge.search` result plus the scoped repository's documents, hits below
-    # the knowledge similarity floor (`min_similarity`) dropped and counted in
-    # `below_floor_dropped` (absent when none was), a literal match never among them.
-    # Its coverage is the answer's `knowledge` leg.
+    # The `knowledge.search` result plus the scoped repository's documents, less the hits
+    # under the similarity floor (`min_similarity`), which keeps a literal match and, under
+    # the default `literal: "auto"`, a match by words or by key. The hits it left out are
+    # counted in `below_floor_dropped`, absent when none was. Its coverage is the answer's
+    # `knowledge` leg.
     knowledge: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
     # Profile sections whose label or text matches the query words, then by meaning.
     profile: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)

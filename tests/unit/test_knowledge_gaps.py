@@ -731,12 +731,17 @@ def test_loom_search_counts_any_knowledge_hit_as_an_answer_under_a_floor_of_zero
     assert misses == []
 
 
+# A far hit's own rank and that of a close copy folded into it (`dedupe`).
+_CLOSE_COPY = ((0.1, ("meaning",)), (0.6, ("meaning",)))
+
+
 @pytest.mark.parametrize(
-    ("sent", "matched_by", "served", "recorded"),
+    ("sent", "matched_by", "copies", "served", "recorded"),
     [
-        ({}, "key", True, False),
-        ({}, "words", True, True),
-        ({"literal": "off"}, "key", False, True),
+        ({}, "key", (), True, False),
+        ({}, "words", (), True, True),
+        ({"literal": "off"}, "key", (), False, True),
+        ({}, "meaning", _CLOSE_COPY, True, True),
     ],
 )
 async def test_loom_search_judges_the_knowledge_section_it_served(
@@ -744,13 +749,16 @@ async def test_loom_search_judges_the_knowledge_section_it_served(
     monkeypatch: pytest.MonkeyPatch,
     sent: dict[str, Any],
     matched_by: str,
+    copies: tuple[tuple[float, tuple[str, ...]], ...],
     served: bool,
     recorded: bool,
 ) -> None:
-    """A far key or word match through the floor `search.query` serves its knowledge
-    section under: fails when `literal: "off"` serves a key match under the floor or
-    records no miss once the floor left it out, or when the default leaves a key match
-    out or counts a match by words as an answer."""
+    """A far key, word or meaning match through the floor `search.query` serves its
+    knowledge section under: fails when `literal: "off"` serves a key match under the
+    floor or records no miss once the floor left it out, when the default leaves a key
+    match out or counts a match by words as an answer, or when a far hit kept only
+    because a close copy folded into it clears the floor is left out or counts as an
+    answer."""
     from server.knowledge.api.models_knowledge import KnowledgeSearchOutput, _SearchHit
     from server.memory.api.models_loom_search import SearchInput
     from server.memory.app.loom_search import fanout, handler
@@ -772,7 +780,9 @@ async def test_loom_search_judges_the_knowledge_section_it_served(
         namespace="ns",
         matched_by=[matched_by],
         score=0.1,
+        ref="ref:far",
     )
+    far._copy_ranks = copies
     plan = plan_of(SearchInput(org="o", namespace="ns", query="what is arr", **sent))
     first = KnowledgeSearchOutput(results=[far], embedding_model="fake")
     knowledge = (await fanout._filtered_knowledge(first, unwidened, plan, 5)).section

@@ -587,16 +587,17 @@ PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
 
 `--op search.query`, on either harness, asks `search.query` for its knowledge section
 alone and scores that section's hits as an agent gets them: under the similarity floor,
-and with `literal` at that op's default unless the arm sets it. An arm sets only the
-knobs `search.query` takes, its floor `min_similarity` among them. The op takes no
-reranker, so the section reranks as the deployment does by default: the report counts
-the reranked answers in `reranked` and records the reranker in force
+and with `literal` at that op's default unless the arm sets it. An arm sets only the knobs
+`search.query` takes, its floor `min_similarity` among them. The op takes no reranker, so
+the section reranks as the deployment does by default: the report counts the reranked
+answers in `reranked` and records the reranker in force
 (`knowledge_search_rerank_default`) in `settings`, an admin read as with `--setting`, so
-the gate refuses a pair whose reranker changed between the arms. On either op the report counts in `literal_ran` the
-queries whose literal passes ran (the knowledge leg's `literal` in `coverage` reads `first`
-or `none`), and a query whose passes failed (`dropped`) fails the run, so no report scores
-a failed pass as a ranking without one. A default of `search.query`, such as `literal`, is
-judged on two such reports of one ingest (SciFact holds 300 judged test queries):
+the gate refuses a pair whose reranker changed between the arms. On either op the report
+counts in `literal_ran` the queries whose literal passes ran (the knowledge leg's
+`literal` in `coverage` reads `first` or `none`), and a query whose passes failed
+(`dropped`) fails the run, so no report scores a failed pass as a ranking without one. A
+default of `search.query`, such as `literal`, is judged on two such reports of one ingest
+(SciFact holds 300 judged test queries):
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch scifact
@@ -1835,10 +1836,13 @@ document counts as present when Loom holds it now, and `--as-of` is refused. It 
 sends one search per namespace with `namespace_scope: "this"`, each with
 `coverage: "full"`, which keeps the knowledge leg's `literal`. `search.query` takes no
 `source_classes`, `formats` or `block_types`, so a query that recorded one is not
-comparable. A knowledge section that failed, was cut off or was skipped stops the run, and
-so does one whose literal passes failed (the knowledge leg's `literal` reads `dropped`),
-so no report scores a failed pass as the default's ranking. The identifier classes of such
-a run measure the default ranking against the baseline's identifier hits.
+comparable, and so is a query with no word: `search.query` refuses it (422
+`ORDER_RECENT_NEEDS_A_WORD`) or, under a recorded filter, lists its documents newest first
+(`applied` names `order` served `recent`), which is no ranking. A knowledge section that
+failed, was cut off or was skipped stops the run, and so does one whose literal passes
+failed (the knowledge leg's `literal` reads `dropped`), so no report scores a failed pass
+as the default's ranking. The identifier classes of such a run measure the default
+ranking against the baseline's identifier hits.
 
 **Gaps.** An answer for a past time carries a coverage block whose `gaps` name what it may
 leave out: a retention window removed content, the time is before retained history, writes
