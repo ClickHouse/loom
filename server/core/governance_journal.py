@@ -561,10 +561,11 @@ _PATHS: dict[str, PathRule] = {
         ),
         "worker",
         reason=(
-            "removes what no reader is served: replaced chunk versions, the turn maps of "
-            "revisions their documents no longer serve and document side-table keys whose "
-            "newest row is an old tombstone; and drafts past their keep window, which a "
-            "restore brings back past it again"
+            "removes what no reader is served: chunk versions a replace retired, or a "
+            "delete once its restore window has passed, the turn maps of revisions their "
+            "documents no longer serve and document side-table keys whose newest row is an "
+            "old tombstone; and drafts past their keep window, which a restore brings back "
+            "past it again"
         ),
     ),
     "knowledge.document_purge": PathRule(
