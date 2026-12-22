@@ -600,13 +600,13 @@ reranker, or `none`, fails the run when the answers say otherwise, as on
 `knowledge.search`. A reranker pair on `search.query` names `rerank` in both arms
 (`--param rerank=none` on the baseline, or the reranker in force): a baseline that names
 none runs at the deployment default, which may be the treatment's reranker.
-`beir_knowledge.py` sends `collapse_sections: false` on
-`knowledge.search` and leaves `search.query` at its default. On either op the report
-counts in `literal_ran` the queries whose literal passes ran (the knowledge leg's
-`literal` in `coverage` reads `first` or `none`), and a query whose passes failed
-(`dropped`) fails the run, so no report scores a failed pass as a ranking without one. A
-default of `search.query`, such as `literal`, is judged on two such reports of one ingest
-(SciFact holds 300 judged test queries):
+`beir_knowledge.py` sends `collapse_sections: false` on `knowledge.search` and leaves
+`search.query` at its default. On either op the report counts in `literal_ran` the
+queries whose literal passes ran (the knowledge leg's `literal` in `coverage` reads
+`first` or `none`), and a query whose passes failed (`dropped`) fails the run, so no
+report scores a failed pass as a ranking without one. A default of `search.query`, such
+as `literal`, is judged on two such reports of one ingest (SciFact holds 300 judged test
+queries):
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch scifact

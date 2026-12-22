@@ -511,7 +511,11 @@ def test_an_arm_may_not_send_an_empty_reranker(op: str) -> None:
     mean `none` on one op and the default on the other, and a report would hold the arm to
     a reranker it never named. A value is stripped first, as the server reads it."""
     for value in ("rerank=", 'rerank=""', "rerank=null", "rerank= ", 'rerank=" "'):
-        with pytest.raises(SystemExit, match="rerank is refused empty"):
+        with pytest.raises(SystemExit, match="rerank is refused: name a reranker or none"):
+            parse_params([value], op)
+    # A value JSON reads as no string names no reranker either.
+    for value in ("rerank=true", "rerank=1", "rerank=[]"):
+        with pytest.raises(SystemExit, match="rerank is refused: name a reranker or none"):
             parse_params([value], op)
     assert parse_params(["rerank=none"], op) == {"rerank": "none"}
     assert parse_params(["rerank= none"], op) == {"rerank": "none"}

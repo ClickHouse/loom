@@ -263,10 +263,10 @@ QUERY_FIELDS = frozenset({*(SEARCH_FIELDS & set(SearchInput.model_fields)), "min
 def parse_params(pairs: list[str], op: Op = "knowledge.search") -> dict:
     """`KEY=VALUE` pairs as search fields; a key outside the knobs `op` takes
     (SEARCH_FIELDS, or QUERY_FIELDS for `search.query`) is refused. A `rerank` is
-    stripped, as the server reads it, and refused when that leaves nothing: the server
-    reads an empty one as its default, which an arm on `knowledge.search` never runs with
-    (`sent_params`), so on either op an arm names a reranker or `none`, or leaves `rerank`
-    out."""
+    stripped, as the server reads it, and refused when it is no string or that leaves
+    nothing: the server reads an empty one as its default, which an arm on
+    `knowledge.search` never runs with (`sent_params`), so on either op an arm names a
+    reranker or `none`, or leaves `rerank` out."""
     knobs = QUERY_FIELDS if op == "search.query" else SEARCH_FIELDS
     out = {}
     for pair in pairs:
@@ -283,12 +283,11 @@ def parse_params(pairs: list[str], op: Op = "knowledge.search") -> dict:
             out[key] = json.loads(raw)
         except json.JSONDecodeError:
             out[key] = raw
-    if isinstance(out.get("rerank"), str):
-        out["rerank"] = out["rerank"].strip()
-    if "rerank" in out and not (isinstance(out["rerank"], str) and out["rerank"]):
-        raise SystemExit(
-            "--param rerank is refused empty: name a reranker or none, or leave it out"
-        )
+    if "rerank" in out:
+        rerank = out["rerank"]
+        if not isinstance(rerank, str) or not rerank.strip():
+            raise SystemExit("--param rerank is refused: name a reranker or none, or leave it out")
+        out["rerank"] = rerank.strip()
     return out
 
 
