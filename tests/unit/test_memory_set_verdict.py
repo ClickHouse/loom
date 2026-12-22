@@ -9,7 +9,6 @@ reinforced through the auto_reinforce evidence event.
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timedelta
 from types import SimpleNamespace as NS
 from typing import Any
@@ -524,13 +523,11 @@ async def test_a_restatement_of_a_copied_row_under_its_own_key_stores_the_write_
 ) -> None:
     """Fails when memory.set restating a copied (`imported`) row under the row's own key
     and identity stores no new version of it, or keeps the copied class rather than the
-    one the op and the write's trace give: that restatement is how a writer makes a
-    copied rule its own, which then prints unfenced (docs/features/provenance.md)."""
+    one the op and the write's trace give."""
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     said = "Deploys happen on Tuesday"
     copied = _existing_row().model_copy(
         update={
-            "value": json.dumps(said),
             "content_sha256": sha256_value(said),
             "source_class": "imported",
             "source_trace": "okf:batch",
@@ -553,7 +550,7 @@ async def test_a_restatement_of_a_copied_row_under_its_own_key_stores_the_write_
     )
     assert row["version"] > copied.version and row["reinforcement_count"] == 2
     assert out.noop is False and out.memory_id == _PEER_ID
-    # The peer check runs under the row's own key, which it leaves out of the peers.
+    # The peer check runs under the row's own key.
     assert [c["memory_key"] for c in calls.check] == ["deploy_day"]
 
 
