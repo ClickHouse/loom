@@ -1109,7 +1109,7 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   as its scenario and change (`· superseded by <scenario>`, `· revised`,
   `· outcome recorded: it worked`, `· withdrawn`, `· expired`), cut at 40 characters with
   the whole line as its tooltip and its screen-reader text, and **Open decision:
-  <scenario>**, which opens the decision in the Memories drawer. It shows two and **Show
+  `<scenario>`**, which opens the decision in the Memories drawer. It shows two and **Show
   all** for the rest, and counts the decisions the caller cannot read
   (`1 decision you can't read changed.`) with the mark's `cannot_check_note`, naming none
   of them or how they changed.

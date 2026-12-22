@@ -264,6 +264,31 @@ async def test_the_waiting_channel_read_takes_three_members_of_the_head(cursors:
     assert "members" not in cursors.statements and "entries" not in cursors.statements
 
 
+async def test_the_probe_read_takes_its_members_of_a_head_of_a_listed_status(
+    cursors: Cursors,
+) -> None:
+    probe = {"status": "failed", "at": "2026-11-01T10:00:00+00:00", "failures": 1}
+    config = {"backfill_days": 7, "team_id": "T0001"}
+    await _write("drive", _detail(3) | {"status": "failed", "probe": probe, "slack_config": config})
+    await _write("chat", _detail(3))
+    cursors.statements.clear()
+
+    read = await store.read_probe_states(
+        {(ORG, NS, "drive"): SID, (ORG, NS, "chat"): SID, (ORG, NS, "gone"): SID},
+        {"failed", "upstream_disabled"},
+    )
+
+    assert read == {
+        (ORG, NS, "drive"): {
+            "status": "failed",
+            "blocked": None,
+            "probe": probe,
+            "slack_config": config,
+        }
+    }
+    assert cursors.statements == ["get_many"]
+
+
 async def test_a_read_modify_write_keeps_the_maps(cursors: Cursors) -> None:
     src = KnowledgeSource(org=ORG, namespace=NS, name="drive", kind="gdrive", source_id=SID)
     await _write("drive", _detail(10))

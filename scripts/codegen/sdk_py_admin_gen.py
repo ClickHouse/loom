@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file
     sys.path.insert(0, str(ROOT))
 
-from scripts.codegen.common import GeneratedFile, generator_main, ruff_format  # noqa: E402
+from scripts.codegen.common import GeneratedFile, generator_main, prose, ruff_format  # noqa: E402
 
 COMMAND = "python scripts/codegen/sdk_py_admin_gen.py"
 
@@ -152,7 +152,7 @@ def build() -> str:
 
 
 def _cell(text: str) -> str:
-    return " ".join(text.replace("|", "\\|").split())
+    return " ".join(prose(text).replace("|", "\\|").split())
 
 
 def render_admin_routes_table() -> str:

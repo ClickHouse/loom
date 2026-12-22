@@ -35,7 +35,7 @@ from server.core.secrets_at_rest import open_sealed
 from server.main import attach_browser_middleware
 from server.observability import metrics
 from server.settings import settings
-from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
+from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app, sealed_under_another_root
 
 pytestmark = pytest.mark.usefixtures("subjects_not_revoked", "auth_attempts")
 
@@ -260,6 +260,30 @@ def test_an_org_host_refuses_an_account_of_another_org(
     r = acme.get(f"{url.path}?{url.query}")
     assert r.status_code == 403 and "another org" in r.text
     assert "upstream" in deployment["revoked"]
+
+
+def _lose_the_idp_token(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """The pending `kind` record holds its IdP token sealed under a root secret this
+    deployment does not hold."""
+    sealed = sealed_under_another_root(monkeypatch, "upstream")
+    keeper = oauth.store.keeper
+    for key in [k for k in keeper if k.startswith("pending:")]:
+        record = json.loads(keeper[key])
+        if record["data"]["kind"] == kind:
+            record["data"]["upstream_refresh"] = sealed
+            keeper[key] = json.dumps(record)
+
+
+def test_a_hand_off_whose_idp_token_does_not_open_starts_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = _signs_in_as(monkeypatch, "acme")
+    acme = _client(ACME)
+    url = urlsplit(_handed_off(acme, _client(OWN)).headers["location"])
+    _lose_the_idp_token(monkeypatch, "handoff")
+    r = acme.get(f"{url.path}?{url.query}")
+    assert r.status_code == 400 and "expired" in r.text
+    assert not asked  # no account was read for it
 
 
 def test_an_org_with_its_own_connection_signs_in_on_its_host_with_no_hand_off(
@@ -566,6 +590,28 @@ def test_a_choice_must_be_listed_bound_and_posted_once(personal: dict[str, Any])
     assert chosen.status_code == 303 and chosen.headers["location"] == f"{ACME}/oauth/sso"
     again = own.post("/oauth/choose", data={"ticket": ticket, "org": "acme"}, headers=headers)
     assert again.status_code == 400
+
+
+@pytest.mark.usefixtures("personal")
+def test_a_choice_whose_idp_token_does_not_open_starts_again(
+    personal: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    personal["rows"] = [_row("acme"), _row("beta")]
+    asked = _signs_in_as(monkeypatch, "acme")
+    own = _client(OWN)
+    headers = {"Origin": OWN}
+    started = own.post("/oauth/device_authorization", data={"client_id": device.DEVICE_CLIENT_ID})
+    code = {"user_code": started.json()["user_code"]}
+    at_idp = own.post("/oauth/device", data=code, headers=headers)
+    assert at_idp.status_code == 302, at_idp.text
+    page = _callback(own, at_idp.headers["location"], code="c")
+    ticket = re.search(r'name="ticket" value="([^"]+)"', page.text)
+    assert page.status_code == 200 and ticket is not None
+    _lose_the_idp_token(monkeypatch, "choose")
+    form = {"ticket": ticket.group(1), "org": "acme"}
+    r = own.post("/oauth/choose", data=form, headers=headers)
+    assert r.status_code == 400 and "expired" in r.text
+    assert not asked  # nobody was signed in on the device
 
 
 @pytest.mark.usefixtures("personal")

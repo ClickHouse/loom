@@ -157,7 +157,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/audit.summary` | `platform_admin` | Aggregate audit_log by event_type in a window, over the orgs the caller may read; a namespace the body names is counted only where the caller may read it. |
 | `POST /v1/admin/bots.create` | `platform_admin` | Register a bot. |
 | `POST /v1/admin/bots.disable` | `platform_admin` | Disable a bot: its proofs are refused, and the tokens it holds and every consent people gave it in its org revoked, whether or not it delegates now. |
-| `POST /v1/admin/bots.list` | `platform_admin` | The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`) and redirect URIs. |
+| `POST /v1/admin/bots.list` | `platform_admin` | The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), redirect URIs and identity labels (`reads_as`). |
 | `POST /v1/admin/bots.provision_agent` | `platform_admin` | Make the namespace of a trust's agent before its first exchange, as that exchange would, so grants can name the agent first. |
 | `POST /v1/admin/budget.set` | `platform_admin` | Install or clear a per-operation latency-budget override. |
 | `POST /v1/admin/budget.violations` | `platform_admin` | Aggregate recent `budget.violated` events (loom.events): a sampled per-namespace drill-down of the requests over their latency budget, in the orgs and namespaces the caller may read. |
@@ -749,6 +749,14 @@ however often it is sent with its key:
   handler was admitted on more than 32 such namespaces stores no answer, so its retry
   runs: a retry of `code.repo.remove_all` past the bound answers `NOT_A_REPO` once the
   named branch is retired, and a client reads that as done.
+- These admissions record nothing, and a retry is served the stored answer without
+  them: an org-wide or platform role a handler reads from the token, a role map or a
+  write claim the handler reads from the token itself, the join rule of `namespace.join`,
+  and the right of the owner a first write named to complete that namespace's
+  registration. A retry of a completion that handed the namespace to another owner is
+  therefore served the first call's answer. The
+  [row-scoped operations](../architecture/security.md#row-scoped-operations) section
+  holds the full list, and the admissions a handler decides itself and records.
 - The stored answer of a call addressed by a row's id (`memory.update_by_id`,
   `memory.apply_everywhere`, `memory.verify`, `memory.redact`, `blacklist.remove`,
   `decision.review`) records the namespace that held the row. A retry gets it once
@@ -760,7 +768,9 @@ however often it is sent with its key:
 - A `read` op and an op of kind `idempotent, no replay` or `write, no replay` store no
   answer: a call repeated with one key runs again, and a reused key is never a
   conflict. `GET /v1/operations` and `ops.capabilities` name each op's `replays`: false
-  for these ops.
+  for these ops. A `write, no replay` op is not made safe to resend by a key: its
+  handler answers a repeat, as `grants.accept_invite` answers its accepter the role they
+  hold now.
 
 The TypeScript SDK sends a fresh key with every call of an idempotent op that is
 not read-only. The Python SDK sends one with every op call, except a call of a

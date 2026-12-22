@@ -471,6 +471,9 @@ _INSTEAD: dict[str, str] = {
     "knowledge.source.list_org": operator_read(
         "on the dashboard's Health → Sources page", "the CLI's `loom call` with this operation"
     ),
+    "credentials.list": operator_read(
+        "on the dashboard's Users → Credentials", "the CLI's `loom call` with this operation"
+    ),
     "erasure.suppressions_remove": (
         "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
         "erasures, under Words kept out after erasures, or with `loom erasure suppressions "
@@ -656,6 +659,12 @@ _PERSON_FIELD_INSTEAD = {
     "secret_policy": _SECRET_POLICY,
     "secret_allow_patterns": _SECRET_POLICY,
     "exclude_authors": _EXCLUDE_AUTHORS,
+    "reads_as": (
+        "A namespace admin maps a bot's identity labels to source principals with `loom call "
+        "knowledge.source.update org=<org> namespace=<ns> name=<source> "
+        'reads_as:=\'{"<label>": ["group:<name>"]}\'` on their own sign-in (the SDK '
+        f"CLI). Tell the user which labels and principals to map. {_NO_WORKAROUND}"
+    ),
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
     "confirm_channels": (

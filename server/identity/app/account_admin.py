@@ -26,7 +26,12 @@ from server.core.errors import AuthInsufficientError, GrantBusyError
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
-from server.core.principals import account_address_refusal
+from server.core.principals import (
+    READS_AS_LABEL,
+    READS_AS_LABEL_RULE,
+    READS_AS_MAX_LABELS,
+    account_address_refusal,
+)
 from server.core.shielded import drain_waits_for, to_its_end
 from server.observability import audit
 from server.settings import settings
@@ -534,6 +539,7 @@ def bot_from(
     acting_for: bot_flags.ActingFor = "attribution",
     delegation: bot_flags.Delegation = "",
     redirect_uris: list[str] | None = None,
+    reads_as: list[str] | None = None,
 ) -> machines.Machine:
     """A bot from what an operator gave; ValueError says what is wrong. With
     `agent_claim`, a trust whose agents each get their own subject and
@@ -545,7 +551,10 @@ def bot_from(
     manages persons' grants up to `grants_only_max_role` and reads nothing, and
     `acting_for` `strict` reads for a person only what that person may read. With
     `delegation` `consented`, the bot asks people for consent to read as them
-    (server/auth/consent.py), and sends each back to one of its `redirect_uris`."""
+    (server/auth/consent.py), and sends each back to one of its `redirect_uris`. Its
+    `reads_as` labels are identity labels a namespace administrator maps, on a mirrored
+    source, to principals that source's lists name (server/knowledge/app/source_access.py).
+    """
     from server.auth.authz import GRANT_ROLES
 
     if not _BOT_NAME.fullmatch(name):
@@ -646,9 +655,22 @@ def bot_from(
                 acting_for=acting_for,
                 delegation=delegation,
                 redirect_uris=tuple(uris),
+                reads_as=tuple(_labels_checked(reads_as or [])),
             )
         ),
     }
+
+
+def _labels_checked(labels: list[str]) -> list[str]:
+    """The bot's identity labels as given, when each is one (`principals.READS_AS_LABEL`)
+    and named once, at most `principals.READS_AS_MAX_LABELS`; ValueError otherwise."""
+    if len(labels) > READS_AS_MAX_LABELS:
+        raise ValueError(f"reads_as: a bot declares at most {READS_AS_MAX_LABELS} labels")
+    if any(not READS_AS_LABEL.fullmatch(label) for label in labels):
+        raise ValueError(f"reads_as: {READS_AS_LABEL_RULE}")
+    if len(set(labels)) != len(labels):
+        raise ValueError("reads_as: each label is named once")
+    return list(labels)
 
 
 def _delegation_checked(

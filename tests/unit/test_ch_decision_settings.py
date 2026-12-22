@@ -702,10 +702,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         unended=consent.UNENDED,
         ch=c,  # type: ignore[arg-type]
     ),
-    # The consents a person lists, cut to their view, and the one a revoke names by its id.
+    # The consents a person lists, cut to their view, the orgs a deployment-wide credential
+    # list reads them of, and the one a revoke names by its id.
     "delegation consent listing": lambda c: consent.listing(
         "acme", persons=["ada"], view=None, limit=10
     ),
+    "orgs holding a live consent": lambda c: consent.live_orgs(),
     "delegation consent by id": lambda c: consent.by_id("acme", "c" * 32),
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
@@ -740,6 +742,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "retirement switches": lambda c: switched_in(  # type: ignore[arg-type]
         "acme", ["docs", "wiki"], limit=5, ch=c
     ),
+    # The registry rows a namespace erasure writes retired, on ClickHouse and in the
+    # ClickHouse leg under Postgres.
+    "retired mapped sources": lambda c: source_store.retire_mapped("acme", ["docs"], ch=c),  # type: ignore[arg-type]
+    "retired frozen sources": lambda c: source_store.retire_frozen("acme", ["docs"], ch=c),  # type: ignore[arg-type]
     "removal copy page": lambda c: source_governance.stored_addresses(
         "acme",
         "docs",
@@ -1119,6 +1125,7 @@ async def test_the_mirror_candidate_stream_keeps_the_condition_cache(
         discovery_sources={("acl-mirror", "s1"): "docs"},
         discovery_reader=None,
         check=admits_none,
+        discovery_keys=lambda: ["anyone"],
         failed=False,
         unread=False,
     )

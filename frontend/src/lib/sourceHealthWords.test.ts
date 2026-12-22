@@ -21,7 +21,7 @@ describe("columns", () => {
 
 describe("stateWords", () => {
   it("words each source state, and reads a later one as its code", () => {
-    for (const state of ["current", "behind", "not_syncing", "paused", "unknown"])
+    for (const state of ["current", "behind", "not_syncing", "paused", "unknown", "failed"])
       expect(stateWords(state)).toBe(STATE_WORDS[state]);
     expect(stateWords("drifting")).toBe("drifting");
     expect(stateWords("constructor")).toBe("constructor");
