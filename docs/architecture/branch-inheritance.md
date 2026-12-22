@@ -263,6 +263,13 @@ trunk change it serves leaves the branches as they were, and its answer has no
 `classification` and `join_policy`. Change a repository's access only once every process
 runs this release ([upgrades](../operations/upgrades.md#branches-take-their-trunks-readers)).
 
+A build N-1 process answers the audit row of a trunk's access change as stored: its
+`audit.list`, `erasure.export` and `namespace.snapshot` audit tail name every branch in
+`applied_to`, a branch `code.repos` hides from the reader included, such as a restricted,
+closed branch the reader holds no grant on. So while both builds serve, and after a
+rollback, a reader of the trunk can be told such a branch's name by an N-1 process and not
+by an N one. The rows stay as stored, and N scopes them again once it serves.
+
 A rollback to a build without migration 339 stops inheritance at the next registry read
 of each process that still runs N. The column stays, and readers apply it again once
 every process runs N.
@@ -276,6 +283,7 @@ every process runs N.
 | `server/code/app/index/inheritance_decide.py`     | The refresher's decision of undecided rows.                        |
 | `server/code/app/index/inheritance_state.py`      | The fleet gate.                                                    |
 | `server/code/app/repo_admin.py`                   | `code.repo.set_access`: the value, its preview, the trunk fan-out. |
+| `server/code/domain/audit_names.py`               | A trunk change's audit row as each reader gets it.                 |
 | `server/identity/app/directory.py`                | `trunk_of`, `inheriting_branches`, `trunk_branches`, listed state. |
 | `server/identity/app/namespace_classification.py` | The code join rules kept with the classification snapshot.         |
 | `server/auth/authz.py`, `server/auth/context.py`  | The trunk check and the listing of readable namespaces.            |

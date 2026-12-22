@@ -690,11 +690,12 @@ OPERATIONS: list[Operation] = [
         input_model=CodeRepoSetAccessInput,
         output_model=CodeRepoSetAccessOutput,
         handler=handle_code_repo_set_access,
-        # Per namespace it changes (the trunk and each branch that takes its readers) a
-        # directory write and a registry write, each branch's after a read of the trunk's
-        # row under its claims; then one registry refresh and a maintainer sync per
-        # namespace. An inheritance change: one registry write, after two grant reads on
-        # a restricted repository
+        # A forced registry refresh first. An access change, per namespace it changes (the
+        # trunk and each branch that takes its readers): a directory write and a registry
+        # write, each branch's after a read of the trunk's row under its claims, and a
+        # maintainer sync; a forced registry refresh after the writes, and on a trunk one
+        # listing read for the answer. An inheritance change: a registry write and a
+        # forced refresh, after two grant reads on a restricted repository
         idempotent=True,
         required_role=Role.ADMIN,
         audit=True,

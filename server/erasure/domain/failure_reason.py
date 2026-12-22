@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 
-from server.code.domain.repo_groups import NAMING_OPS, scoped_audit_subject
+from server.code.domain.audit_names import NAMING_OPS, scoped_audit_subject
 from server.core.errors import stored_caller_text
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
@@ -83,7 +83,7 @@ def caller_audit_subject(
     subject: str,
     *,
     readable_sources: frozenset[str] = frozenset(),
-    listed_members: frozenset[str] = frozenset(),
+    listed_namespaces: frozenset[str] = frozenset(),
 ) -> str:
     """An audit row's subject as `audit.list`, `erasure.export` and a snapshot's audit
     tail return it: an erasure's failure reason cut by `shown_reason`, a copy's
@@ -99,10 +99,10 @@ def caller_audit_subject(
     that name the source are blank (`unnamed_source`) and a run's counts are withheld
     (`scoped_run_subject`); a run subject that is not a JSON object is withheld whole,
     since its source cannot be read from it. A group edit's subject, and a trunk access
-    change's, names only the namespaces in `listed_members` and counts the others
+    change's, names only the namespaces in `listed_namespaces` and counts the others
     (`scoped_audit_subject`). Each default withholds."""
     if event_type in NAMING_OPS:
-        return scoped_audit_subject(event_type, subject, listed_members)
+        return scoped_audit_subject(event_type, subject, listed_namespaces)
     if event_type in SOURCE_NAMING_EVENTS:
         return _copy_subject(event_type, subject, readable_sources)
     field = _REASON_FIELDS.get(event_type)

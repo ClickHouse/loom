@@ -17,7 +17,7 @@ import asyncio
 import hmac
 import json
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -1995,8 +1995,8 @@ async def _set_inheritance(input: Any, cfg: Any, trunk: Any) -> CodeRepoSetAcces
     sets it, on a restricted one an org admin with an admin grant of their own on the
     branch, who confirms the `preview_sha256` of a dry run. A value already stored
     writes nothing. The journal records a restrictive change before the write and a
-    widening after it (`upsert_access`)."""
-    from server.core.ch import get_client
+    widening after it (`upsert_access`). The answer carries the branch's access as the
+    call read it, which it leaves as it stands."""
     from server.identity.app import namespace_classification as nc
 
     if trunk is None:
@@ -2006,47 +2006,50 @@ async def _set_inheritance(input: Any, cfg: Any, trunk: Any) -> CodeRepoSetAcces
             reason="inherit_not_allowed",
             why="trunk",
         )
-    want = bool(input.inherits_trunk_access)
-    if want:
-        await _snapshot(cfg.org)
-    # Turning it off reads no snapshot: the answer's access is the cached one.
-    branch, top = nc.branch_access(cfg), nc.branch_access(trunk)
-    restricted = want and top.classification == "restricted"
-    if want:
-        _require_inheritable(cfg, trunk, branch, top)
-        if not restricted and input.dry_run:
+    if not input.inherits_trunk_access:
+        # Off narrows whatever the branch's access is: it reads no classification snapshot.
+        return await _write_inheritance(cfg, False)
+    await _snapshot(cfg.org)
+    access = _require_inheritable(cfg, trunk, nc.branch_access(cfg), nc.branch_access(trunk))
+    if access[0] != "restricted":
+        if input.dry_run:
             raise ValidationError(
                 f"{quoted_name(cfg.namespace)} is a standard repository's branch: it takes "
                 "its trunk's readers without a preview",
                 reason="nothing_to_preview",
             )
-    if restricted and (input.dry_run or not input.preview_sha256):
+        return await _write_inheritance(cfg, True)
+    if input.dry_run or not input.preview_sha256:
         await _require_inheritance_widening(cfg.org, cfg.namespace)
-        shown = await _inheritance_preview(cfg, trunk, branch)
-        return _inheritance_answer(cfg, branch, field=cfg.inherits_trunk_access, preview=shown)
+        shown = await _inheritance_preview(cfg, trunk, access)
+        return _inheritance_answer(cfg, access, field=cfg.inherits_trunk_access, preview=shown)
+    return await _write_inheritance(
+        cfg, True, confirm=lambda: _confirmed_preview(cfg, trunk, access, input.preview_sha256)
+    )
+
+
+async def _write_inheritance(
+    cfg: Any, want: bool, *, confirm: Callable[[], Awaitable[InheritancePreview]] | None = None
+) -> CodeRepoSetAccessOutput:
+    """`want` as the branch `cfg`'s value, written under the account claim every writer of
+    the whole registry row holds, after `confirm` (a restricted widening's preview, taken
+    again under the claim) where given. The access the claim read is written back with it
+    and answered."""
+    from server.core.ch import get_client
+
     value = inheritance.YES if want else inheritance.NO
     ch = get_client()
     subject, _org = current_caller()
-    preview: InheritancePreview | None = None
-    # The account claim every writer of the whole registry row holds.
     async with account_change(cfg.org, cfg.namespace):
-        if restricted:
-            await _require_inheritance_widening(cfg.org, cfg.namespace)
-            preview = await _inheritance_preview(cfg, trunk, branch)
-            if not hmac.compare_digest(input.preview_sha256, preview.preview_sha256):
-                raise PreconditionFailedError(
-                    "the trunk's readers changed since the preview; preview again and "
-                    "confirm the new preview_sha256",
-                    reason="preview_changed",
-                )
+        preview = None if confirm is None else await confirm()
         current = await reg.live_row(cfg, ch)
+        access = await _kept_access(ch, cfg, current)
         written = _held_inheritance(cfg, current) != value
         if written:
-            cls, pol = await _kept_access(ch, cfg, current)
             await reg.upsert_access(
                 cfg,
-                classification=cls,
-                join_policy=pol,
+                classification=access[0],
+                join_policy=access[1],
                 created_by=subject or "maintainer",
                 current=current,
                 inherits_trunk_access=value,
@@ -2055,11 +2058,28 @@ async def _set_inheritance(input: Any, cfg: Any, trunk: Any) -> CodeRepoSetAcces
     if written:
         with sequential_reads():
             await reg.refresh_db_repos(force=True, ch=ch)
-    return _inheritance_answer(cfg, branch, field=want, preview=preview)
+    return _inheritance_answer(cfg, access, field=want, preview=preview)
 
 
-def _require_inheritable(cfg: Any, trunk: Any, branch: Any, top: Any) -> None:
-    """Refuse true for a branch the gate would not read through its trunk anyway."""
+async def _confirmed_preview(
+    cfg: Any, trunk: Any, access: tuple[str, str], sent: str
+) -> InheritancePreview:
+    """A restricted widening's confirm: the caller's check and the preview again, refused
+    unless `sent` is the new preview's hash."""
+    await _require_inheritance_widening(cfg.org, cfg.namespace)
+    preview = await _inheritance_preview(cfg, trunk, access)
+    if not hmac.compare_digest(sent, preview.preview_sha256):
+        raise PreconditionFailedError(
+            "the trunk's readers changed since the preview; preview again and "
+            "confirm the new preview_sha256",
+            reason="preview_changed",
+        )
+    return preview
+
+
+def _require_inheritable(cfg: Any, trunk: Any, branch: Any, top: Any) -> tuple[str, str]:
+    """Refuse true for a branch the gate would not read through its trunk anyway; else
+    the branch's classification and join policy, as the snapshot read them."""
     if branch.classification != top.classification:
         raise ValidationError(
             f"{quoted_name(cfg.namespace)} is {branch.classification} and its trunk "
@@ -2079,6 +2099,7 @@ def _require_inheritable(cfg: Any, trunk: Any, branch: Any, top: Any) -> None:
             reason="inherit_not_allowed",
             why="join_policy",
         )
+    return branch.classification, branch.join_policy
 
 
 async def _require_inheritance_widening(org: str, namespace: str) -> None:
@@ -2147,11 +2168,12 @@ async def _kept_access(ch: Any, cfg: Any, current: dict[str, Any] | None) -> tup
     return _standing(cfg, await _directory_row(ch, cfg.org, cfg.namespace))
 
 
-async def _inheritance_preview(cfg: Any, trunk: Any, branch: Any) -> InheritancePreview:
+async def _inheritance_preview(cfg: Any, trunk: Any, access: tuple[str, str]) -> InheritancePreview:
     """Who reads the restricted branch `cfg` once it takes `trunk`'s readers: how many
     holders of a live direct grant on the trunk hold none on the branch, and the hash a
-    confirm sends back. The hash covers every live grant on the trunk and never a count,
-    so ingestion leaves it alone and any grant change on the trunk moves it."""
+    confirm sends back, over the change (the branch's `access` among it) and every live
+    grant on the trunk, never a count: ingestion leaves it alone, and any grant change on
+    the trunk moves it."""
     from server.identity.app.direct_roles import namespace_grants
     from server.identity.domain import widening
 
@@ -2176,8 +2198,8 @@ async def _inheritance_preview(cfg: Any, trunk: Any, branch: Any) -> Inheritance
         "branch": cfg.namespace,
         "trunk": trunk.namespace,
         "inherits_trunk_access": True,
-        "classification": branch.classification,
-        "join_policy": branch.join_policy,
+        "classification": access[0],
+        "join_policy": access[1],
     }
     return InheritancePreview(
         trunk=trunk.namespace,
@@ -2187,17 +2209,23 @@ async def _inheritance_preview(cfg: Any, trunk: Any, branch: Any) -> Inheritance
 
 
 def _inheritance_answer(
-    cfg: Any, branch: Any, *, field: bool | None, preview: InheritancePreview | None
+    cfg: Any,
+    access: tuple[str, str],
+    *,
+    field: bool | None,
+    preview: InheritancePreview | None,
 ) -> CodeRepoSetAccessOutput:
-    """An inheritance call's answer: the branch's access as it stands, which it leaves."""
+    """An inheritance call's answer: the branch's classification and join policy as the
+    call read them (`access`), which it leaves as they stand."""
+    classification, join_policy = access
     return CodeRepoSetAccessOutput(
         org=cfg.org,
         namespace=cfg.namespace,
         repo=str(cfg.repo),
-        classification=branch.classification,
-        join_policy=branch.join_policy or "",
-        previous_classification=branch.classification,
-        previous_join_policy=branch.join_policy or "",
+        classification=classification,
+        join_policy=join_policy,
+        previous_classification=classification,
+        previous_join_policy=join_policy,
         directory_updated=False,
         effective_within_s=int(settings.code_repos_refresh_seconds),
         inherits_trunk_access=field,

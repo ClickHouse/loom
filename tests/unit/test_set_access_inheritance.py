@@ -20,7 +20,7 @@ from server.auth import authz
 from server.code.api.models_repos import CodeRepoSetAccessInput
 from server.code.app import repo_admin as h
 from server.code.app import repos as repos_app
-from server.code.app.groups import listed_members
+from server.code.app.audit_names import listed_namespaces
 from server.code.app.index import maintainers
 from server.code.app.index import repo_registry as reg
 from server.code.domain import inheritance
@@ -414,7 +414,7 @@ async def test_the_answer_and_the_audit_name_only_the_branches_the_listing_shows
     async def read_back() -> str:
         """The row as `audit.list` answers it to the reader `world.hidden` stands for."""
         rows = [("code.repo.set_access", stored)]
-        return caller_audit_subject(*rows[0], listed_members=await listed_members(ORG, rows))
+        return caller_audit_subject(*rows[0], listed_namespaces=await listed_namespaces(ORG, rows))
 
     unlisted = json.loads(await read_back())
     assert (unlisted["applied_to"], unlisted["hidden_branches"]) == ([], 1)
@@ -484,6 +484,23 @@ async def test_turning_inheritance_off_and_on_on_a_standard_repository(world: Wo
     out = await _call(B1, inherits_trunk_access=True)
     assert world.writes[-1] == (B1, "standard", "approval", inheritance.YES)
     assert out.inherits_trunk_access is True
+
+
+@pytest.mark.asyncio
+async def test_turning_inheritance_off_answers_the_access_it_read_under_its_claim(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the answer reads the classification snapshot, which turning the value
+    off never loads: a dropped snapshot answers no join policy and a standard branch."""
+    world.classify("restricted")
+    unread = BranchAccess(field=None, classification="standard", join_policy=None, configured=False)
+    monkeypatch.setattr(nc, "branch_access", lambda cfg: unread)
+    for _ in range(2):  # the write, then the value already off
+        out = await _call(B3, inherits_trunk_access=False)
+        now = (out.classification, out.join_policy)
+        assert now == (out.previous_classification, out.previous_join_policy)
+        assert now == ("restricted", "approval")
+    assert world.writes == [(B3, "restricted", "approval", inheritance.NO)]
 
 
 @pytest.mark.asyncio
