@@ -219,7 +219,9 @@ Rules:
   whose mirror the worker holds shows it as the failure of its `fetch` tier, kind
   `egress`. An indexed entry on a worker without its mirror shows it in the worker log
   and the mirror counts. The reason holds no part of the remote. A remote that is a
-  path on the server or a `file` URL is not asked this rule. The
+  path on the server or a `file` URL is not asked this rule: an entry added by path
+  is cloned and fetched while
+  [the rule of its own](#a-checkout-on-a-single-user-server) holds. The
   entry stays listed, and what it indexed stays readable. Where the repository has a
   remote `code.repo.add` takes, the entry's admin removes it and adds it by that remote:
   `code.repo.remove` erases the entry's namespace, and the add builds the index again.

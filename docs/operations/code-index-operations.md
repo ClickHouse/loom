@@ -165,8 +165,10 @@ password under `ssh://`, no query and no fragment. A token goes in `github_token
 and a token, with no `/`, `?`, `#`, `@`, square bracket, backslash, white space or
 non-printing character in them, written or percent-encoded, and the URL is shown with
 them to the viewers of the entry's namespace. For any other remote that is no path and
-no `file` URL, as `host:path` with no login or a URL under `git+ssh://`, no clone and
-no fetch starts: `loom code init` prints
+no `file` URL, as `host:path` with no login, a URL under `git+ssh://` or one that reads
+as `local/<10 hex>/<name>`, the name of a
+[repository added by path](#repositories-added-by-path), no clone and no fetch starts:
+`loom code init` prints
 `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`
 and exits 1. `loom doctor` and Health name an entry whose mirror the worker holds
 under `code_tier_failing` with the fix ([when a tier fails](#when-a-tier-fails)). An
