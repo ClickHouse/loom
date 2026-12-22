@@ -1132,7 +1132,7 @@ def test_an_unguarded_write_of_the_same_text_keeps_the_author_and_takes_the_writ
         "source_class": "asserted",
     }
     body = KnowledgeAddInput(org=ORG, namespace="col-hr", source_uri="doc/1", content="plan")
-    assert writes.settle_text(body, bobs, alice) is None  # the write goes on
+    assert writes.settle_text(body, bobs, alice, kind=None) is None  # the write goes on
     row, _ = writes._version_rows(
         ORG,
         "col-hr",
