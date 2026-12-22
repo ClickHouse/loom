@@ -62,8 +62,8 @@ collections it may not read and the repositories its reach does not cover; a nam
 admin's is the namespaces it administers. Each row shows only the uses, the verified scope
 and the verifications inside the reader's view. A platform admin sees a bot key's roles as
 `/v1/admin/bots.list` lists them; an org admin sees the roles on namespaces in its view.
-When the view cannot be told, no namespace-owned row and no delegation is listed, and the
-other rows show no use and no scope.
+When the view cannot be told, or a read it needs failed and cut it, no namespace-owned row
+and no delegation is listed, and the other rows show no use and no scope.
 
 Every view prints the same line above its rows:
 

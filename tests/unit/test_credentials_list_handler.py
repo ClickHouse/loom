@@ -6,6 +6,7 @@ told only for a row shown."""
 from __future__ import annotations
 
 import base64
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -13,6 +14,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
+from server.auth import fail_closed
 from server.auth.consent import Consent
 from server.core import admission, ch_params, pg
 from server.core.admission import PayloadTooLargeError
@@ -185,8 +187,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         ]
 
     async def org_wide_view(auth: Any, org: str) -> Any:
-        if state["untold"]:
+        if state["untold"] == "none":
             return None
+        if state["untold"] == "cut":
+            fail_closed.note_unreadable()  # `sharing.readable` failed: no shared collection
         return SimpleNamespace(hidden=frozenset(state["hidden"]), readable=None)
 
     async def row_in_scope(org: str, ns: str, role: Any, **_: Any) -> bool:
@@ -202,7 +206,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return ()
 
     state.update(
-        untold=False,
+        untold="",
         asked=[],
         named={},
         limits=[],
@@ -221,6 +225,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(handler.source_credentials, "references", references)
     monkeypatch.setattr(handler.machines, "listed", bots)
     monkeypatch.setattr(handler.tracker_sources, "credential_facts", facts)
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
     monkeypatch.setattr(handler.org_view, "org_wide_view", org_wide_view)
     monkeypatch.setattr(handler.org_view, "admits_org_wide", lambda ns, v: ns not in v.hidden)
     monkeypatch.setattr(handler.authz, "row_in_scope", row_in_scope)
@@ -361,9 +366,14 @@ async def test_the_deployment_and_another_org_need_a_platform_admin(world: dict[
         await _list(org="globex")
 
 
-async def test_an_untold_view_lists_no_namespace_row_and_no_use(world: dict[str, Any]) -> None:
+@pytest.mark.parametrize("untold", ["none", "cut"])
+async def test_an_untold_view_lists_no_namespace_row_and_no_use(
+    world: dict[str, Any], untold: str
+) -> None:
+    """Fails when a view a failed read cut (`cut`) is listed as whole rather than as one
+    that cannot be told (`none`): a namespace it leaves out was not read as out of view."""
     _as(world, "org_admin")
-    world["untold"] = True
+    world["untold"] = untold
     out = await _list()
     assert all(c.owner_scope != "namespace" for c in out.credentials)
     assert all(c.uses == [] and c.scope == [] for c in out.credentials)

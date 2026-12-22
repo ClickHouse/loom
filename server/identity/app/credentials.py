@@ -152,9 +152,11 @@ class _Views:
         return self._auth is not None and authz.org_wide_admin(self._auth, org)
 
     async def seen(self, org: str) -> org_view.OrgWideView | None:
-        """The caller's org-wide view of `org`; None when it cannot be told."""
+        """The caller's org-wide view of `org`; None when it cannot be told, or a read it
+        needs failed and cut it."""
         if org not in self._seen:
-            self._seen[org] = await org_view.org_wide_view(self._auth, org)
+            view, cut = await org_view.org_wide_view_read(self._auth, org)
+            self._seen[org] = None if cut else view
         return self._seen[org]
 
     async def of(self, org: str, namespaces: Iterable[str]) -> View:

@@ -468,7 +468,7 @@ async def _renewal_page(
         )
         person = _person(identity, now)
         set_current_auth(person)  # the page is no registry op: no transport binds the caller
-        view = await org_view.org_wide_view(person, org)
+        view, cut = await org_view.org_wide_view_read(person, org)
     except consent.LinkExpired:
         return _expired(shown, renewal=True)
     except consent.ConsentEnded:
@@ -484,7 +484,7 @@ async def _renewal_page(
         return _bot_gone(shown)
     except LoomServerError as e:
         return _failed(e, rid, shown, _not_now)
-    if view is None:
+    if view is None or cut:  # a namespace it leaves out may be one the person still reads
         return _not_now(rid, shown)
     ticket = secrets.token_urlsafe(32)
     try:
