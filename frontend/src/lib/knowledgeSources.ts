@@ -115,6 +115,14 @@ export interface KnowledgeSourceSync {
   /** Drive only: the copies derived again before their window ended, since the source
    *  began rolling. Absent from an older server. */
   rederived_total?: number;
+  /** A shared Drive source in its namespace only: the age in seconds of the oldest copy
+   *  within its window, as the governance pass last read it; 0 with none and for every
+   *  other source. Absent from an older server. */
+  max_derived_age_s?: number;
+  /** A shared Drive source in its namespace only, 0 for every other: the copies removed
+   *  at their window's end, a day before it, with none derived again, since the source
+   *  began rolling. Absent from an older server. */
+  purged_unrederived?: number;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -491,6 +499,10 @@ export interface KnowledgeSource {
   secret_policy?: string;
   /** How many allow patterns the source keeps; the patterns are not answered. */
   secret_allow_pattern_count?: number;
+  /** A chat source, to a namespace admin: the authors left out of its copies, member and
+   *  bot ids and `answer_app` for posts whose metadata event type is `loom_answer`; null or
+   *  absent otherwise. */
+  exclude_authors?: string[] | null;
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
@@ -692,6 +704,35 @@ export function rollingLine(
   if (choice === null) return s.credential_mode === "shared" ? "" : `${ROLLING_DEFAULT_LINE}${count}`;
   if (!choice.rederive) return `${fmtInt(choice.days)}-day window; copies are not re-derived`;
   return `Copies re-derived before they are ${fmtInt(choice.days)} days old${count}`;
+}
+
+/** How long ago a copy `seconds` old was derived: whole days, hours under a day. */
+function derivedAgo(seconds: number): string {
+  const days = Math.floor(seconds / 86_400);
+  if (days > 0) return `${fmtInt(days)} ${days === 1 ? "day" : "days"} ago`;
+  const hours = Math.floor(seconds / 3_600);
+  if (hours > 0) return `${hours} ${hours === 1 ? "hour" : "hours"} ago`;
+  return "under an hour ago";
+}
+
+/** A rolling source's copies as the governance pass last read them: how old the oldest
+ *  is, and how many were removed at their window's end with none derived again; "" before
+ *  it read any. A strict source derives none again, so its removed copies are only said
+ *  to have reached their window's end. */
+export function rollingAgeLine(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options"> & {
+    sync?: Pick<KnowledgeSourceSync, "max_derived_age_s" | "purged_unrederived"> | null;
+  },
+): string {
+  const age = s.sync?.max_derived_age_s ?? 0;
+  const purged = s.sync?.purged_unrederived ?? 0;
+  const strict = rollingChoice(s)?.rederive === false;
+  const parts: string[] = [];
+  if (age > 0) parts.push(`Oldest copy derived ${derivedAgo(age)}`);
+  if (purged > 0) {
+    parts.push(`${fmtInt(purged)} removed ${strict ? "at their window's end" : "before they were re-derived"}`);
+  }
+  return parts.join("; ");
 }
 
 /** A document a source wrote, as knowledge.source.inspect lists it. */
@@ -3255,7 +3296,19 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   kind_options: "the source's options",
   secret_policy: "the secret policy",
   secret_allow_patterns: "the allow patterns",
+  exclude_authors: "the authors to leave out",
 };
+
+/** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`
+ *  out of a chat source. */
+export const ANSWER_APP_AUTHOR = "answer_app";
+
+/** The `exclude_authors` a chat source's form sends: the `loom_answer` entry when `app` is
+ *  on, then each member or bot id typed one per line, blank lines and repeats dropped. */
+export function excludedAuthors(app: boolean, ids: string): string[] {
+  const typed = nonBlankLines(ids).filter((id) => id !== ANSWER_APP_AUTHOR);
+  return [...new Set([...(app ? [ANSWER_APP_AUTHOR] : []), ...typed])];
+}
 
 /** The secret policies a namespace admin picks from, in the order the dialog lists them. */
 export const SECRET_POLICY_OPTIONS = [
@@ -3269,8 +3322,8 @@ export const SECRET_POLICY_OPTIONS = [
   { value: "refuse", label: "Refuse the document", hint: "A document that holds one is not stored." },
 ] as const;
 
-/** The allow patterns a textarea holds: one per line, blank lines dropped. */
-export function allowPatterns(text: string): string[] {
+/** A textarea's lines, each trimmed, blank lines dropped. */
+export function nonBlankLines(text: string): string[] {
   return text
     .split("\n")
     .map((line) => line.trim())

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth import sharing
 from server.auth.fanout import namespaces_to_search
-from server.core import request_work, scan_slots
+from server.core import ifc, request_work, scan_slots
 from server.core.cursor_envelope import filters_digest
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
@@ -259,10 +259,12 @@ class _SearchRenderer:
         from (`_page`) and the documents with no creation time it left out for good
         (`_uncreated_skipped`). In relevance order the copies fold, the seen hits drop and
         the documents collapse over the whole head before the cut, so the page still
-        fills (`hit_copies.serve`). In an order by date the seen hits, and with `dedupe`
-        the copies of those among `ordered` (`seen`), drop before the cut and the copies
-        fold within the page: a copy past its cursor is served on the next page, never
-        folded into this one and served again there."""
+        fills (`hit_copies.serve`), and the passages bots or agents wrote are ordered
+        (`machine_order`) before the documents with no creation time are taken off, so
+        each of those is counted against the order served. In an order by date the seen
+        hits, and with `dedupe` the copies of those among `ordered` (`seen`), drop before
+        the cut and the copies fold within the page: a copy past its cursor is served on
+        the next page, never folded into this one and served again there."""
         input = self.input
         creation_filter, recent = by_creation(input), input.order == "recent"
         if not recent:
@@ -275,6 +277,7 @@ class _SearchRenderer:
                 # A document with no creation time is left out below: it is no one's copy.
                 takes_part=(lambda hit: hit.created_at is not None) if creation_filter else None,
             )
+            ordered = machine_order(ordered, input.machine_authored)
         elif input.exclude:
             ordered = hit_copies.drop_seen(ordered, input.exclude, seen)
         uncreated: list[tuple[int, _SearchHit]] = []
@@ -1252,6 +1255,19 @@ def noise_last(hits: list[_SearchHit]) -> list[_SearchHit]:
     return [h for h in head if not h.noise] + [h for h in head if h.noise] + hits[last + 1 :]
 
 
+def machine_order(hits: list[_SearchHit], mode: str) -> list[_SearchHit]:
+    """`hits` under the `machine_authored` option: `demote` keeps the passages bots or
+    agents wrote in their order after the others (a stable partition), `exclude` leaves
+    them out, `include` keeps every hit where it ranks."""
+    if mode == "include":
+        return hits
+    machine = [h for h in hits if ifc.machine_authored(h.author_kind)]
+    if not machine:
+        return hits
+    rest = [h for h in hits if not ifc.machine_authored(h.author_kind)]
+    return rest if mode == "exclude" else rest + machine
+
+
 def not_noise() -> Callable[[Any], bool] | None:
     """The predicate that drops noise sections from what an agent is handed unasked
     (context.pack, memory.stack); None, keeping every hit, with the filter off."""
@@ -1411,10 +1427,16 @@ def _page(
 ) -> tuple[list[_SearchHit], Position | None]:
     """The `top_k` hits served and, for a search ordered by date, the position its next
     page continues from (`search_cursor.cut_page`); None when no document follows, and in
-    relevance order."""
+    relevance order. A relevance page comes with the passages bots or agents wrote
+    already ordered (`machine_order` in `_served_page`), so none takes a person's place on
+    it; a page ordered by date keeps its order and only leaves them out under `exclude`,
+    after the cut, so its next page still continues from the last row it read."""
     if input.order != "recent":
         return hits[: input.top_k], None
-    return search_cursor.cut_page(hits, input.top_k, edge, _position)
+    top, position = search_cursor.cut_page(hits, input.top_k, edge, _position)
+    if input.machine_authored == "exclude":
+        top = machine_order(top, "exclude")
+    return top, position
 
 
 def by_creation(input: KnowledgeSearchInput) -> bool:
@@ -1801,6 +1823,7 @@ def _as_search_hits(
                 agent=h.agent,
                 session_id=h.session_id,
                 source_class=h.source_class,
+                author_kind=h.author_kind,
                 revision=h.revision,
                 format=h.format,
                 block_type=h.block_type,

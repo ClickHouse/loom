@@ -104,6 +104,9 @@ INGESTION_COLUMNS = (
     "session_id",
     "actor",
     "source_class",
+    # The author kind of the job's text ('' unknown), decided when it is queued, where the
+    # uploader's token is read (`writes.writer_author_kind`).
+    "author_kind",
     "created_at",
     "updated_at",
     "version",
@@ -137,6 +140,7 @@ _DEFAULTS: dict[str, Any] = {
     "session_id": "-",
     "actor": "",
     "source_class": "",
+    "author_kind": "",
 }
 
 
@@ -331,7 +335,7 @@ _SELECT = (
     " toString(format) AS format, coverage, warnings, artifact_sha256, transcript_sha256, media,"
     " chunks, revision,"
     " doc_version, agent, user_id, session_id, actor,"
-    " toString(source_class) AS source_class,"
+    " toString(source_class) AS source_class, toString(author_kind) AS author_kind,"
     f" created_at, updated_at, version FROM {INGESTIONS} FINAL"
 )
 

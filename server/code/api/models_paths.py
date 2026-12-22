@@ -100,7 +100,16 @@ class CodePathsStatusOutput(BaseModel):
     shape: dict[str, str] = Field(default_factory=dict)
     # The extractor stamp the entry's rows were recorded at; '' when none is.
     extractor_stamp: str = ""
-    # The stamp recorded per ingest stage (chunk, symbol, edge, guard); '' where none is.
+    # The stamp per ingest stage a delta's header must carry, as the last complete snapshot
+    # recorded them; {} while no delta applies. It lists the stages that header carried,
+    # whether or not this deployment runs them. No delta applies before a complete
+    # snapshot, or once a pass of this deployment recorded its own stamps after it (the
+    # entry was indexed here in between): only a complete snapshot then does.
     stage_stamps: dict[str, str] = Field(default_factory=dict)
-    # The stamp recorded per language family; '' where none is.
+    # The stamp per language family a delta's header must carry, as the last complete
+    # snapshot recorded them; {} while no delta applies, as for `stage_stamps`.
     language_stamps: dict[str, str] = Field(default_factory=dict)
+    # The row-shaping settings the entry's rows were built with (a header's `settings`),
+    # as its last complete snapshot recorded them; {} when none are. A delta applies only
+    # at these and at the stamps above.
+    settings: dict[str, str] = Field(default_factory=dict)

@@ -99,6 +99,31 @@ export interface QualificationView {
   stage: string;
   api_version: string;
   ran_at: string;
+  /** Whether a run lost a word an earlier run proved under the same spec. */
+  requalify: boolean;
+}
+
+/** The link template a spec declares, with one `{id}`, and whether its check on the
+ *  spec's recorded fixtures passed; a link resolves through it only then. */
+export interface LinkPatternView {
+  pattern: string;
+  proven: boolean;
+  proven_at: string | null;
+  /** Why the check failed, its rule and fixture file, to a namespace admin; "" otherwise. */
+  reason: string;
+}
+
+/** A revision of a worker source's spec a namespace admin asked to qualify, to a namespace
+ *  admin: its words, link pattern and report, and whether an approval would pass now. */
+export interface RevisionView {
+  spec_digest: string;
+  requested_at: string;
+  words: Record<string, WordView>;
+  link_pattern: LinkPatternView | null;
+  qualification: QualificationView | null;
+  approvable: boolean;
+  /** `revision_unqualified`, `link_pattern_failed` or `rung_unproven`; "" when approvable. */
+  refusal: string;
 }
 
 /** A source's contract: its words, bounds, terms, each data set's mode and what reads do
@@ -115,6 +140,11 @@ export interface ContractView {
   /** `flag` shows the clock behind; `withhold` leaves the source's documents out. */
   deletion_lag_action: string;
   qualification: QualificationView | null;
+  /** When a namespace admin asked for a qualification no turn has reported on yet. */
+  qualify_requested_at: string | null;
+  link_pattern: LinkPatternView | null;
+  /** The revision of the spec that waits for approval, to a namespace admin. */
+  revision: RevisionView | null;
 }
 
 export interface CatalogItem {

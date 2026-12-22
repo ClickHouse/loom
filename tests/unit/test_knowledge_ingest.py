@@ -30,6 +30,7 @@ from server.core.errors import (
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
+    ValidationError,
 )
 from server.core.pg import PostgresUnavailableError
 from server.erasure.domain.scopes import ERASED
@@ -854,6 +855,18 @@ def test_an_ingest_of_a_repositorys_document_is_refused_at_submit(world: World) 
     with pytest.raises(DocumentLockedError) as e:
         _ingest(world, _upload(world), source_uri=REPO_DOC)
     assert (e.value.status_code, e.value.extra["reason"]) == (423, "mirrored_from_repository")
+    assert len(world.jobs) == jobs
+
+
+def test_an_ingest_of_a_new_document_at_a_card_address_is_refused_at_submit(
+    world: World,
+) -> None:
+    """Fails when a new document is queued at an address `knowledge.get` reads as a
+    catalogue card's: the call answers 422 and no job is written."""
+    jobs = len(world.jobs)
+    with pytest.raises(ValidationError) as e:
+        _ingest(world, _upload(world), source_uri="catalog://ns/handbook")
+    assert (e.value.status_code, e.value.extra["reason"]) == (422, "card_address")
     assert len(world.jobs) == jobs
 
 

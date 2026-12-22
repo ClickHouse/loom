@@ -134,6 +134,7 @@ REASON_WORDS: Final = {
     "breaker_open": "paused after repeated failures",
     "fanout_limit": "too many namespaces",
     "scope_ceiling": "past the scope limit",
+    "namespace_bound": "namespaces past its bound left out",
     "not_configured": "not configured",
     "sources_unread": "source states could not be read",
     "cards_unread": "source cards could not be read",

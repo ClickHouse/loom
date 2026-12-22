@@ -87,7 +87,8 @@ async def test_a_removed_source_keeps_every_column_but_its_password(org: str) ->
                 }
             },
             created_by="member",
-        )
+        ),
+        password="example-password",
     )
     await rs.refresh_db_sources(force=True)
     before = await _head(rs.TABLE, org, "widgets")

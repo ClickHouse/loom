@@ -1532,8 +1532,9 @@ Report a shipped index: a batch's parts and how far it is applied, and, asked wi
 | `format_version` | `int` | The shipment format version this deployment reads. |
 | `shape` | `dict[str, str]` | The entry a shipment must be built for (a header's `shape`), each value as canonical JSON; {} when the namespace has no entry indexed elsewhere. |
 | `extractor_stamp` | `str` | The extractor stamp the entry's rows were recorded at; '' when none is. |
-| `stage_stamps` | `dict[str, str]` | The stamp recorded per ingest stage (chunk, symbol, edge, guard); '' where none is. |
-| `language_stamps` | `dict[str, str]` | The stamp recorded per language family; '' where none is. |
+| `stage_stamps` | `dict[str, str]` | The stamp per ingest stage a delta's header must carry, as the last complete snapshot recorded them; {} while no delta applies. |
+| `language_stamps` | `dict[str, str]` | The stamp per language family a delta's header must carry, as the last complete snapshot recorded them; {} while no delta applies, as for `stage_stamps`. |
+| `settings` | `dict[str, str]` | The row-shaping settings the entry's rows were built with (a header's `settings`), as its last complete snapshot recorded them; {} when none are. |
 
 ## `code.pr_check`
 
@@ -1735,7 +1736,13 @@ Add a repository's branch as a new read-only index.
 | `exclude` | `list[str]` | *(computed)* | Globs never indexed for this repository (`vendor/`, `*.generated.go`); [] keeps the deployment's default exclude list. |
 | `exclude_generated` | `bool` | `True` | Refuse generated content (Go's `// Code generated … DO NOT EDIT.` header, the `@generated` marker, the repository's `.gitattributes` linguist rules) — on unless the maintainer says otherwise |
 | `scip_producer` | `Literal['', 'go', 'typescript', 'clang', 'python', 'jvm']` | `''` | The compiler tier's producer; "" infers it from the tree's manifests (go.mod → go, tsconfig / package.json → typescript, a root CMakeLists.txt → clang, pyproject → python, a root pom.xml, Gradle build or settings file, or build.sbt → jvm) |
-| `branches` | `list[str]` | *(computed)* | More branches chosen at add time, each its own index sharing the mirror and inheriting rule, token, git proxy identity and paths; per-branch refusals come back in `skipped`, never undoing the ones registered. |
+| `embed_exclude` | `list[str]` | *(computed)* | Globs indexed but never described or embedded (`tests/`); blank entries are dropped. |
+| `include_contrib` | `bool` | `False` | Index `contrib/` paths, which the built-in rules leave out. |
+| `include_contrib_paths` | `list[str]` | *(computed)* | `contrib/` prefixes indexed while `include_contrib` is off (`contrib/weave`). |
+| `ignore_file` | `str \| None` | `None` | The repository's own ignore file, whose patterns are never indexed; '' honours none. |
+| `branches` | `list[str]` | *(computed)* | More branches chosen at add time, each its own index sharing the mirror and inheriting rule, token, git proxy identity, paths and indexing fields; per-branch refusals come back in `skipped`, never undoing the ones registered. |
+| `indexer` | `Literal['local', 'external']` | `'local'` | Who builds the index: `local` (this deployment clones and indexes the repository) or `external` (another Loom instance indexes it and ships the index here with code.paths_ingest). |
+| `index_namespace` | `str` | `''` | With `indexer: external`, the namespace of the indexer's own entry, which a shipment must match; blank gives the namespace a local add would get. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

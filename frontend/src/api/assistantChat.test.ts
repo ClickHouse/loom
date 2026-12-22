@@ -1,7 +1,9 @@
 // The chat stream's `loom.citations` event as the dashboard reads it: each citation with
-// the display fields of the item it matched, and what the answer's searches covered.
+// the display fields of the item it matched, what the answer's searches covered, and what
+// its reads covered, as the server sent it or none.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type AnswerScope, type Citation, streamAssistantChat } from "./assistantChat";
+import { type AnswerScope, type Citation, coverageOf, streamAssistantChat } from "./assistantChat";
+import type { ReadCoverage } from "./knowledge";
 
 /** A chat answer's stream: one server-sent event per item, then `[DONE]`. */
 function stream(events: unknown[]): Response {
@@ -104,5 +106,52 @@ describe("the citations event", () => {
   it("gives an event from a server before the scope an empty one", async () => {
     const { scope } = await citationsOf({ citations: [] });
     expect(scope).toEqual({ searched: [], coverage: [] });
+  });
+});
+
+const BEHIND = "Source wiki is behind: its newest changes may be missing.";
+
+/** What `onCitations` heard of the coverage of an answer whose last event carries `coverage`. */
+async function heard(coverage: unknown): Promise<ReadCoverage | null | undefined> {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      stream([
+        { choices: [{ delta: { content: "It opens at dawn." } }] },
+        { object: "loom.citations", citations: [], support: "none", unknown_names: [], coverage },
+      ]),
+    ),
+  );
+  let seen: ReadCoverage | null | undefined;
+  await streamAssistantChat(
+    "team",
+    [{ role: "user", content: "When does it open?" }],
+    { onText: () => undefined, onCitations: (_c, _s, _u, _r, _scope, coverage) => (seen = coverage) },
+    new AbortController().signal,
+  );
+  return seen;
+}
+
+describe("an answer's coverage", () => {
+  // Fails when the block's sentence or completeness is changed on its way to the page.
+  it("is read from the citations event as the server sent it", async () => {
+    expect(await heard({ complete: false, summary: BEHIND, legs: [], sources: [] })).toEqual({
+      complete: false,
+      summary: BEHIND,
+    });
+    expect(await heard({ complete: true, summary: "Every source read is current." })).toEqual({
+      complete: true,
+      summary: "Every source read is current.",
+    });
+  });
+
+  // Fails when a server that sends none, or a block this dashboard cannot read, is taken
+  // for a complete answer or an incomplete one.
+  it("is null when the event holds none it can read", async () => {
+    expect(await heard(undefined)).toBeNull();
+    expect(await heard(null)).toBeNull();
+    expect(coverageOf({ complete: "no", summary: BEHIND })).toBeNull();
+    expect(coverageOf({ complete: false })).toBeNull();
+    expect(coverageOf([])).toBeNull();
   });
 });

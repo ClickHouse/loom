@@ -55,6 +55,8 @@ Each code ref of an accepted term is followed through its repository's trunk as 
 | `missing`    | missing      | the file or the definition was removed                                                                                                      |
 | `unresolved` | not resolved | a check, the first or a later one, could not tell where the code is; only an admin is told, everyone else reads `current`                   |
 
+A definition of a few lines (a proto message, a GraphQL type, a short function) is followed to another name only when that name is related to the old one: the old name with words added after it or taken off its end, its `v` version bumped (`v1` to `v2`), or a name that shares one of its words of three or more letters past the words both begin with (`HoldNoticeEmail`, `PaymentHoldNotice` or `HoldExpiryNotice` for `HoldNotice`, not `HoldAlert`; not `UserId` for `Id`). Renamed to an unrelated name, it reads not resolved, since its text alone does not tell a rename from a removal beside an addition.
+
 A term with a ref that reads renamed, changed or missing is possibly stale (`possibly_stale: true`) and waits in the namespace's [worklist](namespaces-and-sharing.md#the-worklist) under the kind `stale_term`, which its admins list. A stale ref carries what changed: `commit`, the commit of its newest change; `signature_before` and `signature_now`, the declaration's head at the baseline and now; and for a members or columns change, `members_before` and `members_now`, the line naming each member or column (at most 30 each). `stale_hidden: true` says a stale ref is in a repository you cannot read, and nothing else of it.
 
 A repository is checked within a minute of its index moving (`LOOM_ONTOLOGY_CODE_REFS_INTERVAL_SECONDS`). A retired term's refs are not followed; restored, it reads as it did when it was retired, flags and confirmations included, and a change made while it was retired is flagged at the next check.
@@ -63,14 +65,14 @@ A repository is checked within a minute of its index moving (`LOOM_ONTOLOGY_CODE
 
 Only a material change flags a term. A comment or docstring edit, a reformat, or a method's body edit moves the ref's baseline and flags nothing. A change to a definition's head (its parameters, bases, decorators or return type), a member added, removed, renamed or retyped, or a column or field changed flags it. A file ref never reads changed; it reads missing once the file is removed.
 
-| Language                                                | Comment or reformat | Member body edit | Member or field added or removed | Member renamed, its parameters changed, a field retyped | Head changed |
-| ------------------------------------------------------- | ------------------- | ---------------- | -------------------------------- | ------------------------------------------------------- | ------------ |
-| Python, TypeScript, JavaScript, Go, Java, Rust, C, C++  | quiet               | quiet            | changed                          | changed                                                 | changed      |
-| SQL `CREATE TABLE` and `CREATE VIEW`                    | quiet               | -                | changed                          | changed                                                 | changed      |
-| proto, Thrift, Prisma, FlatBuffers                      | quiet               | quiet            | changed                          | changed                                                 | changed      |
-| GraphQL                                                 | quiet               | -                | changed                          | changed                                                 | changed      |
-| C#, Kotlin, Swift, Scala, PHP, Ruby                     | quiet               | quiet            | changed                          | changed                                                 | changed      |
-| Markdown, plain text, a language with no comment syntax | changed             | -                | changed                          | changed                                                 | changed      |
+| Language                                                | Comment or reformat        | Member body edit | Member or field added or removed | Member renamed, its parameters changed, a field retyped | Head changed |
+| ------------------------------------------------------- | -------------------------- | ---------------- | -------------------------------- | ------------------------------------------------------- | ------------ |
+| Python, TypeScript, JavaScript, Go, Java, Rust, C, C++  | quiet                      | quiet            | changed                          | changed                                                 | changed      |
+| SQL `CREATE TABLE` and `CREATE VIEW`                    | quiet                      | -                | changed                          | changed                                                 | changed      |
+| proto, Thrift, Prisma, FlatBuffers                      | quiet                      | quiet            | changed                          | changed                                                 | changed      |
+| GraphQL                                                 | quiet                      | -                | changed                          | changed                                                 | changed      |
+| C#, Kotlin, Swift, Scala, PHP, Ruby                     | quiet                      | quiet            | changed                          | changed                                                 | changed      |
+| Markdown, plain text, a language with no comment syntax | changed; a reflow is quiet | -                | changed                          | changed                                                 | changed      |
 
 A SQL table ref follows the table's `CREATE TABLE` statement, which is the definition the index holds. An `ALTER TABLE` in a later migration is another file and flags nothing, so a team whose tables change through migrations refs the generated schema dump or the ORM model instead.
 

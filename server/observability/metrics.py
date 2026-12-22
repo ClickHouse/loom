@@ -135,6 +135,8 @@ _worker_passes: Any = None
 _worker_pass_duration: Any = None
 _auth_refusals: Any = None
 _assistant_refusals: Any = None
+_assistant_cost_status: Any = None
+_assistant_first_step: Any = None
 _agents_provisioned: Any = None
 _orgs_signed_up: Any = None
 _jit_orgs_created: Any = None
@@ -664,13 +666,17 @@ def _init_document_purge_instruments(meter: Any) -> None:
 
 
 def _init_rolling_instruments(meter: Any) -> None:
-    """The instrument of the copies a rolling source's turns derive again."""
+    """The instrument of the copies a rolling source's turns derive again and its
+    governance leg removes."""
     global _rolling_documents
     _rolling_documents = meter.create_counter(
         name="loom.knowledge.rolling.documents",
-        description="Copies of rolling sources a sync turn handled before their window "
-        "ended, by outcome: rederived (fetched, converted and embedded again), gone (the "
-        "file is gone, trashed or out of the source's reach, so it was not derived again)",
+        description="Copies of rolling sources by outcome: rederived (a sync turn fetched, "
+        "converted and embedded one again before its window ended), gone (the file is gone, "
+        "trashed or out of the source's reach, so it was not derived again), "
+        "purged_unrederived (the governance pass removed a live copy at its window less a "
+        "day, none derived again), expired_retired (it removed a retired copy at that age), "
+        "versions_purged (it purged the older versions below a newer copy)",
         unit="1",
     )
 
@@ -1238,7 +1244,7 @@ def _init_live_instruments(meter: Any) -> None:
 
 def _init_assistant_instruments(meter: Any) -> None:
     """The native assistant's instruments."""
-    global _assistant_refusals
+    global _assistant_refusals, _assistant_cost_status, _assistant_first_step
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -1249,6 +1255,26 @@ def _init_assistant_instruments(meter: Any) -> None:
             " none for no reason, other for one the assistant's table does not name)"
         ),
         unit="1",
+    )
+    # Every answer that ended, by how sure its reported cost is: a rise of `estimated`
+    # says provider usage went missing, one of `unknown` a cost sum that is not finite (an
+    # unpriced route fails its first model turn and completes no answer). A mirrored
+    # answer's work is private, so it is not counted.
+    _assistant_cost_status = meter.create_counter(
+        name="loom.assistant.cost_status",
+        description=(
+            "Answers the native assistant completed, by the status of their cost"
+            " (reported, estimated or unknown)"
+        ),
+        unit="1",
+    )
+    # How long a person watching a streamed answer waits for its first progress line.
+    _assistant_first_step = meter.create_histogram(
+        name="loom.assistant.first_step_ms",
+        description=(
+            "Milliseconds from a streamed native assistant answer's opening to its first step"
+        ),
+        unit="ms",
     )
 
 
@@ -1326,6 +1352,29 @@ def record_assistant_refusal(reason: str) -> None:
         return
     try:
         _assistant_refusals.add(1, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_assistant_cost_status(status: str) -> None:
+    """One tick of `loom.assistant.cost_status`; `status` is a `CostStatus`. Never
+    raises."""
+    if _assistant_cost_status is None:
+        return
+    try:
+        _assistant_cost_status.add(1, attributes={"status": status})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_assistant_first_step(ms: int) -> None:
+    """One reading of `loom.assistant.first_step_ms`. Never raises."""
+    if _assistant_first_step is None:
+        return
+    try:
+        _assistant_first_step.record(ms)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2405,12 +2454,26 @@ def record_document_purge(*, purged: int, left: int) -> None:
         pass
 
 
-def record_rolling(*, rederived: int = 0, gone: int = 0) -> None:
-    """Count a rolling source's turn's copies by outcome: rederived or gone."""
+def record_rolling(
+    *,
+    rederived: int = 0,
+    gone: int = 0,
+    purged_unrederived: int = 0,
+    expired_retired: int = 0,
+    versions_purged: int = 0,
+) -> None:
+    """Count a rolling source's copies by outcome: a turn's rederived or gone, the
+    governance leg's purged_unrederived, expired_retired or versions_purged."""
     if _rolling_documents is None:
         return
     try:
-        for outcome, n in (("rederived", rederived), ("gone", gone)):
+        for outcome, n in (
+            ("rederived", rederived),
+            ("gone", gone),
+            ("purged_unrederived", purged_unrederived),
+            ("expired_retired", expired_retired),
+            ("versions_purged", versions_purged),
+        ):
             if n:
                 _rolling_documents.add(n, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller

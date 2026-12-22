@@ -98,6 +98,7 @@ def _entry(org: str, namespace: str, **fields: Any) -> dict[str, Any]:
         "include_contrib": 3,
         "include_contrib_paths": ["contrib"],
         "ignore_file": None,
+        "indexer": "external",
         **fields,
     }
 
@@ -129,6 +130,9 @@ async def test_a_write_stores_the_whole_row_and_owes_its_delivery(copied: str) -
     _same(stored, written, but=set())
     assert stored is not None and stored["version"] > 0 and stored["updated_at"] is not None
     assert await _owed(copied, org) == [["code-app"]]
+    # The registry read carries the indexer: without it the entry would read as local.
+    (listed,) = await pg_code_repos.registry_rows([org])
+    assert listed["indexer"] == "external"
 
     # A newer whole row replaces it: a column it leaves out takes its default.
     await pg_code_repos.put({"org": org, "namespace": "code-app", "repo": "acme/other"})

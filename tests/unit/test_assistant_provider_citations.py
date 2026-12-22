@@ -279,7 +279,9 @@ def test_a_span_check_is_in_addition_to_the_marker_check() -> None:
 def _messages(*receipts: Receipt, sends_search_results: bool) -> list[dict[str, Any]]:
     calls = [ToolCall(f"call-{i}", "loom_knowledge_search", "{}") for i in range(len(receipts))]
     messages = [{"role": "system", "content": "rules"}, {"role": "user", "content": "refunds?"}]
-    agent._append(messages, calls, list(receipts), sends_search_results=sends_search_results)
+    agent._append(
+        messages, calls, list(receipts), nonce="f1xed", sends_search_results=sends_search_results
+    )
     return messages
 
 

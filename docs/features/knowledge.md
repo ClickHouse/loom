@@ -373,9 +373,14 @@ operation.
   **Rolling window (days)** and **Re-derive copies within the window**;
   `loom knowledge source update --rolling-days N` and
   `--kind-option rolling_rederive=false`; `loom call knowledge.source.update`; over MCP,
-  through `loom_op`. `loom knowledge source list` prints each rolling source's window
-  and re-derived count, and a connected or crawl Drive source's details show the
-  defaults it keeps ([rolling Drive sources](#rolling-drive-sources)).
+  through `loom_op`. For a shared Drive source in its namespace,
+  `loom knowledge source list` prints its window, re-derived count, oldest copy's age and
+  copies removed unrederived (`sync.max_derived_age_s` and `sync.purged_unrederived` on
+  `knowledge.source.list` and `.inspect`), and the dashboard's source details show them
+  as **Copy age**. A connected, crawl or mirrored Drive source shows only its sync status,
+  and its details show the defaults it keeps; the governance pass's WARNING log line names
+  any such source whose copies are overdue
+  ([rolling Drive sources](#rolling-drive-sources)).
 - A Slack source's follow item: `loom knowledge source add --item-json` or
   `loom knowledge source update --item-json` with
   `{"type": "follow", "include": [...], "exclude": [...]}`, which takes no attestation;
@@ -2355,6 +2360,107 @@ words, then the number of cards and findings, and exits 1 when a card holds a re
 finding. From anyone else, or from a server that sends no findings, the server ignores
 `lint`; the command says so and exits 1.
 
+#### Catalogue hits
+
+`search.query` (over MCP, `loom_search`) answers a `catalog` section beside its other
+sections: the cards a question names or means, best first, at most `top_k`. Each source's
+card has an index line of at most 300 characters: its name, kind, mode, quality tier and
+the first sentence of its description. Up to 200 items of each source shown to every
+reader of its namespace have one too, the described items first and then by name: the
+source's and the item's names, the kind and the first sentence of the item's description.
+A channel waiting for its notice has none, nor has a channel a source follows that no
+description names, which a `knowledge.catalog` listing of several sources counts in the
+source's summary line: such a channel is no hit, whatever other cards a search reads.
+A namespace indexes at most 2,000 lines, every card's own line before any item's. An item
+of a mirrored source has no line, since its name comes from the mirror, nor has a channel
+of a Slack source that reads private channels, which `knowledge.source.list` and
+`.inspect` show to the namespace's admins alone; no search finds one by name, and the
+source's card lists the items its reader is shown. A line holds no count, so a sync
+leaves it as it is.
+
+- A card is a hit when the question names it exactly or when its line's cosine
+  similarity to the question reaches `mcp_loom_search_catalog_min_similarity` (0.30 by
+  default, changeable at runtime). The whole question names a card whose name or key it
+  is (`<source>/<item key>` for an item); one word of a longer question names a source's
+  card alone, since an item's name, such as a channel's `general`, is often a plain word.
+  The words a line shares with the question only order the hits: exact names first, then
+  the reciprocal rank fusion of the similarity and the shared words.
+- A hit holds `type`, `name`, `namespace`, `kind`, `description`, `mode`, `state`,
+  `evidence` and `next`. `type` is `source` or `item`. `description` is the first
+  sentence of the card's or the item's; an item a namespace admin sees by name alone
+  carries no description and no mode. A card or an item the reader is not shown is no
+  hit, and is counted nowhere. `evidence` is `discovery`: a hit says where to look, not
+  what is true.
+- `next` reads the whole card: `knowledge.get` (`loom call knowledge.get`; over MCP,
+  `loom_fetch`) with `source_uri` `catalog://<namespace>/<card>`, each part
+  percent-encoded, and `namespace`. An item's hit reads its source's card. The card comes
+  back as Markdown: its description, kind, engine, mode with its ceilings, tier, clocks,
+  facets, items, data sets, examples and last probe, as `knowledge.catalog` shows it to
+  that reader, and a long card pages by `chars` as a document does. On the address of a
+  card the reader is shown, `include_superseded`, `known_as_of`, `revision`, `draft`,
+  `draft_id`, `include_turns`, `turns_cursor` and `include_hidden` are refused with 422
+  `VALIDATION_FAILED`. An address that names no card the reader is shown (none of that
+  name, or one the reader may not see) is read as a document's, and answers
+  `found: false` when no document is stored there. `knowledge.add`, `.upsert`,
+  `.bulk_add` and `.ingest` store no new document at a `source_uri` that starts with
+  `catalog://`: where no live document is, they answer 422 `VALIDATION_FAILED` with
+  `detail.reason` `card_address`. A document an earlier release stored at such an address
+  is still listed, searched and written (a new revision, a metadata edit, an erasure's
+  rewrite), and `knowledge.get` reads it as a document unless its address names a card of
+  `namespace` that the reader is shown, as `next` spells it, which reads the card:
+  `knowledge.list` with `uri_prefix` `catalog://` finds such documents, and once one is
+  written again at another address, `knowledge.delete` removes the old one.
+- A hit carries no `ref`, so `exclude` names a card by the `catalog://` address its
+  `next` reads: a search whose `exclude` holds that address serves no hit that reads it,
+  so a source's address leaves out its items' hits too. Such an entry still counts toward
+  `search_exclude_max` and is compared with memory keys as any other ref is. `dedupe` and
+  `collapse_documents` fold nothing here, since each line is a distinct card.
+- The section reads the namespaces the knowledge section reads: under `namespace_scope`
+  `all_mine`, the addressed namespace and the caller's namespaces of
+  `knowledge_search_fanout_kinds` (memory, collection and personal namespaces by
+  default), so a source kept in a collection is a hit of a search addressed to a memory
+  namespace; under `this`, the addressed namespace, and for a collection the collections
+  inside it the caller reads. It compares 64,000 lines at most: the namespaces that hold
+  lines are taken in the fan-out's order, the addressed one first, while their lines fit,
+  which 32 full namespaces do. That bound is a trim, so its leg stays `searched` and names
+  the namespaces past it (`namespace_bound`), and the answer stays complete. When the
+  fan-out itself left namespaces unread, the leg is `partial` (`fanout_limit`), as the
+  knowledge leg is, and names those too.
+- The section runs on the first page of a search that names no `sections`, or names
+  `catalog` among them, and not on a later page or at another time (`known_as_of`,
+  `as_of`). It runs beside the other sections, so it adds time to an answer only when it
+  is the last to finish. `reviewed_only`, a literal filter (`contains`, `match: "all"`,
+  `uri_prefix`), `tags`, `exclude_tags`, `since`, `until`, `sources` and `kinds` skip it
+  (`filtered_out`), then a question with no words (`no_query`), then `order: "recent"`
+  (`order_recent`): a card holds no source's documents, and cards are ranked by
+  relevance alone. `mcp_loom_search_catalog_enabled` (on by default, changeable at
+  runtime) turns it off for the deployment: a search that names no `sections` then
+  answers no `catalog` section, and one that names `catalog` gets it skipped
+  (`not_configured`). When the question cannot be embedded, the section serves
+  the cards it names exactly and its leg is `partial`, with the error's code and the
+  namespaces its scope left unread.
+- The lines and their vectors are refreshed at once, after any refresh of the namespace
+  the governance worker is running, by `knowledge.source.add`, `knowledge.source.remove`
+  and a `knowledge.source.update` of a field a line holds (`description`,
+  `item_descriptions`) or of the card's contract (`modes`, `lag_bounds`, `terms`); an
+  update of `tags`, `item_tags` or `authority` changes no line. The governance
+  worker's passes refresh the rest, the longest ago first (its
+  [index lane](../architecture/source-governance.md#card-tags)): a namespace whose last
+  refresh failed or ran out of time, one with a source written since that refresh
+  started, and one last refreshed an hour ago. So an assignment, a worker's registration
+  or commit, a namespace's deactivation and the item lists, modes and tiers a sync
+  changes reach the index within that hour. A line is embedded again only when its text,
+  the embedding model or the width the model emits changed, and a refresh that fails
+  keeps the lines it had. A removed card's line is hidden at once and deleted 30 days
+  later. Nothing is indexed until every replica runs the release that adds the index, and
+  a namespace erasure deletes the namespace's lines; the lines a deleted namespace still
+  holds, as after an erasure by an earlier release, go as a removed card's do when the
+  governance worker's index lane next reaches the namespace.
+- No tool listing reads the catalogue: adding a source changes no `tools/list` answer,
+  and no source's name reaches a tool description.
+- During a rolling upgrade a replica of the previous release answers no `catalog`
+  section, and its `knowledge.get` of a `catalog://` address answers `found: false`.
+
 ### A source's contract
 
 `knowledge.source.list`, `knowledge.source.inspect` and each catalogue card answer a
@@ -3354,6 +3460,8 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `links_capped`                     | Links it did not store because their item already holds `LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX` links; strong links are kept first.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `links_refused`                    | Links the namespace's [relation registry](../architecture/links.md#relation-registry) refused, by reason: `relation_unknown`, `relation_retired`, `endpoint_type`, `self_link`. `loom knowledge source list` prints a source's link counts on stderr when any is not zero.                                                                                                                                                                                                                                                                                                                                                                                 |
 | `rolling_since`, `rederived_total` | `gdrive`: when the source's rolling window began to apply ("" for a source that is not rolling, and until every Loom process keeps the window), and the copies derived again before their window ended since then ([rolling Drive sources](#rolling-drive-sources)).                                                                                                                                                                                                                                                                                                                                                                                       |
+| `max_derived_age_s`                | `gdrive`, a shared source in its namespace only: the age in seconds of the oldest copy within its window, as the governance pass last read it; a copy derived before the source began rolling is not counted. 0 with none, for a source that is not rolling, and for every other source.                                                                                                                                                                                                                                                                                                                                                                   |
+| `purged_unrederived`               | `gdrive`, a shared source in its namespace only, 0 for every other: the live copies the governance pass removed at their window less 24 hours, none derived again, since the source began rolling ([rolling Drive sources](#rolling-drive-sources)).                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `checks_held`                      | Files a [required regression suite](regression-suites.md#a-document) holds, the first 20: each `source_uri` with the suite, its revision, what its results say and the `content_sha256` to record results for. A held file is not fetched again until the suite passes that hash or stops covering the address, or the file changes. A token narrowed to a user or session reads no state and no counts. Empty when none is held.                                                                                                                                                                                                                          |
 | `checks_held_total`                | How many files a required suite holds, those past the first 20 included.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `error`                            | What failed and its HTTP status (`listing: http_500`), never the store's response text; for a turn that did not fail, what it noted: why it is incomplete (`pass bound reached`, `listing: incomplete search`, `listing: an item listed nothing`), an item or file it could not read (`item 2: http_404`), or the new files it held back at the bound (`too_many_documents: 3 new files past 500000`). The dashboard reads a turn that ended `ok` with a note here and no `cut_reason` as "Synced with a note".                                                                                                                                            |
@@ -3454,23 +3562,33 @@ A Drive source is rolling: the sync worker derives each copy of a file again bef
 is `rolling_days` days old, its window (28 by default, 2 to 30; a longer window is
 refused with `BAD_CONFIG` naming the 30-day limit). It fetches the file again, converts
 and embeds it with no stored vector reused, writes it as a new version and purges the
-versions below it. `rolling_rederive: false` turns that off (strict mode), and nothing
-removes a copy at the end of its window: one that is not derived again stays until its
-file changes or leaves the source. Each copy carries `source_terms: rolling` and
-`derived_at` in its metadata, and `sync.rederived_total` counts the copies derived
-again. A rolling source is never mined for decisions: `mine_decisions: true` is refused
-for one, an add that sends none stores false, and `loom decisions extract` refuses a
-copy of one. A `memory.ask` over a Drive passage is never answered from the response
-cache and stores no precedent, and the curator drafts no answer from a Drive copy. A
-connected or crawl Drive source takes the defaults, 28 days with re-derivation on, and
-no `kind_options`. From the command line it is
+versions below it. `rolling_rederive: false` turns that off (strict mode). A copy that
+is not derived again by its window less 24 hours, in strict mode or because its fetch
+failed, is removed for privacy then by the governance pass, with cause
+`rolling_expired`, and purged before the window ends; so are a retired copy and an older
+version past that age, and the copies a removed Drive source left. The next sync that
+reaches the file writes it again, except in strict mode, which waits for the file to
+change. A legal hold keeps what it covers, with a `deferred` record. Each copy carries
+`source_terms: rolling` and `derived_at` in its metadata; `sync.rederived_total` counts
+the copies derived again, `sync.purged_unrederived` those removed with none derived
+again, and `sync.max_derived_age_s` is the age of the oldest copy within its window. A
+shared source in its namespace shows the three; a connected, crawl or mirrored source
+shows none. A rolling source is never mined for decisions: `mine_decisions: true` is
+refused for one, an add that sends none stores false, and `loom decisions extract`
+refuses a copy of one. The
+decisions mined from it before its window are purged early in the window, except one a
+person stood behind. A `memory.ask` over a Drive passage is never answered from the
+response cache and stores no precedent, and the curator drafts no answer from a Drive
+copy. A connected or crawl Drive source takes the defaults, 28 days with re-derivation
+on, and no `kind_options`. From the command line it is
 `loom knowledge source update --rolling-days N` and
 `--kind-option rolling_rederive=false`; the dashboard's Edit items has **Rolling window
 (days)** and **Re-derive copies within the window** for a shared Drive source, and a
-source's details show the window and the re-derived count. During a rolling upgrade a
-call that sends either option answers 503 `OVERLOADED` until every Loom process runs
-the build that keeps the window, and the clock starts then (rule 610). How the clock
-works: [rolling sources](../architecture/source-governance.md#rolling-sources).
+source's details show the window, the re-derived count and the copy age. During a
+rolling upgrade a call that sends either option answers 503 `OVERLOADED` until every Loom
+process runs the build that keeps the window, and the clock and the removal start then
+(rules 610 and 616). How the clock works:
+[rolling sources](../architecture/source-governance.md#rolling-sources).
 
 ### Source failures and the worker's health
 
@@ -4357,9 +4475,9 @@ loom call knowledge.list since=2024-03-01T00:00:00Z until=2024-03-31T23:59:59Z
 ```
 
 The dashboard's Documents page offers the same filters: a date range on the documents list,
-under its **Dates** button, and on **Find a passage** one row with the date range, every
-tag, the order by date, every word and an exact text
-([the Documents page's filters](dashboard.md#the-pages)).
+under its **Dates** button, and on **Find a passage** one row with the date range and the
+date it compares, every tag, the sources, the order by date, every word and an exact text,
+whole or not ([the Documents page's filters](dashboard.md#the-pages)).
 
 ### Leaving tagged documents out of a search
 
@@ -5611,12 +5729,18 @@ loom docs search 'token validation' --folder docs/ --top-k 5
   `--order ingested|recent` lists every document under the folder, at any depth, newest
   first, with no subfolder.
 - `loom docs search <query>` prints the passages that answer the query, best first, each
-  hit a block (the address, date and title; where the passage sits; its first lines),
-  then a `ranked by:` line. It takes `--top-k` (5 by default), `--folder`, `--exact`,
-  `--tag` or `--all-tags`, `--since`, `--until`, `--order relevance|recent` with
-  `more: --cursor <cursor>` on a page ordered by date, and `--explain`, and any other
-  field of `knowledge.search` as `name=value` after the query. It exits 0 when a passage
-  was printed, 1 when none matched and 2 when the search could not run.
+  hit a block (the address, date and title; where the passage sits, when the item was
+  created at its source, where a copy was synced from and its source's grade unless
+  `unrated`; its first lines), then a `ranked by:` line. It takes `--top-k` (5 by
+  default), `--folder`, `--exact` with `--whole` (the text only as a whole identifier),
+  `--source` (repeatable), `--tag` or `--all-tags`, `--since`, `--until`,
+  `--date modified|created` (the date the two compare), `--order relevance|recent` with
+  `more: --cursor <cursor>` on a page ordered by date,
+  `--machine-authored demote|include|exclude` for the passages bots and agents wrote,
+  and `--explain`, and any other field of `knowledge.search` as `name=value` after the
+  query. When the answer's coverage is not complete, its gaps and its sentence go to
+  stderr, with `--json` too. It exits 0 when a passage was printed, 1 when none matched
+  and 2 when the search could not run.
 - `loom docs cat <address>` prints a document as stored; `--lines A:B` (or `A:` to the
   end, or `A` alone) prints a range, and `-n` prints each line as `path:line:text`.
 - `loom docs grep <pattern> [<prefix> ...]` prints each matching line as
@@ -6706,8 +6830,9 @@ removed it, so the restored document has none) or `none`. Otherwise `reason` say
 
 With `purged`, `purge_cause` names what removed the document (`retention`,
 `store_deleted`, `rule`, `channel_change`, `optout`, `erasure`, as a speaker erasure
-purges a deleted transcript that held the person, or `credential_revoked`, as a Slack
-source whose token stayed revoked purges its copies), `purged_at` when it
+purges a deleted transcript that held the person, `credential_revoked`, as a Slack
+source whose token stayed revoked purges its copies, or `excluded_author`, as a chat
+source removes a thread only authors it leaves out wrote), `purged_at` when it
 was purged (when it was removed, while the purge is still to run), and `doc_id` the
 removed document. Restore answers it whether or not the purge has run yet,
 and before `not_found` when no row is left. A removal a legal hold deferred answers

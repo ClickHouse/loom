@@ -21,6 +21,7 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
+from server.core.ifc import EvidenceClass
 from server.core.naming import SENTINEL, present
 from server.core.read_envelope import Coverage
 from server.knowledge.api.models_citations import Citation
@@ -187,6 +188,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
             data.pop("events", None)
         if not self.next:
             data.pop("next", None)
+        # A row whose writer stated no evidence class pays no tokens for it.
+        if not self.evidence_class:
+            data.pop("evidence_class", None)
         # A row whose upstream did not change, and every bulk_get entry, pays nothing either.
         if not self.upstream_changes:
             data.pop("upstream_changes", None)
@@ -271,6 +275,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     # How the content entered memory: asserted | extracted | observed | derived |
     # imported | external; '' when not found.
     source_class: str = ""
+    # How the writer knows the fact: firsthand | reported | inferred; left out when the
+    # writer stated none.
+    evidence_class: str = ""
     # The writer's provenance pointer, e.g. "conversation:<thread_id>"; '' when none.
     # A read-then-write sends it back to keep it on the new version, unless it starts
     # with a prefix `source_trace` refuses.
@@ -531,6 +538,10 @@ class MemorySetInput(_Identity, PerItemInput):
     # document): `external`, or `imported`. The server decides every other
     # class from the token and the operation; a body may only downgrade.
     source_class: str | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # How the writer knows the fact: `firsthand` (seen or done itself), `reported` (told by
+    # someone else) or `inferred` (concluded from other facts); '' states none. Not in the
+    # MCP listing.
+    evidence_class: EvidenceClass = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Provenance pointer to the primary source this fact was cited from — a file
     # path, document id, or URL. Stored on the embedding row (bloom-indexed), so
     # it's filterable and surfaces in memory.provenance.
@@ -1458,6 +1469,9 @@ class MemoryUpdateByIdInput(BaseModel):
     relations: list[Fact] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
     )
+    # How the writer knows the new value, as MemorySetInput.evidence_class; None keeps the
+    # row's. Not in the MCP listing.
+    evidence_class: EvidenceClass | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
 
 
 class MemoryUpdateByIdOutput(BaseModel):

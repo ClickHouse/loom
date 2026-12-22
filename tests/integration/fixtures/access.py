@@ -373,6 +373,21 @@ def assert_invisible(
             assert ours == theirs, (principal.name, op, _differ(ours, theirs))
 
 
+def assert_unnamed(probe: Probe, principals: Iterable[Principal]) -> None:
+    """Fails when a read of any of `principals` names the probe's word, title or either of
+    its addresses in any value but an echo of one the call sent. Unlike `assert_invisible`
+    it compares no count and allows the mirror's mark: a principal a list names may read
+    another copy of the same source, and a source's own state may change its answers."""
+    hidden = (probe.word, probe.title, probe.address, probe.copy_uri)
+    for principal in principals:
+        for op, body in probe_reads(probe):
+            if not registered(op):
+                continue
+            seen = probe.read(principal, op, body)
+            leaked = [s for s in hidden if s in _unsent(seen, body.values())]
+            assert not leaked, (principal.name, op, leaked, seen.text[:400])
+
+
 def _differ(seen: dict[str, int], held: dict[str, int]) -> dict[str, tuple[Any, Any]]:
     return {
         key: (seen.get(key), held.get(key))
@@ -388,6 +403,7 @@ __all__ = [
     "Probe",
     "access",
     "assert_invisible",
+    "assert_unnamed",
     "fake_worker",
     "leak_probe",
     "probe_reads",

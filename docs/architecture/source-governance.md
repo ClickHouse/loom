@@ -142,9 +142,59 @@ A file that is gone, trashed or out of the source's reach is not derived again, 
 next full listing retires its copy. Each re-derivation counts in
 `sync.rederived_total` and `loom.knowledge.rolling.documents`, and its embeddings are
 charged to the org like any sync write. With `kind_options.rolling_rederive: false`
-(strict mode) nothing is derived again. Nothing removes a copy at the end of its window:
-one that is not derived again, in strict mode or because its fetch failed or was held,
-stays until its file changes or leaves the source.
+(strict mode) nothing is derived again.
+
+**Removal at the window's end.** The governance pass's rolling leg
+(`server/knowledge/app/rolling_sweep.py`) removes what was not derived again in time: in
+strict mode, or because a fetch failed, was held or the turns fell behind. It runs after
+the per-source legs and starts no source past 70% of the pass's deadline, so the release
+leg runs in every pass. Each rolling source is swept at most once an hour, least recently
+swept first, under its turn lease, so no turn rewrites a copy the leg removes, and only
+once every replica keeps the window. A sweep reads the source's live copies and, in
+keyset pages of 10,000, the addresses holding a chunk older than the expire age, then
+privacy-removes with cause `rolling_expired`, mechanism `retention`, 200 addresses a call:
+
+- each live copy at its expire age (a copy derived before `rolling_since` at
+  `rolling_since` plus the expire age), counted in `sync.purged_unrederived`;
+- each retired copy whose chunks are past it, once every copy derived before
+  `rolling_since` is past its own: a deleted head only, never one another writer holds,
+  and never an address whose newest removal is a privacy one, whose purge is under way;
+- and, through the purge, each version past it below a newer live copy, as a turn's purge
+  does, never at a held address, below a new version still owed to ClickHouse under the
+  Postgres authority (a later sweep finds it again), or where another writer's text lies
+  below.
+
+The purge worker then deletes every version and copy before the window ends. A sweep
+starts no read, removal or purge past the leg's deadline; one cut there records no sweep
+time, so the next pass takes its source first. Whatever stops a sweep once it has read
+the copies, a failure included, what it removed counts in the pass, the metric, the log
+line and the source's state. A strict source's due revisions are kept in its sync state
+(`rolling_expired`, by file id) before its first removal, so a process stopped
+mid-sweep loses none, and no turn fetches that revision again; a new revision is fetched
+as usual. A source that derives again fetches a removed copy at its next turn that lists
+the file, as a new file.
+Legal holds that cannot be read remove nothing; a held document gets a `deferred` record
+and its audit row, once, and the hold's release removes it while its copy is still past
+its age or its source is gone, and cancels the record once a derivation since wrote the
+address again or the source keeps its copies. A record in a mirror names no source of
+its namespace, so its release removes the copy, and the mirrored source's next turn
+fetches the file again. Each sweep records the age of the oldest copy within its window
+(`sync.max_derived_age_s`, a copy derived before `rolling_since` left out). As the rest
+of a source's sync counts, it and `sync.purged_unrederived` are shown for a shared source
+in its namespace alone; another source's age is read in the log line below. An active
+source whose oldest copy waits two hours past its re-derive age (halfway to its expire
+age, where the margin leaves less than four hours between the two), once every copy
+derived before `rolling_since` is past its expire age, counts in the gauge
+`loom.knowledge.rolling_overdue_sources` ([LoomRollingCopiesOverdue](../operations/alerts.md#loomrollingcopiesoverdue))
+and logs `rolling copies of <namespace>/<source> overdue: oldest derived <n> s`. A strict
+source derives nothing again and is never counted.
+
+**Removed sources.** No turn reaches a removed source again, so the leg also sweeps each
+removed Drive source whose clock had started, by its last registry row, with the same
+steps: each copy it left, live or retired, is removed at its expire age. Once a complete
+sweep that started at least the expire age after the removal found every live copy due,
+the decisions stamped and nothing cut, the source is done (`rolling_removed_done`) and no
+later pass reads more than its state.
 
 **What a rolling copy feeds.** A decision outlives the copy it was mined from, so a
 rolling source is never mined: `mine_decisions: true` is refused for one (reason
@@ -154,7 +204,25 @@ a `memory.ask` whose knowledge passages may be a rolling copy (any Drive copy, s
 or not, or one whose row was not read) skips the LLM response cache and stores no
 precedent, and the curator drafts no answer from such a copy (`rolling_source`).
 `knowledge.restore` and the hold answers read the removal cause `rolling_expired`, a
-copy removed at the end of its window, though no path records it.
+copy removed at the end of its window.
+
+**Decisions mined before the window.** Since no rolling copy is mined, every extractor
+decision that cites a rolling source was mined before its window. Once a window, at the
+first sweep at least 6 hours after `rolling_since` (the decision cascade's backfill gives
+an edge to any decision mined before then whose edge write failed), the leg stamps the
+markable edges of the extractor's decisions in the source's namespace that cite its
+documents with the privacy cause `rolling_expired`, state and keeper unchanged
+([decision lineage](decision-lineage.md)). The decision cascade then decides each by its
+own rules: it purges an unfrozen decision and keeps, with its edges' quotes emptied, one
+a person stood behind. The step stamps nothing a second time in the window, so a kept
+decision is not judged again; a source that leaves rolling and comes back is stamped in
+its new window. A hold on the source defers the step; an address a document hold covers
+is left and stamped by the first sweep after the release. A sweep the deadline cuts
+between two pages of edges leaves the rest to the next sweep, which resumes past the last
+page stamped whole (`rolling_decisions_after`) and reads none of those pages again; a
+page with an edge rewritten since its read is read again. No extractor mines a mirrored source, so
+its step is done at once: the edges citing its name in its namespace are another
+source's.
 
 ## Recording links
 
@@ -407,13 +475,15 @@ removal through the document funnel.
 ## The governance pass
 
 The `knowledge_source_governance` worker (every 15 minutes, a pass of at most 10 minutes)
-runs the sources leg first, then the release leg (what released legal holds let go), then
-the catalogue leg ([card tags](#card-tags)), then the opt-out leg
-([attribution opt-out](#attribution-opt-out-leg)). A failed sources leg is noted on the pass and
-the release leg still runs; a failed catalogue or opt-out leg is noted and the other legs'
-counts stand. Five deployment-wide reads (the active sources, the governance rows, the controls
-that can delete, the sources with an active exclusion rule, the due changes) decide which
-sources a pass takes, and why:
+runs the sources leg first, then the rolling leg ([rolling sources](#rolling-sources)), then
+the release leg (what released legal holds let go), then the catalogue leg
+([card tags](#card-tags)), then the opt-out leg
+([attribution opt-out](#attribution-opt-out-leg)). The sources leg starts no source past half
+the pass's deadline and the rolling leg none past 70% of it. A failed sources or rolling leg
+is noted on the pass and the release leg still runs; a failed catalogue or opt-out leg is
+noted and the other legs' counts stand. Five deployment-wide reads (the active sources, the
+governance rows, the controls that can delete, the sources with an active exclusion rule,
+the due changes) decide which sources a pass takes, and why:
 
 - work, every pass: a source with no governance row or one written for another source id,
   a due pending change, `unsettled` ids, removals the last visit left, or `blocked`
@@ -499,11 +569,28 @@ For each source, under its turn lease:
    is left.
 6. Write the counts, and clear or set `blocked`.
 
+Before the sources, the leg retracts the item links that a source
+`knowledge.source.remove` retired in the last day still holds: what a sync wave that
+raced the removal wrote when the removal's last retraction failed or was cut. It takes
+at most a tenth of the leg's time, so a backlog of sources never starves it. Only a
+source whose sync state carries the removal's mark is taken: any other retirement (with
+its namespace, for its owner, a disconnected account) is left alone. The marks cost one
+keyed read per org, counted against the tenth; those not done are taken oldest removal
+first, each under its turn lease, where the source's items are probed and, when any is
+held, retracted, cut at the end of that tenth. A cut lets the lease expire rather than
+releasing it. Once the source holds nothing its mark records the repair done, and later
+passes skip it; a busy lease, a cut retraction or a mark the tenth did not reach marks
+the pass behind ([links](links.md#writing-links)). After the sources, the leg settles
+the governance rows of removed sources.
+
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
 pass's public counts are `removed`, `deferred`, `shortened`, `candidates_cancelled`,
-`sources` and `blocked`, with the catalogue leg's `tags_rewritten`, `tags_pending`,
-`cards_refreshed` and `cards_probed`, and the opt-out leg's `optout_namespaces` and
-`optout_rewritten`;
+`sources`, `blocked` and `retired_links`, with the rolling leg's `rolling_sources`,
+`rolling_removed_sources`, `rolling_purged_unrederived`, `rolling_expired_retired`,
+`rolling_versions_purged`, `rolling_deferred`, `rolling_decisions_marked`,
+`rolling_decisions_held` and `rolling_overdue`, the catalogue leg's `tags_rewritten`,
+`tags_pending`, `cards_refreshed`, `cards_probed` and `index_refreshed`, and the opt-out
+leg's `optout_namespaces` and `optout_rewritten`;
 the counters `loom.knowledge.governance.removed` and `.deferred`
 carry the source kind, the cause and, for a removal a person asked for (a `document`
 rule's or a source's removal for good), its reason ([telemetry](../features/observability/telemetry.md)).
@@ -661,6 +748,75 @@ nothing written and marks the pass behind. A retag that raises stops the lane to
 probe outlives the pass. The pass counts the cards it probed as `cards_probed`, and the
 gauge `loom.catalog.cards_probe_failing` counts the active sources whose newest probe
 flags their card ([telemetry](../features/observability/telemetry.md)).
+
+Beside the retags and the probes, an index lane refreshes the
+[catalogue index](../features/knowledge.md#catalogue-hits)
+(`catalog_section.refresh_index`) of each active namespace that holds an active source or
+a marker row in `loom.knowledge_catalog_index`, of an org that takes work, so the lines
+of a namespace whose last source was removed become tombstones too. An inactive namespace
+that holds a marker, such as one erased by a build that predates the index, is refreshed
+as retired: each of its lines becomes a tombstone, with no card read and nothing
+embedded, and the tombstones are purged 30 days later. A namespace is refreshed only
+when it is due (`catalog_leg.index_due`): it has no marker row, its last refresh did not
+finish, a source of it has a registry row written in or after the second its last
+refresh started, or its marker is an hour old (`INDEX_REVISIT_S`). A namespace not due
+is not refreshed and never marks the pass behind.
+
+These ops refresh their namespace at once, beside the op: `knowledge.source.add` (shared,
+crawl or connected), `knowledge.source.remove`, and a `knowledge.source.update` that
+changes a field an index line holds (`description`, `item_descriptions`) or the card's
+contract (`modes`, `lag_bounds`, `terms`). An update of `tags`, `item_tags` or
+`authority` changes no line and starts no refresh. Every other change waits for the lane
+until the namespace is next due: a `knowledge.source.worker_assign`, a
+`knowledge.source.worker_register`, the contract a done `knowledge.source.worker.commit`
+stores, a namespace's deactivation, and the item lists, modes and tiers a sync changes.
+That is the next pass when the change wrote the source's registry row, and an hour after
+the namespace's last refresh at most otherwise.
+
+The lane's cost per pass:
+
+- one read of the namespaces' markers, one row a namespace grouped by `org, namespace`.
+  It reads the `card_type` column of every row of the table, and the other columns it
+  names of every granule that holds a marker row: the key starts with `org, namespace`,
+  so no key prefix narrows it;
+- the active sources the pass already read;
+- one directory read of the due namespaces that hold a marker, which tells an inactive
+  one;
+- one refresh per due namespace: a `FINAL` read of the namespace's index rows, the
+  catalogue's reads of its cards (registry, shown cards, states and item rows) and the
+  embeds of its changed lines.
+
+A namespace not due costs only its part of the marker read. In steady state each
+namespace is due about once an hour, so n namespaces cost n refreshes an hour, four at a
+time; with a refresh of c seconds the lane keeps up while n × c stays under four times
+the lane's running time in an hour. Past that the due namespaces wait for later passes,
+oldest first, and the passes are marked behind.
+
+Four namespaces refresh at once, each under its index lease, in no retag slot. A refresh
+embeds the lines whose text, model or emitted width changed, inside the pass, in batches
+of 64; it starts no batch once 20 seconds have passed since it took its lease or past 95%
+of the pass's deadline, so a batch started before then can run past it. Each refresh
+writes the namespace's marker row (card type `refresh`, no line and no vector, written as
+removed so no search reads it) with the second it started, whether a line changed or not
+and whether its cards' read or its embedding finished or failed; the table's key keeps
+one marker a namespace, and a refresh that leaves a namespace no other row deletes its
+marker, when it has one. A refresh that raised, stopped embedding at its bound or left
+tombstones past their keep to purge names its marker `incomplete`, so the next pass takes
+the namespace again, behind those refreshed before it. The state is in the `name` column,
+since a marker row stands for no card and has no card name. The refresh that an op above
+starts waits up to the index lease's 60-second TTL for a refresh the lane is running, so
+the change is not lost behind that refresh's marker. The lane takes the due namespaces
+with no marker first, then the others by their marker's time, the oldest first and by
+name among equals, so a pass with time for four refreshes takes the four due namespaces
+refreshed longest ago, and n due namespaces are each refreshed within ceil(n / 4) such
+passes. The order is read from the index table, so the lane keeps nothing in the
+worker's cursor, which the release leg's walk uses. A namespace whose rows lost their
+marker, which only a failed marker write leaves, is found again through its active
+sources. Nothing is read or written until every live replica runs the index table's
+migration. A refresh that fails is noted on the pass and keeps the lines it had; it marks
+no owner's tags pending and does not mark the pass behind, and the other namespaces go
+on. A retag that raises stops this lane too. The pass counts the namespaces it refreshed
+as `index_refreshed`; a namespace whose index lease another refresh holds is not counted.
 
 ### Attribution opt-out leg
 
