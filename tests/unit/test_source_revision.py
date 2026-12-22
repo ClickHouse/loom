@@ -18,6 +18,7 @@ from server.knowledge.api.models_contract import DeclaredContract
 from server.knowledge.app import conformance
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.domain.assigned_source import copy_uri
+from server.knowledge.domain.source_worker_schedule import QUALIFY_REQUESTED_KEY
 from tests.unit import test_source_worker_ops as ops
 from tests.unit.test_claim_qualify_turn import _passing, _Probe
 from tests.unit.test_claim_qualify_turn import probe as probe  # the fixture
@@ -174,13 +175,34 @@ def test_a_mirrored_revision_turn_judges_its_access_probe(
     assert after[conformance.REPORT_KEY]["spec_digest"] == DIGEST
 
 
-def test_a_request_for_the_assigned_spec_goes_before_a_revision(world: _World) -> None:
+def test_a_request_for_the_assigned_spec_made_with_the_revision_goes_first(world: _World) -> None:
     _reported(world)
     _ask(qualify=True, profile_digest=REVISION)
     _ask(qualify=True)
     answer = _claim(features=FEATURES, profile_digests=HELD)
     assert answer.source.profile_digest == DIGEST
     assert answer.source.qualify is not None and not answer.source.qualify.revision
+
+
+def test_a_request_no_turn_answers_holds_back_no_revision_asked_after_it(world: _World) -> None:
+    """Fails when a request for the assigned spec whose turns send no report, as a spec
+    with no conformance block does, keeps a revision asked for after it from being bound,
+    or when the revision's turn drops that request."""
+    _reported(world)
+    _ask(qualify=True)
+    unreported = _claim(features=FEATURES, profile_digests=HELD)
+    qualify = unreported.source.qualify
+    assert qualify is not None and (qualify.reason, qualify.revision) == ("request", False)
+    _done(unreported.claim)
+    assert world.detail()[QUALIFY_REQUESTED_KEY]  # no report answered it
+    world.tick(ops.INTERVAL)
+    _ask(qualify=True, profile_digest=REVISION)
+    bound = _claim(features=FEATURES, profile_digests=HELD)
+    assert bound.source.profile_digest == REVISION
+    assert _revision_done(bound.claim).qualification == "stored_revision"
+    following = _claim(features=FEATURES, profile_digests=HELD)
+    assert following.source.profile_digest == DIGEST
+    assert following.source.qualify is not None and following.source.qualify.reason == "request"
 
 
 def test_a_report_of_another_digest_is_not_recorded(world: _World) -> None:
@@ -247,3 +269,9 @@ def test_revision_due_reads_the_request_and_the_last_attempt() -> None:
     reported = {conformance.REVISION_KEY: tried, conformance.REVISION_RECORD_KEY: record}
     assert due(reported, now=later) == ""
     assert due({conformance.REVISION_KEY: {"digest": REVISION}}) == ""
+    # A request for the assigned spec made with the revision's or since goes first; one
+    # made before it, or after the claim, holds nothing back.
+    for at, held_back in ((asked - timedelta(seconds=1), False), (asked, True), (now, True)):
+        assigned = {**detail, QUALIFY_REQUESTED_KEY: at.isoformat()}
+        assert due(assigned) == ("" if held_back else REVISION), at
+    assert due({**detail, QUALIFY_REQUESTED_KEY: (now + timedelta(seconds=1)).isoformat()})

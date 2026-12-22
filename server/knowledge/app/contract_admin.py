@@ -8,8 +8,9 @@ the one card write (`catalog_admin.write_changes`), beside any other card field 
 call. A refusal answers 422 and writes nothing. Nothing here writes.
 
 An assignment that approves a revision of a source's spec is checked against what the
-revision's record proves (`approval_refusal`): every rung the card holds, as well as any
-sent, so the source keeps the rungs it is read at."""
+revision's record proves (`approval_refusal`): each rung an admin chose on the card for a
+data set the revision declares, as well as each rung sent. A rung no admin chose is
+computed from the proven words, so it follows the revision's."""
 
 from __future__ import annotations
 
@@ -73,8 +74,8 @@ def changes(
     change the contract does not allow 422 BAD_CONFIG with the refusal's reason and what
     it names (`contract_choice.validate_change`). A rolling Drive source refuses a rung
     for a data set (reason `rolling_days`): its window is its mode. With `held_rungs`, as
-    for an approval of a revision of the spec, every rung the card holds is checked as
-    well."""
+    for an approval of a revision of the spec, each rung an admin chose on the card is
+    checked as well."""
     from server.knowledge.app import catalog_admin  # it imports this module
 
     src = ctx.src
@@ -109,11 +110,12 @@ def approval_refusal(
     """Why `knowledge.source.worker_assign` would refuse, sent with no contract field, to
     approve the revision `digest` of `src`'s spec over its sync state `detail` and its
     card's contract columns `stored`: the revision's own refusal
-    (`conformance.revision_refusal`), then the first rung the card holds that the
-    revision's record does not prove (`rung_unproven`); None when it would pass."""
+    (`conformance.revision_refusal`), then the first rung an admin chose on the card for
+    a data set the revision declares that its record does not prove (`rung_unproven`);
+    None when it would pass."""
     if (refused := conformance.revision_refusal(detail, digest)) is not None:
         return refused
-    carried = conformance.approved(detail, digest) or {}
+    carried = conformance.approved(detail, digest)
     try:
         _validated(src, carried, stored, ContractChange(), held_rungs=True, digest=digest)
     except ChoiceRefused as e:

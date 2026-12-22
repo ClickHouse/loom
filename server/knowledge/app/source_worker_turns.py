@@ -638,22 +638,21 @@ def _qualify_turn(
     claimed_at: datetime,
 ) -> tuple[KnowledgeSourceWorkerQualify | None, str]:
     """The qualification a turn of `src` claimed at `claimed_at` runs, None for none, and
-    the digest of the spec the turn binds: a request for the assigned spec first, then a
-    revision of it the worker holds (`conformance.revision_due`), then the assigned
-    spec's other reasons (`conformance.qualify_due`). An access probe goes with it for a
-    mirrored source whose worker puts one, while its spec sends reports
-    (`conformance.names_probe`)."""
+    the digest of the spec the turn binds: a revision of it the worker holds, unless a
+    request for the assigned spec made since the revision's waits
+    (`conformance.revision_due`), else the assigned spec's (`conformance.qualify_due`).
+    An access probe goes with it for a mirrored source whose worker puts one, while its
+    spec sends reports (`conformance.names_probe`)."""
     digest = config.profile_digest
-    reason = conformance.qualify_due(detail, digest, now=claimed_at)
-    revision = ""
-    if reason != "request":
-        revision = conformance.revision_due(
-            detail, digest, now=claimed_at, held=held, features=features
-        )
-    if revision:
-        digest, reason = revision, "request"
-    elif reason is None:
+    revision = conformance.revision_due(
+        detail, digest, now=claimed_at, held=held, features=features
+    )
+    reason: conformance.Reason | None = (
+        "request" if revision else conformance.qualify_due(detail, digest, now=claimed_at)
+    )
+    if reason is None:
         return None, digest
+    digest = revision or digest
     probed = (
         src.access == MIRRORED_ACCESS
         and conformance.QUALIFY_CANARY in features

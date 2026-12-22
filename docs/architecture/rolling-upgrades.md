@@ -13540,18 +13540,22 @@ in ClickHouse as before.
      turn of the assigned spec that listed nothing: the report, of another digest, is not
      stored, and the access probe is judged and retired as on N-1's own turns, since a
      claim records the revision in `qualify_revision_turn`, apart from `qualify_turn`,
-     which N-1 reads as naming a probe. A `sync_now` with `qualify` and `profile_digest`
-     that N-1 serves records a qualification of the assigned spec and names
-     `profile_digest` in `ignored_args`; `APPLIED_FIELDS` lists the field, so each SDK
-     raises its not-applied error. N-1's `worker_assign` accepts a new digest at once, as
-     before, so an approval it serves takes effect with no report of the new digest,
-     which proves nothing until a turn qualifies it; N's refusals hold once every replica
-     runs N. Every N-1 writer of a source's sync state carries the keys it does not know,
-     as rule 575 says. A rollback leaves the keys, which N-1 never reads: a revision that
-     waits is not qualified, and N-1 serves no link through a pattern.
-     `tests/unit/test_source_revision.py`, `tests/unit/test_revision_assign.py` and
-     `tests/unit/test_source_state_round_trip.py` check N's side; the mixed-version gate
-     does not check this rule.
+     which N-1 reads as naming a probe. N-1 also records that commit as the assigned
+     digest's last try in `qualify_tried`, with a new `at` and its count of timed-out runs
+     reset, so the assigned spec's next `first`, `retry` or `nightly` run waits up to a
+     day, and it drops a request for the assigned spec made before the turn's claim. A
+     `sync_now` with `qualify` and `profile_digest` that N-1 serves records a
+     qualification of the assigned spec and names `profile_digest` in `ignored_args`;
+     `APPLIED_FIELDS` lists the field, so each SDK raises its not-applied error. N-1's
+     `worker_assign` accepts a new digest at once, as before, so an approval it serves
+     takes effect with no report of the new digest, which proves nothing until a turn
+     qualifies it; N's refusals hold once every replica runs N. Every N-1 writer of a
+     source's sync state carries the keys it does not know, as rule 575 says. A rollback
+     leaves the keys, which N-1 never reads: a revision that waits is not qualified, and
+     N-1 serves no link through a pattern. `tests/unit/test_source_revision.py`,
+     `tests/unit/test_revision_assign.py`, `tests/unit/test_source_state_round_trip.py`
+     and `tests/integration/test_source_revision.py` check N's side; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

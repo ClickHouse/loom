@@ -281,12 +281,13 @@ counts the sources whose newest row has it set, which
 
 A spec may declare a `link_pattern`: a link with one `{id}` that names the upstream
 document a pasted link points at, under the rules of
-[ids, links and moves](source-mapping.md#ids-links-and-moves). A read mapping holds it as a
-key of the mapping, a reader profile as a key beside `reader` and `origin` that the
+[ids, links and moves](source-mapping.md#ids-links-and-moves). A read mapping holds it as
+a key of the mapping, a reader profile as a key beside `reader` and `origin` that the
 reader's configuration never sees; either way the spec's digest covers it. The harness
-checks it on the recorded fixtures with the words, in either stage (`criteria.link_pattern`):
-it walks the listing of `e0` and fetches each listed document, at most 1,000, and each
-fetched document that carries a link must resolve through the pattern to its own id.
+checks it on the recorded fixtures with the words, in either stage
+(`criteria.link_pattern`): it walks the listing of `e0` and fetches each listed
+document, at most 1,000, and each fetched document that carries a link must resolve
+through the pattern to its own id.
 
 | Outcome | Reason                                        | Names                                     |
 | ------- | --------------------------------------------- | ----------------------------------------- |
@@ -303,12 +304,12 @@ The check is not one of the report's `checks`: a commit to a server whose claim 
 lists `link_patterns` carries the pattern on every done commit as `link_pattern`, and
 with a report its check as `link_pattern_check`. The server stores the pattern for the
 assigned digest and the check inside the stored report. `conformance.link_pattern_for`
-answers the pattern only while the stored report of the assigned digest holds a passed
-check, so a pattern of another digest, one never checked, or one that failed resolves no
-link. A pattern the server's copy of the rules refuses is stored as none and logs
-`source link pattern refused` with the rule. A server that does not list `link_patterns`
-is sent neither field, so the pattern stays unserved until a turn to a replica that
-lists it.
+answers the pattern only while the stored report of the assigned digest, one this build
+reads, holds a passed check, so a pattern of another digest, one never checked, or one
+that failed resolves no link. A pattern the server's copy of the rules refuses is stored
+as none and logs `source link pattern refused` with the rule. A server that does not
+list `link_patterns` is sent neither field, so the pattern stays unserved until a turn
+to a replica that lists it.
 
 ### Revisions
 
@@ -321,8 +322,10 @@ state in place of any revision asked for before (`qualify_revision`), and `profi
 without `qualify` is refused (`profile_digest_needs_qualify`). The next claim of a worker
 that holds both digests and lists `qualify_revision` in its `features` is a turn bound to
 the revision: its `profile_digest` is the revision's and its `qualify` names `revision`.
-A request for the assigned spec goes first. The worker runs the harness on the revision,
-puts the access probe when asked, and lists nothing. Its last commit sends the revision's
+A request for the assigned spec made with the revision's or since goes first; one made
+before it waits, so a request no turn answers, as for a spec that sends no report, holds
+back no revision asked for later. The worker runs the harness on the revision, puts the
+access probe when asked, and lists nothing. Its last commit sends the revision's
 declared contract as `revision_contract`, never as `contract`, and the server records the
 report, the contract and the link pattern in a record beside the assigned spec's
 (`qualification_revision`), answering `stored_revision`. The assigned spec's report, its
@@ -338,16 +341,19 @@ preview answers the same. It is refused with 422 `BAD_CONFIG`:
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | `revision_unqualified` | no live report of the revision's digest is recorded; the message names the worker upgrade a build that runs no revision turn needs |
 | `link_pattern_failed`  | the revision declares a link pattern whose check failed or did not run; `detail.rule` and `detail.fixture` name the failure        |
-| `rung_unproven`        | the record does not prove a rung the card holds for a data set the revision declares, or one the call sends                        |
+| `rung_unproven`        | the record does not prove a rung an admin chose on the card for a data set the revision declares, or one the call sends            |
 
-An accepted approval writes the registry row, then carries the record into the sync state
-as the assigned spec's report, declared contract and link pattern, and the turn that
-reported as the digest's last try, under the same sources lease, so the source keeps the
-rungs it is read at and its next `nightly` run is a day after that turn. A write that fails after the row
-leaves the new digest with no report, which proves nothing. The contract view shows a
-namespace admin the revision that waits (`revision`): its digest, when it was asked for,
-its words and link pattern as its record holds them, its report, and whether an approval
-would pass now (`approvable`, `refusal`), by the checks the approval makes.
+The rungs checked are those an admin chose on the card and those the call sends. A rung
+no admin chose is computed from the proven words, so it follows the revision's. An
+accepted approval writes the registry row, then carries the record into the sync state,
+read again under the same sources lease so it keeps the full turn an access switch of
+the same call asked for. The record becomes the assigned spec's report, declared
+contract and link pattern, and the turn that reported becomes the digest's last try, so
+its next `nightly` run is a day after that turn. A write that fails after the row leaves
+the new digest with no report, which proves nothing. The contract view shows a namespace
+admin the revision that waits (`revision`): its digest, when it was asked for, its words
+and link pattern as its record holds them, its report, and whether an approval would
+pass now (`approvable`, `refusal`), by the checks the approval makes.
 
 ## Terms
 
@@ -460,19 +466,20 @@ An unproven rung on a worker source says to qualify the source and set the rung 
 a native kind it names the kind and the highest rung its release proves. A new
 assignment's spec has no report yet, so any rung but `none` is refused until a turn
 qualifies it. A new digest on an assigned source is checked against the record of its
-qualification instead ([revisions](#revisions)). Bounds and terms are judged against the spec's, never against an earlier
-choice, so an admin who tightened one can set it back up to the spec's. A stored cache
-of a declared data set is held to the permissions bound only by a change that moves that
-bound, which is refused unless the same call shortens or removes the cache; a bound
-tightened without the admin, by a new spec or the deployment's setting, cuts the cache
-in the view and refuses no change. The choice of a data set the spec no longer declares, after a new
-spec or while a new assignment has no contract stored, is not read and binds no check;
-it applies again, held to the ceilings and the permission bound, if a later spec
-declares that data set. A stored choice this build cannot read reads as `none` for every
-data set and is replaced whole by the next `modes`; unreadable terms read as `forbidden`
-until terms are sent, and an unreadable bound as the spec's. A stored deletion action
-this build cannot read reads as `withhold`. The audit row of either op names the values
-sent, the terms' note only as sent or not.
+qualification instead ([revisions](#revisions)). Bounds and terms are judged against the
+spec's, never against an earlier choice, so an admin who tightened one can set it back
+up to the spec's. A stored cache of a declared data set is held to the permissions bound
+only by a change that moves that bound, which is refused unless the same call shortens
+or removes the cache; a bound tightened without the admin, by a new spec or the
+deployment's setting, cuts the cache in the view and refuses no change. The choice of a
+data set the spec no longer declares, after a new spec or while a new assignment has no
+contract stored, is not read and binds no check; it applies again, held to the ceilings
+and the permission bound, if a later spec declares that data set. A stored choice this
+build cannot read reads as `none` for every data set and is replaced whole by the next
+`modes`; unreadable terms read as `forbidden` until terms are sent, and an unreadable
+bound as the spec's. A stored deletion action this build cannot read reads as
+`withhold`. The audit row of either op names the values sent, the terms' note only as
+sent or not.
 
 ### The declared contract
 
@@ -508,8 +515,9 @@ the stored qualification report (`qualification`, with `requalify` while it is s
 requested run no turn claimed since has reported on (`qualify_requested_at`), why a
 word is unproven, why the link pattern's check failed and the revision that waits for
 approval (`revision`); anyone else gets `''` for the digest. Every reader is shown the
-spec's link pattern and whether its check passed (`link_pattern`). The terms' note is `''` while the
-card's lint refuses it, so a note a later lint rule catches, or one a spec declares, is
+spec's link pattern and whether its check passed (`link_pattern`), by the rule
+`conformance.link_pattern_for` serves it by. The terms' note is `''` while the card's
+lint refuses it, so a note a later lint rule catches, or one a spec declares, is
 never shown unchecked. The catalogue fills `contract` only when `fields` names it, since
 it repeats the card's mode, words and data sets. When the cards cannot be read, list and
 inspect answer no `contract` and note the answer partial (`contract_unread`) rather than

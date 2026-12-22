@@ -226,8 +226,9 @@ def _linked(check: KnowledgeSourceWorkerLinkPatternCheck | None) -> dict[str, An
     return conformance.pattern_recorded(detail, _PATTERN, profile_digest=DIGEST, done=True)
 
 
-# Fails when a pattern shows proven without a passed check under the assigned digest, or
-# a reader who is no admin is shown why its check failed.
+# Fails when a pattern shows proven without a passed check under the assigned digest, when
+# the view and `link_pattern_for` disagree on it, or when a reader who is no admin is shown
+# why its check failed.
 def test_the_link_pattern_shows_whether_its_check_passed() -> None:
     src = _assigned()
     proven = contract_view.view(src, _linked(_PASSED), CardContract(), admin=False).link_pattern
@@ -247,6 +248,16 @@ def test_the_link_pattern_shows_whether_its_check_passed() -> None:
     assert (
         contract_view.view(src, _stored(_report()), CardContract(), admin=True).link_pattern is None
     )
+    # A report this build cannot read, as one naming a word a later build added, proves
+    # the pattern neither on the view nor to the links it resolves.
+    unread = _linked(_PASSED)
+    later = {"word": "later_word", "outcome": "proven", "reason": "", "fixture": ""}
+    report = unread[conformance.REPORT_KEY]
+    unread[conformance.REPORT_KEY] = {**report, "results": [*report["results"], later]}
+    shown = contract_view.view(src, unread, CardContract(), admin=True).link_pattern
+    assert shown is not None and not shown.proven
+    assert conformance.link_pattern_for(src, unread) is None
+    assert conformance.link_pattern_for(src, _linked(_PASSED)) == _PATTERN
 
 
 # Fails when the revision that waits for approval is shown to anyone but an admin, shown

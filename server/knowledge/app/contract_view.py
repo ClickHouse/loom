@@ -122,7 +122,9 @@ def link_pattern_view(
     pattern: str, report: object, *, admin: bool, ran_at: datetime | None = None
 ) -> LinkPatternView | None:
     """The link `pattern` a spec declares and the check of it the spec's stored `report`
-    holds; None when it declares none. Why a check failed is shown to an admin alone."""
+    holds; None when it declares none. `report` is None unless it reads under the spec's
+    digest (`conformance.qualified`), the rule by which `conformance.link_pattern_for`
+    serves the pattern. Why a check failed is shown to an admin alone."""
     if not pattern:
         return None
     check = conformance.check_of(report)
@@ -168,15 +170,14 @@ def revision_view(
     record = conformance.revision_record(detail, digest)
     if record is None:
         return view
-    carried = conformance.approved(detail, digest) or {}
+    carried = conformance.approved(detail, digest)
     caps, report = conformance.qualified(src, carried, digest=digest)
-    raw = record.get("report")
     return view.model_copy(
         update={
             "words": word_views(caps),
             "link_pattern": link_pattern_view(
                 str(record.get("link_pattern") or ""),
-                raw,
+                carried[conformance.REPORT_KEY] if report is not None else None,
                 admin=True,
                 ran_at=report.ran_at if report is not None else None,
             ),

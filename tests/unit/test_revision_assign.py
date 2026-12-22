@@ -196,6 +196,29 @@ def test_an_approved_revision_becomes_the_assigned_spec(registry: _Registry) -> 
     assert registry.states == before
 
 
+def test_an_approval_beside_a_narrowing_keeps_the_full_turn_the_switch_asks_for(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the approval's write of the sync state, after the switch of the same
+    call, drops the full turn the switch asked for, which sends every document to the
+    source's new home."""
+
+    async def no_turn(name: str) -> None:
+        return None
+
+    monkeypatch.setattr(registry, "turn_holder", no_turn, raising=False)
+    _assign()
+    _seed(registry, _recorded())
+    answer = _assign(profile_digest=REVISION, access="mirrored")
+    assert (answer.changed, answer.switch) == (True, "narrow")
+    detail = json.loads(registry.states["notes"]["detail"])
+    assert detail["full"] is True and detail["requested_at"]
+    assert detail[conformance.REPORT_KEY] == _report(check=_passed())
+    assert conformance.REVISION_RECORD_KEY not in detail
+    assert answer.contract is not None and answer.contract.link_pattern is not None
+    assert answer.contract.link_pattern.proven
+
+
 def test_an_approval_is_refused_for_a_rung_the_card_keeps_and_the_record_does_not_prove(
     registry: _Registry,
 ) -> None:

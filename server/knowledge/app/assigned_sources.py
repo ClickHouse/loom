@@ -34,11 +34,13 @@ They are written to the source's card under the same lease, after the registry r
 
 A new profile digest on an assigned source approves a revision of its spec: it is
 refused until the revision qualified under its own digest on a worker that holds both
-(`conformance.revision_refusal`) and its record proves every rung the card holds and any
-sent (`contract_admin.changes` with `held_rungs`). The assignment then writes the
-revision's report, declared contract and link pattern as the assigned spec's into the
-sync state, after the registry row (`conformance.approved`), so the source keeps the
-rungs it is read at.
+(`conformance.revision_refusal`) and its record proves each rung an admin chose on the
+card for a data set the revision declares, and each rung sent (`contract_admin.changes`
+with `held_rungs`). A rung no admin chose is computed from the proven words, so it
+follows the revision's. After the registry row, the assignment writes the revision's
+report, declared contract and link pattern as the assigned spec's into the sync state,
+read again there so it keeps the full turn an access switch asked for
+(`conformance.approved`).
 
 knowledge.source.worker_assign_preview takes the assignment's input, makes the same
 checks through the same two functions (`_request`, `_planned`) and answers what the
@@ -356,9 +358,9 @@ class _Plan:
     card_changes: Mapping[str, Any] = dataclasses.field(default_factory=dict)
     card: CardRow | None = None
     detail: Mapping[str, Any] = dataclasses.field(default_factory=dict)
-    # The sync state, with its maps, an approval of a revision of the source's spec
-    # writes (`detail` is its detail); None for an assignment that approves none.
-    approved: Mapping[str, Any] | None = None
+    # The digest of the revision of the source's spec the assignment approves; '' for
+    # none. `detail` is then the sync detail the approval leaves.
+    approves: str = ""
 
 
 def _request(input: WorkerAssignFields) -> _Request:
@@ -454,18 +456,10 @@ async def _planned(request: _Request) -> _Plan:
     plan = _Plan(
         request.name, changed or assigned, created=False, changed=changed is not None, switch=switch
     )
-    if _digest_of(assigned) != request.config.profile_digest:
+    # `_change` refused a held row this build does not decode.
+    if decode_assigned_source(assigned)[0].profile_digest != request.config.profile_digest:
         return await _approval(request, plan, assigned)
     return await _with_contract(request, plan, held=assigned)
-
-
-def _digest_of(src: KnowledgeSource) -> str:
-    """The profile digest `src` is assigned on; '' for a row this build does not read,
-    which `_change` refuses as replaced."""
-    try:
-        return decode_assigned_source(src)[0].profile_digest
-    except AssignedSourceRefused:
-        return ""
 
 
 async def _with_contract(
@@ -486,28 +480,42 @@ async def _with_contract(
 async def _approval(request: _Request, plan: _Plan, held: KnowledgeSource) -> _Plan:
     """`plan` approving the revision of `held`'s spec the call's digest names: refused
     with the revision's own reason (`conformance.revision_refusal`), then for the first
-    rung the card holds or the call sends that the revision's record does not prove
-    (`contract_admin.changes`); otherwise with the card columns the call's contract
-    fields change and the sync state the approval writes."""
+    rung the revision's record does not prove of those an admin chose on the card for a
+    data set it declares and those the call sends (`contract_admin.changes`); otherwise
+    with the card columns the call's contract fields change and the sync detail the
+    approval leaves."""
     digest = request.config.profile_digest
     if request.contract:
         await catalog_admin.require_cards_fleet()
-    state = await source_ops._read_state(held)
-    detail = domain.json_object(state.get("detail", ""))
+    detail = await source_ops.sync_detail(held)
     if (refused := conformance.revision_refusal(detail, digest)) is not None:
         raise BadConfigError(str(refused), reason=refused.reason, **refused.extra)
-    carried = conformance.approved(detail, digest) or {}
+    carried = conformance.approved(detail, digest)
     card = await catalog_admin.stored_card(held)
     changes = contract_admin.changes(
         CardContext(plan.row, card, detail=carried), request.contract, held_rungs=True
     )
     return dataclasses.replace(
-        plan,
-        card_changes=changes,
-        card=card,
-        detail=carried,
-        approved={**state, "detail": carried},
+        plan, card_changes=changes, card=card, detail=carried, approves=digest
     )
+
+
+async def _approve(row: KnowledgeSource, digest: str) -> dict[str, Any]:
+    """Write the approval of the revision `digest` of `row`'s spec into its sync state,
+    read again under the sources lease the caller holds, so it keeps what the call wrote
+    before it, the full turn an access switch asks for among them
+    (`conformance.approved`); the detail written."""
+    state = await source_ops._read_state(row)
+    detail = conformance.approved(domain.json_object(state.get("detail", "")), digest)
+    await store.write_state(
+        row.org,
+        row.namespace,
+        row.name,
+        source_id=row.source_id,
+        state_value=state.get("state_value", ""),
+        detail=detail,
+    )
+    return detail
 
 
 def _hash_of(held: KnowledgeSource, row: KnowledgeSource, grants: list[tuple[str, str]]) -> str:
@@ -579,17 +587,11 @@ async def handle_knowledge_source_worker_assign(
             await _switch_from(plan.switch.held, plan.row)
         if plan.changed:
             await store.insert_assigned_source(plan.row)
-        if plan.approved is not None:
+        detail = plan.detail
+        if plan.approves:
             # After the row: a write that fails leaves the new digest with no report,
             # which proves nothing, never the revision's report on the replaced spec.
-            await store.write_state(
-                input.org,
-                input.namespace,
-                plan.name,
-                source_id=plan.row.source_id,
-                state_value=plan.approved.get("state_value", ""),
-                detail=plan.approved["detail"],
-            )
+            detail = await _approve(plan.row, plan.approves)
         written = await catalog_admin.write_changes(plan.row, plan.card, plan.card_changes)
         if plan.switch is not None:
             # This replica withholds the copies a narrowing left at once; every other
@@ -598,11 +600,11 @@ async def handle_knowledge_source_worker_assign(
     contract = (
         contract_view.view(
             plan.row,
-            plan.detail,
+            detail,
             contract_choice.card_contract(written or plan.card),
             admin=True,
         )
-        if request.contract or plan.approved is not None
+        if request.contract or plan.approves
         else None
     )
     return KnowledgeSourceWorkerAssignOutput(

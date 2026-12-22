@@ -3876,7 +3876,8 @@ async def _request_qualification(
     many as that count allows. A resend records the qualification again. With a
     `profile_digest` other than the assigned one it records instead the revision of the
     spec to qualify, in place of any asked for before (`conformance.revision_request`),
-    which a turn of a worker that holds both digests qualifies. Refused for anyone but a
+    which a turn of a worker that holds both digests qualifies, before a request for the
+    assigned spec made earlier (`conformance.revision_due`). Refused for anyone but a
     namespace admin, for any other source, which no qualification turn reaches, beside
     `full` or `accept_absent`, and for a paused source, which no turn reaches."""
     await _require_source_admin(
@@ -3899,10 +3900,13 @@ async def _request_qualification(
             raise _paused(fresh)
         state = await _read_state(fresh)
         stamp = _request_stamp()
-        asked: dict[str, Any] = {schedule.QUALIFY_REQUESTED_KEY: stamp}
-        dropped: tuple[str, ...] = (conformance.UNREPORTED_KEY,)
-        if input.profile_digest not in ("", config.profile_digest):
-            asked, dropped = conformance.revision_request(input.profile_digest, stamp), ()
+        asked: dict[str, Any]
+        dropped: tuple[str, ...] = ()
+        if input.profile_digest in ("", config.profile_digest):
+            asked = {schedule.QUALIFY_REQUESTED_KEY: stamp}
+            dropped = (conformance.UNREPORTED_KEY,)
+        else:
+            asked = conformance.revision_request(input.profile_digest, stamp)
         if not domain.json_object(state.get("detail", "")).get("requested_at"):
             asked |= {"requested_at": stamp, "full": False}
         await _update_state(fresh, state, asked, dropped=dropped)

@@ -93,11 +93,12 @@ def _assign_notes(
 
 
 def qualify_revision(
-    base: str, admin: str, worker: str, org: str, *, held: str, digest: str
+    base: str, admin: str, worker: str, org: str, *, held: str, digest: str, **sent: Any
 ) -> None:
     """Qualify the revision `digest` of `notes`'s spec, mounted beside the assigned `held`:
     a namespace admin asks for it, and a worker holding both digests runs the turn bound
-    to it, whose report is recorded for an approval to carry."""
+    to it, whose report, with what `sent` adds to its last commit, is recorded for an
+    approval to carry."""
     at = {"org": org, "namespace": HOME, "name": "notes"}
     asked = _post(
         base, admin, "knowledge.source.sync_now", {**at, "qualify": True, "profile_digest": digest}
@@ -124,7 +125,7 @@ def qualify_revision(
         "ran_at": "2026-03-10T11:58:00+00:00",
     }
     body = {**at, "claim": turn["claim"], "seq": 1, "done": True, "qualification": report}
-    ended = _post(base, worker, "knowledge.source.worker.commit", body)
+    ended = _post(base, worker, "knowledge.source.worker.commit", body | sent)
     assert ended.status_code == 200, ended.text[:300]
     assert ended.json()["qualification"] == "stored_revision"
 

@@ -441,16 +441,19 @@ revision qualified under its own digest and a namespace administrator approved i
    ```
 
    The worker's next turn of the source runs the harness on the revision, lists nothing,
-   and records the report beside the assigned profile's. `knowledge.source.inspect`
+   and records the report beside the assigned profile's. A qualification of the assigned
+   profile asked for at the same time or later runs first. `knowledge.source.inspect`
    shows it to a namespace administrator as `contract.revision`, with `approvable` and
    the `refusal` an approval would get now.
 
 3. Approve it: assign the source again with the revision's digest, the other fields
    unchanged. The assignment is refused `revision_unqualified` until a live report of
    the revision is recorded, `link_pattern_failed` while its link pattern failed its
-   check, and `rung_unproven` while it does not prove a rung the source is read at. Once
-   accepted, the revision's report, contract and link pattern are the source's, and the
-   old profile can be removed from `profiles_dir`.
+   check, and `rung_unproven` while it does not prove a rung an administrator chose on
+   the source's card, or one the call sends. A rung nobody chose is computed from the
+   proven words, so it follows the revision's. Once accepted, the revision's report,
+   contract and link pattern are the source's, and the old profile can be removed from
+   `profiles_dir`.
 
 ## A public documentation site from its sitemap
 

@@ -30,10 +30,12 @@ pattern only while that check passed under the assigned digest (`link_pattern_fo
 A revision of the spec, mounted beside the assigned one, takes effect only once it
 qualifies under its own digest and a namespace admin approves it. A namespace admin asks
 for its qualification (`REVISION_KEY`), and the next claim of a worker that holds both
-digests and qualifies revisions is a turn bound to the revision (`revision_due`), whose
-report, declared contract and link pattern go to a record beside the assigned spec's
-(`revision_recorded`). An approval is refused until that record proves what the source
-relies on (`revision_refusal`), and then carries it into the assigned keys (`approved`).
+digests and qualifies revisions is a turn bound to the revision, unless a request for the
+assigned spec made since waits (`revision_due`). That turn's report, declared contract
+and link pattern go to a record beside the assigned spec's (`revision_recorded`). An
+approval is refused until that record holds a live report of the revision and a passed
+check of the link pattern it declares (`revision_refusal`), and then carries it into the
+assigned keys (`approved`).
 """
 
 from __future__ import annotations
@@ -624,14 +626,17 @@ def declared_pattern(src: KnowledgeSource, detail: Mapping[str, Any]) -> str:
 
 def link_pattern_for(src: KnowledgeSource, detail: Mapping[str, Any]) -> str | None:
     """The link pattern of the spec the source runs, once the stored report of that spec
-    holds a passed check of it; None otherwise, fail closed: no pattern, no report, a
-    report of another digest, a check that failed, none and an unreadable one."""
+    holds a passed check of it; None otherwise, fail closed: no pattern, no report, one
+    this build cannot read (`parse_report`), a report of another digest, a check that
+    failed, none and an unreadable one. The contract view shows the pattern proven by
+    the same rule."""
     digest = spec_digest(src)
     pattern = _pattern_of(detail, digest)
-    report = detail.get(REPORT_KEY)
-    if not pattern or not isinstance(report, Mapping) or report.get("spec_digest") != digest:
+    raw = detail.get(REPORT_KEY)
+    report = parse_report(raw) if pattern else None
+    if report is None or report.spec_digest != digest:
         return None
-    check = check_of(report)
+    check = check_of(raw)
     return pattern if check is not None and check["outcome"] == "passed" else None
 
 
@@ -676,12 +681,17 @@ def revision_due(
     holds the revision (`held`) and qualifies revisions (`features`), while the revision
     a namespace admin asked for by `now` is not the assigned spec and no turn claimed
     since that request reported on it, unless the last such turn sent no report and was
-    claimed within RETRY_AFTER_S."""
+    claimed within RETRY_AFTER_S. A request for the assigned spec made with it or since,
+    by `now`, goes first (`requested`); one made before it waits, so a request no turn
+    answers, as for a spec that sends no report, holds back no revision asked for later."""
     pending = pending_revision(detail)
     if pending is None or QUALIFY_REVISION not in features:
         return ""
     digest, asked = pending
     if digest == profile_digest or digest not in held or asked > now:
+        return ""
+    assigned = requested(detail, profile_digest)
+    if assigned is not None and asked <= assigned <= now:
         return ""
     tried = parsed_time(detail[REVISION_KEY].get("claimed_at"))
     if tried is None or tried < asked:
@@ -770,15 +780,15 @@ def revision_refusal(detail: Mapping[str, Any], digest: str) -> ChoiceRefused | 
     )
 
 
-def approved(detail: Mapping[str, Any], digest: str) -> dict[str, Any] | None:
+def approved(detail: Mapping[str, Any], digest: str) -> dict[str, Any]:
     """The sync detail an approval of the revision `digest` writes: the revision's report,
     declared contract and link pattern as the assigned spec's, and the turn that reported
     it as the digest's last try, so the next run is a day after it; the revision's
     request and record and the replaced spec's `requalify` dropped, every other key
-    kept. None without a record of `digest`."""
+    kept. The caller has found the record of `digest` (`revision_record`, which
+    `revision_refusal` reads)."""
     record = revision_record(detail, digest)
-    if record is None:
-        return None
+    assert record is not None, "an approval needs the revision's record"
     after = {
         key: value
         for key, value in detail.items()
