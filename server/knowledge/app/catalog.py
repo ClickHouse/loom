@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import heapq
+import itertools
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -98,6 +99,7 @@ from server.knowledge.domain.catalog_card import (
     IndexCardType,
     ShownVisibility,
     Viewer,
+    card_of_key,
     counted_per_item,
     index_item_line,
     index_key,
@@ -1049,9 +1051,9 @@ async def full_card(
 
 
 async def index_lines(org: str, namespace: str) -> list[IndexLine]:
-    """The namespace's index lines, with no visibility applied, every card's own line
-    before any item's or operation's: a line of each active source's card, of at most
-    INDEX_ITEMS_PER_SOURCE items of each source shown to every reader of the namespace,
+    """The namespace's index lines, with no visibility applied, in the order a bound on
+    their number keeps them (`_bound_order`): a line of each active source's card, of at
+    most INDEX_ITEMS_PER_SOURCE items of each source shown to every reader of the namespace,
     those a listing of several sources lists (`_indexed_items`). A card's line shows the
     mode and tier its card shows, the admin's choice included (`contract_view`). A
     mirrored source's items get none: their names come from its mirror and stay there
@@ -1064,9 +1066,24 @@ async def index_lines(org: str, namespace: str) -> list[IndexLine]:
     lines = await _source_lines(org, namespace, srcs) if srcs else []
     for provider in _providers:
         lines += await provider.index_lines(org, namespace)
-    # Stable: a bound on the namespace's lines cuts the lines of a card's items and
-    # operations, never a card's own line.
-    return sorted(lines, key=lambda line: line.card_type in ("item", "operation"))
+    return _bound_order(lines)
+
+
+def _bound_order(lines: Sequence[IndexLine]) -> list[IndexLine]:
+    """`lines` with every card's own line first, then the lines of the cards' items and
+    operations in turn, one of each card at a time, each card's in its order: a bound on
+    the namespace's lines cuts the last ones of each card, never a card's own line nor
+    every item or operation of the cards listed last."""
+    own: list[IndexLine] = []
+    parts: dict[tuple[IndexCardType, str], list[IndexLine]] = {}
+    for line in lines:
+        if line.card_type in ("item", "operation"):
+            card = card_of_key(line.card_key, line.item_key)
+            parts.setdefault((line.card_type, card), []).append(line)
+        else:
+            own.append(line)
+    turns = itertools.zip_longest(*parts.values())
+    return own + [line for turn in turns for line in turn if line is not None]
 
 
 async def _source_lines(

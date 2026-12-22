@@ -8,6 +8,7 @@ import asyncio
 import inspect
 import random
 import string
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import timedelta
@@ -212,10 +213,10 @@ def _registrations(count: int, operations: int) -> type[_Live]:
 
 
 def test_a_providers_card_lines_come_before_every_item_and_operation(world: _World) -> None:
-    """Fails when a provider's lines are left out of the namespace's lines, or when an
+    """Fails when a provider's lines are left out of the namespace's lines, when an
     operation's line comes before a card's own, which the namespace's bound would then
-    cut in its place."""
-    catalog.register_provider(_registrations(2, 1)())
+    cut in its place, or when the cards' items and operations do not take lines in turn."""
+    catalog.register_provider(_registrations(2, 2)())
     lines = asyncio.run(catalog.index_lines(ORG, NS))
     assert [(line.card_type, line.card_key) for line in lines] == [
         ("source", "chat"),
@@ -223,11 +224,49 @@ def test_a_providers_card_lines_come_before_every_item_and_operation(world: _Wor
         ("registration", "r00"),
         ("registration", "r01"),
         ("item", "chat/channel:a"),
-        ("item", "chat/channel:b"),
-        ("item", "chat/channel:c"),
         ("operation", "r00/op0"),
         ("operation", "r01/op0"),
+        ("item", "chat/channel:b"),
+        ("operation", "r00/op1"),
+        ("operation", "r01/op1"),
+        ("item", "chat/channel:c"),
     ]
+
+
+def test_items_that_fill_the_bound_leave_each_registration_its_first_operations(
+    world: _World,
+) -> None:
+    """Document sources give as many item lines as the namespace's bound
+    (`catalog_section.INDEX_LINES_MAX`) holds, and a live source gives operation lines
+    after them. Fails when the bound cuts every operation's line, so no search finds a
+    live operation of the namespace: each card's items and operations take lines in turn,
+    and the bound cuts the last ones of each card."""
+    per = catalog.INDEX_ITEMS_PER_SOURCE
+    docs = [
+        replace(FOLDERS, name=f"docs{d}", source_id=f"id-docs{d}")
+        for d in range(catalog_section.INDEX_LINES_MAX // per)
+    ]
+    world.sources[NS] = docs
+    world.stats = [
+        *(
+            _row(d, "item", NS, item_key=f"folder:{i}", item_name=f"f{i:03d}")
+            for d in docs
+            for i in range(per)
+        ),
+        *(_clocks(d, NS) for d in docs),
+    ]
+    catalog.register_provider(_registrations(2, 3)())
+    lines = asyncio.run(catalog.index_lines(ORG, NS))
+    assert sum(line.card_type == "item" for line in lines) == catalog_section.INDEX_LINES_MAX
+    kept = lines[: catalog_section.INDEX_LINES_MAX]
+    assert {line.card_key for line in kept if line.card_type == "operation"} == {
+        f"r{r:02d}/op{o}" for r in range(2) for o in range(3)
+    }
+    # Each source loses its last items, as many as another, give or take one.
+    shown = Counter(line.card_key.split("/")[0] for line in kept if line.card_type == "item")
+    assert len(shown) == len(docs) and max(shown.values()) - min(shown.values()) <= 1
+    cut = [line.card_key for line in lines[catalog_section.INDEX_LINES_MAX :]]
+    assert all(int(key.rsplit(":", 1)[1]) >= min(shown.values()) for key in cut)
 
 
 def test_the_namespaces_bound_keeps_every_registrations_own_line(world: _World) -> None:
@@ -324,8 +363,9 @@ def test_every_cards_line_comes_before_the_items_a_source_has_past_its_bound(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a source's items past INDEX_ITEMS_PER_SOURCE get lines, a described item
-    loses its line to one that is not, or an item's line comes before a card's own: the
-    namespace's bound (`catalog_section.INDEX_LINES_MAX`) keeps the first lines."""
+    loses its line to one that is not, an item's line comes before a card's own, or one
+    source's items all come before another's: the namespace's bound
+    (`catalog_section.INDEX_LINES_MAX`) keeps the first lines."""
     world.sources[NS] = [SHARED, FOLDERS, PRIVATE]
     world.stats += [
         _row(FOLDERS, "item", NS, item_key="folder:p", item_name="policies"),
@@ -340,8 +380,8 @@ def test_every_cards_line_comes_before_the_items_a_source_has_past_its_bound(
         ("source", "handbook"),
         ("source", "private"),
         ("item", "chat/channel:c"),  # described first
-        ("item", "chat/channel:a"),  # then by name: alpha before beta
         ("item", "handbook/folder:o"),  # onboarding before policies
+        ("item", "chat/channel:a"),  # then by name: alpha before beta
         ("item", "handbook/folder:p"),
     ]
 

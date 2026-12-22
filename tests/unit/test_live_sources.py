@@ -894,7 +894,7 @@ async def test_a_card_kept_while_the_holds_are_unreadable_is_named_apart(
     async def delete(body: Any, **_: Any) -> Any:
         if (refusal := deletes[body.source_uri]) is not None:
             raise refusal
-        return SimpleNamespace(deleted=True)
+        return SimpleNamespace(deleted=True, conflict=False)
 
     async def emit(*_: Any, **__: Any) -> None:
         return None
@@ -966,7 +966,7 @@ async def test_a_removes_card_deletes_run_as_the_cards_writer_and_audit_its_call
 
     async def delete(body: Any, **_: Any) -> Any:
         deleted_as.append((writer_actor(), current_auth()))
-        return SimpleNamespace(deleted=True)
+        return SimpleNamespace(deleted=True, conflict=False)
 
     async def emit(event: str, *, actor: str, subject: Any = None, **_: Any) -> None:
         if event == "knowledge.delete":

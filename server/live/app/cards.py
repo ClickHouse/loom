@@ -13,7 +13,8 @@ after an add, a rotate and an approval, and after a re-check whose checklist sto
 description of the tables the cards show otherwise (`schedule_refresh`), never inside the
 check worker's pass. It runs in a task of its own, with an empty context: it carries
 neither the caller's token nor a worker's pass. A run retires only the cards writer's
-documents; an applied remove retires every document under the source's prefix.
+documents, each at the revision it read, so a later write of the address by any writer
+stays; an applied remove retires every document under the source's prefix.
 
 The value index of a card lists the values of the columns an admin chose, on a table whose
 figures the admin attested: an Enum column's from its type, with no statement sent; any
@@ -307,12 +308,16 @@ class Retirement(NamedTuple):
         return self.held + self.unread
 
 
-async def _retire(org: str, ns: str, uri: str, requester: str = "") -> Retirement:
+async def _retire(
+    org: str, ns: str, uri: str, requester: str = "", *, revision: int = 0
+) -> Retirement:
     """Deleting the card at `uri` as the cards writer, which the lock requires, with the
     audit row the transport writes for `knowledge.delete`. The row names `requester`, who
     asked for the delete: the caller of an applied remove, which may delete a card another
     writer stored; '' in a run, which carries no caller, names the cards writer. A legal
-    hold keeps the card, as do holds that cannot be read."""
+    hold keeps the card, as do holds that cannot be read. A run names the `revision` it
+    read, and a document at another one is kept, counted nowhere: a build that takes no
+    cards claim, such as one an upgrade still runs, wrote the address since that read."""
     from server.core.errors import HoldsUnreadableError, LegalHoldError
     from server.core.pg_lease import PublicationPending
     from server.knowledge.api.models_knowledge import KnowledgeDeleteInput
@@ -323,9 +328,18 @@ async def _retire(org: str, ns: str, uri: str, requester: str = "") -> Retiremen
     try:
         with acting_as(LIVE_CARDS_ACTOR):
             out = await writes.handle_knowledge_delete(
-                KnowledgeDeleteInput(org=org, namespace=ns, source_uri=uri),
+                KnowledgeDeleteInput(
+                    org=org,
+                    namespace=ns,
+                    source_uri=uri,
+                    # No value names a live document at revision 0, which no write numbered.
+                    expected_revision=revision or None,
+                ),
                 review_route=LIVE_CARDS_REVIEW_ROUTE,
             )
+        if out.conflict:
+            log.info("live card %s kept: at another revision than the one read", uri)
+            return Retirement()
         deleted = out.deleted
     except PublicationPending:  # committed; the delivery worker publishes it
         deleted = True
@@ -405,14 +419,15 @@ async def refresh_schema_cards(
     values: Mapping[str, Mapping[str, ColumnValues]],
     *,
     limit: int,
-    refused: AbstractSet[str],
+    skip: AbstractSet[str],
     screened: dict[str, str],
 ) -> CardsRefresh:
     """At most `limit` card writes and retirements; the next step makes the rest. The
-    cards in `refused` are left out, and a write the knowledge plane refuses now is
-    returned in the answer's `refused`. `screened` keeps the run's texts as the screen
-    stores them, so each is screened once per run. Only the cards writer's documents are
-    retired, and a retirement a hold refuses does not count against `limit`. No
+    cards in `skip`, refused earlier in the run, are left out, and a write the knowledge
+    plane refuses now is returned in the answer's `refused`. `screened` keeps the run's
+    texts as the screen stores them, so each is screened once per run. Only the cards
+    writer's documents are retired, each at the revision the step read, and a retirement
+    a hold or a later write refuses does not count against `limit`. No
     `pass_context.check_stop()`: a cards run belongs to no pass, and its claim's block
     ends a step whose claim is lost."""
     from server.core.pg_lease import PublicationPending
@@ -423,16 +438,16 @@ async def refresh_schema_cards(
     want = _wanted(row, header, values)
     have = await _stored(row.org, row.namespace, schema_cards.card_prefix(row.source_name))
     # A card with no stored document is written whatever its text: none to screen.
-    compared = [c for a, c in want.items() if a in have and a not in refused]
+    compared = [c for a, c in want.items() if a in have and a not in skip]
     await _screen([t for c in compared for t in (c.title, c.description)], screened)
     changes = [
         address
         for address, card in want.items()
-        if address not in refused and not _as_built(have.get(address), card, screened)
+        if address not in skip and not _as_built(have.get(address), card, screened)
     ]
     gone = sorted(a for a, c in have.items() if a not in want and c.actor == LIVE_CARDS_ACTOR)
     step = changes[:limit]
-    refusals: list[str] = []
+    refused: list[str] = []
     retired = tried = 0
     for address in step:
         card = want[address]
@@ -459,16 +474,16 @@ async def refresh_schema_cards(
         # cards after it go on, revisions of stored cards among them.
         except (ValidationError, ChecksRequiredError, QuotaExceededError) as e:
             log.warning("live card %s not written: %s", address, type(e).__name__)
-            refusals.append(address)
+            refused.append(address)
     for address in gone:
         if len(step) + retired >= limit:
             break
-        one = await _retire(row.org, row.namespace, address)
+        one = await _retire(row.org, row.namespace, address, revision=have[address].revision)
         retired, tried = retired + one.retired, tried + 1
     return CardsRefresh(
-        len(step) - len(refusals),
+        len(step) - len(refused),
         retired,
-        tuple(refusals),
+        tuple(refused),
         more=len(changes) > len(step) or tried < len(gone),
     )
 
@@ -593,7 +608,7 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
                         header,
                         values,
                         limit=CARDS_PER_STEP,
-                        refused=refused,
+                        skip=refused,
                         screened=screened,
                     )
         if out is None:

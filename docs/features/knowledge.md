@@ -2371,9 +2371,10 @@ source's and the item's names, the kind and the first sentence of the item's des
 A channel waiting for its notice has none, nor has a channel a source follows that no
 description names, which a `knowledge.catalog` listing of several sources counts in the
 source's summary line: such a channel is no hit, whatever other cards a search reads.
-A namespace indexes at most 2,000 lines, every card's own line before any item's or
-operation's. An item of a mirrored source has no line, since its name comes from the
-mirror, nor has a channel of a Slack source that reads private channels, which
+A namespace indexes at most 2,000 lines: every card's own line first, then the lines of
+the cards' items and operations, one line of each card in turn, so past the bound each
+card loses its last ones. An item of a mirrored source has no line, since its name comes
+from the mirror, nor has a channel of a Slack source that reads private channels, which
 `knowledge.source.list` and `.inspect` show to the namespace's admins alone; no search
 finds one by name, and the source's card lists the items its reader is shown. A line
 holds no count, so a sync leaves it as it is. A live source and each of its approved

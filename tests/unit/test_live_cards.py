@@ -28,7 +28,7 @@ from server.live.domain import spec
 from server.live.domain.cards import CardOverrides, ColumnValues
 from server.live.domain.model import Limits, Operation, Param, SourceRow, Spec
 from server.live.domain.schema_text import ColumnSchema, ObjectSchema
-from server.live.store import remote_clickhouse
+from server.live.store import remote_clickhouse, sources
 from server.live.store import specs as spec_store
 from server.settings import settings
 from tests.fixtures.live.clickhouse import clickhouse_registration, source_row
@@ -431,7 +431,8 @@ def _world(monkeypatch: pytest.MonkeyPatch, count: int) -> RecordingCH:
             clickhouse_registration(f"src{i:03d}", namespace=ns),
             active_spec=parsed.digest,
         )
-        rows.append(row.columns())
+        # The columns the registration read selects.
+        rows.append({c: v for c, v in row.columns().items() if c not in sources.ROWS_LEFT_OUT})
         stored = spec_store.pending_rows(row, parsed, actor="human:admin", now=_NOW)
         headers += [r for r in stored if r["operation"] == ""]
         ops += [r for r in stored if r["operation"] != ""]
@@ -454,6 +455,9 @@ async def test_live_cards_statement_count(monkeypatch: pytest.MonkeyPatch) -> No
     provider = live_cards.LiveCards()
     found = await provider.cards("acme", ["alpha", "beta", "gamma"])
     assert len(found) == 200 and len(ch.calls) <= 3
+    # Neither the sealed credential nor every column of every table is read for a card.
+    [listed] = [c.sql for c in ch.calls if "loom.live_sources" in c.sql]
+    assert not any(column in listed for column in ("credential_enc", "objects_json"))
     assert sorted(set(who.reads)) == sorted(who.reads) and len(who.reads) <= 3
     card = next(c for c in found if c.namespace == "beta")
     assert (card.type, card.kind, card.engine, card.owner) == (

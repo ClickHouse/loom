@@ -24,6 +24,7 @@ import json
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -44,11 +45,14 @@ from server.live.domain.model import SourceRow
 from server.live.store import remote_clickhouse
 from server.live.store import specs as spec_store
 from server.memory.app.provenance import writer_actor
+from server.observability import audit
 from server.workers import pass_context
 from tests.fixtures.live.clickhouse import clickhouse_registration, source_row
 from tests.unit.test_live_recheck import Told, _ready, told  # noqa: F401 — fixture reuse
 from tests.unit.test_live_sources import Store, store  # noqa: F401 — fixture reuse
 
+# The real retirement, which the world's fixture replaces.
+_RETIRE = live_cards._retire
 KEY = ("acme", "team", "events")
 CLAIM = "live.cards/acme/team/events"
 REMOVING = "live.cards.removing/acme/team/events"
@@ -139,7 +143,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
                 "class": body.source_class,
             }
         )
-        # The title and description as the write's screen stores them.
+        # The title and description as the write's screen stores them, at the next revision.
+        before = w.stored.get(body.source_uri)
         w.stored[body.source_uri] = StoredFields(
             body.source_uri,
             LIVE_CARDS_ACTOR,
@@ -147,9 +152,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
             screening.masked(body.description),
             tuple(body.tags),
             json.dumps(body.metadata),
+            (before.revision if before else 0) + 1,
         )
 
-    async def retire(org: str, ns: str, uri: str) -> live_cards.Retirement:
+    async def retire(org: str, ns: str, uri: str, *, revision: int) -> live_cards.Retirement:
+        assert revision == w.stored[uri].revision  # the revision the step read
         w.retires.append(uri)
         if uri in w.holds:
             return live_cards.Retirement(held=1)
@@ -300,6 +307,45 @@ async def test_a_run_retires_only_the_cards_writers_documents(world: World) -> N
     await live_cards.run_cards(*KEY)
     assert world.retires == [schema_cards.card_address("events", "db.t19")]
     assert theirs in world.stored
+
+
+async def test_a_run_keeps_a_card_another_writer_stored_after_its_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build that takes no cards claim, as one an upgrade still runs, writes a card's
+    address between a step's read of the stored cards and its retirement. Fails when the
+    retirement deletes that writer's document: a run deletes only the revision it read."""
+    await live_cards.run_cards(*KEY)
+    world.row = _row(tables=18)
+    theirs, gone = (schema_cards.card_address("events", f"db.t{i}") for i in (18, 19))
+    page = live_cards._stored  # the world's
+    deletes: list[tuple[str, int | None]] = []
+    audited: list[str] = []
+
+    async def stored(org: str, ns: str, prefix: str) -> dict[str, StoredFields]:
+        read = await page(org, ns, prefix)
+        mine = world.stored[theirs]
+        world.stored[theirs] = mine._replace(actor="human:dana@example.com", revision=2)
+        return read
+
+    async def delete(body: Any, **_: Any) -> Any:
+        deletes.append((body.source_uri, body.expected_revision))
+        expected = body.expected_revision
+        if expected is not None and expected != world.stored[body.source_uri].revision:
+            return SimpleNamespace(deleted=False, conflict=True)
+        del world.stored[body.source_uri]
+        return SimpleNamespace(deleted=True, conflict=False)
+
+    async def emit(event: str, *, subject: Any, **_: Any) -> None:
+        audited.append(subject["source_uri"])
+
+    monkeypatch.setattr(live_cards, "_stored", stored)
+    monkeypatch.setattr(live_cards, "_retire", _RETIRE)
+    monkeypatch.setattr(writes, "handle_knowledge_delete", delete)
+    monkeypatch.setattr(audit, "emit", emit)
+    await live_cards.run_cards(*KEY)
+    assert deletes == [(theirs, 1), (gone, 1)] and audited == [gone]
+    assert world.stored[theirs].actor == "human:dana@example.com" and gone not in world.stored
 
 
 async def test_a_refused_card_is_left_and_the_cards_after_it_are_written(

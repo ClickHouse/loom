@@ -943,8 +943,9 @@ async def copies_under(
 
 class StoredFields(NamedTuple):
     """What a writer that rebuilds whole documents compares of one live document under
-    an address prefix, besides its text: its address, who wrote it, and the title,
-    description, tags and `metadata` a write sets."""
+    an address prefix, besides its text: its address, who wrote it, the title,
+    description, tags and `metadata` a write sets, and its live revision, which a
+    retirement names so that it deletes nothing another write stored since the read."""
 
     source_uri: str
     actor: str
@@ -952,6 +953,7 @@ class StoredFields(NamedTuple):
     description: str
     tags: tuple[str, ...]
     metadata: str
+    revision: int = 0
 
 
 async def fields_under(
@@ -968,7 +970,7 @@ async def fields_under(
     no document text is read. A decision statement: the page decides which documents a
     writer that rebuilds them retires."""
     rows = await (ch or _default_client()).query_all(
-        "SELECT source_uri, actor, title, description, tags, metadata " + _UNDER,
+        "SELECT source_uri, actor, title, description, tags, metadata, revision " + _UNDER,
         params={"org": org, "ns": namespace, "prefix": prefix, "after": after, "limit": limit},
         settings=decision_settings(),
     )
@@ -980,6 +982,7 @@ async def fields_under(
             description=str(r.get("description") or ""),
             tags=tuple(str(t) for t in r.get("tags") or ()),
             metadata=str(r.get("metadata") or ""),
+            revision=int(r.get("revision") or 0),
         )
         for r in rows
     ]
