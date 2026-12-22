@@ -130,6 +130,14 @@ def distinct_names(header: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
     return out
 
 
+def reserve_to(need: int, reserved: int, reserve: Callable[[int], bool]) -> int:
+    """`reserved` bytes grown by the `RESERVE_CHUNK`s `reserve` grants until they cover
+    `need`; short of it once `reserve` refuses."""
+    while reserved < need and reserve(RESERVE_CHUNK):
+        reserved += RESERVE_CHUNK
+    return reserved
+
+
 class TableBuilder:
     """A leg's result, built row by row as it is read.
 
@@ -206,11 +214,10 @@ class TableBuilder:
         later row as `budget`, when it refuses. A reader asks it for a row it is still
         reading, whose reservation the row then uses."""
         need = self.bytes + n
-        while self._reserved < need:
-            if not self._reserve(RESERVE_CHUNK):
-                self.stopped = "budget"
-                return False
-            self._reserved += RESERVE_CHUNK
+        self._reserved = reserve_to(need, self._reserved, self._reserve)
+        if self._reserved < need:
+            self.stopped = "budget"
+            return False
         return True
 
     def stop(self, reason: Stopped) -> None:

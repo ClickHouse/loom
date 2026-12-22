@@ -673,7 +673,7 @@ Fields for every `live` op: [operations/live.md](operations/live.md).
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
 | [`live.query`](operations/live.md#livequery) | Run approved live operations and get current rows from a namespace's live sources. | viewer | read | no |  |
-| [`live.source.add`](operations/live.md#livesourceadd) | Register a ClickHouse or Postgres database for live reads, or re-add one to change it. | admin | write | hidden | yes |
+| [`live.source.add`](operations/live.md#livesourceadd) | Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for live reads, or re-add one to change it. | admin | write | hidden | yes |
 | [`live.source.approve`](operations/live.md#livesourceapprove) | Approve a live source's pending spec by its digest. | admin | write | hidden | yes |
 | [`live.source.check`](operations/live.md#livesourcecheck) | Run a live source's checklist again with its stored credential, and store what it found: a passing run keeps the source serving for live_registration_check_max_age_s, a failing one refuses it until a… | admin | write | no | yes |
 | [`live.source.list`](operations/live.md#livesourcelist) | List the namespace's live sources. | viewer | read | no |  |
