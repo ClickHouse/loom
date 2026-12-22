@@ -321,7 +321,7 @@ from server.core import ch, pg, pg_mirrors
 HELD = "loom.held_mirror"
 
 
-async def _held_rows(keys):
+async def _held_rows(_conn, keys):
     return []
 
 
@@ -330,9 +330,7 @@ async def _held_guard(sql, table, extra):
 
 
 def _held_only():
-    return pg_mirrors.tables() == [HELD] and [
-        g for g in ch._STATEMENT_GUARDS if g in (_held_guard, pg_mirrors.guard)
-    ] == [_held_guard]
+    return pg_mirrors.tables() == [HELD] and ch._STATEMENT_GUARDS == [_held_guard]
 
 
 @pytest.fixture(scope="module", autouse=True)
