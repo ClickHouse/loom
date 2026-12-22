@@ -67,11 +67,11 @@ MESSAGES: dict[str, str] = {
 }
 _MESSAGE_MAX = 160
 # The reasons only an operator's change ends: every later read fails the same way.
-SETTING_REASONS: frozenset[str] = frozenset({"model_endpoint_insecure", "configuration"})
+CONFIGURATION_REASONS: frozenset[str] = frozenset({"model_endpoint_insecure", "configuration"})
 # A provider's statuses only an operator's change ends: a refused key (401) or a model it
 # does not serve (404). Not a 403, which a proxy in front of the provider can answer for
 # one text's content (`server.clients._http_errors.refused_key`).
-_PROVIDER_SETTING_STATUS: frozenset[int] = frozenset({401, 404})
+_PROVIDER_CONFIGURATION_STATUS: frozenset[int] = frozenset({401, 404})
 
 
 @dataclass(frozen=True)
@@ -110,13 +110,13 @@ def _http_status(x: BaseException) -> int:
     return int(m.group(1) or m.group(2)) if m else 0
 
 
-def _setting_code(x: BaseException) -> str:
+def _configuration_code(x: BaseException) -> str:
     """The code of an error only an operator's change ends, else '': a Loom error that says
     it is category `configuration` and not retryable (the class the errors reference
     prints, or the error's own), or a provider's 401 or 404 as the embedder raises it
     (`ConfigurationRefused`), which the transports answer as PROVIDER_REFUSED."""
     if isinstance(x, ConfigurationRefused):
-        if x.response.status_code not in _PROVIDER_SETTING_STATUS:
+        if x.response.status_code not in _PROVIDER_CONFIGURATION_STATUS:
             return ""
         x = provider_refusal(x)
     if not isinstance(x, LoomServerError):
@@ -143,10 +143,10 @@ def classify(e: BaseException) -> Failure:
         if isinstance(x, ModelEndpointInsecure):
             # its 503 is a setting to fix, not an upstream's: a second try is held again
             return _fail("model_endpoint_insecure", False)
-        setting = _setting_code(x)
-        if setting:
+        refused = _configuration_code(x)
+        if refused:
             # the configuration to fix, not an outage: a retry is refused the same way
-            return _fail("configuration", False, setting)
+            return _fail("configuration", False, refused)
         if isinstance(x, TimeoutError):
             return _fail("timeout", True)
         if isinstance(x, ConnectionError) or type(x).__name__ in (

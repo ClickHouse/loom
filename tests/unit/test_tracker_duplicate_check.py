@@ -22,6 +22,7 @@ import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
 from server.clients._http_errors import configuration_refusal
 from server.core.errors import (
+    AssistantUpstreamError,
     EgressRefused,
     GatewayRequiredError,
     LoomServerError,
@@ -1625,7 +1626,7 @@ def _provider_refusal(status: int) -> BaseException:
 
 # The embedder's failures that only an operator's change ends, with the code the leg's
 # message names; each is built when its case runs.
-SETTING_REFUSALS: list[Any] = [
+CONFIGURATION_REFUSALS: list[Any] = [
     pytest.param(
         lambda: GatewayRequiredError(
             "embed.example is not in LOOM_INFERENCE_GATEWAY_HOSTS: model calls go only to the "
@@ -1666,8 +1667,8 @@ def _refusing_vector_leg(monkeypatch, refusal: BaseException) -> dict[str, int]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("refusal", "code"), SETTING_REFUSALS)
-async def test_a_vector_leg_a_setting_refuses_is_tried_once(
+@pytest.mark.parametrize(("refusal", "code"), CONFIGURATION_REFUSALS)
+async def test_a_vector_leg_the_configuration_refuses_is_tried_once(
     monkeypatch, refusal: Callable[[], BaseException], code: str
 ) -> None:
     """A failure only an operator's change ends (a Loom error the errors reference classes
@@ -1700,7 +1701,7 @@ async def test_a_vector_leg_a_setting_refuses_is_tried_once(
 
 
 @pytest.mark.asyncio
-async def test_a_vector_leg_the_embedders_provider_refuses_403_is_not_a_setting(
+async def test_a_vector_leg_the_embedders_provider_refuses_403_is_not_a_configuration_failure(
     monkeypatch,
 ) -> None:
     """A proxy in front of the provider can answer one text's content 403, so the
@@ -1858,12 +1859,13 @@ def test_classify_names_transient_and_deterministic_failures() -> None:
         assert (got.reason, got.transient) == ("model_endpoint_insecure", False)
 
 
-def test_classify_reads_a_setting_to_fix_from_the_errors_class() -> None:
+def test_classify_reads_a_configuration_failure_from_the_errors_class() -> None:
     """A Loom error whose class the errors reference prints as `configuration` (never
     retried) is the `configuration` reason, bare or wrapped, and not transient, whatever
     its status: no upstream answered it. The message names the code, never the error's
-    text. The class is read from the error's metadata, so every such code is covered, and
-    a 503 of another category still reads as a transient upstream failure."""
+    text. The class is read from the error's metadata, so every such code is covered, as
+    is an error that sets that class on itself; one that sets itself retryable, or a 503
+    of another category, still reads as a transient upstream failure."""
     from server.core import errors as ce
     from server.tracker.app import dupcheck_legs as dl
 
@@ -1886,9 +1888,23 @@ def test_classify_reads_a_setting_to_fix_from_the_errors_class() -> None:
             got = dl.classify(e)
             assert (got.reason, got.transient) == ("configuration", False), err.code
             assert got.message == f"{dl.MESSAGES['configuration']} ({err.code})", err.code
-    assert dl.classify(wrapped(ProviderUnavailableError("upstream down"))) == dl.Failure(
-        "upstream_5xx", f"{dl.MESSAGES['upstream_5xx']} (HTTP 503)", True
+    own = AssistantUpstreamError("the provider refused the request", reason="provider_refused")
+    for e in (own, wrapped(own)):
+        assert dl.classify(e) == dl.Failure(
+            "configuration", f"{dl.MESSAGES['configuration']} (ASSISTANT_UPSTREAM_FAILED)", False
+        )
+    retryable = type(
+        "Retryable", (LoomServerError,), {"code": "GATEWAY_REQUIRED", "status_code": 503}
     )
+    transient = [
+        ProviderUnavailableError("upstream down"),
+        AssistantUpstreamError("the model failed", reason="model_failed"),
+        retryable("embed.example", retryable=True),
+    ]
+    for err in transient:
+        assert dl.classify(wrapped(err)) == dl.Failure(
+            "upstream_5xx", f"{dl.MESSAGES['upstream_5xx']} (HTTP 503)", True
+        ), err.code
 
 
 @pytest.mark.asyncio
@@ -2092,8 +2108,8 @@ async def test_a_refit_whose_vector_leg_is_held_for_its_endpoint_stops_at_the_fi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("refusal", "code"), SETTING_REFUSALS)
-async def test_a_refit_whose_vector_leg_a_setting_refuses_stops_at_the_first_replay(
+@pytest.mark.parametrize(("refusal", "code"), CONFIGURATION_REFUSALS)
+async def test_a_refit_whose_vector_leg_the_configuration_refuses_stops_at_the_first_replay(
     monkeypatch, refusal: Callable[[], BaseException], code: str
 ) -> None:
     """What refuses the replay's embedding until an operator changes it refuses every later

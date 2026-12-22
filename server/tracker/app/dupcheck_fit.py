@@ -177,7 +177,7 @@ async def replay_query(
             (
                 f"the {r['name']} leg: {r['message']}"
                 for r in run["leg_status"]
-                if r.get("cause") in dl.SETTING_REASONS
+                if r.get("cause") in dl.CONFIGURATION_REASONS
             ),
             "",
         ),
