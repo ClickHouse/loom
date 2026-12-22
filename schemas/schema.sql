@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 300 tables + 8 views + 29 materialized views.
+-- Counts: 301 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (300)
+-- Tables (301)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -407,7 +407,11 @@ CREATE TABLE IF NOT EXISTS loom.audit_checkpoints
     `rows_digest` FixedString(64),
     `prev_checkpoint_hash` FixedString(64) DEFAULT '',
     `checkpoint_hash` FixedString(64),
-    `created_at` DateTime DEFAULT now()
+    `created_at` DateTime DEFAULT now(),
+    `receipt_count` UInt64 DEFAULT 0,
+    `receipts_digest` String DEFAULT '',
+    `note` String DEFAULT '',
+    `key_id` String DEFAULT ''
 )
 ENGINE = MergeTree
 ORDER BY window_start
@@ -451,6 +455,23 @@ ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, event_type, ts)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1;
+
+-- loom.audit_removal_markers
+CREATE TABLE IF NOT EXISTS loom.audit_removal_markers
+(
+    `stream` LowCardinality(String),
+    `reason` LowCardinality(String),
+    `record_ts` DateTime64(3, 'UTC'),
+    `record_hash` String DEFAULT '',
+    `erasure_id` String DEFAULT '',
+    `drop_after` DateTime DEFAULT toDateTime(0),
+    `created_at` DateTime64(3, 'UTC') DEFAULT now64(3)
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(record_ts)
+ORDER BY (stream, reason, record_ts, record_hash)
+TTL drop_after WHERE (reason = 'erased') AND (drop_after > toDateTime(0))
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
 -- loom.auth_attempts
 CREATE TABLE IF NOT EXISTS loom.auth_attempts

@@ -1,0 +1,324 @@
+"""The audit checkpoint chain's second stream, its removal markers and its signed notes.
+
+A checkpoint (`audit_checkpoints`) seals a closed window of the audit log. It also seals
+the window's read receipts, both receipt tables, as a count and a digest over record
+hashes, and the hashes of the erased markers present at seal time: an erasure writes one
+marker per receipt it deletes, before the delete, so the set a recount reads is the set
+the seal read. The verifier writes an expired marker per stream one day before retention
+drops a window's records; a window ending at or before it is covered, and a recount there
+reads fewer records as lawful. Once every live process runs `AUDIT_CHAIN_MIGRATION` and
+the audit key is loaded, each checkpoint carries a signed note over its fields and its
+position in the chain.
+
+Pure helpers: the record hash and the receipt seal's digest (their SQL mirrors), the note
+text, how a recount is classified and how a recount is split into statements. Statements
+live in `server/insights/store/audit_markers.py` and `server/insights/store/audit.py`, the
+erased-marker insert in `server/erasure/store/removal_markers.py`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Final, Literal
+
+from server.insights.domain.audit_checkpoints import EMPTY_DIGEST, Checkpoint, checkpoint_hash
+
+AUDIT_CHAIN_MIGRATION: Final = 335
+# Every column both receipt tables hold, in this order (a unit test compares the tuple to
+# both tables in schemas/schema.sql): a change to any of them changes the record's hash.
+RECEIPT_COLUMNS: Final = (
+    "receipt_id",
+    "ts",
+    "org",
+    "namespace",
+    "kind",
+    "item_key",
+    "version",
+    "content_sha256",
+    "doc_version",
+    "chunk_idx",
+    "operation",
+    "request_id",
+    "run_id",
+    "actor",
+    "token_id",
+    "agent",
+    "user_id",
+    "session_id",
+    "consumer",
+    "as_of_ns",
+    "bot",
+    "person",
+    "audience",
+    "source_id",
+    "leg",
+    "credential_mode",
+    "op_digest",
+    "rows",
+    "bytes",
+)
+# A column's text in the hash, where `toString` alone is not it: `ts` as Unix seconds,
+# never in the server's time zone, and each audience entry length-prefixed as the whole
+# value is. Every other column is `toString(col)`: a number in decimal, a string as stored.
+_AS_TEXT: Final = {
+    "ts": "toString(toUnixTimestamp(ts))",
+    "audience": "arrayStringConcat(arrayMap(a -> concat(toString(length(a)), ':', a), audience))",
+}
+
+
+def _hash_sql() -> str:
+    fields = []
+    for column in RECEIPT_COLUMNS:
+        value = _AS_TEXT.get(column, f"toString({column})")
+        fields.append(f"toString(length({value})), ':', {value}")
+    return f"lower(hex(SHA256(concat({', '.join(fields)}))))"
+
+
+# A receipt's record hash in ClickHouse: SHA-256 over every column's text, each prefixed by
+# its byte length, so no value can move a field boundary. `receipt_hash` is its mirror.
+RECEIPT_HASH_SQL: Final = _hash_sql()
+# When the receipt stream starts: this migration's apply time in the ledger; NULL with no
+# ledger row. No window before it is receipt-sealed and no marker is written for it.
+RECEIPTS_FROM_SQL: Final = (
+    "SELECT minOrNull(applied_at) FROM loom._migrations FINAL "
+    f"WHERE startsWith(filename, '{AUDIT_CHAIN_MIGRATION:03d}_')"
+)
+# not a setting: the receipts one grouped statement digests in memory; a window sealed past
+# it is digested one hash bucket at a time
+RECEIPT_ONE_PASS_MAX: Final = 2_000_000
+# not a setting: an expired marker is written this long before retention may drop the
+# window's first part, so coverage always precedes the drop
+EXPIRY_LEAD: Final = timedelta(days=1)
+# not a setting: an erased marker outlives retention by this much, past the expired marker
+# that covers its window
+ERASED_KEEP_MARGIN: Final = timedelta(days=2)
+# The hash buckets a receipt digest is built from: a record's bucket is its hash's first
+# hex digit.
+BUCKETS: Final = "0123456789abcdef"
+STREAMS: Final = ("audit", "receipts")
+NOTE_HEADER: Final = "loom-audit-checkpoint/v1"
+
+Signature = Literal["ok", "bad", "none", "unchecked"]
+WindowState = Literal[
+    "verified",
+    "unsigned",
+    "covered",
+    "deletion",
+    "modification",
+    "late_insert",
+    "chain",
+    "signature",
+]
+Removal = Literal["erased", "expired"]
+BREAK_STATES: Final = frozenset({"deletion", "modification", "late_insert", "chain", "signature"})
+
+
+def _epoch(ts: datetime) -> int:
+    """Unix seconds of `ts`, a naive one read as UTC."""
+    return int((ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts).timestamp())
+
+
+def _text(column: str, value: Any) -> str:
+    if column == "ts":
+        return str(value if isinstance(value, int) else _epoch(value))
+    if column == "audience":
+        return "".join(f"{len(a.encode())}:{a}" for a in value)
+    return str(value)
+
+
+def receipt_hash(row: Mapping[str, Any]) -> str:
+    """The Python mirror of `RECEIPT_HASH_SQL` over a receipt row (`RECEIPT_COLUMNS`)."""
+    data = bytearray()
+    for column in RECEIPT_COLUMNS:
+        text = _text(column, row[column]).encode()
+        data += b"%d:%s" % (len(text), text)
+    return hashlib.sha256(data).hexdigest()
+
+
+def receipts_digest(bucket_digests: Mapping[str, str]) -> str:
+    """A window's receipt digest from its buckets' digests (`EMPTY_DIGEST` for a bucket
+    with no record): SHA-256 over one `<bucket>:<digest>` line per bucket, in order."""
+    text = "".join(f"{b}:{bucket_digests.get(b, EMPTY_DIGEST)}\n" for b in BUCKETS)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+@dataclass(frozen=True)
+class ReceiptObs:
+    """A window's receipt stream as read: the distinct record hashes of both tables and of
+    the erased markers there, their digest, and how many are markers alone."""
+
+    count: int
+    digest: str
+    erased_seen: int = 0
+
+
+def receipt_obs(buckets: Iterable[tuple[str, int, int, str]]) -> ReceiptObs:
+    """A window's figures from its bucket rows (bucket, records, live records, digest)."""
+    n = live = 0
+    digests: dict[str, str] = {}
+    for bucket, records, live_records, digest in buckets:
+        n += int(records)
+        live += int(live_records)
+        digests[bucket] = digest
+    return ReceiptObs(n, receipts_digest(digests), n - live)
+
+
+def receipt_runs(windows: Sequence[Checkpoint], bound: int) -> list[list[Checkpoint]]:
+    """`windows` (sorted, receipt-sealed) split into runs of contiguous windows whose
+    sealed receipt counts sum to at most `bound`; a window sealed past `bound` is a run of
+    its own. One statement recounts a run, so each record is hashed once."""
+    runs: list[list[Checkpoint]] = []
+    total = 0
+    for cp in windows:
+        last = runs[-1] if runs else None
+        if (
+            last is not None
+            and last[-1].window_end == cp.window_start
+            and total + cp.receipt_count <= bound
+        ):
+            last.append(cp)
+            total += cp.receipt_count
+        else:
+            runs.append([cp])
+            total = cp.receipt_count
+    return runs
+
+
+def note_text(cp: Checkpoint, seq: int) -> str:
+    """The text a checkpoint's note signs: the window, its 1-based position in the chain,
+    the checkpoint hash (which chains every earlier window) and the receipt seal. A window
+    with no receipt seal reads `-` for its digest, so the text holds no blank line, which
+    would end it for a reader that splits a note at its first blank line."""
+    return (
+        f"{NOTE_HEADER}\n{_epoch(cp.window_start)}\n{_epoch(cp.window_end)}\n{seq}\n"
+        f"{cp.checkpoint_hash}\n{cp.receipt_count}\n{cp.receipts_digest or '-'}\n"
+    )
+
+
+def note_body(note: str) -> str:
+    """The text of a signed note: everything before its first blank line, with the final
+    newline; '' for a note with no blank line."""
+    text, blank, _ = note.partition("\n\n")
+    return text + "\n" if blank else ""
+
+
+def positions(chain: Sequence[Checkpoint], first: int) -> list[int]:
+    """Each checkpoint's position in the chain (`note_text`'s `seq`), the first one's
+    being `first`: a window sealed twice holds one position."""
+    out: list[int] = []
+    seq, prev = first - 1, None
+    for cp in chain:
+        if cp.window_start != prev:
+            seq, prev = seq + 1, cp.window_start
+        out.append(seq)
+    return out
+
+
+def recomputes(cp: Checkpoint) -> bool:
+    """The checkpoint's stored hash is the one its fields give."""
+    return cp.checkpoint_hash == checkpoint_hash(
+        cp.window_start, cp.window_end, cp.row_count, cp.rows_digest, cp.prev_checkpoint_hash
+    )
+
+
+def covered_by_signature(
+    chain: Sequence[Checkpoint], signatures: Sequence[Signature]
+) -> list[bool]:
+    """For each checkpoint of `chain` (in order), whether a later one is signed ('ok') and
+    every link from this one to it holds: a later signature then vouches for its fields."""
+    out = [False] * len(chain)
+    reachable = bool(chain) and signatures[-1] == "ok"  # from the next checkpoint on
+    for i in range(len(chain) - 2, -1, -1):
+        nxt = chain[i + 1]
+        linked = nxt.prev_checkpoint_hash == chain[i].checkpoint_hash and recomputes(nxt)
+        out[i] = linked and reachable
+        reachable = signatures[i] == "ok" or out[i]
+    return out
+
+
+def expiry_due(through: datetime | None, latest: datetime | None, window_seconds: int) -> bool:
+    """Whether a stream's expired marker advances to `through`: at least a window past
+    the newest one written, so a pass writes at most one row per stream."""
+    if through is None:
+        return False
+    return latest is None or through >= latest + timedelta(seconds=window_seconds)
+
+
+def is_covered(window_end: datetime, through: datetime | None) -> bool:
+    """Whether a window lies inside its stream's expiry coverage."""
+    return through is not None and window_end <= through
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """What a recount says about one window. `state` is `verified`, `unsigned` or the
+    first break's kind; `removals` the lawful removals seen; `breaks` one entry per break
+    ({"window_start", "kind", "stream"}, with the counts of a stream break)."""
+
+    state: WindowState
+    removals: frozenset[Removal]
+    breaks: tuple[dict[str, Any], ...]
+
+
+def _stream_break(
+    sealed: tuple[int, str], observed: tuple[int, str], covered: bool
+) -> tuple[str | None, bool]:
+    """(break kind or None, expired) of one stream: more records than sealed is a late
+    insert; fewer a deletion, or lawful once retention covers the window; the same count
+    with another digest a modification."""
+    (sealed_n, sealed_d), (n, digest) = sealed, observed
+    if n > sealed_n:
+        return "late_insert", False
+    if n < sealed_n:
+        return (None, True) if covered else ("deletion", False)
+    if (digest or EMPTY_DIGEST) != sealed_d:
+        return "modification", False
+    return None, False
+
+
+def classify_window(
+    cp: Checkpoint,
+    audit_obs: tuple[int, str],
+    rcpt_obs: ReceiptObs | None,
+    coverage: Mapping[str, datetime | None],
+    signature: Signature,
+) -> Verdict:
+    """Classify a recounted window: each stream against its seal (the receipt stream only
+    when it was sealed and read), then its note. Outside expiry coverage the audit stream
+    is classified as `audit_checkpoints.classify` does, so builds that recount one window
+    agree. `unchecked` (the key history unreadable) leaves the window `verified`."""
+    ws = cp.window_start.isoformat()
+    breaks: list[dict[str, Any]] = []
+    removals: set[Removal] = set()
+    streams: list[tuple[str, tuple[int, str], tuple[int, str]]] = [
+        ("audit", (cp.row_count, cp.rows_digest), audit_obs)
+    ]
+    if cp.receipts_digest and rcpt_obs is not None:
+        observed = (rcpt_obs.count, rcpt_obs.digest)
+        streams.append(("receipts", (cp.receipt_count, cp.receipts_digest), observed))
+        if rcpt_obs.erased_seen > 0:
+            removals.add("erased")
+    for stream, sealed, observed in streams:
+        covered = is_covered(cp.window_end, coverage.get(stream))
+        kind, expired = _stream_break(sealed, observed, covered)
+        if expired:
+            removals.add("expired")
+        if kind is not None:
+            breaks.append(
+                {
+                    "window_start": ws,
+                    "kind": kind,
+                    "stream": stream,
+                    "sealed_count": sealed[0],
+                    "observed_count": observed[0],
+                }
+            )
+    if signature == "bad":
+        breaks.append({"window_start": ws, "kind": "signature", "stream": ""})
+    state: WindowState = (
+        breaks[0]["kind"] if breaks else "unsigned" if signature == "none" else "verified"
+    )
+    return Verdict(state, frozenset(removals), tuple(breaks))

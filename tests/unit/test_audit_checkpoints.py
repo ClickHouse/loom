@@ -94,11 +94,14 @@ def test_classify_names_deletion_modification_and_late_insert() -> None:
 
 
 class _CH:
-    """A log of (ts, row_hash) rows and a checkpoint table, answered in SQL shape."""
+    """A log of (ts, row_hash) rows and a checkpoint table, answered in SQL shape. No live
+    replica is listed, so the fleet reads as behind: the windows seal the audit rows
+    alone, unsigned."""
 
     def __init__(self, rows: list[tuple[datetime, str]]) -> None:
         self.rows = list(rows)
         self.checkpoints: list[dict[str, Any]] = []
+        self.markers: list[dict[str, Any]] = []
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None):
         params = params or {}
@@ -108,14 +111,27 @@ class _CH:
             ws, we = params["ws"], params["we"]
             hashes = [h for t, h in self.rows if ws <= t < we]
             return {"n": len(hashes), "digest": svc.rows_digest(hashes) if hashes else ""}
+        if "uniqExact(window_start)" in sql:
+            starts = {c["window_start"] for c in self.checkpoints}
+            return {"n": len([w for w in starts if w < params["ws"]])}
+        if "maxOrNullIf(window_end" in sql:
+            ends = [c["window_end"] for c in self.checkpoints]
+            return {
+                s: max((e for e in ends if e <= cut), default=None) for s, cut in params.items()
+            }
         raise AssertionError(sql)
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any):
+        if "FROM loom.instances" in sql or "FROM loom.audit_removal_markers" in sql:
+            return []
         assert "FROM loom.audit_checkpoints" in sql
         rows = sorted(self.checkpoints, key=lambda r: r["window_start"], reverse=True)
         return rows[: int((params or {}).get("lim") or 10)]
 
     async def insert(self, table: str, rows: list[dict[str, Any]], settings=None):
+        if table == "loom.audit_removal_markers":
+            self.markers.extend(rows)
+            return
         assert table == "loom.audit_checkpoints"
         self.checkpoints.extend(rows)
 
@@ -231,3 +247,150 @@ def test_settings_default_on_with_hourly_windows() -> None:
 
     assert settings.audit_checkpoint_window_seconds == 3600
     assert settings.audit_checkpoint_grace_seconds == 600
+
+
+def test_a_receipt_stream_break_is_reported_apart_from_the_audit_streams() -> None:
+    """An audit-stream break keeps the key earlier builds reported it under, so a
+    rolling upgrade does not report it again; the receipt stream's is its own."""
+    from server.insights.workers.audit_verifier import break_key
+
+    w = T0.isoformat()
+    audit = {"window_start": w, "kind": "deletion", "stream": "audit"}
+    assert break_key(audit) == f"deletion:{w}" == break_key({"window_start": w, "kind": "deletion"})
+    assert break_key({**audit, "stream": "receipts"}) == f"deletion:receipts:{w}"
+    assert break_key({"window_start": w, "kind": "signature", "stream": ""}) == f"signature:{w}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "tamper"), [("signature", True), ("chain", True), ("late_insert", False)]
+)
+async def test_run_pass_reports_a_bad_note_as_tamper(
+    monkeypatch: pytest.MonkeyPatch, kind: str, tamper: bool
+) -> None:
+    from server.insights.workers import audit_verifier as mod
+
+    emitted: list[str] = []
+
+    async def _emit(event_type: str, **kw: Any) -> str:
+        emitted.append(event_type)
+        return "h"
+
+    async def _none(*_: Any, **__: Any) -> Any:
+        return None
+
+    async def _empty(*_: Any, **__: Any) -> Any:
+        return []
+
+    async def _reported(*_: Any, **__: Any) -> set[str]:
+        return set()
+
+    async def _fake(cfg: Any, result: Any, **_: Any) -> None:
+        result.checkpoint_breaks.append({"window_start": "w", "kind": kind, "stream": ""})
+
+    monkeypatch.setattr(mod.audit, "emit_strict", _emit)
+    monkeypatch.setattr("server.settings.settings.storage_authority", "clickhouse")
+    monkeypatch.setattr("server.insights.store.audit.verify_page", _empty)
+    monkeypatch.setattr("server.insights.store.audit.latest_progress", _none)
+    monkeypatch.setattr("server.insights.store.audit.system_rows_since", _empty)
+    monkeypatch.setattr("server.insights.store.audit.reported_tamper_keys", _reported)
+    monkeypatch.setattr(mod, "run_checkpoints", _fake)
+    await mod.run_pass(_cfg())
+    assert ("audit.tamper_detected" in emitted) == tamper
+
+
+def _ed25519() -> tuple[Any, bytes]:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    private = Ed25519PrivateKey.from_private_bytes(b"\x05" * 32)
+    return private, private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+
+
+@pytest.mark.asyncio
+async def test_once_the_fleet_is_upgraded_windows_seal_receipts_and_are_signed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import base64
+    import struct
+
+    from server.auth import machines
+    from server.core import audit_keys
+    from server.insights.domain import audit_chain as chain
+    from server.insights.store import audit_markers
+    from server.insights.workers.audit_verifier import AuditVerifierResult, run_checkpoints
+
+    private, public = _ed25519()
+    obs = chain.ReceiptObs(2, "e" * 64)
+
+    async def _true(*_: Any, **__: Any) -> bool:
+        return True
+
+    async def _from(**_: Any) -> datetime:
+        return T0
+
+    async def _seal(*_: Any, **__: Any) -> chain.ReceiptObs:
+        return obs
+
+    async def _many(windows: Any, **_: Any) -> dict[datetime, chain.ReceiptObs]:
+        return {cp.window_start: obs for cp in windows}
+
+    async def _active() -> Any:
+        return audit_keys.AuditKey("kid1", public, T0, None)
+
+    async def _sign(body: str, *, kids: Any = None) -> str:
+        assert kids == ["kid1"]
+        sig = struct.pack(">I", audit_keys.key_hash(public)) + private.sign(body.encode())
+        return f"{body}\n— {audit_keys.KEY_NAME} {base64.b64encode(sig).decode()}\n"
+
+    async def _public_keys() -> list[tuple[str, str]]:
+        return [("kid1", audit_keys.vkey(public))]
+
+    monkeypatch.setattr(machines, "fleet_at", _true)
+    monkeypatch.setattr(audit_keys, "ready", _true)
+    monkeypatch.setattr(audit_keys, "active", _active)
+    monkeypatch.setattr(audit_keys, "sign_note", _sign)
+    monkeypatch.setattr(audit_keys, "public_keys", _public_keys)
+    monkeypatch.setattr(audit_markers, "receipts_from", _from)
+    monkeypatch.setattr(audit_markers, "receipt_seal", _seal)
+    monkeypatch.setattr(audit_markers, "receipt_stats_many", _many)
+    rows = [(T0 + timedelta(minutes=m), _hash(m)) for m in (1, 61, 125)]
+    ch = _CH(rows)
+    now = T0 + timedelta(hours=3, minutes=20)
+    first = AuditVerifierResult()
+    await run_checkpoints(_cfg(), first, ch=ch, now=now)
+    assert (first.windows_sealed, first.receipts_sealed) == (3, 6)
+    assert {(c["receipt_count"], c["receipts_digest"], c["key_id"]) for c in ch.checkpoints} == {
+        (2, "e" * 64, "kid1")
+    }
+    assert all(c["note"].startswith(chain.NOTE_HEADER) for c in ch.checkpoints)
+    again = AuditVerifierResult()
+    await run_checkpoints(_cfg(), again, ch=ch, now=now)
+    assert (again.windows_verified, again.windows_unsigned, again.checkpoint_breaks) == (3, 0, [])
+    # a note moved onto another window no longer verifies
+    ch.checkpoints[1]["note"] = ch.checkpoints[0]["note"]
+    moved = AuditVerifierResult()
+    await run_checkpoints(_cfg(), moved, ch=ch, now=now)
+    assert [b["kind"] for b in moved.checkpoint_breaks] == ["signature"]
+
+
+@pytest.mark.asyncio
+async def test_while_the_fleet_is_mixed_windows_seal_as_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import audit_keys
+    from server.insights.workers.audit_verifier import AuditVerifierResult, run_checkpoints
+
+    async def _never(*_: Any, **__: Any) -> Any:
+        raise AssertionError("not asked while an older build serves")
+
+    monkeypatch.setattr(audit_keys, "ready", _never)
+    monkeypatch.setattr(audit_keys, "active", _never)
+    ch = _CH([(T0 + timedelta(minutes=1), _hash(1))])
+    res = AuditVerifierResult()
+    await run_checkpoints(_cfg(), res, ch=ch, now=T0 + timedelta(hours=1, minutes=20))
+    assert res.windows_sealed == 1 and res.receipts_sealed == 0
+    assert (ch.checkpoints[0]["receipts_digest"], ch.checkpoints[0]["note"]) == ("", "")
+    again = AuditVerifierResult()
+    await run_checkpoints(_cfg(), again, ch=ch, now=T0 + timedelta(hours=1, minutes=20))
+    assert (again.windows_verified, again.windows_unsigned, again.checkpoint_breaks) == (1, 1, [])

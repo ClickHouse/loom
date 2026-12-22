@@ -18,9 +18,11 @@ again after `audit_verifier_behind_interval_seconds`.
 
 Second leg: checkpoints over closed windows. It seals windows whose end is past the
 grace period — row count plus an order-independent digest of their row hashes, chained
-to the previous checkpoint — and recounts the most recent sealed windows. A recount
-that comes up short is a deletion, which no per-row hash can show; one above the rows
-the walk verified in that window queues it to be verified again.
+to the previous checkpoint, the window's read receipts as a count and digest, and a
+signed note (insights/domain/audit_chain.py) — and recounts the most recent sealed
+windows. A recount that comes up short is a deletion, which no per-row hash can show,
+unless removal markers make it lawful; one above the rows the walk verified in that
+window queues it to be verified again.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ import asyncio
 import json
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -37,7 +39,7 @@ from server.core import pg
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
 from server.insights.domain import audit_verify as verify
-from server.observability import audit
+from server.observability import audit, metrics
 from server.observability.audit import row_matches_hash
 from server.settings import settings
 from server.workers import pass_context
@@ -81,12 +83,18 @@ class AuditVerifierResult:
     saved: bool = False
     # Breaks this pass found that no earlier tamper row reported.
     new_breaks: int = 0
-    # Checkpoint findings: {"window_start", "kind", ...}. 'deletion' and
-    # 'modification' are tamper evidence; 'late_insert' is reported but is
-    # not by itself tampering (a backfill or a very late async insert).
+    # Checkpoint findings: {"window_start", "kind", ...}, with "stream" naming the audit
+    # rows or the read receipts. 'deletion', 'modification', 'chain' and 'signature' are
+    # tamper evidence; 'late_insert' is reported but is not by itself tampering (a
+    # backfill or a very late async insert).
     checkpoint_breaks: list[dict[str, Any]] = field(default_factory=list)
     # The rows the checkpoint leg counted in each sealed window it recounted, by start.
     recounts: dict[int, int] = field(default_factory=dict)
+    # Recounted windows with no signed note, signed notes left unchecked because the
+    # audit key's history could not be read, and the read receipts sealed this pass.
+    windows_unsigned: int = 0
+    notes_unchecked: int = 0
+    receipts_sealed: int = 0
     # Start of the oldest window the walk verified rows of.
     oldest_verified: int | None = None
 
@@ -109,32 +117,43 @@ def _epoch(ts: datetime) -> float:
 async def run_checkpoints(
     cfg: AuditVerifierConfig, result: AuditVerifierResult, *, ch: Any = None, now: Any = None
 ) -> None:
-    """Seal closed windows, then recount the recent sealed ones. Fail-open:
-    a checkpoint error never blocks the per-row leg (logged, counted)."""
+    """Recount the recent sealed windows, then seal the windows closed since. Fail-open:
+    a checkpoint error never blocks the per-row leg (logged, counted).
+
+    Once every live process runs the chain's migration, no build that deletes receipts
+    without marking them is left: a window from the receipt stream's start then seals its
+    receipts too, and, with the audit key loaded, carries a signed note. Each pass also
+    advances the expiry coverage of both streams (`audit_markers.write_expired`)."""
+    from server.auth import machines
+    from server.core import audit_keys
+    from server.core.ch import get_client
+    from server.insights.app import audit_chain as chain_app
+    from server.insights.domain import audit_chain as chain_mod
     from server.insights.domain import audit_checkpoints as svc
     from server.insights.store import audit as audit_repo
+    from server.insights.store import audit_markers
 
     now = (now or datetime.now(UTC)).replace(tzinfo=None)
     kw = {"ch": ch} if ch is not None else {}
+    fleet = await machines.fleet_at(ch or get_client(), chain_mod.AUDIT_CHAIN_MIGRATION)
+    signing = fleet and await audit_keys.ready()
+    receipts_from = await audit_markers.receipts_from(**kw) if fleet else None
     chain = await audit_repo.latest_checkpoints(max(cfg.verify_windows, 1), **kw)
+    coverage = await audit_markers.expiry_coverage(**kw)
+    keys = await chain_app.public_keys() if any(cp.note for cp in chain) else {}
     # --- verify what is already sealed -----------------------------------
     for brk in svc.chain_breaks(chain):
         result.checkpoint_breaks.append({**brk, "kind": "chain"})
-    for cp in chain:
-        n, digest = await audit_repo.window_stats(cp.window_start, cp.window_end, **kw)
+    first = await audit_repo.chain_position(chain[0].window_start, **kw) if chain else 1
+    recounted = await chain_app.recount(chain, first, keys, coverage, **kw)
+    for r in recounted:
         result.windows_verified += 1
-        result.recounts[int(_epoch(cp.window_start))] = n
-        kind = svc.classify(cp, n, digest)
-        if kind:
-            result.checkpoint_breaks.append(
-                {
-                    "window_start": cp.window_start.isoformat(),
-                    "kind": kind,
-                    "sealed_count": cp.row_count,
-                    "observed_count": n,
-                }
-            )
+        result.recounts[int(_epoch(r.cp.window_start))] = r.audit_count
+        result.windows_unsigned += r.verdict.state == "unsigned"
+        result.notes_unchecked += bool(r.cp.note) and keys is None
+        result.checkpoint_breaks.extend(r.verdict.breaks)
     # --- seal what has closed since ---------------------------------------
+    seq = recounted[-1].seq + 1 if recounted else 1
     last_end = chain[-1].window_end if chain else None
     prev_hash = chain[-1].checkpoint_hash if chain else ""
     first_ts = None if chain else await audit_repo.earliest_audit_ts(**kw)
@@ -148,6 +167,12 @@ async def run_checkpoints(
     ):
         n, digest = await audit_repo.window_stats(ws, we, **kw)
         cp = svc.seal(ws, we, n, digest, prev_hash)
+        if receipts_from is not None and ws >= receipts_from:
+            receipts = await audit_markers.receipt_seal(ws, we, **kw)
+            cp = replace(cp, receipt_count=receipts.count, receipts_digest=receipts.digest)
+            result.receipts_sealed += receipts.count
+        if signing:
+            cp = await chain_app.sign(cp, seq)
         await audit_repo.insert_checkpoint(
             {
                 "window_start": cp.window_start,
@@ -156,20 +181,26 @@ async def run_checkpoints(
                 "rows_digest": cp.rows_digest,
                 "prev_checkpoint_hash": cp.prev_checkpoint_hash,
                 "checkpoint_hash": cp.checkpoint_hash,
+                "receipt_count": cp.receipt_count,
+                "receipts_digest": cp.receipts_digest,
+                "note": cp.note,
+                "key_id": cp.key_id,
                 "created_at": now,
             },
             **kw,
         )
-        prev_hash = cp.checkpoint_hash
+        prev_hash, seq = cp.checkpoint_hash, seq + 1
         result.windows_sealed += 1
+    await audit_markers.write_expired(now, cfg.window_seconds, coverage, **kw)
 
 
 def break_key(b: dict[str, Any]) -> str:
     """A break's identity: a row break by the row (its ts, request_id and
     the stored hash, which a second edit changes), a checkpoint break by its
-    kind and window."""
+    kind and window, and the receipt stream's by its stream too."""
     if "kind" in b:
-        return f"{b['kind']}:{b.get('window_start', '')}"
+        stream = "receipts:" if b.get("stream") == "receipts" else ""
+        return f"{b['kind']}:{stream}{b.get('window_start', '')}"
     return f"row:{b['ts']}:{b['request_id']}:{b.get('row_hash', '')}"
 
 
@@ -268,7 +299,7 @@ async def _report_new_breaks(
     repeats."""
     from server.insights.store import audit as audit_repo
 
-    tamper_kinds = ("deletion", "modification", "chain")
+    tamper_kinds = ("deletion", "modification", "chain", "signature")
     tamper = [b for b in result.checkpoint_breaks if b.get("kind") in tamper_kinds]
     found = result.breaks + tamper
     if not found:
@@ -434,7 +465,13 @@ async def run_pass(
             "checkpoint_breaks": len(result.checkpoint_breaks),
             "new_breaks": result.new_breaks,
             "behind": result.behind,
+            "windows_unsigned": result.windows_unsigned,
+            "notes_unchecked": result.notes_unchecked,
+            "receipts_sealed": result.receipts_sealed,
         }
+    metrics.record_audit_chain(
+        windows_unsigned=result.windows_unsigned, receipts_sealed=result.receipts_sealed
+    )
 
     if result.breaks:
         log.warning(

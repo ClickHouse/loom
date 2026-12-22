@@ -14890,6 +14890,27 @@ in ClickHouse as before.
      and `tests/unit/test_steps_living_documents.py` check N's side; the
      mixed-version gate does not check this rule.
 
+656. **Receipt seals, removal markers and signed checkpoints**
+     (`335_audit_chain_receipts.sql`, four columns with defaults on
+     `loom.audit_checkpoints` and a new table; `audit_chain.AUDIT_CHAIN_MIGRATION`): N
+     writes a removal marker into `loom.audit_removal_markers` before every read receipt
+     it deletes, and N-1 deletes receipts without one. So N seals a window's read receipts
+     (`receipt_count`, `receipts_digest`) only once `machines.fleet_at` says every live
+     process runs migration 335, and only for windows that start after the migration was
+     applied; with the gate closed, or the fleet read failing, it seals the audit rows
+     alone, as N-1 does. N signs a checkpoint's note with the audit key under the same
+     gate. `checkpoint_hash` is unchanged, so N-1's recount reads N's checkpoints as it
+     reads its own, and N reads a checkpoint N-1 sealed as one without a receipt seal or a
+     note (`unsigned`), never as a break. N-1 neither reads nor erases the markers table,
+     which holds no org, person or content. N replaces the `dev/verify_audit_chain.py`
+     script with `loom compliance verify-chain`. A rollback to N-1 leaves the sealed
+     windows checkable, but every receipt N-1 then deletes from a sealed window has no
+     marker, so a recount by N, or `loom compliance verify-chain`, reports that window's
+     receipt stream as a `deletion` until it ages out of the recount; an erasure run under
+     N-1 is the cause to look for. `tests/unit/test_audit_chain.py` checks the record hash,
+     the note and the verdicts, `tests/unit/test_audit_chain_markers.py` that every
+     receipt delete marks first; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

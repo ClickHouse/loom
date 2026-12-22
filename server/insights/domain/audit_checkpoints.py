@@ -34,6 +34,14 @@ class Checkpoint:
     rows_digest: str
     prev_checkpoint_hash: str
     checkpoint_hash: str
+    # The read-receipt stream of the window (`audit_chain`): its record count and digest,
+    # '' when the stream was not sealed. Outside `checkpoint_hash`, which keeps its formula
+    # for the previous build; the signed note covers both.
+    receipt_count: int = 0
+    receipts_digest: str = ""
+    # The signed note over the checkpoint and the key that signed it; '' when unsigned.
+    note: str = ""
+    key_id: str = ""
 
 
 def floor_window(ts: datetime, window_seconds: int) -> datetime:

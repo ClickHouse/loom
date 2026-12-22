@@ -37,7 +37,7 @@ class _StubCH:
         # count=0 also stands for "no Keeper": the claims table is absent.
         return {"n": self.count, "engine": "KeeperMap" if self.count else ""}
 
-    async def execute(self, sql, params=None):
+    async def execute(self, sql, params=None, settings=None):
         self.commands.append((sql, params or {}))
 
     async def query_all(self, sql, params=None):
@@ -48,6 +48,25 @@ def _tables(ch: _StubCH) -> list[str]:
     """The table each `ALTER TABLE` or lightweight `DELETE FROM` names, in order."""
     words = [" ".join(sql.split()).split() for sql, _ in ch.commands]
     return [w[2] for w in words if w[:2] in (["ALTER", "TABLE"], ["DELETE", "FROM"])]
+
+
+def _receipt_deletes(ch: _StubCH) -> list[tuple[str, dict[str, Any]]]:
+    """The receipt deletes, each checked to follow the removal marker insert that reads
+    the same table under the same predicate and values."""
+    marker = "INSERT INTO loom.audit_removal_markers"
+    assert len(ch.commands) % 2 == 0
+    deletes = []
+    for (mark_sql, mark_params), (sql, params) in zip(
+        ch.commands[::2], ch.commands[1::2], strict=True
+    ):
+        assert mark_sql.lstrip().startswith(marker), mark_sql
+        tag = erasure_mutations._MUTATION_TAG_PARAM
+        where = " ".join(sql.split()).split(" WHERE ", 1)[1]
+        where = where.split(f" AND ({{{tag}:String}}")[0].split(" SETTINGS ")[0]
+        assert f"WHERE {where} AND ts >= (" in " ".join(mark_sql.split())
+        assert {k: v for k, v in params.items() if k != tag}.items() <= mark_params.items()
+        deletes.append((sql, params))
+    return deletes
 
 
 def test_conversations_step_deletes_three_tables() -> None:
@@ -406,7 +425,7 @@ def test_a_namespaces_bounded_step_leaves_the_receipts_from_the_census_second_on
         run = ledger_steps.delete_read_receipts_by_namespace("o", namespace, ch=ch, **bound)
         assert asyncio.run(run) == 6
         assert _tables(ch) == list(ledger_steps.RECEIPT_TABLES)
-        (sql, params), (private_sql, private_params) = ch.commands
+        (sql, params), (private_sql, private_params) = _receipt_deletes(ch)
         tag = erasure_mutations._MUTATION_TAG_PARAM
         assert {k: v for k, v in private_params.items() if k != tag} == {
             k: v for k, v in params.items() if k != tag
@@ -622,7 +641,7 @@ def test_a_namespaces_read_receipts_leave_by_a_lightweight_delete_in_every_mode(
     ch = _StubCH(count=3)
     assert asyncio.run(ledger_steps.delete_read_receipts_by_namespace("o", ["a", "b"], ch=ch)) == 6
     assert _tables(ch) == list(ledger_steps.RECEIPT_TABLES)
-    for sql, params in ch.commands:
+    for sql, params in _receipt_deletes(ch):
         assert sql.lstrip().startswith("DELETE FROM loom.read_receipts")
         assert "(org = {org:String} AND namespace IN {ns:Array(String)})" in sql
         assert (params["org"], params["ns"]) == ("o", ["a", "b"])

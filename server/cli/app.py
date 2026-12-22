@@ -13,6 +13,7 @@ from server.cli._apply import add_apply_flags
 from server.cli.access import _add_mint_token_parser, _add_revoke_token_parser, _cmd_claim_release
 from server.cli.authority_migrate import add_parser as _add_authority_parser
 from server.cli.cell import _add_cell_parser
+from server.cli.compliance_chain import add_parser as _add_compliance_parser
 from server.cli.dispatch import run_parsed
 from server.cli.doctor import (
     _DOCTOR_HELP,
@@ -327,6 +328,7 @@ def _add_sso_parsers(sub: Any) -> None:
 # client and operator commands follow.
 _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
     add_login_parsers,
+    _add_compliance_parser,
     _add_module_parsers,
     _add_reembed_parser,
     *_SPLIT_PARSERS,
@@ -362,6 +364,15 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
 
 def main(argv: list[str] | None = None) -> int:
     raw = sys.argv[1:] if argv is None else argv
+    if raw[:2] == ["compliance", "verify-chain"]:
+        # Routed before the SDK's names, which may come to hold `compliance`: this command
+        # reads the server's ClickHouse, so it takes the checkout's .env as every server
+        # command does.
+        from server.cli import compliance_chain
+        from server.cli._entrypoint import _load_dotenv_like_the_container
+
+        _load_dotenv_like_the_container()
+        return compliance_chain.main(raw[2:])
     if raw and raw[0] in SDK_COMMANDS:
         # Before the checkout's .env, which describes the server and would
         # otherwise override the user's own session (LOOM_API_KEY, LOOM_BASE_URL).

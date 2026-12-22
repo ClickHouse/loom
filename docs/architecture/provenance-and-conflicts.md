@@ -29,9 +29,9 @@ Loom keeps an append-only version mirror alongside live heads so callers can ins
 
 - **Bi-temporal reads.** `memory.get`, `memory.history`, and `memory.search` accept `known_as_of` (record time) and `as_of` (world or valid time). Past-time responses include explicit `verdict` and `coverage` blocks so retention boundaries and compaction gaps are reported honestly instead of being silently omitted.
 - **Decision provenance and lineage.** Decisions carry server-verified transport provenance (`answered_via` and `run_id`). Decisions mined from knowledge documents or pull requests record the source document revision, section, and exact verified quotes in `loom.decision_sources`, paired with an ordered review log (confirm, correct, withdraw, reopen).
-- **Tamper-evident audit chain.** Audit rows are hash-chained and can be verified offline with `dev/verify_audit_chain.py`.
+- **Tamper-evident audit chain.** Audit rows carry their own hashes, signed checkpoints chain the windows they fall in, and `loom compliance verify-chain` checks both with database access.
 
-Source entry points: `server/memory/app/provenance.py`, `server/memory/domain/decision_provenance.py`, `server/memory/app/digest_chain.py`, and `dev/verify_audit_chain.py`. See [history and provenance](../features/memory/history-and-provenance.md), [past-time reads](../features/memory/past-time-reads.md), and [audit](../features/observability/audit.md).
+Source entry points: `server/memory/app/provenance.py`, `server/memory/domain/decision_provenance.py`, `server/memory/app/digest_chain.py`, and `server/cli/compliance_chain.py`. See [history and provenance](../features/memory/history-and-provenance.md), [past-time reads](../features/memory/past-time-reads.md), and [audit](../features/observability/audit.md).
 
 ## Divergent Git histories
 
@@ -63,7 +63,7 @@ Every behaviour on this page is covered by unit or integration tests in the repo
 
 - **Invalidated assumptions and upstream notes:** `tests/integration/test_upstream_notes.py`, `tests/integration/test_upstream_worklist.py`, `tests/unit/test_upstream_state_changes.py`, `tests/integration/test_decision_supersedes_live.py`, `tests/integration/test_link_suggestions.py`, `tests/integration/test_conflict_resolver_ch.py`.
 - **Transitive decision dependencies and cascades:** `tests/integration/test_decision_depends_on.py`, `tests/integration/test_memory_chain.py`, `tests/integration/test_decision_cascade.py`, `tests/integration/test_upstream_notes.py`.
-- **Bi-temporal reads, decision provenance, and audit chain:** `tests/integration/test_past_time_get.py`, `tests/integration/test_past_time_search.py`, `tests/integration/test_past_time_scenarios.py`, `tests/integration/test_decision_provenance.py`, `tests/integration/test_decision_lineage.py`, `tests/integration/test_decision_origin.py`, `tests/integration/test_decision_review.py`, `tests/integration/test_verify_audit_chain.py`.
+- **Bi-temporal reads, decision provenance, and audit chain:** `tests/integration/test_past_time_get.py`, `tests/integration/test_past_time_search.py`, `tests/integration/test_past_time_scenarios.py`, `tests/integration/test_decision_provenance.py`, `tests/integration/test_decision_lineage.py`, `tests/integration/test_decision_origin.py`, `tests/integration/test_decision_review.py`, `tests/unit/test_audit_chain.py`, `tests/unit/test_compliance_verify_chain_cli.py`.
 - **Divergent Git histories and branch freshness:** `tests/integration/test_memory_code_links.py`, `tests/unit/test_memory_code_links.py`, `tests/unit/test_code_release_branches.py`, `tests/integration/test_code_branch_diff.py`, `tests/unit/test_code_at_commit.py`.
 - **Multi-agent leases, overlap warnings, CAS, and conflicts:** `tests/integration/test_tasks_pg.py`, `tests/integration/test_run_intent.py`, `tests/integration/test_plugin_overlap.py`, `tests/integration/test_memory_precondition.py`, `tests/integration/test_memory_conflicts.py`, `tests/integration/test_definition_disputes.py`.
 

@@ -1,0 +1,296 @@
+"""`loom compliance verify-chain`: check the audit checkpoint chain with database access.
+
+For every checkpoint of the range it recounts both streams as the audit verifier does
+(the audit rows, and the read receipts with their erased markers), checks the note under
+the audit key's history and the links between checkpoints, and recomputes each audit
+row's hash, which a rewrite that kept its stored hash would otherwise pass. It prints one
+state per window and never a row count, digest, org, namespace or person. An unsigned
+window is `covered` once a later signed checkpoint chains over it.
+
+Exit codes: 0 every window verified, unsigned or covered; 1 a break, the first named on
+stderr; 2 unreadable input (bad arguments, no database, a failed query, an unreadable key
+history).
+
+`server.cli.app.main` routes `loom compliance verify-chain` here before the SDK's
+commands, so the route holds if the SDK comes to name `compliance` too.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from bisect import bisect_right
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from typing import Any, Final, get_args
+
+from server.core.datetimes import to_naive_utc
+from server.core.repo_base import _CHClient
+from server.insights.domain import audit_chain as chain
+from server.insights.domain.audit_checkpoints import Checkpoint, chain_breaks
+
+# not a setting: a week of hourly windows checks in minutes
+DEFAULT_DAYS: Final = 7
+# not a setting: the windows read past the range for a signed checkpoint that covers an
+# unsigned one in it
+COVER_LOOKAHEAD: Final = 10_000
+NEWEST_CHECKPOINT_NOTE: Final = (
+    "Deleting the newest checkpoints is detectable only against an earlier report of this command."
+)
+HELP: Final = "Check the audit checkpoint chain with database access (verify-chain)."
+VERIFY_HELP: Final = (
+    "Recount every audit checkpoint window of a range (the audit rows and the read "
+    "receipts), check each signed note and link, and recompute every audit row's hash; "
+    "one state per window, never a count or digest. Exit 0 when every window is verified, "
+    "unsigned or covered, 1 on a break, 2 when the chain cannot be read."
+)
+_READS: Final = "reads the audit chain of every org"
+
+
+class KeyHistoryUnreadable(RuntimeError):
+    """The audit key's public history could not be read: no note can be checked."""
+
+
+@dataclass(frozen=True)
+class WindowReport:
+    start: datetime
+    end: datetime
+    state: chain.WindowState
+    stream: str = ""
+    lawful: tuple[str, ...] = ()
+
+    @property
+    def broken(self) -> bool:
+        return self.state in chain.BREAK_STATES
+
+
+def add_arguments(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--from",
+        dest="start",
+        metavar="DATE",
+        help=f"First window, a date (its 00:00Z) or an ISO time (default: --to less "
+        f"{DEFAULT_DAYS} days)",
+    )
+    p.add_argument(
+        "--to",
+        dest="end",
+        metavar="DATE",
+        help="End of the range, a date (through its whole day) or an ISO time (default: now)",
+    )
+    p.add_argument("--all", action="store_true", help="Print every window, verified ones included")
+    p.add_argument("--json", action="store_true", help="Print one JSON object")
+    p.set_defaults(func=_cmd_verify_chain)
+
+
+def add_parser(sub: Any) -> None:
+    """The server's `compliance` family: `verify-chain`."""
+    p = sub.add_parser("compliance", help=HELP, description=HELP)
+    family = p.add_subparsers(dest="subcommand", required=True, metavar="SUBCOMMAND")
+    add_arguments(family.add_parser("verify-chain", help=VERIFY_HELP, description=VERIFY_HELP))
+
+
+def main(argv: list[str]) -> int:
+    """`loom compliance verify-chain <argv>`, run as `loom` runs a parsed command."""
+    from server.cli.dispatch import run_parsed
+
+    p = argparse.ArgumentParser(prog="loom compliance verify-chain", description=VERIFY_HELP)
+    add_arguments(p)
+    args = p.parse_args(argv)
+    args.cmd, args.subcommand = "compliance", "verify-chain"
+    return run_parsed(args)
+
+
+def _bound(text: str, *, end: bool) -> datetime:
+    """A date's 00:00Z (the next day's for an end, so the day is covered), or an ISO time
+    (UTC when it names no zone), as naive UTC."""
+    try:
+        day = date.fromisoformat(text)
+    except ValueError:
+        return to_naive_utc(datetime.fromisoformat(text.replace("Z", "+00:00")))
+    return datetime.combine(day + timedelta(days=1 if end else 0), datetime.min.time())
+
+
+def resolve_range(start: str | None, end: str | None, now: datetime) -> tuple[datetime, datetime]:
+    """The range the arguments name: `--to` defaults to `now`, `--from` to `DEFAULT_DAYS`
+    before it. ValueError for text that is no date or time, or an empty range."""
+    stop = _bound(end, end=True) if end else to_naive_utc(now).replace(microsecond=0)
+    first = _bound(start, end=False) if start else stop - timedelta(days=DEFAULT_DAYS)
+    if first >= stop:
+        raise ValueError("--from must be before --to")
+    return first, stop
+
+
+async def _modified(checkpoints: Sequence[Checkpoint], ch: _CHClient) -> set[datetime]:
+    """The starts of the windows holding an audit row whose content no longer matches its
+    stored hash: the audit verifier's walk over the range, in sort-key pages."""
+    from server.insights.store import audit as audit_repo
+    from server.insights.workers.audit_verifier import VERIFY_PAGE_ROWS, _epoch, _row_key
+    from server.observability.audit import row_matches_hash
+
+    starts = [cp.window_start for cp in checkpoints]
+    span = (int(_epoch(starts[0])), int(_epoch(checkpoints[-1].window_end)))
+    out: set[datetime] = set()
+    after = None
+    while True:
+        page = await audit_repo.verify_page(span, after=after, limit=VERIFY_PAGE_ROWS, ch=ch)
+        for row in page:
+            if row_matches_hash(row):
+                continue
+            ts = to_naive_utc(row["ts"])
+            i = bisect_right(starts, ts) - 1
+            if i >= 0 and ts < checkpoints[i].window_end:
+                out.add(starts[i])
+        if len(page) < VERIFY_PAGE_ROWS:
+            return out
+        after = _row_key(page[-1])
+
+
+async def _ahead_signatures(
+    end: datetime, next_seq: int, keys: dict[str, str], ch: _CHClient
+) -> tuple[list[Checkpoint], list[chain.Signature]]:
+    """The checkpoints after the range up to the first signed one, at most
+    `COVER_LOOKAHEAD`, with their signature states."""
+    from server.insights.app.audit_chain import signature
+    from server.insights.store import audit as audit_repo
+
+    ahead = await audit_repo.checkpoints_between(end, None, limit=COVER_LOOKAHEAD, ch=ch)
+    sigs: list[chain.Signature] = []
+    for cp, seq in zip(ahead, chain.positions(ahead, next_seq), strict=True):
+        sigs.append(signature(cp, seq, keys))
+        if sigs[-1] == "ok":
+            break
+    return ahead[: len(sigs)], sigs
+
+
+async def check(start: datetime, end: datetime, ch: _CHClient) -> list[WindowReport]:
+    """One report per checkpoint whose window starts in [start, end)."""
+    from server.insights.app import audit_chain as chain_app
+    from server.insights.store import audit as audit_repo
+    from server.insights.store import audit_markers
+
+    checkpoints = await audit_repo.checkpoints_between(start, end, ch=ch)
+    if not checkpoints:
+        return []
+    keys = await chain_app.public_keys()
+    if keys is None:
+        raise KeyHistoryUnreadable("the audit key history could not be read")
+    before = await audit_repo.latest_checkpoints(1, before=checkpoints[0].window_start, ch=ch)
+    coverage = await audit_markers.expiry_coverage(ch=ch)
+    first = await audit_repo.chain_position(checkpoints[0].window_start, ch=ch)
+    recounted = await chain_app.recount(checkpoints, first, keys, coverage, ch=ch)
+    sigs = [r.signature for r in recounted]
+    covered = [False] * len(checkpoints)
+    if any(r.verdict.state == "unsigned" for r in recounted):
+        ahead, ahead_sigs = await _ahead_signatures(end, recounted[-1].seq + 1, keys, ch)
+        covered = chain.covered_by_signature([*checkpoints, *ahead], [*sigs, *ahead_sigs])[
+            : len(checkpoints)
+        ]
+    links = {b["window_start"] for b in chain_breaks([*before, *checkpoints])}
+    modified = await _modified(checkpoints, ch)
+    out = []
+    for r, is_covered in zip(recounted, covered, strict=True):
+        cp, verdict = r.cp, r.verdict
+        found = [(b["kind"], b["stream"]) for b in verdict.breaks if b["kind"] != "signature"]
+        if cp.window_start in modified:
+            found.append(("modification", "audit"))
+        if cp.window_start.isoformat() in links:
+            found.append(("chain", ""))
+        if r.signature == "bad":
+            found.append(("signature", ""))
+        if found:
+            out.append(WindowReport(cp.window_start, cp.window_end, *found[0]))
+            continue
+        state: chain.WindowState = (
+            "covered" if verdict.state == "unsigned" and is_covered else verdict.state
+        )
+        out.append(
+            WindowReport(
+                cp.window_start, cp.window_end, state, lawful=tuple(sorted(verdict.removals))
+            )
+        )
+    return out
+
+
+def _iso(t: datetime) -> str:
+    return t.replace(tzinfo=None).isoformat() + "Z"
+
+
+def _line(w: WindowReport) -> str:
+    detail = w.stream if w.broken else ", ".join(w.lawful)
+    return f"{_iso(w.start)}..{_iso(w.end)} {w.state}" + (f" ({detail})" if detail else "")
+
+
+def _tally(windows: Sequence[WindowReport]) -> dict[str, int]:
+    counts = Counter(w.state for w in windows)
+    return {s: counts[s] for s in get_args(chain.WindowState) if counts[s]}
+
+
+def render(
+    start: datetime,
+    end: datetime,
+    windows: Sequence[WindowReport],
+    *,
+    show_all: bool,
+    as_json: bool,
+) -> str:
+    """The report: the range, the windows (only those not verified, unless `show_all`),
+    the tally of every window and the newest-checkpoint note."""
+    shown = [w for w in windows if show_all or w.state != "verified"]
+    tally = _tally(windows)
+    first = next((w for w in windows if w.broken), None)
+    if as_json:
+        return json.dumps(
+            {
+                "from": _iso(start),
+                "to": _iso(end),
+                "windows": [
+                    {
+                        "start": _iso(w.start),
+                        "end": _iso(w.end),
+                        "state": w.state,
+                        "stream": w.stream,
+                        "lawful": list(w.lawful),
+                    }
+                    for w in shown
+                ],
+                "tally": tally,
+                "first_break": None
+                if first is None
+                else {"start": _iso(first.start), "state": first.state, "stream": first.stream},
+                "newest_checkpoint_note": NEWEST_CHECKPOINT_NOTE,
+            }
+        )
+    counts = ", ".join(f"{n} {s}" for s, n in tally.items())
+    return "\n".join(
+        [
+            f"Checked {_iso(start)}..{_iso(end)}",
+            *(_line(w) for w in shown),
+            f"{len(windows)} windows" + (f": {counts}" if counts else ""),
+            NEWEST_CHECKPOINT_NOTE,
+        ]
+    )
+
+
+def _cmd_verify_chain(args: argparse.Namespace) -> int:
+    from server.cli._ch import reads, run_connected
+
+    try:
+        start, end = resolve_range(args.start, args.end, datetime.now(UTC))
+    except ValueError as e:
+        print(f"  ✗ {e}", file=sys.stderr)
+        return 2
+    try:
+        windows = run_connected(lambda ch: check(start, end, ch), org_free=reads(_READS))
+    except (Exception, SystemExit) as e:  # noqa: BLE001 — an unread chain is exit 2, never a verdict
+        print(f"  ✗ the audit chain could not be read: {e or type(e).__name__}", file=sys.stderr)
+        return 2
+    print(render(start, end, windows, show_all=args.all, as_json=args.json))
+    first = next((w for w in windows if w.broken), None)
+    if first is None:
+        return 0
+    print(f"  ✗ first break: {_line(first)}", file=sys.stderr)
+    return 1

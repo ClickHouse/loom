@@ -665,6 +665,21 @@ def namespaces_of(namespace: str | Sequence[str]) -> list[str]:
     return [namespace] if isinstance(namespace, str) else [str(x) for x in namespace]
 
 
+def scoped_where(table: str, where: str, params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """`where` and `params` as a step's statement on `table` runs them: a list of namespaces
+    in `ns` is the same predicate, once, over every namespace of the scope (one mutation
+    per table for the whole list instead of one saga per namespace), and the block's
+    legal-hold filter (`doc_filter_sql`) is appended."""
+    if isinstance(params.get("ns"), (list, tuple)):
+        where = ns_list_predicate(where)
+        params = {**params, "ns": [str(x) for x in params["ns"]]}
+    held_sql, held_params = doc_filter_sql(table)
+    if held_sql:
+        where = f"({where}){held_sql}"
+        params = {**params, **held_params}
+    return where, params
+
+
 async def count_then_mutate(
     table: str,
     *,
@@ -685,18 +700,8 @@ async def count_then_mutate(
     WHEREs carry the legal-hold filter of the block (`doc_filter_sql`).
     """
     ch = ch or _default_client()
-    # A list of namespaces in `ns`: the same predicate, once, over every
-    # namespace of the scope — one mutation per table for the whole list
-    # instead of one saga per namespace.
-    if isinstance(params.get("ns"), (list, tuple)):
-        count_where = ns_list_predicate(count_where)
-        mutation_where = ns_list_predicate(mutation_where)
-        params = {**params, "ns": [str(x) for x in params["ns"]]}
-    held_sql, held_params = doc_filter_sql(table)
-    if held_sql:
-        count_where = f"({count_where}){held_sql}"
-        mutation_where = f"({mutation_where}){held_sql}"
-        params = {**params, **held_params}
+    count_where, _ = scoped_where(table, count_where, params)
+    mutation_where, params = scoped_where(table, mutation_where, params)
     final_clause = "FINAL" if final else ""
     row = await ch.query_one(
         f"""

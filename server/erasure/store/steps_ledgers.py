@@ -25,6 +25,7 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.person_hash import hash_prefix
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store import mutations as erasure_mutations
+from server.erasure.store import removal_markers
 from server.erasure.store.census import _count_deadline
 from server.erasure.store.mutations import (
     count_then_mutate,
@@ -477,10 +478,27 @@ async def delete_memory_exposures_by_user(
 # runs both steps unbounded; a re-verify of a completed erasure runs them bounded, so a
 # receipt written after the erasure stays, and its count reads the same predicate. Each
 # step covers both stores: the ordinary one and the private one, which holds the receipts
-# of mirrored and reserved items and of reads made while diagnostics were private. The
-# erasure store may not import the memory store: the names are literals, which a unit test
-# ties to `read_receipts.TABLE` and `read_receipts.PRIVATE_TABLE`.
+# of mirrored and reserved items and of reads made while diagnostics were private. Every
+# delete writes the audit chain's erased markers first (`_delete_receipts`). The erasure
+# store may not import the memory store: the names are literals, which a unit test ties to
+# `read_receipts.TABLE` and `read_receipts.PRIVATE_TABLE`.
 RECEIPT_TABLES = ("loom.read_receipts", "loom.read_receipts_private")
+
+
+async def _delete_receipts(
+    org: str, where: str, params: dict[str, Any], ch: _CHClient | None
+) -> int:
+    """Each receipt table's rows of the org that `where` takes, deleted after the audit
+    chain's erased markers for them are written (`removal_markers.mark_erased`), so a
+    recount of a sealed window reads the removal as an erasure. A failed marker insert
+    raises before the delete."""
+    total = 0
+    for table in RECEIPT_TABLES:
+        await removal_markers.mark_erased(
+            table, where=f"org = {{org:String}} AND {where}", params={"org": org, **params}, ch=ch
+        )
+        total += await delete_scoped(table, org=org, scope_where=where, params=params, ch=ch)
+    return total
 
 
 def _namespace_receipts(
@@ -509,10 +527,7 @@ async def delete_read_receipts_by_namespace(
     ch: _CHClient | None = None,
 ) -> int:
     where, params = _namespace_receipts(namespace, before)
-    total = 0
-    for table in RECEIPT_TABLES:
-        total += await delete_scoped(table, org=org, scope_where=where, params=params, ch=ch)
-    return total
+    return await _delete_receipts(org, where, params, ch)
 
 
 async def delete_read_receipts_by_user(
@@ -532,11 +547,8 @@ async def delete_read_receipts_by_user(
     # of the org: it takes the DDL class's deadline, as the delete after it does, where
     # the read deadline would fail the step on a large org. With `ch_timeout_ddl_s` 0 the
     # scope sets nothing and the read deadline stands.
-    total = 0
     with statement_timeout(class_timeout_s("ddl")):
-        for table in RECEIPT_TABLES:
-            total += await delete_scoped(table, org=org, scope_where=where, params=params, ch=ch)
-    return total
+        return await _delete_receipts(org, where, params, ch)
 
 
 async def count_late_read_receipts(
@@ -670,12 +682,7 @@ async def delete_speaker_receipts(
     if not spellings or not namespaces:
         return 0
     params = {"ns": list(namespaces), "sp": list(spellings)}
-    total = 0
-    for table in RECEIPT_TABLES:
-        total += await delete_scoped(
-            table, org=org, scope_where=_SPEAKER_RECEIPTS, params=params, ch=ch
-        )
-    return total
+    return await _delete_receipts(org, _SPEAKER_RECEIPTS, params, ch)
 
 
 # What a person erasure's census counts of them: the rows stamped up to the second the

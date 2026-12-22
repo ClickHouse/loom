@@ -135,6 +135,8 @@ _tracker_edges_dropped: Any = None
 _llm_response_cache: Any = None
 _worker_passes: Any = None
 _worker_pass_duration: Any = None
+_audit_windows_unsigned: Any = None
+_audit_receipts_sealed: Any = None
 _auth_refusals: Any = None
 _assistant_refusals: Any = None
 _assistant_cost_status: Any = None
@@ -261,6 +263,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_embed_reuse_instruments(meter)
         _init_knowledge_window_instruments(meter)
         _init_worker_instruments(meter)
+        _init_audit_chain_instruments(meter)
         _init_auth_instruments(meter)
         _init_egress_instruments(meter)
         _init_assistant_instruments(meter)
@@ -1019,6 +1022,23 @@ def _init_worker_instruments(meter: Any) -> None:
         name="loom.worker.pass_duration_ms",
         description="Wall-clock duration of one background worker pass",
         unit="ms",
+    )
+
+
+def _init_audit_chain_instruments(meter: Any) -> None:
+    """The audit checkpoint chain's instruments, counted by the audit verifier's passes."""
+    global _audit_windows_unsigned, _audit_receipts_sealed
+    _audit_windows_unsigned = meter.create_gauge(
+        name="loom.audit.windows_unsigned",
+        description="Of the audit checkpoint windows the last verifier pass recounted, those "
+        "with no signed note: sealed while a process ran an older build or with no audit key "
+        "loaded",
+        unit="1",
+    )
+    _audit_receipts_sealed = meter.create_counter(
+        name="loom.audit.receipts_sealed",
+        description="Read receipts the audit checkpoint chain sealed, erased ones included",
+        unit="1",
     )
 
 
@@ -2151,6 +2171,19 @@ def record_worker_pass(name: str, *, success: bool, duration_ms: float) -> None:
             )
         if _worker_pass_duration is not None:
             _worker_pass_duration.record(float(duration_ms), attributes=attrs)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_audit_chain(*, windows_unsigned: int, receipts_sealed: int) -> None:
+    """One audit verifier pass's `loom.audit.windows_unsigned` and
+    `loom.audit.receipts_sealed`. Never raises."""
+    try:
+        if _audit_windows_unsigned is not None:
+            _audit_windows_unsigned.set(windows_unsigned)
+        if _audit_receipts_sealed is not None and receipts_sealed:
+            _audit_receipts_sealed.add(receipts_sealed)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
