@@ -1651,6 +1651,7 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
             "source_trace": "",
             "served": value if scrubbed else json.dumps(value),
             "scrubbed": scrubbed,
+            "hidden": False,
             "moved_to": "",
         }
 
@@ -1796,8 +1797,8 @@ def test_a_delete_the_record_does_not_prove_leaves_its_key_and_exits_3(
 
 # The trace of an apply's tombstone for a delete of version 10 at AFTER, `_delete`'s, over
 # the copy's head at v1, `_head(1)`.
-DELETED = int(AFTER.timestamp())
-TRACE = f"restore-carry:{_iso(NOW)}@10/1/{DELETED}"
+DELETED_AT = int(AFTER.timestamp())
+TRACE = f"restore-carry:{_iso(NOW)}@10/1/{DELETED_AT}"
 
 
 def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> None:
@@ -1814,13 +1815,9 @@ def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> N
     assert delete_marks.restore_carry_copied(TRACE) == 1
     assert delete_marks.restore_carry_deleted_at(TRACE) == AFTER
     exact = delete_marks.restore_carry_trace(_iso(NOW), 10, 4, 3, deleted)
-    assert exact == f"restore-carry:{_iso(NOW)}@10:4/3/{DELETED}"
+    assert exact == f"restore-carry:{_iso(NOW)}@10:4/3/{DELETED_AT}"
     assert delete_marks.restore_carry_delete(exact) == (10, 4)
     assert delete_marks.restore_carry_copied(exact) == 3
-    # One that names no time is read as the delete and the head it names.
-    untimed = f"restore-carry:{_iso(NOW)}@10/1"
-    assert delete_marks.restore_carry_delete(untimed) == (10, None)
-    assert delete_marks.restore_carry_deleted_at(untimed) is None
     unnamed = f"restore-carry:{_iso(NOW)}"
     for malformed in (
         unnamed,
@@ -1828,6 +1825,7 @@ def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> N
         f"{TRACE}x",
         f"{unnamed}@10/",
         f"{unnamed}@10:/3",
+        f"{unnamed}@10/1",
         f"{unnamed}@10/1/",
     ):
         assert delete_marks.restore_carry_delete(malformed) is None, malformed
@@ -1907,10 +1905,14 @@ def test_a_tombstone_of_the_backup_or_of_another_records_apply_is_left(
     copy.heads = {
         "k1": _head(11, tombstoned=True),
         "k2": _head(
-            11, tombstoned=True, source_trace="restore-carry:2000-01-01T00:00:00+00:00@10/1"
+            11,
+            tombstoned=True,
+            source_trace=f"restore-carry:2000-01-01T00:00:00+00:00@10/1/{DELETED_AT}",
         ),
         # The record's apply wrote it for another delete of the key.
-        "k3": _head(11, tombstoned=True, source_trace=f"restore-carry:{_iso(NOW)}@9/1"),
+        "k3": _head(
+            11, tombstoned=True, source_trace=f"restore-carry:{_iso(NOW)}@9/1/{DELETED_AT}"
+        ),
     }
     keys = ("k1", "k2", "k3")
     path = _record(tmp_path, *(_delete(AFTER, k, 10) for k in keys))
@@ -1931,14 +1933,17 @@ def test_a_record_of_an_applied_copy_carries_the_delete_at_its_own_version(
     status: str,
 ) -> None:
     """An apply tombstones a copy's v10 for a delete of v20 at a version of its own, v40.
-    The record of that copy carries the delete at v20: another restore whose head is a v30
-    rewrite made after the delete keeps it, as the first record's apply does."""
+    The record of that copy carries the delete at v20 and at its own time, which its trace
+    names, not the apply's: another restore whose head is a v30 rewrite made after the
+    delete keeps it, as the first record's apply does."""
     later = tmp_path / "later.jsonl"
-    applied = {"version": 40, "source_trace": f"restore-carry:{_iso(BEFORE)}@20/10"}
+    trace = f"restore-carry:{_iso(BEFORE)}@20/10/{DELETED_AT}"
+    applied = {"version": 40, "source_trace": trace}
     assert asyncio.run(restore_carry.export(_store(tombstone=applied), later)) == 0
     entries = [json.loads(line) for line in later.read_text().splitlines()]
     (delete,) = [e for e in entries if e.get("kind") == "memory_delete"]
     assert delete["version"] == 20 and "source_trace" not in delete
+    assert delete["at"] == _iso(AFTER)
     copy = _Copy(monkeypatch, _copy())
     copy.heads = {"k1": head}
     assert _run(_record(tmp_path, delete | {"at": _iso(AFTER)}), apply=True, ch=copy.ch) == 0
@@ -1996,7 +2001,7 @@ def test_a_delete_of_a_version_leaves_a_later_write_through_export_and_export_ag
         assert traces == []
         return
     # Over the copy's head, whose version it names.
-    assert traces == [f"restore-carry:{_iso(NOW)}@30:20/{head.version}/{DELETED}"]
+    assert traces == [f"restore-carry:{_iso(NOW)}@30:20/{head.version}/{DELETED_AT}"]
     later = tmp_path / "later.jsonl"
     applied = {"version": 41, "source_trace": traces[0]}
     assert asyncio.run(restore_carry.export(_store(tombstone=applied), later)) == 0
@@ -2007,7 +2012,7 @@ def test_a_delete_of_a_version_leaves_a_later_write_through_export_and_export_ag
     path = _record(tmp_path, again | {"at": _iso(AFTER)})
     assert _run(path, apply=True, ch=other.ch) == 0
     assert "skipped: the copy holds a later version" in capsys.readouterr().out
-    assert traces == [f"restore-carry:{_iso(NOW)}@30:20/{head.version}/{DELETED}"]
+    assert traces == [f"restore-carry:{_iso(NOW)}@30:20/{head.version}/{DELETED_AT}"]
 
 
 def test_a_key_deleted_twice_is_tombstoned_for_its_newest_delete(
@@ -2029,7 +2034,7 @@ def test_a_key_deleted_twice_is_tombstoned_for_its_newest_delete(
     copy.heads = {"k1": _head(10)}
     path = _record(tmp_path, _delete(AFTER, "k1", 20), _delete(AFTER, "k1", 60))
     assert _run(path, apply=True, ch=copy.ch) == 0
-    assert traces == [f"restore-carry:{_iso(NOW)}@60/10/{DELETED}"]
+    assert traces == [f"restore-carry:{_iso(NOW)}@60/10/{DELETED_AT}"]
     assert f"v60 at {_iso(AFTER)}: skipped: deleted in the copy" in capsys.readouterr().out
     # Its finish is the entry of its kind's: either delete of the key reads it as its own.
     copy.heads = {"k1": _head(61, tombstoned=True, source_trace=traces[0])}
@@ -5582,7 +5587,7 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         "a": {},
         "b": {"source_trace": f"{DELETE_VERSION_TRACE}1"},
         "c": {"expire_reason": f"{SWEEP_REASON_PREFIX}p-1"},
-        "d": {"source_trace": f"{RESTORE_CARRY_TRACE}2026-01-02T00:00:00+00:00@2/1"},
+        "d": {"source_trace": f"{RESTORE_CARRY_TRACE}2026-01-02T00:00:00+00:00@2/1/{DELETED_AT}"},
         "e": None,  # B's versions left the history
     }
     versions = []
@@ -5740,6 +5745,54 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     # A clear of user w from after the tombstones proves K and M.
     audits.append(call("memory.clear", later, user_id="w", agent=None))
     assert unproven() == sorted([*every_a, *others])
+
+
+def test_a_redacted_tombstone_no_refusal_holds_is_a_delete_only_when_a_call_names_it() -> None:
+    """A redaction scrubs a deleted value's tombstone and keeps its hash, which no refusal
+    holds when the store served the value in another spelling: the tombstone is read as a
+    delete only when a call's row names its version, agent and session. A call whose row
+    names no answer, as an older build's does, and a clear name none, and a tombstone none
+    names is left out, not recorded unproven."""
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+
+    def tombstone(key: str, version: int) -> dict[str, Any]:
+        return {
+            "namespace": "n",
+            "agent": "a",
+            "user_id": "u",
+            "session_id": "-",
+            "memory_key": key,
+            "memory_id": f"m-{key}",
+            "version": version,
+            "swept": "",
+            "tombstoned_at": at,
+            "source_trace": "",
+            "memory_type": "semantic",
+            "named_only": True,
+        }
+
+    def calls(key: str, *made: tuple[Any, ...]) -> dict[str, Any]:
+        who = {"namespace": "n", "user_id": "u", "agent": "a", "session_id": "-"}
+        return who | {"memory_key": key, "calls": list(made)}
+
+    later = at + timedelta(seconds=1)
+    ch = RecordingCH()
+    ch.on(
+        "event_type = 'memory.delete'",
+        [
+            calls("named", (later, True, True, "7", "a", "-")),
+            calls("unanswered", (later, False, False, "0", "", "")),
+            calls("another", (later, True, True, "9", "a", "-")),
+        ],
+    )
+    ch.on(
+        "event_type = 'memory.clear'",
+        [{"namespace": "n", "user_id": "*", "agent": "*", "last": later}],
+    )
+    page = [tombstone(k, 7) for k in ("named", "unanswered", "another", "cleared")]
+    entries = asyncio.run(restore_carry._proved(ch, "o", page))
+    assert [(e["memory_key"], e.get("unproven")) for e in entries] == [("named", None)]
+    assert "named_only" not in entries[0]
 
 
 @pytest.mark.skipif(
@@ -6963,6 +7016,7 @@ def test_the_fingerprint_and_unhashed_reads_bind_lists_in_parts_one_form_field_c
             "tombstoned_at": "2026-01-01 00:00:00",
             "served": '"text"',
             "scrubbed": False,
+            "hidden": False,
             "moved_to": "",
         }
         for i in range(restore_carry._UNHASHED_PAGE - 1)

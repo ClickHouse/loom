@@ -936,6 +936,7 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
     assert turns() == ["m-copy"]
 
 
+@pytest.mark.parametrize("redacted", [False, True])
 @pytest.mark.parametrize(
     ("memory_type", "value"),
     [
@@ -956,11 +957,14 @@ async def test_a_delete_of_a_value_stored_with_a_null_field_is_carried(
     monkeypatch: pytest.MonkeyPatch,
     memory_type: str,
     value: dict[str, Any],
+    redacted: bool,
 ) -> None:
     """A value with a null field is stored with the hash of the value sent, and served
     without the field: the delete's refusal holds the hash of the served value. The
     export matches the tombstone by the value it serves, proved by the delete's call,
-    and the apply deletes the copy's row."""
+    and the apply deletes the copy's row. A redaction of the value after the delete
+    scrubs the tombstone too, which then serves no value to match: the call whose row
+    names the tombstone proves it."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -979,9 +983,12 @@ async def test_a_delete_of_a_value_stored_with_a_null_field_is_carried(
     k = {"agent": "a", "user_id": "u", "memory_key": key}
     point = datetime.now(UTC).replace(microsecond=0)
     await asyncio.sleep(1.1)  # the backup starts after the point's second
-    await o.call("memory.set", {**k, "value": value, "memory_type": memory_type})
+    written = await o.call("memory.set", {**k, "value": value, "memory_type": memory_type})
     backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}
     assert (await o.call("memory.delete", k))["tombstoned"]
+    if redacted:
+        scrub = {"memory_id": written["memory_id"], "version": str(written["version"])}
+        assert (await o.call("memory.redact", {**scrub, "reason": "leak"}))["redacted"]
     ended = datetime.now(UTC)
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
     record = tmp_path / "carry.jsonl"

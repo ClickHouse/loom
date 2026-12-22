@@ -186,18 +186,22 @@ _PROOF_PAGE = 500  # not a setting: the keys one read of a stopped store names
 # object value whose hash no point refusal of its identity holds: the native JSON column
 # drops a null field, so the hash stored of the value sent is not that of the value it
 # serves, which the delete refused. A redaction of an unhashed one replaces the value the
-# refusal's hash names, and keeps the empty hash: it is matched whatever its value. Either
+# refusal's hash names, and keeps the empty hash: it is matched whatever its value. One of
+# a hashed one, which may have been such an object, keeps its hash: it is matched whatever
+# its value too, and only a call whose row names it proves it (`hidden`, `_proved`). Each
 # is no delete, as in `_named_deletes`, when it is a move's own tombstone and the row it
 # moved to (`moved_to`) leads to a live head the store still serves (`_moved_live`), and
-# either needs a call as any other (`_proofs`). An apply's tombstone and a sweep's are
-# read by `_DELETES`.
+# each needs a call as any other (`_proofs`). An apply's tombstone and a sweep's are read
+# by `_DELETES`.
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "'' AS swept, tombstoned_at, source_trace, memory_type, {served} AS served, "
     "isNotNull(redacted_at) AND content_sha256 IN ('', '0') AS scrubbed, "
+    "isNotNull(redacted_at) AND content_sha256 NOT IN ('', '0') AS hidden, "
     "duplicate_of AS moved_to FROM loom.memory_versions "
     "WHERE org = {{org:String}} AND tombstoned_at IS NOT NULL "
-    "AND (content_sha256 IN ('', '0') OR (length(toString(value_json)) > 2 "
+    "AND (content_sha256 IN ('', '0') OR ((length(toString(value_json)) > 2 "
+    "OR isNotNull(redacted_at)) "
     "AND (namespace, agent, user_id, session_id, content_sha256) NOT IN (SELECT scope_value, "
     "agent, user_id, session_id, digest FROM loom.memory_refusals WHERE org = {{org:String}} "
     "AND scope_kind = 'identity' AND kind = 'value'))) "
@@ -1177,7 +1181,8 @@ def _delete_entry(org: str, r: dict[str, Any], proven: bool) -> dict[str, Any]:
     r["checked"] = delete_version_checked(trace)
     if (carried := restore_carry_delete(trace)) is not None:
         r["version"], r["checked"] = carried
-        at = restore_carry_deleted_at(trace) or at
+    if (deleted := restore_carry_deleted_at(trace)) is not None:
+        at = deleted
     entry = {"kind": "memory_delete", "at": _when(at), "org": org, **r}
     return entry if proven else entry | {"unproven": True}
 
@@ -1249,16 +1254,24 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
             scope = (str(c["namespace"]), str(c["user_id"]), str(c["agent"]))
             cleared[scope] = max(_at(c["last"]), cleared.get(scope, UNIX_EPOCH))
 
-    def called(r: dict[str, Any]) -> bool:
+    def called(r: dict[str, Any], named: bool) -> bool:
         at = _at(r["tombstoned_at"])
         ns, user, agent = str(r["namespace"]), str(r["user_id"]), str(r["agent"])
         key: _UserKey = (ns, user, str(r["memory_key"]))
-        if _called(r, at, deletes.get(key, [])):
+        if _called(r, at, deletes.get(key, []), named=named):
             return True
         calls = [cleared.get((ns, u, a)) for u in ("*", user) for a in ("*", agent)]
-        return any(last is not None and last >= at for last in calls)
+        return not named and any(last is not None and last >= at for last in calls)
 
-    return [_delete_entry(org, r, _marked(r) or called(r)) for r in page]
+    # A redacted tombstone of a hashed value that no refusal holds (`_unhashed`) is a
+    # delete only when a call's row names it: any other is left out, not named unproven.
+    entries = []
+    for r in page:
+        named = bool(r.pop("named_only", False))
+        proven = _marked(r) or called(r, named)
+        if proven or not named:
+            entries.append(_delete_entry(org, r, proven))
+    return entries
 
 
 _Removed = tuple[int, str, str]  # (version, agent, session) of a delete's tombstone
@@ -1294,26 +1307,27 @@ def _answer(
     )
 
 
-def _called(r: dict[str, Any], at: datetime, calls: list[_Call]) -> bool:
+def _called(r: dict[str, Any], at: datetime, calls: list[_Call], *, named: bool = False) -> bool:
     """Whether a `memory.delete` call of its key, from the tombstone's second `at` on,
-    asked for the tombstone `r`. A call removes one row at most, under its own agent and
-    session or, when those hold none, one of the user's (`handle_memory_delete`), and
-    asked for `r` when its audit row names `r`'s version, agent and session, its own
-    included: an expiry of a later version may land before the row, and after a clear,
-    writes under the clocks' skew can give two identities' tombstones of a key one
-    version. One that names that it wrote none asked for none. A row an older build
-    wrote names no answer: its call asked for `r` when it ran under `r`'s own agent and
-    session, and which row any other one removed, if any, cannot be told: it records its
-    call after it retires what was derived from the row, so an expiry may land in
-    between, a retention window may drop the history that shows it, and a token whose
-    read scope is its own session reads that session alone, which the row does not name."""
+    asked for the tombstone `r`; with `named`, one whose row names it. A call removes one
+    row at most, under its own agent and session or, when those hold none, one of the
+    user's (`handle_memory_delete`), and asked for `r` when its audit row names `r`'s
+    version, agent and session, its own included: an expiry of a later version may land
+    before the row, and after a clear, writes under the clocks' skew can give two
+    identities' tombstones of a key one version. One that names that it wrote none asked
+    for none. A row an older build wrote names no answer: its call asked for `r` when it
+    ran under `r`'s own agent and session, and which row any other one removed, if any,
+    cannot be told: it records its call after it retires what was derived from the row,
+    so an expiry may land in between, a retention window may drop the history that shows
+    it, and a token whose read scope is its own session reads that session alone, which
+    the row does not name."""
     agent, session, version = str(r["agent"]), str(r["session_id"]), int(r["version"])
     return any(
         c.last >= at
         and (
             c.removed == (version, agent, session)
             if c.answered
-            else (c.agent, c.session) == (agent, session)
+            else not named and (c.agent, c.session) == (agent, session)
         )
         for c in calls
     )
@@ -1561,11 +1575,11 @@ async def _named_deletes(ch: Any, marks: dict[str, str]) -> AsyncIterator[dict[s
 
 async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     """The tombstones `_UNHASHED` reads whose served value a point refusal of its own
-    identity holds, or an unhashed one's a redaction replaced, a page at a time, each
-    page's refusals read once the page is read. A redacted one cannot tell its value: it
-    is matched whatever its value, and needs a call as any other (`_proofs`). Neither is
-    one a move wrote to a row that leads to a live head in the store (`_moved_live`),
-    which removed nothing."""
+    identity holds, or whose value a redaction replaced, a page at a time, each page's
+    refusals read once the page is read. A redacted one cannot tell its value: it is
+    matched whatever its value, and needs a call as any other (`_proofs`), a hashed one a
+    call whose row names it (`named_only`). Neither is one a move wrote to a row that
+    leads to a live head in the store (`_moved_live`), which removed nothing."""
     from server.core.repo_base import query_all_sliced
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
@@ -1595,9 +1609,9 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
         deletes: list[dict[str, Any]] = []
         named: list[tuple[_KeyVersion, str]] = []
         for k, r in page:
-            scrubbed, to = r.pop("scrubbed"), str(r.pop("moved_to"))
-            if scrubbed or k in held:
-                deletes.append(r)
+            scrubbed, hidden, to = r.pop("scrubbed"), r.pop("hidden"), str(r.pop("moved_to"))
+            if scrubbed or hidden or k in held:
+                deletes.append(r | {"named_only": True} if hidden else r)
                 named.append((_key_version(r, r["version"]), to))
         kept = await _moved_live(ch, org, [(at, to) for at, to in named if to])
         for r, (at, _) in zip(deletes, named, strict=True):
