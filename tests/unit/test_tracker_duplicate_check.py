@@ -1705,7 +1705,7 @@ async def test_a_vector_leg_the_embedders_provider_refuses_403_is_not_a_configur
     monkeypatch,
 ) -> None:
     """A proxy in front of the provider can answer one text's content 403, so the
-    embedder's 403 keeps the reason its status gives (`unavailable`), not `configuration`."""
+    embedder's 403 keeps the fallback reason `unavailable`, not `configuration`."""
     s = _Src()
     _wire(monkeypatch, s)
     tries = _refusing_vector_leg(monkeypatch, _provider_refusal(403))
@@ -1862,7 +1862,7 @@ def test_classify_names_transient_and_deterministic_failures() -> None:
 def test_classify_reads_a_configuration_failure_from_the_errors_class() -> None:
     """A Loom error whose class the errors reference prints as `configuration` (never
     retried) is the `configuration` reason, bare or wrapped, and not transient, whatever
-    its status: no upstream answered it. The message names the code, never the error's
+    its status, since its class decides. The message names the code, never the error's
     text. The class is read from the error's metadata, so every such code is covered, as
     is an error that sets that class on itself; one that sets itself retryable, or a 503
     of another category, still reads as a transient upstream failure."""
