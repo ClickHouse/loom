@@ -1059,6 +1059,7 @@ def test_loom_local_models_writes_only_on_the_first_start_of_a_new_directory(
         ("OPENAI_API_KEY", "loom.env"),
         ("OPENAI_API_KEY", "shell"),
         ("LOOM_LLM_MODEL", "shell over loom.env"),
+        ("OPENAI_API_KEY", "shell over loom.env"),
     ],
 )
 def test_an_empty_llm_setting_chooses_no_llm(
@@ -1070,9 +1071,10 @@ def test_an_empty_llm_setting_chooses_no_llm(
 ) -> None:
     """An empty LOOM_LLM_MODEL or key, or an empty LOOM_LLM_PROVIDER in loom.env, leaves the
     server on the fake LLM, so the variable fills it; so does an empty LOOM_LLM_MODEL in
-    the shell over a model loom.env names, as the server reads the shell's first. An empty
-    provider in Lite's environment wins over the preset's, so it writes nothing there (the
-    case "empty provider in shell" above)."""
+    the shell over a model loom.env names, as the server reads the shell's first, and an
+    empty key in the shell over one loom.env holds, which the server's dotenv copy leaves
+    out. An empty provider in Lite's environment wins over the preset's, so it writes
+    nothing there (the case "empty provider in shell" above)."""
     data.mkdir()
     before = {"loom.env": f"{key}=\n", "shell over loom.env": f"{key}=gpt-6-luna\n"}
     (data / lite.SETTINGS_FILE).write_text(before.get(where, ""))
@@ -1082,9 +1084,31 @@ def test_an_empty_llm_setting_chooses_no_llm(
     started, _, code = _lite(monkeypatch, data, health=[None, _UP], env=env)
     assert code == 0 and len(started) == 2
     # A line the preset does not set stays as it was.
-    kept = {key: ""} if where == "loom.env" and key not in LITE_PRESET else {}
+    held = before.get(where, "").strip().partition("=")[2]
+    kept = {} if key in LITE_PRESET or where == "shell" else {key: held}
     assert _settings_file(data) == {**kept, **LITE_PRESET}
     assert "writes nothing" not in capsys.readouterr().out
+
+
+def test_a_key_in_loom_env_under_a_lower_case_name_chooses_its_provider_on_windows_alone(
+    monkeypatch: pytest.MonkeyPatch, data: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The server's dotenv copy keeps a name as the file spells it and reads a key by its
+    own name, which only Windows matches in any letter case: so `openai_api_key` in
+    loom.env chooses OpenAI there, and the variable writes nothing, while elsewhere the
+    server runs the fake LLM and the variable writes the preset. Fails on Windows when
+    Lite reads the name in one case, and elsewhere when it reads it in any case."""
+    data.mkdir()
+    (data / lite.SETTINGS_FILE).write_text("openai_api_key=sk-file\n")
+    started, _, code = _lite(
+        monkeypatch, data, health=[None, _UP], env={"LOOM_LOCAL_MODELS": "ollama"}
+    )
+    assert code == 0 and len(started) == 2
+    windows = os.name == "nt"
+    assert ("writes nothing" in capsys.readouterr().out) is windows
+    assert _settings_file(data) == (
+        {"openai_api_key": "sk-file"} if windows else {"openai_api_key": "sk-file", **LITE_PRESET}
+    )
 
 
 @pytest.mark.parametrize(

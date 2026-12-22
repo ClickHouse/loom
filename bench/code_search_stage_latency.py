@@ -43,8 +43,7 @@ HERE = Path(__file__).resolve().parent
 
 
 def _load_env() -> None:
-    # No host default; a `~` expanded as the settings expand it.
-    env_file = os.path.expanduser(os.environ.get("LOOM_ENV_FILE", ""))
+    env_file = os.environ.get("LOOM_ENV_FILE", "")  # no host default
     if env_file and Path(env_file).exists():
         for line in Path(env_file).read_text().splitlines():
             if not line or line.startswith("#") or "=" not in line:

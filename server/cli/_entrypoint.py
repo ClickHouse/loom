@@ -22,12 +22,15 @@ def _load_dotenv_like_the_container() -> None:
     if env_file is None:
         return
     try:
-        from dotenv import dotenv_values
+        from dotenv import load_dotenv
 
-        held = {name.upper() for name in os.environ if name.upper().startswith("LOOM_")}
-        for name, value in dotenv_values(env_file).items():
-            if value is not None and name not in os.environ and name.upper() not in held:
-                os.environ[name] = value
+        before = set(os.environ)
+        held = {name.upper() for name in before if name.upper().startswith("LOOM_")}
+        load_dotenv(env_file, override=False)
+        # A copy beside a LOOM_* name held in another case would win in `Settings`.
+        for name in set(os.environ) - before:
+            if name.upper() in held:
+                del os.environ[name]
     except Exception:  # noqa: BLE001 — best effort; pydantic still reads LOOM_*
         pass
 

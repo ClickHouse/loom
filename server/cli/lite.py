@@ -654,16 +654,25 @@ def _llm_chosen(settings: Any, env_file: str | None) -> bool:
     """Whether Lite's settings choose an LLM that the server Lite starts chooses as well: a
     provider or a model, or a provider's key in the environment or in `env_file`, Lite's
     settings file, whose keys the server copies into its environment before it chooses."""
-    from dotenv import dotenv_values
-
-    if settings.llm_provider_source() != "nothing set":
-        return True
-    read = dotenv_values(env_file) if env_file and os.path.isfile(env_file) else {}
-    if any(read.get(key) for key in KEY_ENV_BY_PROVIDER.values()):
+    if settings.llm_provider_source() != "nothing set" or _key_copied(env_file):
         return True
     # With nothing else set, an empty LOOM_LLM_MODEL loads as the fake provider's model,
     # so any other model is one the settings name.
     return bool(settings.llm_model != DEFAULT_MODEL_BY_PROVIDER["fake"])
+
+
+def _key_copied(env_file: str | None) -> bool:
+    """Whether the server Lite starts takes a provider's key from `env_file`: its dotenv
+    copy sets a name the environment does not hold, even empty, and the server reads the
+    key by its name, in any letter case on Windows alone, as both look names up there."""
+    from dotenv import dotenv_values
+
+    read = dotenv_values(env_file) if env_file and os.path.isfile(env_file) else {}
+    keys = set(KEY_ENV_BY_PROVIDER.values())
+    return any(
+        value and name not in os.environ and (name.upper() if os.name == "nt" else name) in keys
+        for name, value in read.items()
+    )
 
 
 def _local_chosen(settings: Any) -> bool:

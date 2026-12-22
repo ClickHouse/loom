@@ -129,19 +129,20 @@ can stop both when it receives Ctrl-C.
     `loom.lite.start(local_llm="ollama")` sets at each start it makes, writes it only on
     the first start of a new directory (no `metadata/`, which every start leaves) with
     no LLM chosen: no `LOOM_LLM_PROVIDER` in the environment, not even an empty one, no
-    non-empty `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` in it or in `loom.env`, and no
-    provider or model as the settings resolve them. For each, the first of the
-    environment, `loom.env` and the YAML file `LOOM_SETTINGS_FILE` names that sets it
-    wins, and an empty value is none; the note names the YAML file where it sets either. A
-    key counts as the user's choice of its provider, also one only in `loom.env`: the
-    server copies the file's keys into its environment before it chooses its provider
-    ([models and keys](../getting-started/models-and-keys.md#on-loom-lite)).
-    A directory Lite has served can hold an LLM saved in Models & keys, which its store
-    keeps and a start does not read. Once written, the preset chooses one, so a repeated
-    start keeps the file's edits and the model it names. When the variable writes
-    nothing, the start says so, unless the local provider runs with the preset's lines:
-    every preset key is set, whatever its value, in the environment, in the dotenv file
-    Lite reads (`loom.env` unless `LOOM_ENV_FILE` names another) or in the YAML file
+    non-empty `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` the server reads from it or from
+    `loom.env`, and no provider or model as the settings resolve them. For each, the
+    first of the environment, `loom.env` and the YAML file `LOOM_SETTINGS_FILE` names
+    that sets it wins, and an empty value is none; the note names the YAML file where it
+    sets either. A key counts as the user's choice of its provider, also one only in
+    `loom.env`: the server copies the file's keys into its environment before it chooses
+    its provider, all but those the environment sets, even empty ([models and
+    keys](../getting-started/models-and-keys.md#on-loom-lite)). A directory Lite has
+    served can hold an LLM saved in Models & keys, which its store keeps and a start
+    does not read. Once written, the preset chooses one, so a repeated start keeps the
+    file's edits and the model it names. When the variable writes nothing, the start
+    says so, unless the local provider runs with the preset's lines: every preset key is
+    set, whatever its value, in the environment, in the dotenv file Lite reads
+    (`loom.env` unless `LOOM_ENV_FILE` names another) or in the YAML file
     `LOOM_SETTINGS_FILE` names. The preset written into the file sets them all, and so
     do the lines set in the environment where Lite says to set them when `LOOM_ENV_FILE`
     is empty. A bare `LOOM_LLM_PROVIDER=local`, in any of them, gets the note: that
@@ -161,13 +162,13 @@ can stop both when it receives Ctrl-C.
     sets wins over `loom.env`, also when its name is spelled in another letter case: the
     server's copy of `loom.env` into its environment skips a `LOOM_*` name the
     environment sets in any letter case. Lite resolves the two over the preset's lines
-    as the server does. A model alone runs on
-    the preset's `local` provider, so the option writes the preset and names the model's
-    variable; a provider other than `local`, or an empty one, refuses. With the
-    variable, the start names the variables to unset, then the option to start with,
-    or, with `LOOM_ENV_FILE` naming another file or empty, that setting. The option
-    refuses (exit 2) ahead of the `LOOM_ENV_FILE` refusal below, since the preset's
-    lines in any file would lose to it.
+    as the server does. A model alone runs on the preset's `local` provider, so the
+    option writes the preset and names the model's variable; a provider other than
+    `local`, or an empty one, refuses. With the variable, the start names the variables
+    to unset, then the option to start with, or, with `LOOM_ENV_FILE` naming another
+    file or empty, that setting. The option refuses (exit 2) ahead of the
+    `LOOM_ENV_FILE` refusal below, since the preset's lines in any file would lose to
+    it.
   - **Another settings file.** Lite edits only the directory's own file. With
     `LOOM_ENV_FILE` naming another file, or empty, a write the option or the variable
     asks for refuses and prints the lines. The option refuses whatever that file or
@@ -396,7 +397,9 @@ application holds and in a session of its own:
   `clickhouse-loom-lite` is installed, refuses `--ephemeral`, and
   `loom.lite.start(port=0)` on it ends at its timeout: that Lite serves a port it does
   not name. It stays up and holds the directory, so the next start there fails until
-  its process is stopped.
+  its process is stopped. It also ignores `LOOM_LOCAL_MODELS`, so
+  `loom.lite.start(local_llm="ollama")` on it writes nothing into `loom.env` and says
+  nothing.
 
 ```python
 import pytest

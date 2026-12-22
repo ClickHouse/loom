@@ -153,10 +153,12 @@ def start(
     when the started Lite exits instead, with its log named; and TimeoutError past
     `timeout_s`, with the checks it still failed.
 
-    Port 0 needs a Loom Lite that takes `--port 0`. One from an older release (an
+    Port 0 and `local_llm` need a Loom Lite that takes them. One from an older release (an
     installed `clickhouse-loom-lite`, or the newest published one, which `uvx` runs for
-    a candidate SDK) serves a port it does not name, so the call ends at `timeout_s`.
-    That Lite stays up and holds the directory: stop its process before the next start."""
+    a candidate SDK) ignores `LOOM_LOCAL_MODELS`, so "ollama" there writes nothing and
+    says nothing. On port 0 it serves a port it does not name, so the call ends at
+    `timeout_s`; that Lite stays up and holds the directory: stop its process before the
+    next start."""
     _check_local_llm(local_llm)
     # None passes the application's environment on as it is. A started Lite has no
     # terminal, so it never asks.
