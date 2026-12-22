@@ -49,7 +49,8 @@ async def is_member(auth: AuthInfo, org: str, namespace: str) -> bool:
 
     Member = a live grant on the namespace (the subject's own, or a service account's
     creator's — a join writes one; an org-readable read alone is not membership) AND the
-    ordinary read gate passes (a restricted namespace also needs a token that names it).
+    ordinary read gate passes on the namespace itself (a restricted namespace also needs a
+    token that names it; a read the branch's trunk admits does not count).
     Any other namespace kind or a missing identity is False. No widening for reads:
     `authorize_op` asks it only after the ordinary gate refused one of the member's
     writes, and a member writes only where the token's own write ceiling
@@ -63,9 +64,15 @@ async def is_member(auth: AuthInfo, org: str, namespace: str) -> bool:
     if not auth.subject or await _lookup_grant(org, namespace, auth.subject) is None:
         return False
     try:
-        # The read is the member's own: a platform admin's repository read is not membership.
+        # The read is the member's own: a platform admin's repository read is not
+        # membership, nor is a read of the trunk whose readers read this branch.
         await check_authorized(
-            auth, Role.VIEWER, org=org, namespace=namespace, allow_repository_read=False
+            auth,
+            Role.VIEWER,
+            org=org,
+            namespace=namespace,
+            allow_repository_read=False,
+            allow_trunk_read=False,
         )
     except (PermissionError, IdentityIncompleteError):
         return False

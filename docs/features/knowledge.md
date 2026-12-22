@@ -2182,12 +2182,13 @@ only a few copies carry is not missing. A mirrored source's fields are not read,
 they would come from its mirror.
 
 `knowledge.catalog` with the `probe` part answers the card's `examples`, the last run in
-`probe` (`ran_at`, `failing`, and each example's `outcome`, with the error's kind, or
-`partial`, as `reason` when it is `unknown`) and `missing_fields`. `probe` holds only a
+`probe` (`ran_at`, `failing`, `hit_at_1`, and each example's `outcome`, `card_rank` and
+`reason`: why it failed, or the error's kind, or `partial`, when it is `unknown`; see
+[example questions](#example-questions)) and `missing_fields`. `probe` holds only a
 run of the examples the card shows: after an update changes them, or the lint leaves one
 out, it is null until they run again. A flagged card is an `ops.incidents` incident of
 kind `source_contract` with reason `card_probe_failing`, its detail such as "1 of 3
-examples found nothing; fields missing: severity", until a probe passes. The gauge
+examples failed; fields missing: severity", until a probe passes. The gauge
 `loom.catalog.cards_probe_failing` counts such sources
 ([`LoomCatalogCardProbeFailing`](../operations/alerts.md#loomcatalogcardprobefailing)).
 
@@ -2195,6 +2196,64 @@ examples found nothing; fields missing: severity", until a probe passes. The gau
 loom knowledge source update --namespace support --name tickets \
   --example-json '{"query": "open incidents this week", "tags": ["state:open"], "fields": ["severity"]}'
 ```
+
+#### Example questions
+
+An example may also name the read that answers its question and what the answer must
+show. An agent reads that call on the card as data, and the probe checks it:
+
+- `expected_call`: `op`, one of `search.query`, `knowledge.search`, `knowledge.get` and
+  `knowledge.list`, and `arguments`, that op's own arguments (at most 16, 4,096 bytes as
+  JSON, and 4 levels of lists and objects in one argument). `query` defaults to the
+  example's question where the op takes one. The arguments may not set `org`,
+  `namespace`, `namespaces`, `namespace_scope`, `glossary_namespaces`, `agent`,
+  `user_id`, `session_id`, `session_ids`, `run_id`, `include_scoped` or
+  `include_hidden`: the probe reads the card's namespace alone, as a plain reader.
+  Arguments the op does not take, or values it refuses, answer 422 `BAD_CONFIG` with
+  `reason` `example_call_arguments` and `field`, naming the first problem and not the
+  value, and nothing is stored. Every string of the arguments, at most 300 characters,
+  takes the lint's refusing rules, as the question does.
+- `expected_property`: `min_hits` (1 to 50, default 1), the hits the answer must hold;
+  `from_source` (default true), to count only hits from this source; and `contains`, at
+  most 200 characters that one counted hit must hold, in any case. The hits of a
+  `search.query` answer are its `knowledge` section's, of `knowledge.get` the document
+  it found, and of `knowledge.list` its rows, read with their tags, title and preview
+  whatever `fields` the call names. `contains` reads a hit's title and content, and a
+  list row's title and preview, which holds only the start of its text. A hit of
+  `search.query` or `knowledge.search` counts only when it answers the question, as for
+  an example with no expected call, whatever similarity floor the arguments set. A
+  search by words alone (`search_mode: "lexical"`) or ordered by date holds only hits
+  that share the question's words, and each of them counts.
+
+An example with no `expected_call` runs the search described above, asking for
+`min_hits` hits when that is more than 5. A failing example's `reason` says why:
+`min_hits` (fewer hits than asked, none included), `from_source`, `contains`, or
+`call_refused:<CODE>` for a read refused with a 4xx other than 429, `<CODE>` being the
+error's code (`VALIDATION_FAILED` for a value the op refuses). A read refused with a 429
+or a 5xx, or one past 20 seconds, is `unknown` and flags nothing, as is an example whose
+call sets an argument the op does not take (`unknown_argument`), which a later
+release's op may take.
+
+Before each example's read, the probe searches the catalogue for the question
+(`search.query` with `sections: ["catalog"]`, the first 10 hits, as the same plain
+reader) and records the card's place in `card_rank`: 1 for first, 0 past the tenth, null
+when that search did not rank every card, because it failed or, with the embedder down,
+served only the cards the question names. The source's own hit and its items' hits both
+count as the card. `probe.hit_at_1` is the share of the ranked examples whose card ranked
+first; a rank never flags a card. The card's `catalog://` text lists each example's call
+and property under its question, then each example's outcome, reason and rank, and a
+line such as "Hit@1 on the examples: 3 of 5". The probe keeps outcomes, reasons and
+ranks, never what a read answered.
+
+```bash
+loom knowledge source update --namespace support --name tickets \
+  --example-json '{"query": "refunds for annual plans", "expected_call": {"op": "knowledge.search", "arguments": {"top_k": 3}}, "expected_property": {"contains": "annual"}}'
+```
+
+During a rolling upgrade, a replica of an earlier release that runs examples refuses an
+update whose example carries `expected_call` or `expected_property` with 422 and stores
+nothing, and runs such a stored example as a search for its question. Edit these
+examples once every replica runs this release.
 
 ### Catalogue
 
@@ -2362,7 +2421,7 @@ item and no count.
 
 `loom sources catalog --namespace eng` prints one line a card: its namespace and name, its
 kind and type, the mode it is read at, its state and the documents you may read, then the
-first sentence of its description. A card whose examples found nothing or whose fields
+first sentence of its description. A card whose examples failed or whose fields
 are no longer provided adds a `probe:` line, and a namespace admin's card its `cost 30d:`
 line (with `(mirrored spend left out)` when the mirror's rows are not counted) and its
 `rate:` line. The repository sets follow as cards, then one line a pushed set. It reads

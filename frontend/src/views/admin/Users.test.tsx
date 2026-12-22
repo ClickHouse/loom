@@ -22,6 +22,7 @@ vi.mock("../../api/aliases", () => ({
 }));
 const adminListUsers = vi.fn();
 const changeOrgAdmin = vi.fn();
+const listBots = vi.fn();
 const confirmAction = vi.fn();
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: (...a: unknown[]) => confirmAction(...a) }));
 vi.mock("../../api", async (importOriginal) => {
@@ -30,6 +31,7 @@ vi.mock("../../api", async (importOriginal) => {
     ...actual,
     adminListUsers: (...a: unknown[]) => adminListUsers(...a),
     changeOrgAdmin: (...a: unknown[]) => changeOrgAdmin(...a),
+    listBots: (...a: unknown[]) => listBots(...a),
     listCollections: vi.fn(async () => ({
       collections: [{ namespace: "col-r", parent: "", personal: false, role: "admin", title: "Research" }],
       next_cursor: null,
@@ -69,6 +71,9 @@ const bodyRows = () =>
 beforeEach(() => {
   adminListUsers.mockReset();
   changeOrgAdmin.mockReset();
+  listBots.mockReset();
+  // The registered bots are a platform admin's read: an org admin is refused it.
+  listBots.mockRejectedValue(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "platform admin only" }));
   confirmAction.mockReset();
   localStorage.clear();
   useStore.setState({
@@ -843,5 +848,84 @@ describe("Users, a person's email aliases", () => {
     render(<Users />);
     await screen.findByText("user-1@example.com");
     expect(screen.queryByRole("button", { name: /^Aliases/ })).toBeNull();
+  });
+});
+
+// With service accounts listed, a registered bot's own row shows its quota to a platform
+// admin, the one reader of the registered bots; any other reader asks for none.
+describe("Users bot quotas", () => {
+  const bot = (name: string): AdminUserRow => ({
+    ...user(0),
+    subject: `sa:${name}`,
+    has_password_auth: false,
+    is_service_account: true,
+  });
+
+  it("adds a Quota column for a platform admin, with Set… on each registered bot", async () => {
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "op@example.com",
+        org: "acme",
+        roles: ["platform_admin"],
+        namespaces: [],
+      },
+    });
+    adminListUsers.mockResolvedValueOnce(result([user(1)]));
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    expect(listBots).not.toHaveBeenCalled();
+    adminListUsers.mockResolvedValueOnce(result([user(1), bot("b1"), bot("gone")]));
+    listBots.mockReset();
+    listBots.mockResolvedValue({
+      bots: [
+        {
+          name: "b1",
+          org: "acme",
+          quota: { rate_per_s: null, burst: null, daily_requests: 5000, daily_cost_usd: 0, own: true },
+        },
+      ],
+    });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Include service accounts" }));
+    expect(await screen.findByRole("columnheader", { name: "Quota" })).toBeInTheDocument();
+    const table = screen.getByRole("table", { name: "Users" });
+    const row = within(within(table).getByText("sa:b1").closest("tr")!);
+    expect(row.getByText("shared rate")).toBeInTheDocument();
+    expect(row.getByText("5,000 requests a day")).toBeInTheDocument();
+    expect(row.getByText("no daily cap on spend")).toBeInTheDocument();
+    expect(row.getByRole("button", { name: "Set… the quota of b1" })).toBeInTheDocument();
+    // A service account that is no registered bot of the org has no quota to show.
+    expect(within(within(table).getByText("sa:gone").closest("tr")!).queryByRole("button")).toBeNull();
+  });
+
+  it("asks an org admin's token for no bots, and adds no Quota column", async () => {
+    adminListUsers.mockResolvedValue(result([bot("b1")]));
+    render(<Users />);
+    await screen.findByText("sa:b1");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Include service accounts" }));
+    await waitFor(() => expect(adminListUsers).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("sa:b1")).toBeInTheDocument();
+    expect(listBots).not.toHaveBeenCalled();
+    expect(screen.queryByRole("columnheader", { name: "Quota" })).toBeNull();
+  });
+
+  it("adds no Quota column when the server withholds the bots from a platform admin's claim", async () => {
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "op@example.com",
+        org: "acme",
+        roles: ["platform_admin"],
+        namespaces: [],
+      },
+    });
+    adminListUsers.mockResolvedValue(result([bot("b1")]));
+    render(<Users />);
+    await screen.findByText("sa:b1");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Include service accounts" }));
+    await waitFor(() => expect(listBots).toHaveBeenCalled());
+    await waitFor(() => expect(adminListUsers).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("sa:b1")).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Quota" })).toBeNull();
   });
 });

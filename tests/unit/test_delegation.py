@@ -46,6 +46,12 @@ class _Directory:
     def code_entry(self, org: str, ns: str) -> None:
         return None
 
+    async def trunk_of(self, org: str, namespace: str) -> str:
+        return ""  # no branch takes a trunk's readers
+
+    def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
+        return {}
+
 
 class _CH:
     """Answers the grants listing `resolve_my_namespaces` reads."""

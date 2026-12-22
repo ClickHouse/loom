@@ -13,6 +13,7 @@ from pydantic import Field
 
 from server.auth import agents, bot_flags, machines, oauth, revocation, subject_revocation
 from server.auth.jwt import AuthInfo
+from server.core import bot_quota
 from server.core.ch import set_query_tag
 from server.core.input_bounds import ClosedModel
 from server.core.listed_names import quoted_name
@@ -420,7 +421,21 @@ def _listed_bot(r: dict[str, Any]) -> dict[str, Any]:
         "flags": bot_flags.flags_out(flags, row=True),
         "label": bot_flags.label(flags),
         "redirect_uris": list(flags.redirect_uris),
+        "quota": _quota_out(r["org"], r["name"]),
         "updated_by": r["updated_by"],
+    }
+
+
+def _quota_out(org: str, name: str) -> dict[str, Any]:
+    """The bot's own quota as set (`own`: one is set), the same for every reader: no use
+    figure, which is bot-wide and counted apart on each replica."""
+    quota = bot_quota.quota_for(org, name)
+    return {
+        "rate_per_s": quota.rate_per_s,
+        "burst": quota.burst,
+        "daily_requests": quota.daily_requests,
+        "daily_cost_usd": quota.daily_cost_usd,
+        "own": quota != bot_quota.DEFAULT,
     }
 
 

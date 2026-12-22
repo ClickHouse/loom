@@ -52,7 +52,7 @@ from server.knowledge.api.models_catalog import (
     WordView,
 )
 from server.knowledge.app import catalog
-from server.knowledge.domain.catalog_card import CardExample
+from server.knowledge.domain.catalog_card import CardExample, ExpectedCall, ExpectedProperty
 from tests.unit import test_catalog_cards as world_of
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -70,7 +70,12 @@ MODE = ModeView(
 )
 EXAMPLES = [
     CardExample(query="Which runbook covers a failed deploy?", tags=["team:platform"]),
-    CardExample(query="Who owns the paging rota?", fields=["label"]),
+    CardExample(
+        query="Who owns the paging rota?",
+        fields=["label"],
+        expected_call=ExpectedCall(op="knowledge.search", arguments={"top_k": 3}),
+        expected_property=ExpectedProperty(min_hits=2, contains="rota"),
+    ),
     CardExample(query="What changed in the release checklist?"),
 ]
 
@@ -179,10 +184,11 @@ def _runbooks(*, admin: bool) -> CatalogCard:
             ran_at=AT,
             failing=True,
             examples=[
-                ExampleResult(example=0, outcome="ok"),
-                ExampleResult(example=1, outcome="no_hit"),
+                ExampleResult(example=0, outcome="ok", card_rank=1),
+                ExampleResult(example=1, outcome="no_hit", reason="min_hits", card_rank=3),
                 ExampleResult(example=2, outcome="unknown", reason="TimeoutError"),
             ],
+            hit_at_1=0.5,
         ),
         missing_fields=["label"],
         rate=(
@@ -417,6 +423,8 @@ MIRRORED: dict[str, type[BaseModel]] = {
     "ExampleResult": ExampleResult,
     "ProbeView": ProbeView,
     "CardExample": CardExample,
+    "ExpectedCall": ExpectedCall,
+    "ExpectedProperty": ExpectedProperty,
     "CardLifecycle": CardLifecycle,
     "CostView": CostView,
     "CardLintFinding": CardLintFinding,

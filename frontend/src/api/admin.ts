@@ -722,6 +722,46 @@ export async function changeOrgAdmin(org: string, subject: string, admin: boolea
   await post(admin ? "/v1/org.admin.add" : "/v1/org.admin.remove", { org, subject });
 }
 
+// ===== Admin: bot quotas =====
+
+/** A bot's own quota as set (`server/core/bot_quota.py`): a null rate (and its null burst)
+ *  leaves the bot the subject tier's share, a set rate comes with its burst, and a 0 daily
+ *  bound sets none. */
+export interface BotQuota {
+  rate_per_s: number | null;
+  burst: number | null;
+  daily_requests: number;
+  daily_cost_usd: number;
+  /** Whether a quota of its own is set. */
+  own: boolean;
+}
+
+/** One registered bot of `/v1/admin/bots.list`, the fields the dashboard reads; `quota` is
+ *  absent from a server a release behind. */
+export interface AdminBotRow {
+  name: string;
+  org: string;
+  quota?: BotQuota;
+}
+
+/** The registered bots of the orgs the caller may read; a platform admin's read. */
+export async function listBots(signal?: AbortSignal): Promise<{ bots: AdminBotRow[] }> {
+  return post("/v1/admin/bots.list", {}, signal);
+}
+
+/** The bounds a quota sets; a field left out adds no bound. */
+export type BotQuotaBounds = Partial<Pick<BotQuota, "rate_per_s" | "burst" | "daily_requests" | "daily_cost_usd">>;
+
+/** Set bot `name`'s own quota in `org` (a platform admin's write), replacing the one set. */
+export async function setBotQuota(org: string, name: string, bounds: BotQuotaBounds): Promise<void> {
+  await post("/v1/admin/ratelimit.set", { org, subject: `sa:${name}`, ...bounds });
+}
+
+/** Remove bot `name`'s own quota in `org`: the org and subject tiers alone bound it again. */
+export async function clearBotQuota(org: string, name: string): Promise<void> {
+  await post("/v1/admin/ratelimit.set", { org, subject: `sa:${name}`, clear: true });
+}
+
 // ===== Erasure history =====
 
 export interface ErasureListRow extends ErasureHoldFields {

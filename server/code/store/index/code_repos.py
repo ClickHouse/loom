@@ -1,7 +1,8 @@
 """Statements over loom.code_repos, the self-service repository registry: the rows the
 snapshot is read from, a namespace's row, whether a namespace or which namespaces of an
-org are repositories, the count an org's cap is checked against, a new version row, and
-the deactivation that mirrors a row with `active = false`. Under the Postgres authority each
+org are repositories, the count an org's cap is checked against, a new version row, a
+branch's inheritance decided once, and the deactivation that mirrors a row with
+`active = false`. Under the Postgres authority each
 reads and writes the Postgres head (`server.core.pg_code_repos`), whose ClickHouse table is
 its mirror without the sealed token.
 """
@@ -9,13 +10,14 @@ its mirror without the sealed token.
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
+from server.code.domain.inheritance import UNDECIDED
 from server.code.store.index.base import CodeRepoBase
 from server.core import governance_journal, pg, pg_code_repos
 from server.core.cell_ch import WHOLE_SQL
-from server.core.ch import decision_reads
+from server.core.ch import decision_reads, own_write_reads
 
 
 class CodeReposMixin(CodeRepoBase):
@@ -54,7 +56,7 @@ class CodeReposMixin(CodeRepoBase):
                        if(active, scip_ts_projects, []) AS scip_ts_projects,
                        include_contrib,
                        if(active, include_contrib_paths, []) AS include_contrib_paths,
-                       ignore_file, indexer, row_kind, active
+                       ignore_file, indexer, row_kind, active, inherits_trunk_access, created_at
                 FROM loom.code_repos FINAL
                 WHERE active OR row_kind = 'page'
                 ORDER BY org, namespace
@@ -139,6 +141,54 @@ class CodeReposMixin(CodeRepoBase):
             await self._ch.insert("loom.code_repos", [row])
 
         await governance_journal.governed_write("loom.code_repos", [row], write)
+
+    async def decide_inheritance(self, row: Mapping[str, Any], value: int) -> bool:
+        """`row`, a namespace's registry row read undecided, written again with
+        `inherits_trunk_access` set to `value`, every other column as stored; False when
+        the namespace holds no undecided row by then, which writes nothing and records no
+        widening. The caller holds the account claim every writer of the whole row holds
+        (`account_change`) and read `row` under it with sequential reads, so the journal
+        compares that row."""
+        org, ns = str(row["org"]), str(row["namespace"])
+        return await governance_journal.governed_write(
+            "loom.code_repos",
+            [{"org": org, "namespace": ns}],
+            lambda: self._decide_inheritance(org, ns, value),
+            stored=[row],
+            sets={"inherits_trunk_access": value},
+            wrote=bool,
+        )
+
+    async def _decide_inheritance(self, org: str, ns: str, value: int) -> bool:
+        if pg.enabled():
+            return await pg_code_repos.decide_inheritance(org, ns, value)
+        params = {"org": org, "ns": ns, "undecided": UNDECIDED, "value": value, "v": time.time_ns()}
+        # Filtered in a subquery: a REPLACE alias is visible to the WHERE of its own
+        # SELECT, which would then test the new value.
+        await self._ch.execute(
+            """
+            INSERT INTO loom.code_repos
+            SELECT * REPLACE (toUInt8({value:UInt8}) AS inherits_trunk_access,
+                              now() AS updated_at, toUInt64({v:UInt64}) AS version)
+            FROM (
+                SELECT * FROM loom.code_repos FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND inherits_trunk_access = {undecided:UInt8}
+            )
+            """,
+            params,
+        )
+        # The insert answers no row count, and a retry of it lands once: it wrote when its
+        # version is there.
+        with own_write_reads():
+            landed = await self._ch.query_one(
+                """
+                SELECT count() AS n FROM loom.code_repos
+                WHERE org = {org:String} AND namespace = {ns:String} AND version = {v:UInt64}
+                """,
+                params,
+            )
+        return bool(landed and int(landed.get("n") or 0))
 
     async def deactivate_code_repo(self, org: str, ns: str) -> bool:
         """The active row → a new version with `active = false`, every column but the

@@ -98,6 +98,8 @@ export interface AssistantAskInput {
   history?: AssistantMessage[];
   /** About how many characters (not bytes) the answer should be, a hint the model is told and never a cut; none by default. */
   answer_chars?: number | null;
+  /** A client key (1-128 of A-Z, a-z, 0-9, '.', '_', ':', '-') under which a repeat while this answer runs, or within the turn-key window after it completes, is refu */
+  turn_key?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -312,6 +314,8 @@ export interface AssistantCompletion {
   model: string;
   /** The request's id, as its response header echoes it. */
   request_id: string;
+  /** Whether the request's turn key was checked against the answers running and completed under it: false when the check could not run and the answer ran anyway; nul */
+  turn_key_checked?: boolean | null;
   /** What a client does with the answer: ok, ok_partial, ok_unsupported, no_answer or needs_choice, in the vocabulary of an error's detail.outcome. */
   outcome: "ok" | "ok_partial" | "ok_unsupported" | "no_answer" | "needs_choice";
 }
@@ -2948,6 +2952,7 @@ export interface CodeRepoAddBranchInput {
   org: string;
   namespace: string;
   branch: string;
+  inherits_trunk_access?: boolean;
 }
 
 export interface CodeRepoRemoteBranchesInput {
@@ -3091,6 +3096,26 @@ export interface CardExample {
   tags?: string[];
   /** Fields the question relies on, at most 8, each a facet tag's prefix such as label or state. */
   fields?: string[];
+  /** The read that answers the question; null runs a search of the source's copies for it, kept to its tags. */
+  expected_call?: ExpectedCall | null;
+  /** What the answer must show; null asks for one hit from the source. */
+  expected_property?: ExpectedProperty | null;
+}
+
+export interface ExpectedCall {
+  /** The read an agent makes to answer the question. */
+  op: "search.query" | "knowledge.search" | "knowledge.get" | "knowledge.list";
+  /** The op's arguments, at most 16 and 4,096 bytes as JSON, with no org, namespace, scope or identity field; query defaults to the example's question. */
+  arguments?: Record<string, unknown>;
+}
+
+export interface ExpectedProperty {
+  /** Hits the answer must hold, 1 to 50. */
+  min_hits?: number;
+  /** Count only hits from this source, which carry its tag. */
+  from_source?: boolean;
+  /** Text one counted hit must hold, compared in any case. */
+  contains?: string | null;
 }
 
 export interface CardLifecycle {
@@ -3274,6 +3299,9 @@ export interface CodeRepoSummary {
   searchable?: boolean;
   has_maintainer?: boolean;
   unreadable_reason?: string;
+  inherits_trunk_access?: boolean | null;
+  inheritance?: "" | "inherits" | "from_upgrade" | "off";
+  inheritance_blocked_by?: "" | "field" | "undecided" | "classification" | "join_policy" | "unknown" | "several_trunks" | "newer_trunk";
   docs_namespace?: string;
   primary_namespace?: string;
   bound_trackers?: string[] | null;
@@ -7917,12 +7945,14 @@ export interface ProbeView {
   ran_at: string; // date-time
   failing: boolean;
   examples?: ExampleResult[];
+  hit_at_1?: number | null;
 }
 
 export interface ExampleResult {
   example: number;
   outcome: "ok" | "no_hit" | "unknown";
   reason?: string;
+  card_rank?: number | null;
 }
 
 export interface KnowledgeSourceRate {
@@ -20379,7 +20409,7 @@ export interface OpsIncidentsInput {
 }
 
 export interface OpsIncident {
-  kind: "readiness" | "provider" | "worker" | "requests" | "quota" | "source_contract";
+  kind: "readiness" | "provider" | "worker" | "requests" | "quota" | "source_contract" | "admission";
   subject: string;
   severity: "warn" | "error";
   detail: string;

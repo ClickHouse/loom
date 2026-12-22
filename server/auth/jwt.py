@@ -272,6 +272,10 @@ class AuthorizationClaims:
     # person (`reader_identity.reader_subject`).
     act: str = ""
     delegation_id: str = ""
+    # `cnf.jkt` claim: the thumbprint of the proof key the token is bound to (RFC 9449),
+    # served only with a proof of that key (`server.auth.dpop.enforce`); '' for a bearer
+    # token. Never carried to a token minted from this one.
+    bound_key: str = ""
     # `iat` as unix seconds; None for an identity no token backs (dev mode).
     issued_at: int | None = None
     # `exp` as unix seconds; None for a token without one.
@@ -415,6 +419,7 @@ def mint_token(
     sign_in_client: str | None = None,
     act: str | None = None,
     delegation_id: str | None = None,
+    cnf_jkt: str = "",
 ) -> str:
     """Mint a JWT for service accounts, user onboarding, and tests.
 
@@ -443,7 +448,8 @@ def mint_token(
     `ceiling_bound`: the token's roles bound every read of its creator's
     (`AuthorizationClaims.ceiling_bound`). `act` and `delegation_id`: the bot a delegation
     token reads as the person for, as RFC 8693's `act` object, and the consent it reads
-    under (`consent.exchange`).
+    under (`consent.exchange`). `cnf_jkt`: the thumbprint of the proof key the token is
+    bound to (`server.auth.dpop`), as RFC 9449's `cnf` object.
     """
     refused = subject_refusal(subject)
     if refused:
@@ -507,6 +513,8 @@ def mint_token(
         payload["act"] = {"sub": act}
     if delegation_id:
         payload["delegation_id"] = delegation_id
+    if cnf_jkt:
+        payload["cnf"] = {"jkt": cnf_jkt}
     if ttl_seconds is not None:
         payload["exp"] = now + ttl_seconds
     if secret is not None:
@@ -644,6 +652,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         sign_in_client=_optional_str_claim(decoded, SIGN_IN_CLIENT_CLAIM),
         act=act,
         delegation_id=delegation_id,
+        bound_key=_bound_key_claim(decoded),
         issued_at=_iat_of(decoded),
         expires_at=int(exp) if exp is not None else None,
         signing_authority=(
@@ -854,7 +863,8 @@ _NOT_FOR_END_USERS = (
 async def authenticate_token(
     token: str, *, secret: str | None = None, fallback_org: str | None = None
 ) -> AuthInfo:
-    """Verify the credential, then admit its complete person and ancestry graph.
+    """Verify the credential, then admit its complete person and ancestry graph. A token
+    bound to a proof key is admitted only with the request's proof of it (`dpop.enforce`).
 
     Caller routes supply their configured fallback for an org-less or wildcard bearer;
     the returned token identity remains unchanged.
@@ -876,6 +886,9 @@ async def authenticate_token(
     if host and auth.org not in (host, "*"):
         # The host only narrows: a token of another org is not one this host accepts.
         raise TokenError(f"this host serves org {host!r} only")
+    from server.auth import dpop
+
+    dpop.enforce(auth, token)
     org = fallback_org if auth.org in ("", "*") else None
     try:
         refused = (
@@ -970,6 +983,7 @@ def _verify_end_user(
         agent_principal=agent,
         token_id=token_id_of(token, decoded.get("jti")),
         consumer=_consumer_claim(decoded.get("consumer")),
+        bound_key=_bound_key_claim(decoded),
         issued_at=iat,
         expires_at=int(exp),
     )
@@ -1174,6 +1188,24 @@ def _delegation_claims(decoded: dict[str, Any]) -> tuple[str, str]:
     ):
         raise TokenError("malformed delegation claims")
     return bot, delegation_id
+
+
+# An RFC 7638 SHA-256 thumbprint: 43 base64url characters.
+_THUMBPRINT = re.compile(r"[A-Za-z0-9_-]{43}")
+
+
+def _bound_key_claim(decoded: dict[str, Any]) -> str:
+    """The proof key a token is bound to, `cnf.jkt`; '' for a token whose `cnf` holds no
+    `jkt`, or that has none. Any other `cnf` member (a certificate's `x5t#S256`) is not
+    checked here and is left alone, as it always was; a `jkt` that is no thumbprint is
+    refused."""
+    cnf = decoded.get("cnf")
+    if not isinstance(cnf, dict) or "jkt" not in cnf:
+        return ""
+    jkt = cnf["jkt"]
+    if not isinstance(jkt, str) or not _THUMBPRINT.fullmatch(jkt):
+        raise TokenError("malformed cnf claim")
+    return jkt
 
 
 def _ns_roles_claim(decoded: dict[str, Any]) -> dict[str, Any]:

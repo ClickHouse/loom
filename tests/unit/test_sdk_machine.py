@@ -25,7 +25,9 @@ from tests.unit.sdk_signin_header import FAILED_LINE, Handler, Op, assert_refusa
 def token_endpoint(monkeypatch) -> list[dict[str, str]]:
     sent: list[dict[str, str]] = []
 
-    def post(url: str, *, data: dict[str, str], timeout: float) -> httpx.Response:
+    def post(
+        url: str, *, data: dict[str, str], headers: dict[str, str], timeout: float
+    ) -> httpx.Response:
         assert url == "https://loom.example/oauth/token"
         sent.append(data)
         body = {"access_token": f"t{len(sent)}", "token_type": "Bearer", "expires_in": 3600}
@@ -127,7 +129,9 @@ def test_a_key_signs_for_the_endpoint_the_server_names(monkeypatch, tmp_path) ->
         meta = {"token_endpoint": "https://loom.example.com/oauth/token"}
         return httpx.Response(200, json=meta, request=httpx.Request("GET", url))
 
-    def post(url: str, *, data: dict[str, str], timeout: float) -> httpx.Response:
+    def post(
+        url: str, *, data: dict[str, str], headers: dict[str, str], timeout: float
+    ) -> httpx.Response:
         assert url == "http://loom.svc:7777/oauth/token"  # sent where the bot reaches it
         sent.append(data)
         return httpx.Response(200, json={"access_token": "t", "expires_in": 3600})
@@ -155,7 +159,9 @@ def test_a_key_on_an_org_host_signs_for_the_host_it_hands_sign_in_to(monkeypatch
         handed = {"error": "sign_in_elsewhere", "authorization_server": "https://loom.example.com"}
         return httpx.Response(404, json=handed, request=httpx.Request("GET", url))
 
-    def post(url: str, *, data: dict[str, str], timeout: float) -> httpx.Response:
+    def post(
+        url: str, *, data: dict[str, str], headers: dict[str, str], timeout: float
+    ) -> httpx.Response:
         assert url == "https://acme.orgs.example.com/oauth/token"  # the grant stays here
         sent.append(data)
         return httpx.Response(200, json={"access_token": "t", "expires_in": 3600})
@@ -316,7 +322,9 @@ def signed(monkeypatch) -> list[dict[str, str]]:
         meta = {"token_endpoint": "https://loom.example/oauth/token"}
         return httpx.Response(200, json=meta, request=httpx.Request("GET", url))
 
-    def post(url: str, *, data: dict[str, str], timeout: float) -> httpx.Response:
+    def post(
+        url: str, *, data: dict[str, str], headers: dict[str, str], timeout: float
+    ) -> httpx.Response:
         sent.append(data)
         return httpx.Response(200, json={"access_token": f"t{len(sent)}", "expires_in": 3600})
 
@@ -525,7 +533,9 @@ def _issues(monkeypatch: pytest.MonkeyPatch, *tokens: str) -> None:
     """A token endpoint that issues `tokens` in turn to a bot with a CI token."""
     left = list(tokens)
 
-    def post(url: str, *, data: dict[str, str], timeout: float) -> httpx.Response:
+    def post(
+        url: str, *, data: dict[str, str], headers: dict[str, str], timeout: float
+    ) -> httpx.Response:
         return httpx.Response(200, json={"access_token": left.pop(0), "expires_in": 3600})
 
     monkeypatch.setattr(machine.httpx, "post", post)
