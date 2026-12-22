@@ -1098,7 +1098,7 @@ Each fault below meets the next revision of a source that already serves one: th
 `error_code` and `error_message` say why, and the earlier revision's document row and chunks are the ones served. A
 transient fault puts the job back to `pending` with `retrying` until `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` is spent, then
 fails it `retries_exhausted`; one whose dependency does not answer its check holds the job, `pending` with
-`dependency_hold` and its attempt refunded, until the hold ends
+`dependency_hold` and its attempt refunded unless its call reached the service, until the hold ends
 ([dependency holds](failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)). The cases are
 `tests/unit/test_knowledge_ingest.py::test_a_fault_on_the_next_revision_fails_typed_and_the_earlier_one_keeps_serving`.
 

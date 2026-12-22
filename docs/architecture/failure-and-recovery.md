@@ -317,7 +317,7 @@ credential answered too: that is the deployment's configuration, charged to the 
 format no extractor takes is. An embedder this process cannot build, without its key or the
 local embedder's package (`EmbedderKeyMissing`, `EmbedderExtraMissing`), is the exception:
 every item would fail on it, so it holds as an outage does, and the items embed once the
-key is set.
+key is set or the package installed.
 
 - **The hold.** It lasts 30 seconds, doubles each time the dependency is found down after
   the last hold ended, and stops at 5 minutes; a failure confirmed while a hold runs

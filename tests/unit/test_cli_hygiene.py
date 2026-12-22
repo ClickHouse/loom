@@ -355,7 +355,7 @@ def test_an_embedding_command_without_the_embedders_key_prints_one_line_and_exit
     assert "LOOM_EMBEDDING_MODEL=local" in line
 
 
-def _stub_loom_reembed(monkeypatch: pytest.MonkeyPatch, load: Callable[[], None]) -> None:
+def _stub_embedding_command(monkeypatch: pytest.MonkeyPatch, load: Callable[[], None]) -> None:
     """Let the real `loom reembed` and `loom knowledge sync`, from `server.cli.app.main`
     (past the entry point's `.env` load), reach their embedder with ClickHouse and the
     admission check stubbed, so no store and no network are reached. `load` stands for
@@ -405,7 +405,7 @@ def test_loom_reembed_without_the_embedders_key_prints_one_line_and_exits_2(
     read."""
     from server.cli import app as cli_app
 
-    _stub_loom_reembed(monkeypatch, lambda: None)
+    _stub_embedding_command(monkeypatch, lambda: None)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
     assert cli_app.main(["reembed", "--org", "acme"]) == 2
@@ -426,7 +426,7 @@ def test_loom_knowledge_sync_without_the_embedders_key_prints_one_line_and_exits
     check in `_cmd_sync` removed."""
     from server.cli import app as cli_app
 
-    _stub_loom_reembed(monkeypatch, lambda: None)
+    _stub_embedding_command(monkeypatch, lambda: None)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
     argv = ["knowledge", "sync", "--org", "acme", "--namespace", "repo"]
@@ -460,7 +460,7 @@ def test_loom_reembed_names_a_saved_configuration_that_saves_its_key_empty(
             llm=llm,
         )
 
-    _stub_loom_reembed(monkeypatch, load)
+    _stub_embedding_command(monkeypatch, load)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-env-not-real")
 
     assert cli_app.main(["reembed", "--org", "acme"]) == 2
