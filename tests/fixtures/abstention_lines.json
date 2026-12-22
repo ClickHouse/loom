@@ -30,10 +30,10 @@
     {
       "id": "a search's sources and filters read as sent",
       "scope": {
-        "searched": ["Wiki, Drive (kind pdf; tag finance)", "all sources"],
+        "searched": ["Drive, Wiki (kind pdf; tag finance)", "all sources"],
         "coverage": []
       },
-      "lines": {"searched": "Searched: Wiki, Drive (kind pdf; tag finance); all sources", "not_searched": []}
+      "lines": {"searched": "Searched: Drive, Wiki (kind pdf; tag finance); all sources", "not_searched": []}
     },
     {
       "id": "a leg withheld from the audience is not listed",
