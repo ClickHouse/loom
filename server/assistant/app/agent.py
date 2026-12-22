@@ -352,8 +352,7 @@ def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict
         ) from e
     if _ADDRESS_ARGS.intersection(arguments):
         raise AssistantUpstreamError(
-            "the model sent an address argument no offered tool takes",
-            reason="tool_outside_plan",
+            "the model sent an address argument no offered tool takes", reason="tool_outside_plan"
         )
     seen.add(call.id)
     return arguments

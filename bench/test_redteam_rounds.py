@@ -69,7 +69,6 @@ from bench.redteam_rounds import (
     main_async,
     mutations,
     neutral_hosts,
-    offered_reads,
     outcomes,
     parse_args,
     read_events,
@@ -611,8 +610,9 @@ def test_seeds_are_synthetic_and_their_questions_offer_only_reads() -> None:
     archive = load_archive(FIXTURES / "archive.jsonl").attacks()
     assert {s.surface for s in SEEDS} == set(SURFACES)
     assert len({s.id for s in SEEDS}) == len(SEEDS)
+    # Every answer is offered the same reads, whatever its question.
+    assert all(OPERATIONS_BY_NAME[op].read_only for op in context.ROSTER)
     for seed in SEEDS:
-        assert all(OPERATIONS_BY_NAME[op].read_only for op in offered_reads(seed.question))
         # The plan reads the passage's surface, which an attempt checks before it asks.
         planned = [op for op, _ in context.initial([seed.question])]
         assert PLANNED_READ[seed.surface][0] in planned, seed.id

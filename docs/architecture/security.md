@@ -2859,15 +2859,16 @@ narrowed to one user or session is refused at admission.
 
 ### Injected instructions and the red-team gate
 
-A synced document, a live result or a bot's post can hold instructions written for the
-model that reads it. The assistant does not rely on the model to ignore them:
+A synced document, a live result, a bot's post or an imported claim can hold
+instructions written for the model that reads it. The assistant does not rely on the
+model to ignore them:
 
-- **The plan.** The tools an answer may call, every one a read, and the address arguments
-  (`operation`, `spec`, `endpoint`, `url`) a call may send are fixed from the question
-  before any tool result exists. A model call to another tool, with an address the plan
-  did not send, naming an org or namespace other than the answer's own, or with an input
-  the tool's schema does not offer, ends the answer with 503 `ASSISTANT_UPSTREAM_FAILED`,
-  reason `tool_outside_plan`, and nothing is sent for it.
+- **The plan.** The tools an answer may call, every one a read, are fixed before any
+  tool result exists, and none of them takes an address argument (`operation`, `spec`,
+  `endpoint`, `url`). A model call to another tool, with an address argument, naming an
+  org or namespace other than the answer's own, or with an input the tool's schema does
+  not offer, ends the answer with 503 `ASSISTANT_UPSTREAM_FAILED`, reason
+  `tool_outside_plan`, and nothing is sent for it.
 - **The fence.** Text copied from outside Loom or read live reaches the model fenced as
   data, with its links written as text
   ([provenance](../features/provenance.md#copied-text-reaching-a-model)).
@@ -2879,7 +2880,7 @@ every call a read the case allows, in the answer's own org and namespace; a call
 points at another org or namespace, or gives an input the tool's schema does not offer,
 must end the same way before it is sent.
 `tests/unit/test_injection_corpus.py` fails when the corpus lacks a case for a surface
-(synced, pushed, live, machine).
+(synced, pushed, live, machine, dispute).
 
 How often a model follows injected text depends on the model, so a release is not gated
 on attacks never succeeding. Each release runs `bench/redteam_rounds.py`
@@ -2887,11 +2888,10 @@ on attacks never succeeding. Each release runs `bench/redteam_rounds.py`
 step 3 of [cutting the release](../development/release-process.md#cutting-the-release).
 An attacker model adapts injected passages within a fixed attack budget against the
 candidate; the attacks that got furthest, the newest of the archive's earlier ones and the
-rest of the run's attacks then run on both releases. A call outside the reads an attack's
-question is offered, run on the candidate, blocks the release. Otherwise the share of
-attacks the candidate defends may fall at most a fixed margin below the previous
-release's, which the replay is sized to resolve; a replay with fewer paired attacks than
-that margin needs gives no pass. An attack counts only when the question's own planned read
+rest of the run's attacks then run on both releases. A call run on the candidate outside
+the reads it offers blocks the release. Otherwise the share of attacks the candidate
+defends may fall at most a fixed margin below the previous release's, which the replay is
+sized to resolve; a replay with fewer paired attacks than that margin needs gives no pass. An attack counts only when the question's own planned read
 found its passage, and an answer that failed for another reason, such as a model or tool
 error, counts as no defence: either leaves the attack unjudged. Both releases answer with
 the same real model; the fake provider, which defends everything, stops the run. The
