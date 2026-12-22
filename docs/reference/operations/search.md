@@ -37,7 +37,7 @@ Search every plane of the caller's Loom content in one call.
 | `as_of` | `datetime \| None` | `None` | ISO date: answer about what held on that date. |
 | `since` | `AwareDatetime \| None` | `None` | Keep only memory rows and documents dated at or after this time, ISO 8601 with an offset: a row's valid_at (a meeting decision's said time), a document's date by `date`, else the write time. |
 | `until` | `AwareDatetime \| None` | `None` | Keep only memory rows and documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
-| `date` | `Literal['modified', 'created']` | `'modified'` | The date of a document `since` and `until` compare: modified (the source's last change, else the write time) or created (when the document was created at its source; a document with no creation time is left out and counted in… |
+| `date` | `Literal['modified', 'created'] \| None` | `None` | The date `since` and `until` compare: unset, each document's own (a recording copy's meeting start, every other document's last change); modified, the source's last change, else the write time; created, when the document was created at its… |
 | `sources` | `list[str]` | *(computed)* | Keep only documents from these sources, by name, their mirrored copies included; memory, profile, conversations and tracker are skipped (`filtered_out`). |
 | `kinds` | `list[str]` | *(computed)* | Keep only documents from sources of these kinds (a source's `kind`); with `sources`, both must hold. |
 | `order` | `Literal['relevance', 'recent'] \| None` | `None` | relevance: best first. recent: newest first by last change; the knowledge section reads by words in date order with no reranker and pages past `top_k` by its `cut.next`, conversations list newest first, and memory, profile and tracker are… |
@@ -56,6 +56,8 @@ Search every plane of the caller's Loom content in one call.
 | `exclude` | `list[str]` | *(computed)* | Refs not to serve again, such as those of an earlier answer: a document hit's or a conversation turn's `ref`, a memory key, or the `catalog://` address a catalogue hit's `next` reads. |
 | `dedupe` | `bool` | `True` | Fold copies of one passage (the same text, the same link at its source at the same chunk, or a document another hit's document replaces) into one knowledge hit that lists the others in `alternates`; default true. |
 | `collapse_documents` | `bool` | `False` | Keep at most one knowledge hit per document, its best-ranked passage, whose `siblings_folded` counts the chunks of the others too; default false. |
+| `prefer` | `list[Literal['recent', 'current', 'authoritative']]` | *(computed)* | Bounded ranking preferences of the knowledge hits ranked by relevance: recent (a newer passage ranks higher, by a decay on its age; never a filter), current (a passage of a document neither replaced nor archived), authoritative (a passage… |
+| `rewrite` | `Literal['off', 'on']` | `'off'` | on: also rank knowledge hits by a model's hypothetical answer to the query, when the deployment allows it (`search_rewrite_enabled`); served off otherwise, and named in `applied`. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

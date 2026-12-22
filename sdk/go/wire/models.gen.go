@@ -477,6 +477,7 @@ type AssistantCitation struct {
 	Tags       *[]string                            `json:"tags,omitempty"`
 	Snippet    *string                              `json:"snippet,omitempty"`
 	SQLDigest  *string                              `json:"sql_digest,omitempty"`
+	DocSets    *[]CitationDocSet                    `json:"doc_sets,omitempty"`
 }
 
 // AssistantCompletion is a model used by Loom operations.
@@ -1455,6 +1456,24 @@ type CitationAnswer struct {
 	Recheck    *string                 `json:"recheck,omitempty"`
 	TextSHA256 *string                 `json:"text_sha256,omitempty"`
 	Discussion Optional[DiscussionHit] `json:"discussion,omitempty"`
+}
+
+// CitationDocSet is a model used by Loom operations.
+type CitationDocSet struct {
+	Name          string                 `json:"name"`
+	Predicate     *string                `json:"predicate,omitempty"`
+	ContainsWhole *bool                  `json:"contains_whole,omitempty"`
+	Query         *string                `json:"query,omitempty"`
+	Match         *string                `json:"match,omitempty"`
+	Tags          *[]string              `json:"tags,omitempty"`
+	TagsEvery     *bool                  `json:"tags_every,omitempty"`
+	Prefix        *[]string              `json:"prefix,omitempty"`
+	Sources       *[]string              `json:"sources,omitempty"`
+	Kinds         *[]string              `json:"kinds,omitempty"`
+	Window        Optional[DocSetWindow] `json:"window,omitempty"`
+	Documents     *int64                 `json:"documents,omitempty"`
+	Truncated     *bool                  `json:"truncated,omitempty"`
+	Cut           *string                `json:"cut,omitempty"`
 }
 
 // CitationRef is a model used by Loom operations.
@@ -7307,15 +7326,20 @@ type DiscussionParticipant struct {
 	Email Optional[string] `json:"email,omitempty"`
 }
 
+// DocSetCut is a model used by Loom operations.
+type DocSetCut struct {
+	Reason string `json:"reason"`
+}
+
 // DocSetReport is a model used by Loom operations.
 type DocSetReport struct {
-	Name        string        `json:"name"`
-	Documents   *int64        `json:"documents,omitempty"`
-	FromMirrors *int64        `json:"from_mirrors,omitempty"`
-	Form        *string       `json:"form,omitempty"`
-	Truncated   *bool         `json:"truncated,omitempty"`
-	Cut         Optional[Cut] `json:"cut,omitempty"`
-	ResolveMs   *int64        `json:"resolve_ms,omitempty"`
+	Name        string              `json:"name"`
+	Documents   *int64              `json:"documents,omitempty"`
+	FromMirrors *int64              `json:"from_mirrors,omitempty"`
+	Form        *string             `json:"form,omitempty"`
+	Truncated   *bool               `json:"truncated,omitempty"`
+	Cut         Optional[DocSetCut] `json:"cut,omitempty"`
+	ResolveMs   *int64              `json:"resolve_ms,omitempty"`
 }
 
 // DocSetSpec is a model used by Loom operations.
@@ -7331,7 +7355,14 @@ type DocSetSpec struct {
 	Kinds         *[]string        `json:"kinds,omitempty"`
 	Since         Optional[string] `json:"since,omitempty"`
 	Until         Optional[string] `json:"until,omitempty"`
-	Date          *string          `json:"date,omitempty"`
+	Date          Optional[string] `json:"date,omitempty"`
+}
+
+// DocSetWindow is a model used by Loom operations.
+type DocSetWindow struct {
+	Since *string `json:"since,omitempty"`
+	Until *string `json:"until,omitempty"`
+	Date  *string `json:"date,omitempty"`
 }
 
 // DocumentChecksHeld is a model used by Loom operations.
@@ -11233,7 +11264,7 @@ type KnowledgeSearchInput struct {
 	SinceSeconds       Optional[int64]  `json:"since_seconds,omitempty"`
 	Since              Optional[string] `json:"since,omitempty"`
 	Until              Optional[string] `json:"until,omitempty"`
-	Date               *string          `json:"date,omitempty"`
+	Date               Optional[string] `json:"date,omitempty"`
 	Sources            *[]string        `json:"sources,omitempty"`
 	Kinds              *[]string        `json:"kinds,omitempty"`
 	TopK               *int64           `json:"top_k,omitempty"`
@@ -11254,6 +11285,8 @@ type KnowledgeSearchInput struct {
 	CollapseDocuments  *bool            `json:"collapse_documents,omitempty"`
 	Dedupe             *bool            `json:"dedupe,omitempty"`
 	Exclude            *[]string        `json:"exclude,omitempty"`
+	Prefer             *[]string        `json:"prefer,omitempty"`
+	Rewrite            *string          `json:"rewrite,omitempty"`
 	URIPrefix          *[]string        `json:"uri_prefix,omitempty"`
 	SessionIds         *[]string        `json:"session_ids,omitempty"`
 	SourceClasses      *[]string        `json:"source_classes,omitempty"`
@@ -11441,6 +11474,7 @@ type KnowledgeSourceCheckOutput struct {
 	Channels     *[]KnowledgeSourceChannel `json:"channels,omitempty"`
 	Participants *string                   `json:"participants,omitempty"`
 	MissingScope *string                   `json:"missing_scope,omitempty"`
+	Users        Optional[int64]           `json:"users,omitempty"`
 }
 
 // KnowledgeSourceCopyCounts is a model used by Loom operations.
@@ -11841,6 +11875,7 @@ type KnowledgeSourceProbe struct {
 	Channels     *[]KnowledgeSourceChannel `json:"channels,omitempty"`
 	Participants *string                   `json:"participants,omitempty"`
 	MissingScope *string                   `json:"missing_scope,omitempty"`
+	Users        Optional[int64]           `json:"users,omitempty"`
 }
 
 // KnowledgeSourcePushConfigureInput is the request to knowledge.source.push_configure.
@@ -12021,6 +12056,15 @@ type KnowledgeSourceSync struct {
 	RederivedTotal                *int64                              `json:"rederived_total,omitempty"`
 	MaxDerivedAgeS                *int64                              `json:"max_derived_age_s,omitempty"`
 	PurgedUnrederived             *int64                              `json:"purged_unrederived,omitempty"`
+	WindowPhase                   Optional[string]                    `json:"window_phase,omitempty"`
+	DaysListed                    Optional[int64]                     `json:"days_listed,omitempty"`
+	DaysTotal                     Optional[int64]                     `json:"days_total,omitempty"`
+	UsersWalked                   Optional[int64]                     `json:"users_walked,omitempty"`
+	UsersTotal                    Optional[int64]                     `json:"users_total,omitempty"`
+	WindowEnd                     Optional[string]                    `json:"window_end,omitempty"`
+	WindowAdvancedAt              Optional[string]                    `json:"window_advanced_at,omitempty"`
+	PageTokenExpired              Optional[int64]                     `json:"page_token_expired,omitempty"`
+	UsersNotFound                 Optional[int64]                     `json:"users_not_found,omitempty"`
 	DocumentsSeen                 *int64                              `json:"documents_seen,omitempty"`
 	Changed                       *int64                              `json:"changed,omitempty"`
 	Removed                       *int64                              `json:"removed,omitempty"`
@@ -12096,6 +12140,7 @@ type KnowledgeSourceUpdateInput struct {
 	RemoveLinks          *[]string                             `json:"remove_links,omitempty"`
 	CrawlOptions         Optional[KnowledgeSourceCrawlOptions] `json:"crawl_options,omitempty"`
 	Include              Optional[[]string]                    `json:"include,omitempty"`
+	Config               Optional[map[string]json.RawMessage]  `json:"config,omitempty"`
 	MineDecisions        Optional[bool]                        `json:"mine_decisions,omitempty"`
 	Paused               Optional[bool]                        `json:"paused,omitempty"`
 	Repo                 Optional[string]                      `json:"repo,omitempty"`
@@ -22568,7 +22613,7 @@ type SearchInput struct {
 	AsOf              Optional[string]   `json:"as_of,omitempty"`
 	Since             Optional[string]   `json:"since,omitempty"`
 	Until             Optional[string]   `json:"until,omitempty"`
-	Date              *string            `json:"date,omitempty"`
+	Date              Optional[string]   `json:"date,omitempty"`
 	Sources           *[]string          `json:"sources,omitempty"`
 	Kinds             *[]string          `json:"kinds,omitempty"`
 	Order             Optional[string]   `json:"order,omitempty"`
@@ -22587,6 +22632,8 @@ type SearchInput struct {
 	Exclude           *[]string          `json:"exclude,omitempty"`
 	Dedupe            *bool              `json:"dedupe,omitempty"`
 	CollapseDocuments *bool              `json:"collapse_documents,omitempty"`
+	Prefer            *[]string          `json:"prefer,omitempty"`
+	Rewrite           *string            `json:"rewrite,omitempty"`
 	IncludePerItem    json.RawMessage    `json:"include_per_item,omitempty"`
 }
 

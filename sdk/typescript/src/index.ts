@@ -15,6 +15,7 @@ export type {
   AssistantAnswer,
   AssistantChat,
   AssistantCitation,
+  AssistantCitationDocSet,
   AssistantCompletion,
   AssistantEvent,
   AssistantStep,

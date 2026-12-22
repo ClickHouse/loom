@@ -52,6 +52,12 @@ def spec(kind: str) -> KindSpec | None:
     return SPECS.get(kind)
 
 
+def created_date_kinds() -> tuple[str, ...]:
+    """The kinds whose documents a search dates by their creation when the request names
+    no date (`KindSpec.default_date`)."""
+    return tuple(sorted(k for k, s in SPECS.items() if s.default_date == "created"))
+
+
 def takes_options(kind: str, credential_mode: str, *, worker: bool = False) -> bool:
     """Whether a source takes `kind_options`: it holds its own credential, is not a worker
     source and its kind has a spec."""
@@ -207,6 +213,7 @@ __all__ = [
     "author_tags",
     "author_tags_on",
     "author_types",
+    "created_date_kinds",
     "entry_options",
     "option",
     "option_spec",

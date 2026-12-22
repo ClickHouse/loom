@@ -139,6 +139,48 @@ export interface AssistantCitation {
   snippet?: string;
   /** For sql: the digest of the statement the read ran. */
   sql_digest?: string;
+  /** For sql: the document sets the statement read, in name order. */
+  doc_sets?: CitationDocSet[];
+}
+
+export interface CitationDocSet {
+  /** The set's name: the statement read it as `docs_<name>`. */
+  name: string;
+  /** The literal text its documents hold (`contains`); '' for none. */
+  predicate?: string;
+  /** True when `predicate` matched whole identifiers only. */
+  contains_whole?: boolean;
+  /** The words its documents hold (`query`); '' for none. */
+  query?: string;
+  /** With `query`: any word kept a document, or all of them. */
+  match?: "any" | "all";
+  /** The tags its documents carry: one of them, or each with `tags_every`. */
+  tags?: string[];
+  /** True when its documents carry every tag of `tags`. */
+  tags_every?: boolean;
+  /** The address prefixes its documents start with (`uri_prefix`). */
+  prefix?: string[];
+  /** The sources its documents came from; empty for all. */
+  sources?: string[];
+  /** The kinds of source its documents came from; empty for all. */
+  kinds?: string[];
+  /** The dates its documents fall between; null for no date filter. */
+  window?: DocSetWindow | null;
+  /** How many documents it held. */
+  documents?: number;
+  /** True when more documents matched than it held. */
+  truncated?: boolean;
+  /** Why it held fewer: cap or deadline; '' when it held every match. */
+  cut?: string;
+}
+
+export interface DocSetWindow {
+  /** The earliest date kept, ISO UTC; '' for none. */
+  since?: string;
+  /** The latest date kept, ISO UTC; '' for none. */
+  until?: string;
+  /** The date compared: modified or created. */
+  date?: "modified" | "created";
 }
 
 export interface Coverage {
@@ -6992,7 +7034,7 @@ export interface DocSetSpec {
   kinds?: string[];
   since?: string | null;
   until?: string | null;
-  date?: "modified" | "created";
+  date?: "modified" | "created" | null;
 }
 
 export interface InsightsQueryInput {
@@ -7019,22 +7061,12 @@ export interface DocSetReport {
   from_mirrors?: number;
   form?: "external" | "parameter";
   truncated?: boolean;
-  cut?: Cut | null;
+  cut?: DocSetCut | null;
   resolve_ms?: number;
 }
 
-export interface Cut {
-  reason: "deadline" | "cap" | "limit" | "hub" | "nodes" | "reply_budget" | "transport_ceiling";
-  dropped?: number | null;
-  clipped?: number | null;
-  remaining?: number | null;
-  next?: NextCall | null;
-  next_live?: NextCall | null;
-}
-
-export interface NextCall {
-  op: string;
-  arguments?: Record<string, unknown>;
+export interface DocSetCut {
+  reason: "cap" | "deadline";
 }
 
 export interface InsightsQueryOutput {
@@ -7431,6 +7463,20 @@ export interface KnowledgeCatalogInput {
   lint?: boolean;
   cursor?: string | null;
   include_per_item?: boolean | "own" | null;
+}
+
+export interface Cut {
+  reason: "deadline" | "cap" | "limit" | "hub" | "nodes" | "reply_budget" | "transport_ceiling";
+  dropped?: number | null;
+  clipped?: number | null;
+  remaining?: number | null;
+  next?: NextCall | null;
+  next_live?: NextCall | null;
+}
+
+export interface NextCall {
+  op: string;
+  arguments?: Record<string, unknown>;
 }
 
 export interface CatalogCard {
@@ -10335,7 +10381,7 @@ export interface KnowledgeSearchInput {
   since_seconds?: number | null;
   since?: string | null;
   until?: string | null;
-  date?: "modified" | "created";
+  date?: "modified" | "created" | null;
   sources?: string[];
   kinds?: string[];
   top_k?: number;
@@ -10357,6 +10403,8 @@ export interface KnowledgeSearchInput {
   collapse_documents?: boolean;
   dedupe?: boolean;
   exclude?: string[];
+  prefer?: Array<"recent" | "current" | "authoritative">;
+  rewrite?: "off" | "on";
   uri_prefix?: string[];
   session_ids?: string[];
   source_classes?: string[];
@@ -10676,6 +10724,7 @@ export interface KnowledgeSourceProbe {
   channels?: KnowledgeSourceChannel[];
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
+  users?: number | null;
 }
 
 export interface KnowledgeSourceChannel {
@@ -10720,7 +10769,7 @@ export interface KnowledgeSourceAddOutput {
   author_tag_types?: string[] | null;
   channels?: KnowledgeSourceChannel[];
   backfill_days?: number | null;
-  /** slack only: the notice to post in each channel before members_notified is sent: what Loom reads, who can see it, how long it is kept and how to exclude a thread */
+  /** The notice to give before members_notified (slack) or participants_notified (recording read by scope) is sent: for slack, posted in each channel, it says what L */
   notice?: string;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
   recording_links?: boolean;
@@ -10751,6 +10800,7 @@ export interface KnowledgeSourceCheckOutput {
   channels?: KnowledgeSourceChannel[];
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
+  users?: number | null;
 }
 
 export interface KnowledgeSourceExcludeInput {
@@ -11004,6 +11054,24 @@ export interface KnowledgeSourceSync {
   max_derived_age_s?: number;
   /** Only for a shared Drive source whose copies are in its namespace, 0 for every other: the live copies removed at their window's end, a day before it, because non */
   purged_unrederived?: number;
+  /** Recording source read by scope: backfill while its first full listing runs (none has completed since it was added or its config changed), full while a later one */
+  window_phase?: "backfill" | "full" | "incremental" | null;
+  /** Recording source read by scope: days of the current listing whose windows are listed for every user. Null for every other source. */
+  days_listed?: number | null;
+  /** Recording source read by scope: days the current listing covers, its backfill_days in a full listing, the incremental window's days otherwise. Null for every ot */
+  days_total?: number | null;
+  /** Recording source read by scope: users whose listing of the window being walked is done. Null for every other source. */
+  users_walked?: number | null;
+  /** Recording source read by scope: users the walk reads, exclusions removed. Null for every other source. */
+  users_total?: number | null;
+  /** Recording source read by scope: the newest day of the window being walked, ISO. Null for every other source. */
+  window_end?: string | null;
+  /** Recording source read by scope: when the last user's window was listed to its end, ISO UTC. Null for every other source. */
+  window_advanced_at?: string | null;
+  /** Recording source read by scope: windows the last sync pass walked again from their first page because the store refused a page token. Null for every other sourc */
+  page_token_expired?: number | null;
+  /** Recording source read by scope: users the store answered not found for since the current full listing began; not asked again until the next one, and their copie */
+  users_not_found?: number | null;
   documents_seen?: number;
   changed?: number;
   removed?: number;
@@ -11936,6 +12004,8 @@ export interface KnowledgeSourceUpdateInput {
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, replacing the stored ones; default unchanged. */
   include?: string[] | null;
+  /** Recording only: the whole config, replacing the stored one and checked as on add; default unchanged. */
+  config?: Record<string, unknown> | null;
   /** Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves  */
   mine_decisions?: boolean | null;
   /** Worker source only: true pauses it and false resumes it; default unchanged. Sent with no other change; refused (BAD_CONFIG) for any other source. */
@@ -21822,7 +21892,7 @@ export interface SearchQueryInput {
   as_of?: string | null;
   since?: string | null;
   until?: string | null;
-  date?: "modified" | "created";
+  date?: "modified" | "created" | null;
   sources?: string[];
   kinds?: string[];
   order?: "relevance" | "recent" | null;
@@ -21842,6 +21912,8 @@ export interface SearchQueryInput {
   exclude?: string[];
   dedupe?: boolean;
   collapse_documents?: boolean;
+  prefer?: Array<"recent" | "current" | "authoritative">;
+  rewrite?: "off" | "on";
   include_per_item?: boolean | "own" | null;
 }
 
@@ -25169,7 +25241,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, appliedFields: {"qualify": "", "profile_digest": ""} },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract"} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract"} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },

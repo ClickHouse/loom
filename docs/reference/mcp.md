@@ -670,10 +670,97 @@ each op's `toolsets`. A second MCP registration on another toolset
 
 **Why the listing is small.** Every listed tool's name, description and schema
 is paid for in tokens on every turn of every session, and tool-selection
-accuracy falls as the list grows. `tests/unit/test_mcp_listing_budget.py`
+accuracy falls as the list grows. The measured size of each listing is
+[below](#tool-schema-footprint). `tests/unit/test_mcp_listing_budget.py`
 holds each roster under a token ceiling. Prefer leaving an op callable by name
 over listing it; [Adding an operation](../development/adding-an-operation.md) covers
 when and how to list one.
+
+### Tool-schema footprint
+
+The `tools` array is the fixed schema cost of a connection. A client that puts
+every listed schema in the prompt sends it on every turn, including for tools
+the session never calls.
+
+The default connection (`LOOM_MCP_TOOLSET=core`, `LOOM_MCP_SCHEMA_PROFILE=standard`,
+`LOOM_MCP_CODE_TOOLS` off) lists 9 tools: the `core` roster plus `loom_search`,
+`loom_activate` and `loom_op`. The array is 20,691 bytes (20.7 KB) and 5,172 tokens.
+
+Bytes are the UTF-8 length of that array as compact JSON (`,` and `:` separators,
+non-ASCII left as characters), the encoding of the HTTP body. The KB column is that
+length divided by 1,000, to one decimal. Tokens are that length divided by 4, dropping
+the remainder. `tests/unit/test_mcp_listing_budget.py` applies that estimate to
+`{"tools": <array>}`, which is 10 bytes longer.
+[`loom.mcp.listing_tokens`](../features/observability/telemetry.md#requests-and-cost)
+counts the array with `estimate_value` (`server/observability/token_estimate.py`):
+long tool text as prose, the JSON structure at 1.15, then rounded up. The default
+listing is 5,493 on that estimate. These figures are the listing the server builds.
+The budget test fails when a roster grows past its ceiling.
+
+The HTTP body wraps the array as a JSON-RPC result with `ttlMs` and `cacheScope`.
+With request id `1` the wrapper is 81 bytes when `cacheScope` is `public` and 82
+when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plugin`
+`tools/list`, is `private`.
+
+| Listing                                        | Tools |   Bytes |    KB | Tokens |
+| ---------------------------------------------- | ----: | ------: | ----: | -----: |
+| Default: `core`, `standard`                    |     9 |  20,691 |  20.7 |  5,172 |
+| `core`, `compact`                              |     9 |  12,474 |  12.5 |  3,118 |
+| `core`, `full`                                 |     9 |  91,273 |  91.3 | 22,818 |
+| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` |    17 |  34,556 |  34.6 |  8,639 |
+| `coding`, `standard`                           |    24 |  41,896 |  41.9 | 10,474 |
+| `coding`, `compact`                            |    24 |  29,342 |  29.3 |  7,335 |
+| `coding`, `compact`, `X-Loom-Code-Scope` set   |    14 |  16,117 |  16.1 |  4,029 |
+| `coding`, `plugin`                             |    21 |  26,451 |  26.5 |  6,612 |
+| `coding`, `plugin`, `mode=memory`              |     7 |  10,133 |  10.1 |  2,533 |
+| `coding`, `plugin`, `mode=code`                |    14 |  16,185 |  16.2 |  4,046 |
+| `atomic`, `standard`                           |    11 |  22,281 |  22.3 |  5,570 |
+| `tasks`, `standard`                            |    16 |  19,431 |  19.4 |  4,857 |
+| `tracker`, `standard`                          |    16 |  23,695 |  23.7 |  5,923 |
+| `readonly`, `standard`                         |    47 |  53,193 |  53.2 | 13,298 |
+| `assistant`, `standard`                        |    35 |  53,392 |  53.4 | 13,348 |
+| `all`, `standard`                              |    80 | 113,900 | 113.9 | 28,475 |
+
+`compact` and `full` keep a roster's tools and change the schemas. On the toolsets
+without a `compact` row, `compact` is `atomic` 17,423 bytes, `tasks` 14,165,
+`tracker` 13,866, `readonly` 40,757, `assistant` 42,348 and `all` 83,886. `full` on
+`all` is 459,663 bytes (114,915 tokens).
+
+What selects the array:
+
+- `?toolset=` on the URL, or `LOOM_MCP_TOOLSET` when the URL names none. The rosters
+  are [above](#toolsets). `?toolset=coding+tracker` at `standard` is 34 tools,
+  52,954 bytes, 13,238 tokens.
+- `?schema_profile=` or `LOOM_MCP_SCHEMA_PROFILE`: `standard` (the default),
+  `compact` or `full`. `compact` on a `coding` URL, together with
+  `X-Loom-Code-Scope`, is the 14-tool row. The same compact profile set only by
+  `LOOM_MCP_SCHEMA_PROFILE` leaves that bound connection on the 24-tool compact row.
+- `?schema_profile=plugin` on the URL, with optional `?mode=memory` or `?mode=code`.
+  `LOOM_MCP_SCHEMA_PROFILE` accepts `standard`, `full` and `compact`. On a toolset
+  with no `coding` part, `plugin` is the compact shape of that roster (`core` matches
+  the `compact` row) and lists every tool of it. The [endpoint](#endpoint) states
+  which tools a plugin connection leaves out.
+- `LOOM_MCP_CODE_TOOLS=true` adds `loom_code_search`, `loom_code_ask`,
+  `loom_code_symbol`, `loom_code_callers`, `loom_code_grep`, `loom_code_enclosing`,
+  `loom_code_outline` and `loom_code_context_pack` to `core`. `all` becomes 98 tools,
+  138,107 bytes, 34,526 tokens, and `readonly` 64 tools, 75,957 bytes, 18,989 tokens.
+  `coding` and `tracker` already list their code tools.
+- `LOOM_MCP_CODE_UPLOAD_TOOLS=true` adds `loom_code_scip_ingest` and
+  `loom_code_scip_status` to `all` when code tools are listed (100 tools, 139,142
+  bytes, 34,785 tokens). No curated roster lists them.
+- `X-Loom-Tool-Loading: on-demand` and `LOOM_MCP_ALWAYS_LOAD_TOOLS` change which
+  schemas a client is asked to load up front. The listed tools stay the same. On the 21-tool
+  `plugin` list the header removes the `anthropic/alwaysLoad` marks: 26,337 bytes,
+  6,584 tokens. On the 14-tool `mode=code` list: 16,071 bytes, 4,017 tokens. The
+  memory listing has no such marks. The Claude Code plugin sends the header outside
+  memory mode.
+- Loom Lite (`loom lite`, `LOOM_STORAGE=chdb`) serves the listing above. It has no
+  tool profile of its own.
+- An unknown toolset or schema profile is the deployment default
+  ([Endpoint](#endpoint)).
+- `POST /v1/<op>`, the SDKs and the `loom` CLI send no MCP tool schema. An unlisted
+  op stays callable by name and through `loom_op`, except on `assistant`, and
+  `loom_op` on `readonly` routes reads only.
 
 ## Results
 

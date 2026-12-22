@@ -289,13 +289,14 @@ one `{ type: "answer", answer }` with its `runId`, usage and the citations the s
 checked (`{ kind, text, verified, reason, ref, anchor }`, and for a verified one the
 display fields of the item it matched: `title`, `link`, `date`, `dateKind`,
 `modifiedAt`, `createdAt`, `syncedAt`, `status`, `authority`, `complete`, `origin`,
-`namespace`, `source`, `sourceKind`, `tags`, `snippet` and `sqlDigest`
+`namespace`, `source`, `sourceKind`, `tags`, `snippet`, `sqlDigest` and `docSets`
 ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
 server)), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
 from an older server, reads as `"unchecked"`), and its `steps`: what it did, one
-`AssistantStep` (`op`, `ok`, `origin`, `durationMs`, `phase`, `label`) per tool call and
-per step the server took itself, such as starting the text
+`AssistantStep` (`op`, `ok`, `origin`, `durationMs`, `phase`, `label`, and for a SQL
+query the `statement` it ran) per tool call and per step the server took itself, such as
+starting the text
 ([steps](../architecture/assistant.md#steps); a step with no `label`, as an older server
 sends, is left out; keep those whose `origin` is not `"host"` for the calls alone), with
 `stepsCut` when `steps` lists only the run's first steps, and what its searches covered:
