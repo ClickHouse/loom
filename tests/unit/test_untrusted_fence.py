@@ -1358,11 +1358,12 @@ def test_the_least_room_of_a_copied_hit_counts_the_fence_of_its_clipped_field() 
     assert least(fenced=True) > least(fenced=False)
 
 
-def test_a_copied_text_cut_by_range_names_a_budget_it_is_served_at() -> None:
+@pytest.mark.parametrize("lead", ["", "\n  "], ids=["text", "whitespace-led"])
+def test_a_copied_text_cut_by_range_names_a_budget_it_is_served_at(lead: str) -> None:
     """A copied text whose answer has no other fenced field, cut by range to a budget too
     small for one character, is refused with the least that serves one as the MCP text
-    block sends it, the text's fence and the line on the markers counted: a retry at it is
-    served."""
+    block sends it, the text's fence and the line on the markers counted, also when the
+    text starts with whitespace, which alone is not fenced: a retry at it is served."""
     import asyncio
 
     from server.core.errors import ReplyBudgetTooSmallError
@@ -1371,7 +1372,8 @@ def test_a_copied_text_cut_by_range_names_a_budget_it_is_served_at() -> None:
     from server.transport.reply_budget import Measure, fit_reply
 
     sent = Measure(whole=lambda p: len(lean_results.tool_text(None, p)), ascii=True, fenced=True)
-    answer = {"source_uri": "doc/harbor", "content": "c" * 9_000, "source_class": "imported"}
+    content = lead + "c" * 9_000
+    answer = {"source_uri": "doc/harbor", "content": content, "source_class": "imported"}
 
     def fit(chars: int) -> Any:
         return asyncio.run(
@@ -1389,7 +1391,7 @@ def test_a_copied_text_cut_by_range_names_a_budget_it_is_served_at() -> None:
         fit(50)
     least = refused.value.extra["min_reply_chars"]
     served = fit(least).payload
-    assert answer["content"].startswith(served["content"]) and served["content"]
+    assert content.startswith(served["content"]) and served["content"].strip()
     assert sent.whole(served) <= least
 
 

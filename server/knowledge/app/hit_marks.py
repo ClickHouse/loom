@@ -238,14 +238,14 @@ def apply(
     page: ServedPage,
     *,
     order: str,
+    fenced: bool,
     rules: Mapping[str, ReviewRules] | None = None,
-    fenced: bool = False,
 ) -> list[_SearchHit]:
     """Set each hit's text owner, code fields, replacer, note (worded for the verdict the
-    caller's write would get under `rules`, `publish` without them, and naming a copied
-    repository path by its field in a reply that fences copied text, `fenced`, `as_noted`)
-    and use guidance; in relevance order, move each hit whose section ranks lower, or that
-    a live document replaces, below its fresh peers. A page whose marks were not read
+    caller's write would get under `rules`, `publish` without them) and use guidance; in
+    a reply that fences copied text (`fenced`) a copied repository path is named by its
+    field (`as_noted`). In relevance order, move each hit whose section ranks lower, or
+    that a live document replaces, below its fresh peers. A page whose marks were not read
     serves every hit's code as unknown. Answers the hits in served order."""
     marks = page.marks
     judged = _verdicts(hits, found, page, rules)
@@ -317,7 +317,7 @@ async def mark_passages(org: str, hits: list[_SearchHit], *, op: str) -> list[_S
     for hit in hits:
         hit._source_state = states.get(stored_at(hit), "")
     await discussion_hits.attach_discussion(org, hits, include_turns=False, rows=found)
-    return apply(hits, found, page, order="relevance", rules=rules)
+    return apply(hits, found, page, order="relevance", rules=rules, fenced=False)
 
 
 def served_key(hit: _SearchHit) -> tuple[str, str, int]:

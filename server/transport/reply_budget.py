@@ -925,13 +925,14 @@ async def _fit_range(fit: _Fit, *, lead: bool = False) -> Fitted:
         return Cut(reason=fit.reason, dropped=len(flat) or None, clipped=1, remaining=remaining)
 
     # A cut that keeps no character is no answer, and its continuation would read the same
-    # range again: it is refused for the least that keeps one. That reply is measured whole,
-    # so the fence a copied text gets, which a blank one does not, counts, and what is left
-    # of the reply once its one character is taken out bounds the rest.
+    # range again: it is refused for the least that keeps one past any leading whitespace.
+    # That reply is measured whole, so the fence a copied text gets, which a blank one does
+    # not, counts, and what is left of it once that text is taken out bounds the rest.
+    one = len(text) - len(text.lstrip()) + 1
     least = fit.measure.whole(
-        fit.with_cut(with_values(rest, {key: text[:1]}), cut_of(0), fit.placeholder())
+        fit.with_cut(with_values(rest, {key: text[:one]}), cut_of(0), fit.placeholder())
     )
-    base = least - fit.measure.text(text[:1])
+    base = least - fit.measure.text(text[:one])
     if least > fit.chars:
         raise fit.refuse(least)
     kept = fit.measure.prefix(text, fit.chars - base)
