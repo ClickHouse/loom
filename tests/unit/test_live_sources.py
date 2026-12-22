@@ -51,7 +51,7 @@ from server.live.api.models_sources import (
 )
 from server.live.app import broker, cards, checklist, engines, registrations
 from server.live.app import sources as handlers
-from server.live.domain import checks
+from server.live.domain import checks, hop_grant
 from server.live.domain.model import LegFailure, Limits, SourceRow
 from server.live.store import remote_clickhouse, sources
 from server.live.store import specs as spec_store
@@ -1678,3 +1678,64 @@ def test_the_checklist_target_is_where_and_as_whom() -> None:
     )
     assert checklist.target(a) == ("clickhouse", "h", 1, True, "l", ("a", "b"))
     assert checklist.target(replace(a, objects=("db.x",), database="other")) == checklist.target(a)
+
+
+def _obo_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ClickHouse adapter taking `obo` too, as an engine that reads for a person does:
+    it seals no secret of the caller's for that mode."""
+    monkeypatch.setitem(
+        engines.ENGINES,
+        "clickhouse",
+        _adapter(
+            modes=frozenset({"service", "obo"}),
+            needs_secret=lambda c: c.credential_mode != "obo",
+        ),
+    )
+
+
+async def test_an_obo_source_holds_the_key_its_grants_are_signed_with(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _obo_engine(monkeypatch)
+    out = await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    added = store.rows[-1]
+    public = json.loads(added["engine_json"])[handlers.HOP_KEY]
+    private = hop_grant.private_key(unseal(PURPOSE, added["credential_enc"]))
+    assert hop_grant.public_pem(private.public_key()) == public
+    assert (out.hop_grant_public_key, out.hop_grant_issuer) == (public, hop_grant.issuer())
+    # A re-add keeps the key the upstream pinned.
+    again = await handlers.handle_add(_add(limits={"max_series": 7}))
+    assert store.rows[-1]["credential_enc"] == added["credential_enc"]
+    assert again.hop_grant_public_key == public
+    # An add after a remove makes a new key.
+    await handlers.handle_remove(_remove(apply=True))
+    await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    assert json.loads(store.rows[-1]["engine_json"])[handlers.HOP_KEY] != public
+
+
+async def test_only_a_namespace_admin_sees_the_obo_key(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _obo_engine(monkeypatch)
+    await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    [admin] = (
+        await handlers.handle_list(LiveSourceListInput(org="acme", namespace="team"))
+    ).sources
+    assert admin.hop_grant_public_key and admin.hop_grant_issuer == hop_grant.issuer()
+
+    async def viewer(org: str, ns: str, role: Any = None) -> bool | None:
+        return False
+
+    monkeypatch.setattr(authz, "row_reach", viewer)
+    [row] = (await handlers.handle_list(LiveSourceListInput(org="acme", namespace="team"))).sources
+    assert (row.hop_grant_public_key, row.hop_grant_issuer) == (None, None)
+    # The key is the server's: no add takes it, so an Edit never sends it back.
+    assert handlers.HOP_KEY not in LiveSourceAddInput.model_fields
+
+
+async def test_a_service_source_shows_no_obo_key(store: Store) -> None:
+    store.seed()
+    [admin] = (
+        await handlers.handle_list(LiveSourceListInput(org="acme", namespace="team"))
+    ).sources
+    assert (admin.hop_grant_public_key, admin.hop_grant_issuer) == (None, None)

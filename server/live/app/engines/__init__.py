@@ -45,6 +45,8 @@ def _no_option_fields(_: str) -> Mapping[str, Any]:
 @dataclass(frozen=True, slots=True)
 class EngineAdapter:
     engine: str
+    # The credential modes it takes. An `obo` source's sealed credential is the key its
+    # grants are signed with, which the add makes: an adapter seals no secret for it.
     modes: frozenset[str]
     # The add fields the engine needs, and those it refuses when sent.
     required: frozenset[str]

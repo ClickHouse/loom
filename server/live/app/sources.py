@@ -80,7 +80,7 @@ from server.live.app.checklist import Candidate
 from server.live.app.engines import EngineAdapter, SpecCheck, SpecParser
 from server.live.app.reach import LiveReach
 from server.live.domain import cards as schema_cards
-from server.live.domain import checks, schema_text, spec
+from server.live.domain import checks, hop_grant, schema_text, spec
 from server.live.domain.checks import CheckResult
 from server.live.domain.model import SYSTEM_ACTOR, Limits, SourceRow, Spec, instant
 from server.live.store import sources
@@ -114,6 +114,9 @@ CREDENTIAL_REQUIRED: Final = "credential_required"
 # `reason` too.
 _CUT: Final = "timeout"
 _BUSY: Final = "connections_in_use"
+# The `engine_json` key of an `obo` source's public key: set by the server, never an
+# engine option, so no add input carries it and an Edit never sends it back.
+HOP_KEY: Final = "hop_grant_public_key"
 _OTHER_ENGINE = "remove this source first to register another engine under its name"
 _CHANGED = "the source changed while it was checked; nothing was stored; send it again"
 _CHANGED_UNDER_CHECK = "the source changed while it was checked; nothing was stored; check it again"
@@ -282,6 +285,9 @@ def view(
             "required_filters": row.required_filters,
             **(a.option_fields_of(row.engine_json) if a is not None else {}),
         }
+        if row.credential_mode == "obo":
+            out[HOP_KEY] = json.loads(row.engine_json or "{}").get(HOP_KEY)
+            out["hop_grant_issuer"] = hop_grant.issuer()
     return LiveSourceRow.model_validate(out)
 
 
@@ -445,6 +451,19 @@ def _secret(input: LiveSourceAddInput, old: SourceRow | None, needed: bool, *, m
     return stored
 
 
+def _hop_key(kept: SourceRow | None, candidate: Candidate) -> tuple[str, Candidate]:
+    """The sealed key of an `obo` source and the candidate with its public half: the live
+    head's, which the upstream pinned, else a new key pair."""
+    options = json.loads(candidate.engine_json or "{}")
+    if kept is not None and kept.credential_mode == "obo" and kept.credential_enc:
+        sealed, public = kept.credential_enc, json.loads(kept.engine_json or "{}").get(HOP_KEY)
+    else:
+        private, public = hop_grant.new_key()
+        sealed = seal(CREDENTIAL_PURPOSE, private)
+    engine_json = json.dumps(options | {HOP_KEY: public}, sort_keys=True)
+    return sealed, replace(candidate, engine_json=engine_json)
+
+
 def _added_row(
     c: Candidate,
     merged: LiveSourceAddInput,
@@ -545,7 +564,9 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
         if kept is not None:
             results = _kept_golden(kept, results, moved=moved)
         sealed = ""
-        if needed:
+        if candidate.credential_mode == "obo":
+            sealed, candidate = _hop_key(kept, candidate)
+        elif needed:
             sealed = (
                 kept.credential_enc
                 if kept is not None and merged.credential is None
