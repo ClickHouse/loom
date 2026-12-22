@@ -454,9 +454,10 @@ def test_an_added_suffixed_source_of_its_own_export_converts_a_package_whole(
     its own name in `src/use.ts`, which the compiler resolves by the package's `exports`
     with no link and no alias: `./src/index.js` reads as `src/index.native.ts` before
     `src/index.ts`. Adding `src/index.native.ts` moves that import, though `use.ts` did
-    not change: the window converts `lib`'s index whole, not the files it changed alone,
-    and rebuilds no other member, as no other imports `lib` by that name. An added file of
-    a suffix `lib` does not set converts the files the window changed."""
+    not change: the window converts `lib`'s index whole, not the files it changed alone.
+    It rebuilds no other member: `app` sets no `.native` suffix, so the alias it takes
+    under the rewrite names `src/index.ts` still, and no link leads it to `lib`. An added
+    file of a suffix `lib` does not set converts the files the window changed."""
     repo = _lib_workspace(tmp_path, {"index.ts": "export const b = 1;\n"}, umbrella=umbrella)
     lib = repo / "packages/lib"
     manifest = {"name": "@x/lib", "type": "module", "exports": {".": "./src/index.js"}}

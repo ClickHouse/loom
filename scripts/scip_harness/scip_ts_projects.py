@@ -2262,12 +2262,9 @@ def sources_moved_for(
     linked: dict[Path, frozenset[str] | None] = {}
     patching: dict[Path, list[tuple[Path, Any, int]]] = {}
     # the packages configs reach by their own name (`_self_named`), with the projects of
-    # those configs, and their suffixes and whether any are unknown, apart from the others'
-    named: dict[Path, tuple[tuple[str, Path, dict[str, Any]], set[str]]] = {}
-    named_suffixes: dict[Path, set[str]] = {}
-    named_unknown: set[Path] = set()
-    # those a config reaches that reads an export's output path as its source (`_emitted`)
-    named_emitted: set[Path] = set()
+    # those configs by the suffixes each tries (None where unknown) and whether it reads an
+    # output path as its source (`_emitted`)
+    named: dict[Path, tuple[tuple[str, Path, dict[str, Any]], dict[_Tries, set[str]]]] = {}
     # one number for each set of alias keys and suffixes the patched configs have
     shapes: dict[tuple[frozenset[str], tuple[str, ...]], int] = {}
     # the module suffixes of the configs that take each package, the packages a config
@@ -2302,18 +2299,18 @@ def sources_moved_for(
             shape = (frozenset(options.paths or ()), options.tried)
             shape_id = shapes.setdefault(shape, len(shapes))
         holder = rewrite.owner(config, seen)
-        scoped = options is None or options.package_scoped
-        reached = _self_named(config, holder, fielded) if scoped else []
-        if holder in by_dir and by_dir[holder] not in reached:
+        reached: dict[Path, tuple[str, Path, dict[str, Any]]] = {}
+        if options is None or options.package_scoped:
+            for top in (config, *_included_elsewhere(config, config_file)):
+                reached |= {
+                    pkg[1]: pkg for pkg in _self_named(top, rewrite.owner(top, seen), fielded)
+                }
+        if holder in by_dir and holder not in reached:
             pkg = by_dir[holder]
-            reached += [pkg] if _linked(root, config, pkg[0], holder, held) else []
-        for pkg in reached:
-            named.setdefault(pkg[1], (pkg, set()))[1].add(project)
-            named_suffixes.setdefault(pkg[1], {""}).update(own or ())
-            if own is None:
-                named_unknown.add(pkg[1])
-            if _emitted(config, pkg[1], options):
-                named_emitted.add(pkg[1])
+            reached |= {holder: pkg} if _linked(root, config, pkg[0], holder, held) else {}
+        for pkg_dir, pkg in reached.items():
+            tries = (None if own is None else frozenset(own), _emitted(config, pkg_dir, options))
+            named.setdefault(pkg_dir, (pkg, {}))[1].setdefault(tries, set()).add(project)
         # the rewrite gives a config the aliases of each package but its holder (`received`)
         for pkg in seen:
             if pkg[1] == holder or pkg[1] not in real:  # a stub exports nothing
@@ -2331,19 +2328,13 @@ def sources_moved_for(
             if own is None:
                 unknown.add(pkg[1])
     at_base = _FilesAtBase(root, added, deleted)
+    naming = _naming_themselves(root, rewrite, [pkg for pkg, _tries in named.values()])
     by_name = frozenset(
         project
-        for pkg, reaching in named.values()
-        if _resolution_moved(
-            root,
-            rewrite,
-            _named_entries(rewrite, pkg, pkg[1] in named_emitted),
-            at_base,
-            added | deleted,
-            relinked,
-            named_suffixes,
-            named_unknown,
-        )
+        for pkg, tries in named.values()
+        if pkg[1] in naming
+        for (tried, emitted), reaching in tries.items()
+        if _named_moved(root, rewrite, pkg, tried, emitted, (at_base, added | deleted, relinked))
         for project in reaching
     )
     reach = _Reach(aliased, linked, patching, suffixes, unknown, bare, held)
@@ -2479,6 +2470,81 @@ def _suffixed(paths: Iterable[Path], suffixes: Iterable[str]) -> list[Path]:
     return out
 
 
+# the module suffixes a config tries, None where unknown, and whether it reads an export's
+# output path as its source (`_emitted`)
+_Tries = tuple[frozenset[str] | None, bool]
+
+
+def _named_moved(
+    root: Path,
+    rewrite: Any,
+    package: tuple[str, Path, dict[str, Any]],
+    tried: frozenset[str] | None,
+    emitted: bool,
+    window: tuple[_FilesAtBase, frozenset[str], frozenset[str]],
+) -> bool:
+    """Whether a `window`, the base it reads (`_FilesAtBase`), the paths it adds or deletes
+    and those it relinks, moves an import the files of `package` make by its own name
+    (`_named_entries`, `emitted`) under the module suffixes `tried` (`_resolution_moved`).
+    Where those are unknown (None), a module whose name starts with an entry's file name
+    less its extension counts too, as the compiler puts a suffix between the two
+    (`_suffixed`), and an entry whose file name is all extension takes any module of its
+    directory."""
+    at_base, touched, relinked = window
+    entries = _named_entries(rewrite, package, emitted)
+    suffixes = {package[1]: {"", *(tried or ())}}
+    if _resolution_moved(root, rewrite, entries, at_base, touched, relinked, suffixes, set()):
+        return True
+    if tried is not None:
+        return False
+    stems: set[str] = set()
+    for (_name, pkg_dir, data), keys in entries:
+        for path in rewrite.resolution_candidates(pkg_dir, data, at_base, keys)[0]:
+            ext = found.group(0) if (found := _SUFFIXED_EXT.search(path.name)) else ""
+            if stem := path.name[: len(path.name) - len(ext)]:
+                stems |= _reported_names(path.with_name(stem), root, root)
+            else:
+                stems |= {f"{n}/" for n in _reported_names(path.parent, root, root)}
+    modules = [p for p in touched if p.endswith(rewrite.RESOLVED_EXTS)]
+    return any(module.startswith(stem) for module in modules for stem in stems)
+
+
+def _naming_themselves(
+    root: Path, rewrite: Any, packages: list[tuple[str, Path, dict[str, Any]]]
+) -> set[Path]:
+    """The directories of `packages` one of whose own tracked sources (`is_typescript_path`),
+    those the package is the innermost one holding (`scip_ts_paths.owner`), names the
+    package's name, or a `#`
+    specifier where it has `imports`, after a quote: the files that can import it by its
+    own name (`_self_named`), read in one `git grep` of the checkout `root`. A name in a
+    comment, or one that begins another package's, counts too, which rebuilds more, never
+    less."""
+    quotes = ('"', "'", "`")
+    names: dict[str, set[Path]] = {}
+    for name, pkg_dir, data in packages:
+        for spec in (name, *(["#"] if isinstance(data.get("imports"), dict) else [])):
+            for quote in quotes:
+                names.setdefault(quote + spec, set()).add(pkg_dir)
+    if not names:
+        return set()
+    tops = sorted({os.path.relpath(pkg_dir, root) for _name, pkg_dir, _data in packages})
+    proc = subprocess.run(
+        ["git", "-C", str(root), "grep", "-o", "-z", "-F", "-f", "-", "--", *tops],
+        input="\n".join(sorted(names)).encode(),
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode > 1:  # 1: no file names any
+        raise subprocess.CalledProcessError(proc.returncode, proc.args, proc.stdout, proc.stderr)
+    every = rewrite.workspace_packages(root)
+    found: set[Path] = set()
+    for line in proc.stdout.decode(errors="replace").splitlines():
+        path, _, spec = line.partition("\0")
+        if is_typescript_path(path):  # a source that can import, not its `package.json`
+            found |= {rewrite.owner((root / path).parent, every)} & names.get(spec, set())
+    return found
+
+
 def _self_named(
     config: Path, own: Path | None, packages: list[tuple[str, Path, dict[str, Any]]]
 ) -> list[tuple[str, Path, dict[str, Any]]]:
@@ -2492,6 +2558,32 @@ def _self_named(
     the project can be."""
     top = f"{config}{os.sep}"
     return [pkg for pkg in packages if pkg[1] == own or str(pkg[1]).startswith(top)]
+
+
+def _included_elsewhere(config: Path, config_file: Path) -> list[Path]:
+    """The directories outside `config`, the directory of the config file `config_file`,
+    that the config's own `include` and `files` name: each `include` entry up to the
+    directory before its first wildcard, the directory of each `files` entry. A file of
+    the project can lie there and import the package that holds it by its own name
+    (`_self_named`). An `include` or `files` the config's `extends` chain gives it is not
+    read, nor are those of a config that cannot be read."""
+    try:
+        data = load_tsconfig(config_file) if config_file.is_file() else {}
+    except (OSError, ValueError):
+        return []
+    named: set[str] = set()
+    for entry in data.get("include") or []:
+        if isinstance(entry, str):
+            head = _WILDCARD.split(entry, maxsplit=1)[0]
+            named.add(entry if head == entry else head.rpartition("/")[0])
+    named |= {os.path.dirname(e) for e in data.get("files") or [] if isinstance(e, str)}
+    top = f"{config}{os.sep}"
+    dirs = {Path(os.path.normpath(config / entry)) for entry in named}
+    return sorted(d for d in dirs if d != config and not str(d).startswith(top))
+
+
+# the characters that begin a wildcard in an `include` entry
+_WILDCARD = re.compile(r"[*?{\[]")
 
 
 def _taken_through_links(

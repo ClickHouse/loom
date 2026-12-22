@@ -4236,15 +4236,17 @@ def test_sources_moved_takes_the_entries_a_package_s_own_files_import_it_by(
 
 
 @pytest.mark.parametrize("emits", [False, True])
+@pytest.mark.parametrize("imported", [False, True])
 def test_an_import_by_a_package_s_own_name_reads_an_output_path_as_a_source_where_it_emits(
-    tmp_path: Path, emits: bool
+    tmp_path: Path, emits: bool, imported: bool
 ) -> None:
     """`@x/lib` exports `./*` as `./dist/*.js`, and its own NodeNext config sets `outDir` or
     not. Where it does, the compiler reads `dist/feature.js` as the source it is emitted
     from (`tryLoadInputFileForPath`), and the check takes any module below `src/`, so
-    adding `src/feature.ts` moves an import of `@x/lib/feature` the package's own files
-    make; where it does not, it reads `dist/` alone, which the checkout lacks, and the
-    window moves nothing."""
+    adding `src/feature.ts` moves an import of `@x/lib/feature` that `src/use.ts` makes by
+    the package's name; where it does not, it reads `dist/` alone, which the checkout
+    lacks, and the window moves nothing. Nor does it where no source of the package names
+    the package (`_naming_themselves`)."""
     exports = {"./*": "./dist/*.js"}
     _write(
         tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib", "exports": exports})
@@ -4253,12 +4255,63 @@ def test_an_import_by_a_package_s_own_name_reads_an_output_path_as_a_source_wher
     config = {"compilerOptions": options, "include": ["src"]}
     _write(tmp_path, "packages/lib/tsconfig.json", json.dumps(config))
     _write(tmp_path, "packages/lib/src/a.ts", "export const a = 1;\n")
+    if imported:
+        _write(tmp_path, "packages/lib/src/use.ts", 'import "@x/lib/feature";\n')
     base = _commit(tmp_path, "base")
     _write(tmp_path, "packages/lib/src/feature.ts", "export const f = 1;\n")
     _commit(tmp_path, "feature")
     added = ["packages/lib/src/feature.ts"]
     moved = _MOD.sources_moved(tmp_path, base, added, [], ["packages/lib"], paths=False)
-    assert moved is emits
+    assert moved is (emits and imported)
+
+
+@pytest.mark.parametrize("extends", ["@repo/tsconfig/base.json", "./base.json"])
+def test_an_import_by_a_package_s_own_name_under_unknown_suffixes_takes_names_of_its_entries(
+    tmp_path: Path, extends: str
+) -> None:
+    """`@x/lib`'s config extends a config the check cannot read, a package's that no
+    `node_modules` holds, as in a checkout not installed, or one that does not parse, so
+    its resolution and suffixes are unknown. `src/use.ts` imports `@x/lib`, whose export
+    `./src/index.js` the compiler can take under any suffix between the name and its
+    extension: adding `src/index.native.ts` moves the import, and adding `src/feature.ts`,
+    whose name no entry's begins it, does not."""
+    _write(tmp_path, "packages/lib/package.json", json.dumps(_LIB_INDEX))
+    _write(tmp_path, "packages/lib/base.json", "{not json")
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps({"extends": extends}))
+    _write(tmp_path, "packages/lib/src/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/lib/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    base = _commit(tmp_path, "base")
+    for name, moves in (("feature.ts", False), ("index.native.ts", True)):
+        _write(tmp_path, f"packages/lib/src/{name}", "export const f = 2;\n")
+        head = _commit(tmp_path, name)
+        added = [f"packages/lib/src/{name}"]
+        moved = _MOD.sources_moved(tmp_path, base, added, [], ["packages/lib"], paths=False)
+        assert moved is moves, name
+        base = head
+
+
+def test_an_import_by_a_package_s_own_name_counts_for_a_project_that_includes_its_files(
+    tmp_path: Path,
+) -> None:
+    """`app`'s config includes `../lib/src`, so the compiler builds `lib`'s `src/use.ts`
+    under `app`'s NodeNext options and `[".native", ""]`, and resolves its import of
+    `@x/lib` by `lib`'s export `./src/index.js`, with no link: adding
+    `src/index.native.ts` moves `app`'s import."""
+    _write(tmp_path, "packages/lib/package.json", json.dumps(_LIB_INDEX))
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    config = {"compilerOptions": _NATIVE, "include": ["src", "../lib/src"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/lib/src/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/lib/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/lib/src/index.native.ts", "export const f = 2;\n")
+    _commit(tmp_path, "native")
+    added = ["packages/lib/src/index.native.ts"]
+    moved = _MOD.sources_moved_for(tmp_path, base, added, [], ["packages/app"], paths=False)
+    assert moved == (False, frozenset({"packages/app"}))
+
+
+_LIB_INDEX = {"name": "@x/lib", "exports": {".": "./src/index.js"}}
 
 
 @pytest.mark.parametrize("hoisted", [False, True], ids=["unlinked", "hoisted-link"])
@@ -4266,14 +4319,15 @@ def test_sources_moved_for_names_the_projects_whose_own_name_imports_the_window_
     tmp_path: Path, hoisted: bool
 ) -> None:
     """`@x/lib` exports `./src/index.js` and `./sub` as `./sub/index.js`, whose directory
-    holds `@x/sub`, a package of its own with no `exports`. `lib` and `lib/test`, which the
-    package holds innermost, set `[".native", ""]` under NodeNext, and `app` does not.
-    Adding `sub/index.native.ts` moves the imports of `@x/lib/sub` that the files of `lib`
-    and of `test` make by the package's name, though `test`'s directory does not hold the
-    file, and of no other project: the window names those two and moves no import through
-    a link, whether a hoisted `node_modules/@x/lib` leads `app`, and the package itself,
-    to it or not. The member filter selects them alone. An added file no such import
-    takes, `src/helper.ts`, names none."""
+    holds `@x/sub`, a package of its own with no `exports`, and `test/t.ts` imports
+    `@x/lib/sub`. `lib` and `lib/test`, which the package holds innermost, set
+    `[".native", ""]` under NodeNext, and `app` and `lib/e2e` do not. Adding
+    `sub/index.native.ts` moves the import of `@x/lib/sub` that the files of `lib` and of
+    `test` make by the package's name, though `test`'s directory does not hold the file,
+    and of no other project, `e2e`, which tries no `.native`, among them: the window names
+    those two and moves no import through a link, whether a hoisted `node_modules/@x/lib`
+    leads `app`, and the package itself, to it or not. The member filter selects them
+    alone. An added file no such import takes, `src/helper.ts`, names none."""
     exports = {".": "./src/index.js", "./sub": "./sub/index.js"}
     _write(
         tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib", "exports": exports})
@@ -4283,10 +4337,12 @@ def test_sources_moved_for_names_the_projects_whose_own_name_imports_the_window_
     native = {"compilerOptions": _NATIVE, "include": ["."]}
     for project in ("packages/lib", "packages/lib/test"):
         _write(tmp_path, f"{project}/tsconfig.json", json.dumps(native))
-    node = {"module": "NodeNext", "moduleResolution": "NodeNext"}
-    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"compilerOptions": node}))
+    node = {"compilerOptions": {"module": "NodeNext", "moduleResolution": "NodeNext"}}
+    for project in ("packages/app", "packages/lib/e2e"):
+        _write(tmp_path, f"{project}/tsconfig.json", json.dumps(node))
     for name in ("src/index.ts", "sub/index.ts"):
         _write(tmp_path, f"packages/lib/{name}", "export const b = 1;\n")
+    _write(tmp_path, "packages/lib/test/t.ts", 'import { b } from "@x/lib/sub";\nexport { b };\n')
     if hoisted:
         _write(tmp_path, ".gitignore", "node_modules/\n")
         (tmp_path / "node_modules/@x").mkdir(parents=True)
@@ -4294,11 +4350,12 @@ def test_sources_moved_for_names_the_projects_whose_own_name_imports_the_window_
     base = _commit(tmp_path, "base")
     _write(tmp_path, "packages/lib/sub/index.native.ts", "export const b = 2;\n")
     head = _commit(tmp_path, "native")
-    projects = ["packages/app", "packages/lib", "packages/lib/test"]
+    projects = ["packages/app", "packages/lib", "packages/lib/e2e", "packages/lib/test"]
+    named = ["packages/lib", "packages/lib/test"]
     added = ["packages/lib/sub/index.native.ts"]
     moved = _MOD.sources_moved_for(tmp_path, base, added, [], projects, paths=False)
-    assert moved == (False, frozenset(projects[1:]))
-    assert _selected(tmp_path, projects, added[0], base=base) == projects[1:]
+    assert moved == (False, frozenset(named))
+    assert _selected(tmp_path, projects, added[0], base=base) == named
     _write(tmp_path, "packages/lib/src/helper.ts", "export const h = 1;\n")
     _commit(tmp_path, "helper")
     added = ["packages/lib/src/helper.ts"]

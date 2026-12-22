@@ -1077,13 +1077,18 @@ memory the workers process has. The full index of such a tree takes about an hou
   files import it by its name, by its `exports`, and a `#` import by its `imports`, with
   no link and no alias, under `node16`, `nodenext` and `bundler` resolution (which
   `moduleResolution` names or `module` implies; the config the harness generates for a
-  member with none is `nodenext`), or through a link that leads from a config the
-  package holds back to it: each config the package holds innermost, or whose directory
-  holds it, reaches it so, under its own suffixes, by each target as written, and where
-  the config lies in the package and sets `outDir` or `declarationDir`, by each form the
-  target can be emitted from too, as the compiler reads an output path as its source
-  there. A window that moves such an import rebuilds those configs' projects, not every
-  member, and converts them whole. Without the rewrite only a
+  member with none is `nodenext`; one whose `extends` chain cannot be read counts as
+  any), or through a link that leads from a config the package holds back to it. Where
+  one of the package's own sources names the package, or a `#` specifier, in quotes,
+  each config the package holds innermost, whose directory holds it, or whose own
+  `include` or `files` reach into it, reaches it so, under its own suffixes (under
+  unknown ones, any module whose name begins with an entry's name), by each target as
+  written, and where the config lies in the package and sets `outDir` or
+  `declarationDir`, by each form the target can be emitted from too, as the compiler
+  reads an output path as its source there. A window that moves such an import rebuilds
+  those configs' projects, not every member, and the config check then counts it: every
+  member the window rebuilds converts whole, and with no member list the whole
+  workspace. Without the rewrite only a
   package a `node_modules/<name>` in a member's directory or above it leads to counts,
   and the compiler resolves it by the importing file's conditions, so the window moves
   its imports where it adds or deletes a file the compiler can take for one of the
