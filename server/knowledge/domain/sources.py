@@ -263,6 +263,9 @@ DOCUMENT_MAPS = frozenset(
         "rolling_expired",
     }
 )
+# The sync state's end of a source's first full listing that completed, set once: a source
+# without it is still backfilling (mode advice demotes none such).
+FIRST_FULL_KEY = "first_full_at"
 
 
 # `KnowledgeSource.access`: who a source's documents are shown to.
@@ -1217,11 +1220,10 @@ class RemovalMark(NamedTuple):
     done: bool  # the link repair left the source holding no item
 
 
-def removal_mark(detail: str, source_id: str) -> RemovalMark | None:
-    """The mark in the stored sync state `detail` that `knowledge.source.remove` retired
-    the source `source_id` (`REMOVAL_MARK`); None when it names no removal, another
-    source's, or a time it cannot read."""
-    mark = json_object(detail).get(REMOVAL_MARK)
+def removal_mark(mark: object, source_id: str) -> RemovalMark | None:
+    """The mark `mark`, a sync state's `REMOVAL_MARK` member, that `knowledge.source.remove`
+    retired the source `source_id`; None when it names no removal, another source's, or
+    a time it cannot read."""
     if not isinstance(mark, dict) or mark.get("source_id") != source_id:
         return None
     try:
@@ -1326,7 +1328,7 @@ def stored_reads_as(options: Mapping[str, Any]) -> dict[str, tuple[str, ...]] | 
 
 # Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
 # set: nothing else is written or answered.
-CUT_DOCUMENTS = "documents"  # the pass's document bound was spent
+CUT_DOCUMENTS = "documents"  # the turn's document bound (the pass's if mirrored) was spent
 CUT_TIME = "time"  # the pass's time budget was spent
 CUT_RATE_LIMITED = "rate_limited"  # the source limited the requests
 # The source's own reader stopped before the end of its listing: a listing the store
@@ -1703,6 +1705,7 @@ __all__ = [
     "DISCOVER_ORG_WIDE",
     "DOCUMENTS_BEFORE_GATE",
     "DOCUMENT_MAPS",
+    "FIRST_FULL_KEY",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_FORMATS",
     "GDRIVE_FORMATS_MIGRATION",

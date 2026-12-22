@@ -156,7 +156,8 @@ on the path of the record the delete's first call wrote.
 each function that deletes from a content table: through its own statements, the string
 constants it names (its module's or imported ones, f-strings and tuples of table names
 included), or a delete helper it calls with the table, as `redaction.delete_by_key`
-takes one. A statement's `$n` or `{name:Type}` parameters say which store it runs on.
+takes one, or with the table's name where the helper's statement writes `loom.` before
+it. A statement's `$n` or `{name:Type}` parameters say which store it runs on.
 The test fails until the function's `DELETE_SITES` entry maps it to a path whose tables
 hold every table it deletes from, and fails for a path that no `removal`,
 `not_journalled` or `journalled_by` call names.
@@ -194,7 +195,11 @@ pass's delete after a reset (`steps_memory.delete_namespace_chunk_terms`) to
 an owner's deletion shares with a namespace erasure and an org's deletion
 (`pg_mcp_worker_enrollment.delete_accounts`, mapped to `erasure.request`) is held to
 `source_worker.owner_delete`'s tables by the strict-guard cases in
-`tests/unit/test_connected_account_contracts.py`.
+`tests/unit/test_connected_account_contracts.py`. The index reset of a provider rebuild
+(`provider_index.reset_derived_index`) empties each table of `INDEX_SPECS` in a loop the
+scan does not follow, so the scan reads only its catalogue index: a strict-guard case in
+`tests/unit/test_provider_rebuild_inventory.py` holds all three tables to
+`provider.index_reset`'s.
 
 The graph deletes of a decision purge (`decision_purge.delete_graph`, whose table arrives
 in the caller's pair) are held to `decision.purge`'s tables by
@@ -215,7 +220,7 @@ A column the committed row omits is compared as what the insert commits: its DEF
 which the table's `TABLE_KEYS` entry names when it is not the type's empty value, and
 which the Postgres heads commit as ClickHouse does. A new row reads any other column it
 omits as its rule's default.
-The inventory in `governance_fields.py` names every column of the 21 governance tables:
+The inventory in `governance_fields.py` names every column of the 22 governance tables:
 a **governed** field carries a rule that gives a change its effect, an **ordinary** one
 the reason no access or retention reads it. `classify` returns the changed governed fields
 by effect:

@@ -13,7 +13,11 @@ from typing import Any
 import pytest
 
 from server.auth.consent import Consent
+from server.core import admission, ch_params, pg
+from server.core.admission import PayloadTooLargeError
+from server.core.cell import ORG_MAX_BYTES
 from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.sealed_columns import STORED, SealedColumn
 from server.identity.api.models_credentials import CredentialsListInput
 from server.identity.app import credentials as handler
@@ -403,13 +407,108 @@ async def test_a_cursor_names_its_row_source_and_resumes_there(world: dict[str, 
     _as(world, "org_admin")
     first = await _list(limit=1)
     assert first.next_cursor is not None
-    cursor = handler.rules.decode_cursor(first.next_cursor)
+    cursor = handler.rules.decode_cursor(handler.rules.cursor_json(first.next_cursor))
     assert cursor.source == SOURCE_NAME and cursor.key == ("acme", "n", "drive")
     ahead = store.Source(next(e for e in STORED if e.kind == "repository"), False)
     sources = [ahead, *handler.store.sources()]
     world["monkeypatch"].setattr(handler.store, "sources", lambda: sources)
     nxt = await _list(limit=1, cursor=first.next_cursor)
     assert [c.owner for c in nxt.credentials] == ["quinn"]
+
+
+async def test_a_cursor_nested_past_the_parsers_limit_is_no_cursor(
+    world: dict[str, Any],
+) -> None:
+    """JSON nested past the recursion limit is refused as no cursor, never a server fault."""
+    _as(world, "org_admin")
+    nested = base64.urlsafe_b64encode(b"[" * 100_000).decode()
+    with pytest.raises(ValidationError, match="cursor is not a credentials.list cursor"):
+        await _list(cursor=nested)
+
+
+async def test_a_cursors_json_is_reserved_beside_the_body_before_it_is_parsed(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The body's reservation counts no value inside the cursor's base64, so the cursor's
+    JSON is reserved on top of it first: a pool that cannot hold both refuses with 413, and
+    nothing parses the cursor."""
+    _as(world, "org_admin")
+    body = b"[" + b"[]," * 10_000 + b"[]]"
+    held = SimpleNamespace(nested=False, reserved=1_000, asked=[])
+
+    def reserve(total: int) -> None:
+        held.asked.append(total)
+        raise PayloadTooLargeError(total, 0)
+
+    held.reserve = reserve
+    parsed: list[bytes] = []
+    monkeypatch.setattr(admission, "current", lambda: held)
+    monkeypatch.setattr(handler.rules, "decode_cursor", parsed.append)
+    with pytest.raises(PayloadTooLargeError):
+        await _list(cursor=base64.urlsafe_b64encode(body).decode())
+    assert held.asked == [1_000 + admission.json_reservation(body)] and parsed == []
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+@pytest.mark.parametrize("element", ["a\x00b", "a\ud800b"], ids=["nul", "lone-surrogate"])
+def test_a_key_postgres_cannot_hold_is_no_cursor(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool, element: str
+) -> None:
+    """Postgres refuses an argument holding a NUL or a lone surrogate, and no stored key
+    holds one: a cursor of a registry entry read there is refused with 422. On ClickHouse
+    the cursor is taken; its statement refuses a lone surrogate with 422 itself
+    (`ch.driver_params`)."""
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    sources = handler._row_sources()
+    repository = "loom.code_repos.github_token_enc"
+    at = next(i for i, s in enumerate(sources) if s.name == repository)
+    sent_key = Cursor(repository, ("acme", element), "org", "acme")
+    sent = CredentialsListInput.model_validate({"cursor": encode_cursor(sent_key)})
+    if postgres:
+        with pytest.raises(ValidationError, match="cursor is not a credentials.list cursor"):
+            handler._cursor(sent, "acme", sources)
+    else:
+        assert handler._cursor(sent, "acme", sources) == (at, sent_key)
+
+
+# An org and a namespace at their longest and a name no rule bounds, longer than one
+# ClickHouse parameter carries, each in the characters `json.dumps` escapes most: an org of
+# ORG_MAX_BYTES control characters (one UTF-8 byte, six JSON bytes each) and namespaces and
+# names of characters past the BMP (four UTF-8 bytes, twelve JSON bytes each).
+_LONGEST_ORG = "\x01" * ORG_MAX_BYTES
+_LONGEST_NAMESPACE = "\U0001f5dd" * NAMESPACE_MAX_LEN
+_LONG_NAME = "\U0001f5dd" * (ch_params.FIELD_BYTES // 4 + 1)
+# The key columns of the row sources read whole, as a registry entry names its own.
+_KEY_COLUMNS = {
+    handler.PROFILES.name: ("org", "namespace", "name"),
+    handler.CONNECTIONS.name: ("org", "namespace", "connection_id"),
+    handler.BOTS.name: ("org", "name"),
+    handler.DELEGATIONS.name: ("org", "bot", "person", "consent_id"),
+    handler.TRACKERS.name: ("org", "name"),
+}
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+@pytest.mark.parametrize("scope", ["org", "deployment"])
+def test_a_cursor_past_every_bounded_name_is_taken_back(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool, scope: str
+) -> None:
+    """A cursor holds its row's key whole: with an org and a namespace at their longest and
+    a subject or name longer than both, the input takes each row source's cursor and it
+    resumes at that row source."""
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    sources = handler._row_sources()
+    for at, source in enumerate(sources):
+        columns = source.registry.entry.key if source.registry else _KEY_COLUMNS[source.name]
+        key = tuple(
+            {"org": _LONGEST_ORG, "namespace": _LONGEST_NAMESPACE}.get(c, _LONG_NAME)
+            for c in columns
+        )
+        written = Cursor(source.name, key, scope, _LONGEST_ORG)
+        sent = CredentialsListInput.model_validate(
+            {"scope": scope, "cursor": encode_cursor(written)}
+        )
+        assert handler._cursor(sent, _LONGEST_ORG, sources) == (at, written), source.name
 
 
 async def test_holders_keep_the_rows_that_name_them_in_view(world: dict[str, Any]) -> None:

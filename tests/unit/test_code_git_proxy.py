@@ -282,7 +282,7 @@ async def test_each_caller_reports_a_refusal_as_its_own_failure_with_the_fixed_r
         await gitrepo.fetch(str(tmp_path / "m.git"), REMOTE, "main", proxy_identity=IDENTITY)
     with pytest.raises(ValueError) as probe:
         await reg.remote_has_branch(
-            "acme/widgets", "main", "", git_remote=REMOTE, proxy_identity=IDENTITY
+            "acme/widgets", "main", "", git_remote=REMOTE, proxy_identity=IDENTITY, by_path=False
         )
     with pytest.raises(ToolOutputError) as submodules:
         await compiler_tier.git(
@@ -341,7 +341,12 @@ async def test_the_ls_remote_before_an_add_names_the_proxy_that_refused_it(
     async def probe() -> str:
         with pytest.raises(ValueError) as refused:
             await reg.remote_has_branch(
-                "acme/widgets", "main", "", git_remote=REMOTE, proxy_identity=IDENTITY
+                "acme/widgets",
+                "main",
+                "",
+                git_remote=REMOTE,
+                proxy_identity=IDENTITY,
+                by_path=False,
             )
         return str(refused.value)
 
@@ -456,10 +461,10 @@ NETWORK_GIT: dict[str, Any] = {
         str(d), REMOTE, [7], proxy_identity=IDENTITY
     ),
     "the add's branch probe": lambda d: reg.remote_has_branch(
-        "acme/widgets", "main", "", git_remote=REMOTE, proxy_identity=IDENTITY
+        "acme/widgets", "main", "", git_remote=REMOTE, proxy_identity=IDENTITY, by_path=False
     ),
     "the add's branch listing": lambda d: reg.remote_branches(
-        "acme/widgets", "", git_remote=REMOTE, proxy_identity=IDENTITY
+        "acme/widgets", "", git_remote=REMOTE, proxy_identity=IDENTITY, by_path=False
     ),
     "a mirror's clone": lambda d: bootstrap.clone_mirror(_entry(d, git_proxy_identity=IDENTITY)),
     "a read's fetch": lambda d: bootstrap.fetch_mirror(_entry(d, git_proxy_identity=IDENTITY)),
@@ -556,7 +561,13 @@ async def test_branches_of_one_mirror_share_a_fetch_only_under_one_identity(
     fetched: list[tuple[tuple[str, ...], str]] = []
 
     async def fetch_many(
-        git_dir: str, remote: str, branches: list[str], *, token: str = "", proxy_identity: str = ""
+        git_dir: str,
+        remote: str,
+        branches: list[str],
+        *,
+        token: str = "",
+        proxy_identity: str = "",
+        by_path: bool = False,
     ) -> None:
         fetched.append((tuple(branches), proxy_identity))
 

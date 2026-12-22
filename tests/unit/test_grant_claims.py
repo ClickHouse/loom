@@ -19,7 +19,7 @@ from server.identity.app import grants as grants_app
 from server.identity.domain.grants import GrantState
 from server.identity.store import grants as grants_repo
 from tests.unit.claims_fake import MemoryClaims
-from tests.unit.pg_pool_fake import LostAnswers, pooled
+from tests.unit.pg_pool_fake import SilentStandbys, pooled
 
 # A revoke reads no directory ties (`conftest.no_directory_ties`) nor the code
 # registry (`conftest.off_code_repos`) here.
@@ -98,15 +98,9 @@ async def test_a_change_cut_off_from_its_commit_on_may_be_in_force(
     """The change's bound can end a commit's standby wait before the client's command
     timeout does: the statement is committed on the primary and its answer is never heard."""
 
-    class _SilentStandbys(LostAnswers):
-        async def commit(self) -> None:
-            self.landed += self._open or []
-            self._open = None
-            await asyncio.Event().wait()
-
     released = _held(monkeypatch)
     monkeypatch.setattr(grant_claims, "CHANGE_S", 0.05)
-    conn = _SilentStandbys()
+    conn = SilentStandbys()
     pooled(monkeypatch, conn)
     with pytest.raises(BackendUnavailableError) as cut:
         async with grant_claims.model_calls_change("acme"):

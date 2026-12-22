@@ -165,3 +165,6 @@ class SourceListOrgOutput(Envelope):
         "together; null on any other page, and when they could not be read (noted "
         "totals_unread).",
     )
+    # Sync turns run at once on each pod that runs sync turns
+    # (knowledge_source_sync_concurrency); null when this server does not report it.
+    sync_concurrency: int | None = None

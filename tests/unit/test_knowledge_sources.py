@@ -315,8 +315,8 @@ def _unmarked(fake: _Store, name: str) -> dict[str, str]:
     out of it: a removal adds the mark and leaves the rest of the state as it was."""
     state = dict(fake.states[name])
     detail = json.loads(state["detail"])
-    assert domain.removal_mark(state["detail"], fake.rows[(ORG, NS, name)].source_id) is not None
-    del detail[domain.REMOVAL_MARK]
+    mark = detail.pop(domain.REMOVAL_MARK)
+    assert domain.removal_mark(mark, fake.rows[(ORG, NS, name)].source_id) is not None
     return {**state, "detail": json.dumps(detail)}
 
 

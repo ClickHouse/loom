@@ -23,6 +23,7 @@ from server.knowledge.domain.sources import (
     CUT_ABSENCE_CHECK,
     CUT_RATE_LIMITED,
     CUT_READER_BOUND,
+    FIRST_FULL_KEY,
     UPSTREAM_DISABLED,
     disabled_record,
 )
@@ -437,14 +438,16 @@ def ended(
     time cut the absence check of its complete listing, `absence_checked` that every
     copy the listing did not name was judged, by an absence check that ran to its end or
     for a source whose listing names each document it holds, and `absent_held` that the
-    share guard holds the retirement of the copies it found absent. A full listing that
-    completes sweeps the record of the puts a required suite holds, and revoked access
-    clears it (`source_worker_held`). One read under a changed field profile clears the
-    mark when none of its turns noted a document unsent (`profile_noted`), every copy it
-    did not name was judged and its absence check retired every copy it found absent,
-    and otherwise clears the note, so the next listing is judged on its own. A turn that
-    ended `upstream_disabled` records what an admin does (`disabled_action`) and when,
-    under the code alone: no upstream text leaves the worker; any other ending clears it."""
+    share guard holds the retirement of the copies it found absent. A source's first full
+    listing records when it was claimed (`changes_from`) and its first complete one when it
+    ended (`first_full_at`), each once. A full listing that completes sweeps the record of
+    the puts a required suite holds, and revoked access clears it (`source_worker_held`).
+    One read under a changed field profile clears the mark when none of its turns noted a
+    document unsent (`profile_noted`), every copy it did not name was judged and its
+    absence check retired every copy it found absent, and otherwise clears the note, so
+    the next listing is judged on its own. A turn that ended `upstream_disabled` records
+    what an admin does (`disabled_action`) and when, under the code alone: no upstream
+    text leaves the worker; any other ending clears it."""
     state = turn_state(detail)
     own = own_request(state, claimed_at)
     was_full = claimed_full(
@@ -474,25 +477,16 @@ def ended(
         wait = timedelta(seconds=backoff_seconds(interval, after["failures"]))
         after["not_before"] = (now + wait).replace(microsecond=0).isoformat()
     if not error:
-        # The gap is kept only between two stamps: a first verified turn writes no key,
-        # and a stamp ahead of `now` keeps 0.
-        verified = parsed_time(state.verified_at)
-        if verified is not None:
-            gap = max(0, int((now.replace(microsecond=0) - verified).total_seconds()))
-            # A turn that goes on with a partial listing is the same pass over the
-            # source, due at once: it keeps the gap that pass began with when that is
-            # the longer, and writes none when the pass is the source's first, so the
-            # gap says how far apart the passes are.
-            if not state.turn_partial:
-                after["verified_gap_s"] = gap
-            elif state.verified_gap_s:
-                after["verified_gap_s"] = max(gap, state.verified_gap_s)
-        after["verified_at"] = stamp
+        after.update(_verified(state, now, stamp))
     if was_full:
         # A full listing that has not completed leaves none recorded, so every later
         # turn is full until one completes.
         after["last_full_at"] = stamp if complete else ""
+        # Set once: the first full listing's claim.
+        after.setdefault("changes_from", claimed_at.replace(microsecond=0).isoformat())
         if complete:
+            # Set once: the end of the first full listing that completed.
+            after.setdefault(FIRST_FULL_KEY, stamp)
             # The listing named every document: a held put it did not repeat is of a
             # document that left the source or whose text is the stored copy's again.
             after = holds.swept(after)
@@ -535,6 +529,25 @@ def _record_disabled(after: dict[str, Any], status: str, action: str, stamp: str
     after.pop("disabled", None)
     if status == UPSTREAM_DISABLED:
         after["disabled"] = {"reason": UPSTREAM_DISABLED, "action": action, "at": stamp}
+
+
+def _verified(state: TurnState, now: datetime, stamp: str) -> dict[str, Any]:
+    """What a turn that ended with no error writes: `verified_at`, and the gap since the
+    last verified turn. The gap is kept only between two stamps: a first verified turn
+    writes no key, and a stamp ahead of `now` keeps 0."""
+    keys: dict[str, Any] = {}
+    verified = parsed_time(state.verified_at)
+    if verified is not None:
+        gap = max(0, int((now.replace(microsecond=0) - verified).total_seconds()))
+        # A turn that goes on with a partial listing is the same pass over the source, due
+        # at once: it keeps the gap that pass began with when that is the longer, and
+        # writes none when the pass is the source's first, so the gap says how far apart
+        # the passes are.
+        if not state.turn_partial:
+            keys["verified_gap_s"] = gap
+        elif state.verified_gap_s:
+            keys["verified_gap_s"] = max(gap, state.verified_gap_s)
+    return keys | {"verified_at": stamp}
 
 
 def _asked_since(detail: dict[str, Any], claimed_at: datetime) -> bool:

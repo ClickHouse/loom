@@ -37,7 +37,7 @@ import type {
   WouldDelete,
 } from "../lib/knowledgeSources";
 import type { RuleInput } from "../lib/sourceRules";
-import type { SourceCardSummary } from "./catalog";
+import type { RungView, SourceCardSummary } from "./catalog";
 import { sourceAddBody } from "../lib/knowledgeSources";
 
 // Namespace-scoped requests; the server authorizes each source-management action.
@@ -87,6 +87,10 @@ export interface KnowledgeSourceUpdateChanges {
   confirm?: string;
   /** A shared source of a native kind: the options to set; one not sent stays as stored. */
   kind_options?: KnowledgeSourceKindOptions;
+  /** A namespace admin's rung for each named data set, a rung as the catalogue card serves
+   *  it; null removes a data set's choice. Refused on a rolling source, whose mode is its
+   *  `kind_options.rolling_days`. */
+  modes?: Record<string, RungView | null>;
   /** The card's description; "" clears it. A card field is sent apart from any other
    *  change, beside the other card fields. */
   description?: string;
@@ -251,6 +255,9 @@ export interface OrgSourcePage {
   totals?: OrgSourceTotals | null;
   /** The request's fields the server did not read: an older server names `states`. */
   ignored_args?: string[];
+  /** Sync turns run at once on each pod that runs sync turns; null or absent when the
+   *  server does not report it. */
+  sync_concurrency?: number | null;
 }
 
 /** A `knowledge.source.list_org` request. `states` and `kinds` filter the synced rows, so

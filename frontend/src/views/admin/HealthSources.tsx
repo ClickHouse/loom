@@ -82,6 +82,13 @@ const NONE_MATCH = "No matching sources";
 const ALL_STATES = "all";
 const LATER_REFRESH = `Rows after the first ${NS_PAGE} namespaces refresh when you open this tab again.`;
 
+/** The caption over the synced table: the sync turns each pod that runs them runs at once, a
+ *  per-pod value and not a row's; none when the server does not report it. */
+function concurrencyCaption(n: number | null | undefined): string | undefined {
+  if (n == null) return undefined;
+  return `Up to ${n} sync ${n === 1 ? "turn" : "turns"} at once on each pod that runs sync turns.`;
+}
+
 /** A synced row as the table draws it, from either path. A cell the answer lacks is null. */
 interface SyncedRow {
   namespace: string;
@@ -255,7 +262,7 @@ function OrgSources({ org, onRefused }: { org: string; onRefused: () => void }) 
   const filtered = state !== null && !ignored;
   return (
     <div className="space-y-8">
-      <TableSection title="Synced sources">
+      <TableSection title="Synced sources" caption={concurrencyCaption(synced.answer?.sync_concurrency)}>
         <div className="mb-2 flex flex-wrap items-end justify-between gap-2">
           <div className="min-w-[200px]">
             <Select label="State" value={state ?? ALL_STATES} onSelect={(v) => setState(v === ALL_STATES ? null : v)}>

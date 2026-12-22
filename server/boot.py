@@ -1738,8 +1738,9 @@ def start_mirror_loops() -> list[asyncio.Task[None]]:
 
 
 def start_sharded_workers() -> bool:
-    """On a workers pod that does not lead (`leader.runs_shards`), start the code passes
-    over the entries it owns and return True; False elsewhere."""
+    """On a workers pod that does not lead (`leader.runs_shards`), start the sharded
+    workers (the code passes over the entries it owns and the source sync) and return
+    True; False elsewhere."""
     from server.workers import leader as _leader
     from server.workers.supervisor import get_supervisor
 
@@ -1774,7 +1775,8 @@ def start_lease_loop(lease: Any, supervisor: Any, ch: Any) -> asyncio.Task[None]
     async def _on_lost() -> None:
         drain_s = _leader.drain_timeout_s()
         if _leader.runs_shards():
-            # A workers pod (in-process workers) keeps the code passes over its own entries.
+            # A workers pod (in-process workers) keeps the sharded workers: the code passes
+            # over its own entries and the source sync.
             await supervisor.stop_all(drain_timeout_s=drain_s, keep_sharded=True)
         else:
             await supervisor.stop_all(drain_timeout_s=drain_s)

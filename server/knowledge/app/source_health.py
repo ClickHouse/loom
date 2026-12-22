@@ -26,6 +26,8 @@ with a degraded note and fails nothing.
 The cursor is bound to (op, org, rows) under the server's MAC, and to the filters when one
 is set, and the scope filter runs on every page, so a cursor shows nothing the caller's
 scope does not. An unfiltered cursor binds what a build without the filters bound.
+Each page also names the sync turns each pod that runs them runs at once
+(`sync_concurrency`), as the answering replica reads the setting.
 """
 
 from __future__ import annotations
@@ -57,6 +59,7 @@ from server.live.app import broker, registrations
 from server.live.app.broker import LiveLegState
 from server.observability import degradations
 from server.operations.base import Role
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +110,8 @@ async def handle_knowledge_source_list_org(input: SourceListOrgInput) -> SourceL
             await gather_or_cancel(_synced_page(input, scope, after), _totals(input.org, scope)),
         )
         out.totals = totals
+    # The value in force on this replica, which adopts an override within a refresh.
+    out.sync_concurrency = int(settings.knowledge_source_sync_concurrency)
     if last is not None:
         cursor = encode_bound_key(bound, json.dumps(list(last)))
         out.next = NextCall(
