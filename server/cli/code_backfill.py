@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
-import functools
 import itertools
 import logging
 import math
@@ -138,14 +137,6 @@ def unwritten(counters: dict[str, int]) -> dict[str, int]:
     }
 
 
-# Counter key: files the head lists whose blob the mirror lacks. Apart from `errors`, which
-# the exit code reads, and from an oversize file, which its record counts.
-NO_SOURCE = "no_source"
-IN_PROGRESS = "in_progress"  # a commit was being written when the run looked for leftovers
-# Counter key: batches a process indexed without the head's ignore file or `.gitattributes`.
-RULES_UNREAD = "rules_unread"
-
-
 def write_failed(counters: dict[str, int]) -> str:
     """The reason a batch stops its run when a failed write left rows out of it, else
     ""."""
@@ -169,10 +160,6 @@ class _Run:
     sem: asyncio.Semaphore
     counters: dict[str, int] = field(default_factory=index_counters)
     edges: dict[str, int] = field(default_factory=edge_counters)
-    # Whether this process read the head's ignore file and `.gitattributes` into `denylist`
-    rules_read: bool = True
-    # `abandoned_slice` as the run opened: the commits a full run settles (`_clear_abandoned`)
-    abandoned: str = ""
 
     @classmethod
     async def open(
@@ -188,22 +175,8 @@ class _Run:
     ) -> _Run:
         from server.code.app.index import gitrepo
         from server.code.app.index.denylist import load_denylist
-        from server.code.app.index.pass_stream import ABANDONED_KEY
-        from server.core.ch import own_write_reads
         from server.embedding.embedder import get_embedder
 
-        with own_write_reads():  # an ingest pass may have just written the row
-            abandoned = str(await repo.get_state(org, ns, ABANDONED_KEY) or "")
-        rules_read = True
-        try:
-            denylist = await load_denylist(cfg, head, gitrepo.file_at, strict=True)
-        except Exception as e:  # noqa: BLE001 — a repo-local file never fails the run
-            print(
-                f"ignore file or .gitattributes not read at {head[:12]}: {type(e).__name__}: {e}",
-                file=sys.stderr,
-            )
-            rules_read = False
-            denylist = await load_denylist(cfg, head, gitrepo.show_file)
         return cls(
             repo=repo,
             cfg=cfg,
@@ -214,10 +187,8 @@ class _Run:
             model_name=get_embedder().model_name
             + str(getattr(args, "embedding_model_suffix", "") or ""),
             embedder=embedder,
-            denylist=denylist,
+            denylist=await load_denylist(cfg, head, gitrepo.show_file),
             sem=asyncio.Semaphore(max(1, args.concurrency)),
-            rules_read=rules_read,
-            abandoned=abandoned,
         )
 
     async def source(self, path: str) -> tuple[str, bytes | None]:
@@ -238,22 +209,16 @@ class _Run:
             )
         if recorded is not None:
             _count_record(self.counters, recorded)
-        elif source is None and not _is_repair(self.args):
-            # `ls_tree` lists it as a blob. Not a name that is not UTF-8: no build reads one.
-            if not await gitrepo.unread_names(self.cfg.git_dir, self.head, [path]):
-                add_counters(self.counters, {NO_SOURCE: 1})
         return path, source
 
     async def one(self, reads: Any, path: str, source: bytes) -> None:
-        from server.code.app.index.ingest import ingest_file, replace_file
+        from server.code.app.index.ingest import ingest_file
         from server.settings import settings
 
         counters, args = self.counters, self.args
-        # a run that settles a commit leaves no earlier row of a file it reads
-        ingest = replace_file if self.abandoned else ingest_file
         async with self.sem:
             try:
-                stats = await ingest(
+                stats = await ingest_file(
                     reads,
                     self.org,
                     self.ns,
@@ -287,18 +252,9 @@ class _Run:
 
     async def batch(self, paths: list[str]) -> str:
         """One cursor batch of the index phase: "" once written, else why it stops the
-        run: the org's switch held it, or a write of it failed. While a commit that left the
-        branch waits to be settled its reads are sequential: an ingest replaces only the
-        rows it reads as live, and a lagging replica hides that commit's."""
-        from server.core.ch import settle_reads
-
+        run: the org's switch held it, or a write of it failed."""
         repair = _is_repair(self.args)
-        if not self.rules_read:
-            self.counters[RULES_UNREAD] = 1
-        with (
-            capture_repair(self.org, self.ns) if repair else contextlib.nullcontext() as retired,
-            settle_reads() if self.abandoned else contextlib.nullcontext(),
-        ):
+        with capture_repair(self.org, self.ns) if repair else contextlib.nullcontext() as retired:
             held = await _held_batch(
                 self.repo,
                 self.org,
@@ -344,8 +300,6 @@ class _Run:
 
     async def edge_batch(self, paths: list[str]) -> str:
         """One batch of the edge pass: "" once written, else why it stops the run."""
-        if not self.rules_read:
-            self.edges[RULES_UNREAD] = 1
         await _backfill_batch_rounds(
             self.repo,
             self.org,
@@ -611,8 +565,6 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # Before the edge pass, so that it binds against this commit's files only: a
         # call to a function that moved out of a gone file otherwise keeps no edge.
         await _retire_gone(run, tree, counters)
-    # Why this run cannot vouch that no row an abandoned commit left is live ('' when it can)
-    unread = _unread(start_idx, counters)
     if getattr(args, "contract_facets", False) and not held:
         await _retire_orphan_contracts(run, counters)
     if owed and not held:
@@ -674,8 +626,6 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # The tree before the head: no reader sees the new head without its tree
         await publish_tree(repo, cfg, head)
         await repo.set_state(org, ns, "git_head", head, detail="backfill")
-        if not sample:
-            await _clear_abandoned(run, unread or _rules_unread(second or {}))
         await record_backfill_stamps(repo, org, ns)
         if embedding:
             await settle_embedding_stage(repo, org, ns)
@@ -741,111 +691,31 @@ async def _tree_paths_with_coverage(
     return paths, everything
 
 
-async def _leftovers(run: _Run, tree: list[str], counters: dict[str, int]) -> set[str]:
-    """The paths the head lacks that have rows and no file row. A round writes the file row
-    last, so while a commit is in flight they may be its own and none is returned."""
-    from server.code.app.index.pass_stream import SLICE_KEY
-
-    read = functools.partial(run.repo.paths_without_file_row, run.org, run.ns, run.model_name)
-    paths: set[str] = (await read()).difference(tree)
-    if not paths:
-        return set()
-    if await run.repo.get_state(run.org, run.ns, SLICE_KEY):
-        counters[IN_PROGRESS] = 1
-        return set()
-    later: set[str] = await read()  # one that landed since the first read has its file rows now
-    return paths & later
-
-
 async def _retire_gone(run: _Run, tree: list[str], counters: dict[str, int]) -> None:
     """Tombstone the namespace's live files that `tree`, the whole listing of the
     run's commit, does not have, with the ingest worker's rule for a deleted file
     (`tombstone_file`); each is counted as `retired`. A file outside the entry's path
-    prefixes that the commit still has is kept, except by a run that settles a commit, which
-    may have written it before the prefixes narrowed. A file whose tombstones fail is named
-    on stderr and counted in `errors`, and the next full run retires it. Until a run
-    retires every one, the run keeps `abandoned_slice` (`_clear_abandoned`). The listing and
-    each file's rows are read sequentially: a lagging replica would hide a file an ingest
-    pass wrote a moment ago, and the run would leave it live."""
-    from server.code.app.index import gitrepo
-    from server.code.app.index.denylist import under_prefixes
-    from server.code.app.index.ingest import retire_file, tombstone_file
-    from server.core.ch import settle_reads
+    prefixes that the commit still has is kept. A file whose tombstones fail is named
+    on stderr and counted in `errors`, and the next full run retires it."""
+    from server.code.app.index.ingest import tombstone_file
 
-    if run.abandoned:
-        unnamed = await gitrepo.unread_names(run.cfg.git_dir, run.head, tree)
-        tree = [p for p in tree if p not in unnamed and under_prefixes(run.cfg.path_prefixes, p)]
-    with settle_reads():
-        live = {path for path, _commit, _blob in await run.repo.file_identities(run.org, run.ns)}
-        if run.abandoned:
-            live |= await _leftovers(run, tree, counters)
-    gone = sorted(live.difference(tree))
-    retire = (
-        functools.partial(retire_file, commit_sha=run.head) if run.abandoned else tombstone_file
-    )
+    live = await run.repo.file_identities(run.org, run.ns)
+    gone = sorted({path for path, _commit, _blob in live}.difference(tree))
     for path in gone:
         try:
-            with settle_reads():
-                await retire(run.repo, run.org, run.ns, path=path, embedding_model=run.model_name)
+            await tombstone_file(
+                run.repo, run.org, run.ns, path=path, embedding_model=run.model_name
+            )
         except Exception as e:  # noqa: BLE001 — per-file, keep going
             counters["errors"] += 1
             print(f"  ! retire {path}: {type(e).__name__}: {e}", file=sys.stderr)
             continue
         counters["retired"] = counters.get("retired", 0) + 1
     if gone:
-        outside = " or the entry's prefixes leave out" if run.abandoned else ""
         print(
             f"retired {counters.get('retired', 0)} of {len(gone)} indexed files "
-            f"that {run.head[:12]} does not have{outside}"
+            f"that {run.head[:12]} does not have"
         )
-
-
-def _unread(start: int, counters: dict[str, int]) -> str:
-    """Why a full run cannot vouch that it read every file at its head and retired every
-    gone one, from its index phase's `counters`: it resumed past files an earlier run read,
-    files failed, the mirror lacks a listed file's blob, or a process indexed without the
-    head's rules. '' when it can."""
-    if start:
-        return f"the run resumed at file {start}"
-    if errors := counters["errors"]:
-        return f"{errors} files failed to read or retire"
-    if missing := counters.get(NO_SOURCE, 0):
-        return f"the mirror has no blob for {missing} listed files"
-    if counters.get(IN_PROGRESS):
-        return "a commit is in progress"
-    return _rules_unread(counters)
-
-
-def _rules_unread(counters: dict[str, int]) -> str:
-    """Why a pass's rows may hold a file the head's own rules refuse, '' when they cannot."""
-    if counters.get(RULES_UNREAD):
-        return "a process could not read the ignore file or .gitattributes"
-    return ""
-
-
-async def _clear_abandoned(run: _Run, unread: str) -> None:
-    """Take the commits `abandoned_slice` held as a full run opened out of the row, once the
-    run read every file at its head and retired every gone one (`unread` empty): no row they
-    wrote is live. A commit that left the branch since stays, as it may have written a file
-    after the run read it. What stays is said on stderr and waits for the ingest pass at the
-    head to read those commits' paths again (`ingest_pass._settle_abandoned`) or for a run
-    that can clear it."""
-    from server.code.app.index.pass_stream import ABANDONED_KEY, drop_settled
-    from server.core.ch import own_write_reads
-    from server.core.errors import BackendUnavailableError
-
-    try:
-        if unread or not run.abandoned:
-            with own_write_reads():
-                left = str(await run.repo.get_state(run.org, run.ns, ABANDONED_KEY) or "")
-        else:
-            left = await drop_settled(run.repo, run.org, run.ns, run.abandoned.split(";"))
-    except (leases.LeaseBusy, BackendUnavailableError) as e:  # the head is published already
-        print(f"abandoned_slice kept at {run.head[:12]}: {type(e).__name__}: {e}", file=sys.stderr)
-        return
-    if left:
-        why = unread or "a commit left the branch while the run indexed"
-        print(f"abandoned_slice kept at {run.head[:12]}: {why}", file=sys.stderr)
 
 
 def lane_languages(text: str) -> tuple[str, ...]:

@@ -271,12 +271,10 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     class _Run:
         def __init__(self, repo: Any, cfg: Any, args: Any, kw: dict[str, Any]) -> None:
             self.repo, self.cfg, self.args, self.org, self.ns = repo, cfg, args, kw["org"], kw["ns"]
-            self.head = "f" * 40
             emb = kw["embedder"]
             self.model = self.model_name = emb.model_name if emb else ""
             self.counters = code_backfill.index_counters()
             self.edges = code_backfill.edge_counters()
-            self.abandoned = ""
 
         async def batch(self, paths: list[str]) -> str:
             _note(log, role=role, event="batch", first=paths[0], probe=_context_probe(self))

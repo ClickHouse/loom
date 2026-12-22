@@ -30,7 +30,6 @@ from server.auth.reader_identity import ReaderIdentity
 from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
-from server.code.store.index import CodeRepo
 from server.core import ch, control_state, grant_cache, idempotency, lease_writes
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
@@ -583,10 +582,6 @@ async def _derived_purge_reads(client: _SettingsRecorder) -> None:
 
 # Each decision funnel, driven against the recording client.
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
-    # The paths with rows and no file row, which a settle of an abandoned commit retires.
-    "code leftover paths": lambda c: CodeRepo(c).paths_without_file_row(  # type: ignore[arg-type]
-        "acme", "code-x", "model"
-    ),
     "decision purge reads": _decision_purge_reads,
     "derived purge reads": _derived_purge_reads,
     "erasure residue census": lambda c: census.residue_census(

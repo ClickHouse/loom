@@ -54,7 +54,6 @@ from server.code.app.index.ingest_reconcile import (
 )
 from server.code.app.index.ingest_stats import EmbedResult, FileIngestStats
 from server.code.app.index.pass_fetch import _publish_clone_head
-from server.code.app.index.pass_stream import ABANDONED_KEY, SLICE_KEY, drop_settled
 from server.code.app.index.round_reads import RoundReads, round_size, rounds
 from server.code.domain.extract.extractor_stamp import LANGUAGE_FAMILIES, STAGES
 from server.code.domain.extract.lang_reference import (
@@ -70,7 +69,6 @@ from server.code.domain.index.state import (
     SHIPMENT_CHAIN_KEY,
     SHIPMENT_KEY,
     SHIPMENT_SETTINGS_KEY,
-    SHIPMENT_SETTLES_KEY,
     SHIPMENT_STAMPS_KEY,
     SHIPMENT_UNFINISHED_KEY,
     IndexState,
@@ -84,7 +82,7 @@ from server.code.store.index import CodeRepo, build_row, counts_fingerprint
 from server.code.store.index.paths_staging import PathsBatch, PathsPart
 from server.core import jobs, leases, pg
 from server.core.background import gather_or_cancel
-from server.core.ch import sequential_reads, settle_reads
+from server.core.ch import sequential_reads
 from server.core.ch_errors import is_transient_network_error
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BACKEND_NOT_NOW, ValidationError, caller_text
@@ -106,7 +104,7 @@ _DEFAULT_ROUND = 25
 # of connections), Postgres not answering a job's renewal or save under the Postgres
 # authority, and a lost lease: the batch stays pending and the next pass continues at its
 # cursor.
-_CLEARS = (*BACKEND_NOT_NOW, pg.PostgresUnavailableError, leases.LeaseLost, leases.LeaseBusy)
+_CLEARS = (*BACKEND_NOT_NOW, pg.PostgresUnavailableError, leases.LeaseLost)
 # The cursor of a batch the worker has taken and has applied no record of: the start of
 # its body, with the digest of no path.
 _START = f"0:0:{0:064x}"
@@ -252,8 +250,6 @@ class _Run:
     digest: int = 0
     # Whether this pass has seen to it that the entry's state names the batch (`_name`).
     named: bool = False
-    # The cursors a complete snapshot settles, by state key (`_settles`).
-    settles: dict[str, str] = field(default_factory=dict)
 
     @property
     def cursor(self) -> str:
@@ -464,16 +460,9 @@ async def _retire_path(reads: Any, run: _Run, path: str, files: list[dict[str, A
     facets among them), then the path's test facet rows, which that leaves: the facet
     diff of the path against no record retires them all. The file row's tombstone is
     appended to `files`, which the round writes after its other rows have landed
-    (`_retire_files`). In a snapshot that settles a cursor, guards or declined sites that
-    cannot be retired fail the round: the cursor would go while they stay live."""
+    (`_retire_files`)."""
     await tombstone_file(
-        reads,
-        run.org,
-        run.ns,
-        path=path,
-        embedding_model=run.model,
-        file_tombstones=files,
-        strict=bool(run.settles),
+        reads, run.org, run.ns, path=path, embedding_model=run.model, file_tombstones=files
     )
     commit = run.header.commit_sha
     await _reconcile_facets(
@@ -541,7 +530,7 @@ async def _apply_round(run: _Run, records: list[PathSnapshot]) -> None:
 
     gone: list[dict[str, Any]] = []
     reads: Any  # the repository, with the round's reads answered from memory
-    with settle_reads() if run.settles else sequential_reads():
+    with sequential_reads():
         async with RoundReads(run.repo, run.org, run.ns) as reads:
             await reads.prefetch_live([r.path for r in records], model)
             await _write_file_rows(reads, run, live)
@@ -669,21 +658,18 @@ async def _retire_unlisted(run: _Run) -> Outcome | None:
         )
     if _digest(listed) != run.digest:
         raise ValidationError("the batch's live paths are not the paths of its records")
-    # What is left to retire is read from the live file rows. They hold every path the apply
-    # left a live row of: the file row is the first row of a path it writes
-    # (`_write_file_rows`) and the last one it retires (`_retire_files`). A commit of this
-    # deployment writes it after the others, so those paths are read too when one waits.
-    with settle_reads():
+    # What is left to retire is read from the live file rows. They hold every path that
+    # has a live row in any of the eight tables: the file row is the first row of a path
+    # the apply writes (`_write_file_rows`) and the last one it retires (`_retire_files`).
+    with sequential_reads():
         live = await run.repo.live_path_set(run.org, run.ns)
-        if run.settles:
-            live |= await run.repo.paths_without_file_row(run.org, run.ns, run.model)
     for paths in rounds(sorted(live - listed), round_size() or _DEFAULT_ROUND):
         if why := await run.pass_ends():
             return why
         await _name(run)
         gone: list[dict[str, Any]] = []
         reads: Any
-        with settle_reads():  # live rows the rounds before may have just written
+        with sequential_reads():  # live rows the rounds before may have just written
             async with RoundReads(run.repo, run.org, run.ns) as reads:
                 await reads.prefetch_live(paths, run.model)
                 for path in paths:
@@ -788,41 +774,6 @@ async def _keep_chain(run: _Run, state: IndexState) -> None:
         )
 
 
-async def _settle_found(run: _Run) -> None:
-    """Take the cursors the batch found (`_settles`) out of their rows, once a complete
-    snapshot has replaced every row their commits wrote: no pass or backfill of this
-    deployment runs for an entry indexed elsewhere. A cursor added since, or a commit that
-    went on, stays (`code_backfill._clear_abandoned`)."""
-    if held := run.settles.get(ABANDONED_KEY):
-        await drop_settled(run.repo, run.org, run.ns, held.split(";"))
-    if held := run.settles.get(SLICE_KEY):
-        with sequential_reads():
-            now = str(await run.repo.get_state(run.org, run.ns, SLICE_KEY) or "")
-        if now == held:
-            await run.repo.set_state(run.org, run.ns, SLICE_KEY, "")
-
-
-async def _settles(run: _Run) -> dict[str, str]:
-    """The cursors of this deployment's own commits a complete snapshot settles, by state
-    key: the ones the entry held before the batch was taken, so before its first round. They
-    are kept in a state row for the passes that go on with the batch. A cursor added since
-    may have written a path an earlier round had done. A batch taken by a build that kept no
-    row settles none, and the next complete snapshot does."""
-    batch_id = str(run.batch["batch_id"])
-    with sequential_reads():
-        state: IndexState = await run.repo.all_state(run.org, run.ns)
-    kept = state.get(SHIPMENT_SETTLES_KEY) or {}
-    if run.batch["cursor"]:
-        return json.loads(kept["detail"]) if kept.get("value") == batch_id else {}
-    found = {key: held for key in (ABANDONED_KEY, SLICE_KEY) if (held := _recorded(state, key))}
-    # a row an earlier try kept is rewritten too, so it never outlives what it was read from
-    if found or kept.get("value") == batch_id:
-        await run.repo.set_state(
-            run.org, run.ns, SHIPMENT_SETTLES_KEY, batch_id, detail=json.dumps(found)
-        )
-    return found
-
-
 async def _finish(run: _Run) -> None:
     """The entry's state after a batch whose every record is applied. Each write can be
     repeated after a crash: the shipment row and the chain are written before the head,
@@ -855,8 +806,6 @@ async def _finish(run: _Run) -> None:
     if _recorded(state, "git_head") != header.commit_sha:
         how = "snapshot" if header.complete else f"delta from {header.base_sha[:12]}"
         await repo.set_state(org, ns, "git_head", header.commit_sha, detail=how)
-    if header.complete:
-        await _settle_found(run)
     unfinished = _recorded(state, SHIPMENT_UNFINISHED_KEY)
     if unfinished and (header.complete or unfinished == str(run.batch["batch_id"])):
         await repo.set_state(org, ns, SHIPMENT_UNFINISHED_KEY, "")
@@ -943,8 +892,6 @@ async def _apply(run: _Run) -> Outcome:
         raise ValidationError(path_snapshot.refusal(why))
     if why_waits := await _require_on_base(run):
         return why_waits
-    if run.header.complete:
-        run.settles = await _settles(run)
     run.model = get_embedder().model_name
     run.rules = denylist_for(run.cfg)
     run.body = _Body(run.batches, run.org, run.ns, run.batch)

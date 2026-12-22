@@ -23,10 +23,9 @@ from typing import Any
 
 import pytest
 
-from server.code.app import branch_diff, paths_ingest, prose_candidates
+from server.code.app import paths_ingest
 from server.code.app.index import bootstrap, erasing, repo_registry
 from server.code.app.index import paths_apply as apply
-from server.code.app.index.pass_stream import ABANDONED_KEY, SLICE_KEY
 from server.code.domain.extract.extractor_stamp import (
     LANGUAGE_FAMILIES,
     STAGES,
@@ -43,7 +42,7 @@ from server.code.domain.index import repos, tier_health
 from server.code.domain.index import state as index_state
 from server.code.workers import paths_apply as worker
 from server.core import org_registry
-from server.core.ch import decision_reads_var, sequential_reads_active
+from server.core.ch import sequential_reads_active
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, ValidationError
 from server.llm import customer
@@ -591,27 +590,22 @@ async def test_a_complete_snapshot_retires_the_paths_it_does_not_list(
     assert len(env.store.live("code_files", ORG, NS)) == 2
 
 
-@pytest.mark.parametrize("settles", [False, True], ids=["no-cursor", "settles-a-cursor"])
 async def test_the_live_rows_a_round_and_a_retire_round_read_are_read_sequentially(
-    env: Any, monkeypatch: pytest.MonkeyPatch, settles: bool
+    env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A round compares the rows it writes with the live rows of its paths, and a retire
     round tombstones the live rows of the paths it retires. The batch or round before
     may have written those rows a moment ago, on another replica: every such read is
-    sequentially consistent, so a row it would miss is not left live. A snapshot that
-    settles a cursor reads them without the query condition cache too."""
+    sequentially consistent, so a row it would miss is not left live."""
     held = [_file("src/a.py", "f", commit=A), _file("src/old.py", "g", commit=A)]
     assert await _apply(env, _ship(env, 1, held, commit_sha=A)) == "applied"
-    if settles:
-        await env.store.set_state(ORG, NS, ABANDONED_KEY, f"{A}..{C}:1")
     seen: list[tuple[str, bool]] = []
     for name in dir(env.store):
         if name.startswith("live_") and name != "live_path_set":
             read = getattr(env.store, name)
 
             async def recorded(*args: Any, _name: str = name, _read: Any = read, **kw: Any) -> Any:
-                uncached = decision_reads_var.get() or not settles
-                seen.append((_name, sequential_reads_active() and uncached))
+                seen.append((_name, sequential_reads_active()))
                 return await _read(*args, **kw)
 
             monkeypatch.setattr(env.store, name, recorded)
@@ -1503,244 +1497,6 @@ async def test_after_a_batch_fails_part_way_only_a_complete_snapshot_applies(
     after = _ship(env, 5, [_file("src/d.py", "m", commit=B)], commit_sha="d" * 40, base_sha=C)
     assert await _apply(env, after) == "applied"
     assert env.store.state_of(ORG, NS)["git_head"][0] == "d" * 40
-
-
-async def test_a_complete_snapshot_settles_the_commits_abandoned_before_the_entry_moved(
-    env: Any,
-) -> None:
-    """An entry this deployment indexed can turn external with `abandoned_slice` set. No
-    ingest pass or backfill runs for it here, so only a shipment can settle it. A delta
-    leaves the rows of the paths it does not name and keeps the row; a complete snapshot
-    replaces or retires every row and clears it."""
-    first = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A)
-    assert await _apply(env, first) == "applied"
-    left = f"{A}..{C}:1"
-    await env.store.set_state(ORG, NS, ABANDONED_KEY, left)
-
-    delta = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A)
-    assert await _apply(env, delta) == "applied"
-    assert env.store.state_of(ORG, NS)[ABANDONED_KEY][0] == left
-
-    whole = _ship(env, 3, [_file("src/a.py", "h", commit=C)], commit_sha=C)
-    assert await _apply(env, whole) == "applied"
-    state = env.store.state_of(ORG, NS)
-    assert (state[ABANDONED_KEY][0], state["git_head"][0]) == ("", C)
-
-
-async def _written_by_a_commit(env: Any, path: str) -> None:
-    """What a commit of this deployment's own pass wrote over `path`: a newer version of
-    its file row and of its chunk."""
-    for table in ("code_files", "code_chunks"):
-        row = env.store.live(table, ORG, NS, path=path)[0]
-        written = {**row, "indexed_commit": C, "version": row["version"] + 1}
-        await env.store.insert_rows(table, [written])
-
-
-def _commit_of(env: Any, table: str, path: str) -> str:
-    return str(env.store.live(table, ORG, NS, path=path)[0]["indexed_commit"])
-
-
-@pytest.mark.parametrize("phase", ["records", "retire"])
-async def test_a_commit_abandoned_between_the_passes_of_a_snapshot_stays_unsettled(
-    env: Any, monkeypatch: pytest.MonkeyPatch, phase: str
-) -> None:
-    """The pass stops after it applied a.py, among the records or before it retires. A
-    commit that leaves the branch then has written a.py, which no later round of this batch
-    applies again, so the batch must not clear its cursor. The next snapshot does."""
-    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
-    a, b = _file("src/a.py", "f", commit=A), _file("src/b.py", "g", commit=A)
-    assert await _apply(env, _ship(env, 1, [a, b], commit_sha=A)) == "applied"
-    later = [_file("src/a.py", "h", commit=B)]
-    if phase == "records":
-        later.append(_file("src/b.py", "k", commit=B))
-    batch_id = _ship(env, 2, later, commit_sha=B)
-    env.clock.allow(1 if phase == "records" else 2)
-    assert await _apply(env, batch_id) == "partial"
-    assert env.store.batch(batch_id)["paths_applied"] == 1
-
-    await _written_by_a_commit(env, "src/a.py")
-    left = f"{A}..{C}:1"
-    await env.store.set_state(ORG, NS, ABANDONED_KEY, left)
-    env.clock.allow(float("inf"))
-    assert await _apply(env, batch_id) == "applied"
-    assert _commit_of(env, "code_files", "src/a.py") == C
-    assert env.store.state_of(ORG, NS)[ABANDONED_KEY][0] == left
-
-    assert await _apply(env, _ship(env, 3, later, commit_sha=B)) == "applied"
-    assert _commit_of(env, "code_files", "src/a.py") == B
-    assert env.store.state_of(ORG, NS)[ABANDONED_KEY][0] == ""
-
-
-async def test_a_snapshot_settles_the_cursor_it_began_with_in_its_last_pass(
-    env: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
-    records = [_file("src/a.py", "f"), _file("src/b.py", "g")]
-    await env.store.set_state(ORG, NS, ABANDONED_KEY, f"{A}..{B}:1")
-    batch_id = _ship(env, 1, records)
-    env.clock.allow(1)
-    assert await _apply(env, batch_id) == "partial"
-    env.clock.allow(float("inf"))
-    assert await _apply(env, batch_id) == "applied"
-    assert env.store.state_of(ORG, NS)[ABANDONED_KEY][0] == ""
-
-
-async def test_a_batch_taken_with_no_kept_cursors_settles_none(env: Any) -> None:
-    """A batch another build took holds a cursor and no row of what it may settle."""
-    left = f"{A}..{B}:1"
-    await env.store.set_state(ORG, NS, ABANDONED_KEY, left)
-    batch_id = _ship(env, 1, [_file("src/a.py", "f")])
-    batch = await env.store.get_paths_batch(ORG, NS, batch_id)
-    await env.store.write_paths_batch(batch, cursor=f"0:0:{0:064x}")
-    assert await _apply(env, batch_id) == "applied"
-    assert env.store.state_of(ORG, NS)[ABANDONED_KEY][0] == left
-
-
-async def _readers(env: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[bool, str]:
-    """(a branch comparison reads the entry as partway through a commit, the head prose
-    discovery takes as settled)."""
-
-    async def all_state_many(pairs: list[tuple[str, str]]) -> dict[tuple[str, str], Any]:
-        return {(o, n): await env.store.all_state(o, n) for o, n in pairs}
-
-    env.store.all_state_many = all_state_many
-    monkeypatch.setattr(branch_diff, "external", lambda org, ns: False)
-    busy = (await branch_diff._published_heads(env.store, ORG, [NS])).busy
-    return busy, prose_candidates._settled_head(await env.store.all_state(ORG, NS), _cfg())
-
-
-@pytest.mark.parametrize("also", [(ABANDONED_KEY,), ()], ids=["both-rows", "commit-slice-alone"])
-async def test_a_complete_snapshot_settles_the_cursor_of_a_commit_in_progress(
-    env: Any, monkeypatch: pytest.MonkeyPatch, also: tuple[str, ...]
-) -> None:
-    """A stop between `settle_slice`'s two writes leaves the same cursor in both rows, and no
-    pass of this deployment runs for an entry indexed elsewhere."""
-    first = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A, remote_head=A)
-    assert await _apply(env, first) == "applied"
-    left = f"{A}..{C}:1"
-    for key in (SLICE_KEY, *also):
-        await env.store.set_state(ORG, NS, key, left)
-    assert await _readers(env, monkeypatch) == (True, "")
-
-    whole = _ship(env, 2, [_file("src/a.py", "h", commit=A)], commit_sha=A, remote_head=A)
-    assert await _apply(env, whole) == "applied"
-    state = env.store.state_of(ORG, NS)
-    assert [state.get(k, ("", ""))[0] for k in (SLICE_KEY, ABANDONED_KEY)] == ["", ""]
-    assert await _readers(env, monkeypatch) == (False, A)
-
-
-async def test_a_commit_that_went_on_while_a_snapshot_applied_keeps_its_cursor(
-    env: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await env.store.set_state(ORG, NS, SLICE_KEY, f"{A}..{B}:1")
-    set_state = env.store.set_state
-
-    async def beside(org: str, ns: str, key: str, value: str, detail: str = "") -> None:
-        await set_state(org, ns, key, value, detail)
-        if key == "git_head":
-            await set_state(org, ns, SLICE_KEY, f"{A}..{B}:2")
-
-    monkeypatch.setattr(env.store, "set_state", beside)
-    assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f")])) == "applied"
-    assert env.store.state_of(ORG, NS)[SLICE_KEY][0] == f"{A}..{B}:2"
-
-
-async def test_a_delta_settles_no_cursor(env: Any) -> None:
-    first = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A)
-    assert await _apply(env, first) == "applied"
-    left = f"{A}..{C}:1"
-    for key in (SLICE_KEY, ABANDONED_KEY):
-        await env.store.set_state(ORG, NS, key, left)
-    delta = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A)
-    assert await _apply(env, delta) == "applied"
-    state = env.store.state_of(ORG, NS)
-    assert [state[k][0] for k in (SLICE_KEY, ABANDONED_KEY)] == [left, left]
-
-
-async def _left_without_a_file_row(env: Any, path: str) -> None:
-    """A chunk and a symbol of `path` with no file row: what a round that ended between
-    its inserts left of a file it added."""
-    for table in ("code_chunks", "code_symbols"):
-        row = env.store.live(table, ORG, NS)[0]
-        await env.store.insert_rows(table, [{**row, "path": path}])
-
-
-@pytest.mark.parametrize("mapped", [False, True], ids=["default-table", "mapped-table"])
-async def test_a_complete_snapshot_retires_a_path_with_rows_and_no_file_row(
-    env: Any, monkeypatch: pytest.MonkeyPatch, mapped: bool
-) -> None:
-    if mapped:
-        kit.map_model(monkeypatch)
-        env.store = kit.MappedChunks()
-    first = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A)
-    assert await _apply(env, first) == "applied"
-    await _left_without_a_file_row(env, "src/new.py")
-    await env.store.set_state(ORG, NS, ABANDONED_KEY, f"{A}..{B}:1")
-
-    whole = _ship(env, 2, [_file("src/a.py", "h", commit=C)], commit_sha=C)
-    assert await _apply(env, whole) == "applied"
-    for table in ("code_chunks", "code_symbols"):
-        assert {r["path"] for r in env.store.live(table, ORG, NS)} == {"src/a.py"}, table
-    assert env.store.state_of(ORG, NS)[ABANDONED_KEY][0] == ""
-
-
-@pytest.mark.parametrize("key", [ABANDONED_KEY, SLICE_KEY])
-@pytest.mark.parametrize(
-    ("table", "read"),
-    [
-        ("code_caller_guards", "live_call_guards_for_path"),
-        ("code_call_sites_unresolved", "live_call_misses_for_path"),
-    ],
-)
-async def test_a_snapshot_that_cannot_read_what_it_retires_keeps_the_cursor(
-    env: Any, monkeypatch: pytest.MonkeyPatch, table: str, read: str, key: str
-) -> None:
-    """A plain delete goes on without the guards or the declined calls it cannot read. A
-    snapshot that settles a commit fails there, and its next pass retires them."""
-    assert await _apply(env, _ship(env, 1, [kit.store_record()], commit_sha=A)) == "applied"
-    left = f"{A}..{B}:1"
-    await env.store.set_state(ORG, NS, key, left)
-
-    async def unread(*_a: Any, **_k: Any) -> Any:
-        raise ConnectionError("the store did not answer")
-
-    whole = _ship(env, 2, [], commit_sha=C)
-    with monkeypatch.context() as patch:
-        patch.setattr(env.store, read, unread)
-        patch.setattr(env.store, f"{read}s", unread)
-        assert await _apply(env, whole) == "waiting"
-    assert env.store.live(table, ORG, NS)
-    assert [r["path"] for r in env.store.live("code_files", ORG, NS)] == [kit.PATH]
-    assert env.store.state_of(ORG, NS)[key][0] == left
-
-    assert await _apply(env, whole) == "applied"
-    assert not any(env.store.live(t, ORG, NS) for t in kit._KEYS)
-    assert env.store.state_of(ORG, NS)[key][0] == ""
-
-
-@pytest.mark.parametrize("wrote", [index_state.SHIPMENT_UNFINISHED_KEY, "git_head"])
-async def test_a_commit_abandoned_while_a_complete_snapshot_applies_stays_unsettled(
-    env: Any, monkeypatch: pytest.MonkeyPatch, wrote: str
-) -> None:
-    """A pass of a process that still indexes the entry can add a cursor while the snapshot
-    applies: before its first round, or between the finish's state read and the clear. That
-    commit may have written a row the snapshot never saw, so its cursor stays; the one the
-    apply found as it opened goes."""
-    left, late = f"{A}..{C}:1", f"{B}..{C}:2"
-    await env.store.set_state(ORG, NS, ABANDONED_KEY, left)
-    set_state = env.store.set_state
-    added: list[str] = []
-
-    async def beside(org: str, ns: str, key: str, value: str, detail: str = "") -> None:
-        await set_state(org, ns, key, value, detail)
-        if key == wrote and not added:
-            added.append(late)
-            await set_state(org, ns, ABANDONED_KEY, f"{late};{left}")  # as `settle_slice` does
-
-    monkeypatch.setattr(env.store, "set_state", beside)
-    whole = _ship(env, 1, [_file("src/a.py", "f", commit=C)], commit_sha=C)
-    assert await _apply(env, whole) == "applied"
-    assert added and env.store.state_of(ORG, NS)[ABANDONED_KEY][0] == late
 
 
 async def test_a_batch_refused_before_it_begins_leaves_no_name_and_no_cursor(

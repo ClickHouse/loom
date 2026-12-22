@@ -43,7 +43,6 @@ def index(monkeypatch):
         branch="main",
         clone=COMMIT,
         slice="",
-        abandoned="",
         stage="ready",
         ground_reads=[],
         result=result,
@@ -70,15 +69,12 @@ def index(monkeypatch):
         return 0.3, 0.22, 0.62
 
     async def all_state(self, org, namespace):
-        state = {
+        return {
             "git_head": {"value": world.commit},
             "clone_head": {"value": world.clone, "detail": world.branch},
             "commit_slice": {"value": world.slice},
             "bootstrap_stage": {"value": world.stage},
         }
-        if world.abandoned:
-            state["abandoned_slice"] = {"value": world.abandoned}
-        return state
 
     async def chunks(self, org, namespace, model, keys):
         world.ground_reads.append((org, namespace, model, keys))
@@ -417,9 +413,7 @@ async def test_cached_freshness_never_labels_partial_ingest_as_published_commit(
     assert report.records[0].body["files"] == []
 
 
-@pytest.mark.parametrize(
-    "incomplete", ["unpublished_tip", "slice", "abandoned", "bootstrap", "wrong_branch"]
-)
+@pytest.mark.parametrize("incomplete", ["unpublished_tip", "slice", "bootstrap", "wrong_branch"])
 @pytest.mark.asyncio
 async def test_uncached_publication_must_be_complete(monkeypatch, index, incomplete):
     from server.code.app.prose_candidates import discover_candidates
@@ -428,8 +422,6 @@ async def test_uncached_publication_must_be_complete(monkeypatch, index, incompl
         index.clone = ""
     elif incomplete == "slice":
         index.slice = f"{COMMIT}..{COMMIT}:1"
-    elif incomplete == "abandoned":
-        index.abandoned = f"{COMMIT}..{'b' * 40}:1"
     elif incomplete == "bootstrap":
         index.stage = "indexing"
     else:

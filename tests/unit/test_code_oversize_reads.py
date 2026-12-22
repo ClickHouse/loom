@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from server.code.app.index import denylist as dl
-from server.code.app.index import dependents, gitrepo, ingest, ingest_stats, pass_commit, reconcile
+from server.code.app.index import dependents, gitrepo, ingest, pass_commit, reconcile
 from server.code.app.index.gitrepo import BlobTooLarge, show_file
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.domain.git_blob import blob_sha
@@ -178,7 +178,7 @@ async def test_an_unread_oversize_file_gets_the_row_its_bytes_would(monkeypatch)
         == stats.error
         == (f"skipped: {len(_BIG)} bytes > code_ingest_max_file_bytes (100)")
     )
-    assert [t for t, rows in unread.inserts if rows] == ["code_files"]
+    assert [t for t, _ in unread.inserts] == ["code_files"]
     (want,), (row,) = read.file_rows(), unread.file_rows()
     # The bytes were never read: no content hash, no line count. Every other field
     # is the row the read file got, its blob id from git included.
@@ -193,7 +193,7 @@ async def test_an_unread_oversize_file_gets_the_row_its_bytes_would(monkeypatch)
 async def test_an_unread_oversize_file_the_denylist_refuses_is_tombstoned(monkeypatch) -> None:
     gone: list[str] = []
 
-    async def tombstone(repo: Any, org: str, ns: str, *, path: str, **_: Any) -> None:
+    async def tombstone(repo: Any, org: str, ns: str, *, path: str, embedding_model: str) -> None:
         gone.append(path)
 
     monkeypatch.setattr(ingest, "tombstone_file", tombstone)
@@ -324,9 +324,8 @@ async def test_an_oversize_file_is_refused_by_its_first_bytes_as_before(
 ) -> None:
     gone: list[str] = []
 
-    async def tombstone(repo: Any, org: str, ns: str, *, path: str, **_: Any) -> Any:
+    async def tombstone(repo: Any, org: str, ns: str, *, path: str, embedding_model: str) -> None:
         gone.append(path)
-        return ingest_stats.FileIngestStats(path=path)
 
     monkeypatch.setattr(ingest, "tombstone_file", tombstone)
     monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 100)
@@ -349,10 +348,9 @@ async def test_an_oversize_file_is_refused_by_its_first_bytes_as_before(
         want.declared_only,
         want.error,
     )
-    if want.declared_only:  # a generated file keeps its row with the size reason, alone
+    if want.declared_only:  # a generated file keeps its row with the size reason
         assert [r["index_error"] for r in unread.file_rows()] == [want.error]
-        assert [r["index_error"] for r in read.file_rows()] == [want.error]
-        assert gone == ["lib/x.go", "lib/x.go"]
+        assert [r["index_error"] for r in read.file_rows()] == [want.error] and gone == []
     else:  # a binary is tombstoned, both ways
         assert gone == ["lib/x.go", "lib/x.go"] and unread.inserts == read.inserts == []
 

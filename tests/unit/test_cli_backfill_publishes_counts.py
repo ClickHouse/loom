@@ -342,7 +342,7 @@ def _index(
     async def batch(*_a: Any, **_k: Any) -> str:
         return held
 
-    async def no_denylist(*_a: Any, **_k: Any) -> None:
+    async def no_denylist(*_a: Any) -> None:
         return None
 
     cfg = argparse.Namespace(

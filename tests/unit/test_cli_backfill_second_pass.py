@@ -15,7 +15,6 @@ import pytest
 from server.cli import code_backfill
 from server.cli.code_backfill import edge_pass_owed
 from server.code.store.index.repair_evidence import RetiredRow, capture_written_rows
-from tests.unit.claims_fake import memory_claims
 from tests.unit.code_fixtures import free_leases, repo_config
 
 
@@ -66,7 +65,6 @@ class _Store:
     def __init__(self) -> None:
         self.state: dict[str, str] = {}
         self.live: list[str] = []  # the paths of the namespace's live files
-        self.unlisted: set[str] = set()  # paths with live rows and no file row
         self.repair_evidence: set[RetiredRow] = set()
 
     def __call__(self) -> _Store:
@@ -85,15 +83,6 @@ class _Store:
 
     async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
         return [(path, "", "") for path in self.live]
-
-    async def paths_without_file_row(self, org: str, ns: str, embedding_model: str) -> set[str]:
-        return set(self.unlisted)
-
-    async def live_facets_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
-        return []
-
-    async def live_contracts_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
-        return []
 
 
 @pytest.mark.parametrize("held", ["", "model calls are held"])
@@ -134,7 +123,6 @@ def _harness(
     from server.code.app.index import bootstrap, denylist
     from server.code.store import index
 
-    memory_claims(monkeypatch)
     store = _Store()
     plan: dict[str, Any] = {
         "fail_batch": None,

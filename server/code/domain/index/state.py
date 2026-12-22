@@ -81,9 +81,6 @@ SHIPMENT_STAMPS_KEY = "index_shipment_stamps"
 # rounds it applied are in the index under a head it did not move. Value = the batch id,
 # detail = the batch's commit; value '' when there is none.
 SHIPMENT_UNFINISHED_KEY = "index_shipment_unfinished"
-# The cursors of this deployment's own commits that a complete snapshot's batch settles,
-# kept from before its first round: value = the batch id, detail = JSON by state key.
-SHIPMENT_SETTLES_KEY = "index_shipment_settles"
 # A failed clone's reasons, as the mirror job writes them into the bootstrap stage's
 # `{"reason": ...}` detail; `code.repos` and `code.index_status` show only these, and
 # `CLONE_FAILED` for a reason in no shape the job writes.

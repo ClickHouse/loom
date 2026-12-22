@@ -1052,16 +1052,13 @@ running parser's constructor edges, compares with the running stamps; `code.inde
 names the stages and families that differ.
 
 An apply leaves two marks. Before it reads any part, the batch takes a cursor, after
-which it takes no part, so every pass reads the same bytes. Before that cursor, a complete
-snapshot keeps in `index_shipment_settles` what `commit_slice` and `abandoned_slice` hold:
-the commits of this deployment's own that it settles. Right before its first write
+which it takes no part, so every pass reads the same bytes. Right before its first write
 to the index, `index_shipment_unfinished` names the batch: the entry answers
 `shipment_unfinished` and takes no other delta until the batch, or a complete snapshot,
 reaches its end ([freshness](../features/code-index/freshness.md#an-index-another-loom-instance-ships)).
 At its end the apply writes, in order, the stamps and settings (a complete snapshot),
-`clone_head`, `index_shipment`, `index_shipment_chain`, `git_head`, `abandoned_slice`
-less the kept commits and `commit_slice` emptied when it still holds the kept cursor (a
-complete snapshot), an empty `index_shipment_unfinished`, the table counts and coverage, `history_until` and the
+`clone_head`, `index_shipment`, `index_shipment_chain`, `git_head`, an empty
+`index_shipment_unfinished`, the table counts and coverage, `history_until` and the
 `ingest` tier's record; the shipment row comes before the head, so a pass cut between the
 two finishes the batch instead of refusing it.
 

@@ -289,7 +289,6 @@ async def _reconcile_edges_and_misses(
             repo, org, ns, path, misses, commit_sha, stats, known_empty=pf.lang == SQL_LANG
         )
     except Exception as miss_exc:  # noqa: BLE001 — a disclosure table must never fail an ingest
-        stats.misses_failed = True
         logger.warning("code ingest: declined-call rows failed for %s: %s", path, miss_exc)
     return edges
 
@@ -487,7 +486,6 @@ async def _maybe_write_call_guards(
             lambda: _reconcile_call_guards(repo, org, ns, pf, path, commit_sha, edges, stats)
         )
     except Exception as guard_exc:  # noqa: BLE001 — a disclosure table must never fail an ingest
-        stats.guards_failed = True
         logger.warning("code ingest: call-guard rows failed for %s: %s", path, guard_exc)
 
 

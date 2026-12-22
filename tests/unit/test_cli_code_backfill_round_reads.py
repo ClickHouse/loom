@@ -137,54 +137,6 @@ def test_round_size_zero_keeps_the_per_file_reads(monkeypatch: pytest.MonkeyPatc
     assert all(r.parsed == {} for r, _, _ in seen)
 
 
-@pytest.mark.parametrize(
-    ("path", "source", "oversize", "repair", "counted"),
-    [
-        ("a.py", None, False, "", {"no_source": 1}),
-        ("a.py", b"x = 1\n", False, "", {}),
-        ("a.json", None, True, "", {"files": 1}),
-        ("caf\ufffd.py", None, False, "", {}),
-        ("a.py", None, False, "paths.txt", {}),
-    ],
-    ids=["blob-missing", "read", "oversize", "name-not-utf-8", "repair-names-a-gone-path"],
-)
-def test_only_a_listed_file_whose_blob_is_missing_counts_as_no_source(
-    monkeypatch: pytest.MonkeyPatch,
-    path: str,
-    source: bytes | None,
-    oversize: bool,
-    repair: str,
-    counted: dict[str, int],
-) -> None:
-    from types import SimpleNamespace
-
-    from server.code.app.index import gitrepo, ingest
-    from server.code.app.index.ingest_stats import FileIngestStats
-
-    async def read_capped(*_a: object, **_k: object) -> tuple[bytes | None, object]:
-        return source, FileIngestStats(path=path, error="skipped: …") if oversize else None
-
-    async def names_at(*_a: object) -> set[str]:
-        return set()
-
-    monkeypatch.setattr(ingest, "read_capped", read_capped)
-    monkeypatch.setattr(gitrepo, "names_at", names_at)
-    run = code_backfill._Run(
-        repo=object(),
-        cfg=SimpleNamespace(git_dir="repo.git"),
-        args=SimpleNamespace(paths_file=repair),
-        org="o",
-        ns="ns",
-        head="a" * 40,
-        model_name="m",
-        embedder=None,
-        denylist=None,
-        sem=asyncio.Semaphore(1),
-    )
-    assert asyncio.run(run.source(path)) == (path, source)
-    assert {k: n for k, n in run.counters.items() if n} == counted
-
-
 def test_an_oversize_record_moves_the_counter_an_ingest_would() -> None:
     from server.code.app.index.ingest_stats import FileIngestStats
 

@@ -6,10 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Collection
-from contextlib import asynccontextmanager
 from typing import Any
-from urllib.parse import quote
 
 from server.auth.context import current_caller
 from server.code.app.index.entry_lock import entry_fenced
@@ -21,7 +18,6 @@ from server.code.app.index.pass_budget import (
 )
 from server.code.app.index.pass_commit import _ingest_commit
 from server.code.app.index.producer_inference import publish_tree
-from server.core import leases
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -52,72 +48,6 @@ async def _slice_done(repo: Any, org: str, ns: str, slice_key: str) -> int | Non
         return None
     key, _, n = str(raw or "").rpartition(":")
     return int(n) if key == slice_key and n.isdigit() else 0
-
-
-# Cursors of commits the pass will not resume, newest first, joined by ';'. One stays here or
-# in `commit_slice` while a row its commit wrote may be live and wrong. A settler takes out only
-# the cursors it read before its first write, once it replaced or retired every such row.
-ABANDONED_KEY = "abandoned_slice"
-
-
-@asynccontextmanager
-async def _abandoned_row(repo: Any, org: str, ns: str) -> AsyncIterator[str]:
-    """`ABANDONED_KEY`'s value as it is now, for a writer that rewrites it: one at a time in
-    every process, as each writes the row from what it read."""
-    from server.core.ch import own_write_reads
-
-    name = f"code.abandoned_slice/{quote(org, safe='')}/{quote(ns, safe='')}"
-    async with leases.holding(name, ttl_s=30, wait_s=10) as held:
-        if not held:
-            raise leases.LeaseBusy(name)
-        with own_write_reads():
-            row = str(await repo.get_state(org, ns, ABANDONED_KEY) or "")
-        yield row
-
-
-def _with_cursor(row: str, raw: str) -> str:
-    """`raw` first, stamped, in place of an earlier one of the same text: a commit that came
-    back and left again at the same count is not one a settler read before."""
-    others = [c for c in row.split(";") if c and c.partition("@")[0] != raw]
-    return ";".join([f"{raw}@{time.time_ns()}", *others])
-
-
-async def drop_settled(repo: Any, org: str, ns: str, settled: Collection[str]) -> str:
-    """Take the cursors a settler settled out of the row as it is now, and return what stays.
-    Every settler clears through here, with the cursors it read before its first write."""
-    async with _abandoned_row(repo, org, ns) as row:
-        left = ";".join(c for c in row.split(";") if c and c not in settled)
-        if left != row:
-            await repo.set_state(org, ns, ABANDONED_KEY, left)
-    return left
-
-
-async def keep_paths_left(repo: Any, org: str, ns: str, row: str, detail: str) -> None:
-    """Record beside the cursors `row` the paths a settle has still to read, for the next
-    pass. A cursor added since wrote the row again without a detail, and then every path is
-    read."""
-    async with _abandoned_row(repo, org, ns) as now:
-        if now == row:
-            await repo.set_state(org, ns, ABANDONED_KEY, row, detail=detail)
-
-
-async def settle_slice(repo: Any, org: str, ns: str, head: str, *, keep: str = "") -> None:
-    """Settle a cursor left set where no commit is in flight past `head`, the watermark the
-    pass keeps. One that names `head` landed, and only its clear was lost: it is cleared.
-    One that names any other commit, but `keep` (the commit the pass resumes), may have
-    left rows of the files it made durable: it joins `ABANDONED_KEY` first, which keeps the
-    index unsettled until those paths are read again, then the cursor is cleared."""
-    from server.core.ch import own_write_reads
-
-    with own_write_reads():
-        raw = str(await repo.get_state(org, ns, SLICE_KEY) or "")
-    key = raw.rpartition(":")[0]
-    if not raw or (keep and key == keep):
-        return
-    if key.partition("..")[2] != head:
-        async with _abandoned_row(repo, org, ns) as row:
-            await repo.set_state(org, ns, ABANDONED_KEY, _with_cursor(row, raw))
-    await repo.set_state(org, ns, SLICE_KEY, "")
 
 
 _fake_llm_warned = False
@@ -255,7 +185,6 @@ class CommitStream:
             return False
         skip = done_files
         if done_files == 0:  # in progress before its first row, one round or many
-            await settle_slice(self.repo, org, ns, self.base, keep=slice_key)
             await self.repo.set_state(org, ns, SLICE_KEY, f"{slice_key}:0")
         commit_started = time.monotonic()
         cost_accumulator.begin_op()

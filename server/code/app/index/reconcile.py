@@ -445,9 +445,6 @@ class HealResult:
     # The paths behind `no_source`: names a tracked path whose blob read answered missing
     # (the reconcile owes it and counts it as `blob_missing`, whatever its tree listing said).
     no_source_paths: list[str] = field(default_factory=list)
-    # The paths whose rows this heal may not have made the head's: a file that raised, a
-    # failed oversize record, and every path of a round that left a write unwritten.
-    failed_paths: list[str] = field(default_factory=list)
     # Each ingested file's stats: what the heal changed in the name table, which the
     # caller re-resolves the untouched files against (`dependents.CommitDelta`).
     file_stats: list[FileIngestStats] = field(default_factory=list)
@@ -458,7 +455,6 @@ class HealResult:
         again, so the heal does not name it a skipped path either."""
         if recorded is False:
             self.errors += 1
-            self.failed_paths.append(path)
         else:
             self.count(path, recorded, scoped=False)
 
@@ -653,7 +649,6 @@ async def _heal_rounds(
                 raise  # the org's model calls are held: the caller keeps its cursor
             except Exception as e:  # noqa: BLE001 — per-file
                 out.errors += 1
-                out.failed_paths.append(path)
                 logger.warning("reconcile heal: %s failed: %s", path, e)
                 return
             out.count(path, stats, scoped=stages is not None)
@@ -675,13 +670,12 @@ async def _heal_rounds(
                 await reads.prefetch(sources, denylist, embedding_model=embedder.model_name)
             # A held file ends the heal, its peers cancelled before the reads close.
             await gather_or_cancel(*(_one(reads, p, sources[p]) for p in batch if p in sources))
-        _count_round_reads(out, head, reads, batch)
+        _count_round_reads(out, head, reads)
 
 
-def _count_round_reads(out: HealResult, head: str, reads: Any, batch: list[str]) -> None:
+def _count_round_reads(out: HealResult, head: str, reads: Any) -> None:
     if reads.unwritten:
         out.errors += 1
-        out.failed_paths.extend(batch)
         logger.warning(
             "reconcile heal: writes left unwritten at %s: %s", head[:12], reads.unwritten
         )
