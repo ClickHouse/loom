@@ -13925,7 +13925,22 @@ in ClickHouse as before.
      mixed-version gate checks the named set and the document filters across both
      builds (`named_namespaces_across`).
 
-623. **A clone, a fetch or an `ls-remote` of a repository entry starts only for a
+623. **MCP serves none of an org's administration** (no migration, no stored form; wire
+     change): N answers `OP_NOT_ON_MCP`, to `loom_op` and to the tool name, for
+     `org.sso.get`, `org.sso.delete`, `org.issuers.get`, `org.issuers.set`,
+     `org.issuers.delete`, `org.domain.add`, `org.domain.verify`, `org.domain.list`,
+     `org.domain.remove`, `org.set_retention`, `person.alias_add`, `person.alias_remove`,
+     `extraction_policy.set`, `extraction_policy.clear`, `org.set_model_calls`,
+     `admin.users`, `ops.projection_failures.list`, `ops.projection_failures.resolve` and
+     `ops.projection_failures.retry`, and for a `blacklist.add` whose `scope` is `org` or
+     `global`. N-1 serves each over MCP by the op's role until it is replaced, so a call N
+     refused is admitted when its retry lands on N-1. HTTP, the SDKs and the CLI serve
+     every one on both builds. Nothing is stored, so a rollback leaves nothing behind.
+     `tests/unit/test_mcp_org_admin_ops_hidden.py` and
+     `tests/unit/test_mcp_person_fields.py` check N's refusals; the mixed-version gate
+     does not check this rule.
+
+624. **A clone, a fetch or an `ls-remote` of a repository entry starts only for a
      network remote `code.repo.add` takes** (no migration; no stored form differs):
      N starts a clone, a fetch or an `ls-remote` for a network remote only when the
      remote is one `code.repo.add` takes, or an `https://` URL it refuses for its
