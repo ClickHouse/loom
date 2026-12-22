@@ -418,7 +418,8 @@ def test_the_journal_files() -> None:
         "340_receipt_commit_gate.sql",
         "341_live_catalog_lines_gate.sql",
         "342_ingestion_failure_class_route_format.sql",
-        "343_code_repo_excluded_producers.sql",
+        "343_upstream_disabled_gate.sql",
+        "344_code_repo_excluded_producers.sql",
     ]
 
 

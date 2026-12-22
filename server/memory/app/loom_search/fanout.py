@@ -76,7 +76,11 @@ from server.memory.api.models_loom_search import (
 )
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.agent_rules import request_rule_agent, served_hits
-from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
+from server.memory.app.ask.reader_render import (
+    READER_EXCERPT_CHARS,
+    reader_block,
+    reader_instructions,
+)
 from server.memory.app.decision_trust import TrustFields
 from server.memory.app.loom_search.answer_first import (
     HELD_BACK,
@@ -1204,12 +1208,16 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             # the dumps hide the score_components the restatement notes read. The
             # repository's rows are labelled, unless the search is addressed to it.
             label = "" if plan.repo_namespace == home else plan.repo_namespace
-            payload["memory"]["reader_block"] = render_reader_block(
+            memory = payload["memory"]
+            memory["reader_block"], fenced = reader_block(
                 [marked(m, READER_EXCERPT_CHARS) for m in read_in],
                 settled.query,
                 label_namespace=label,
                 namespace=home,
             )
+            if memory.get("reader_instructions"):
+                # Said of the block as rendered here: the rows trimmed may hold every copy.
+                memory["reader_instructions"] = reader_instructions(fenced=fenced)
         payload[SERVED_MEMORY_HITS] = _served_models(payload, models)
         payload[SERVED_APPLIED] = [
             a for r in results.values() if r.leg.state in SERVED_STATES for a in r.applied

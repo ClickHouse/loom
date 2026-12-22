@@ -34,6 +34,7 @@ from server.knowledge.domain.session_refs import (
     turn_line_from_wire,
 )
 from server.knowledge.domain.synced_from import HITS_HEADER, document_part, imported_line
+from server.knowledge.domain.text_owner import named_path
 from server.memory.api.models_loom_search import SearchInput, SearchOutput, SectionName
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import held_back_note
@@ -1148,7 +1149,8 @@ def _memory_section_lines(
     order memory.ask would read them, whole excerpts. On the deep-memory bench
     an external reader scored 83.3% over this block against 70.8% over key +
     200-char lines, level with memory.ask at a fifth of the latency. The
-    reading rule rides once, ahead of the block. Without a block (a later
+    reading rule rides once, ahead of the block, without its sentence on the data
+    markers, which the text prints on its own line (`_fence_note`). Without a block (a later
     page) the agent reads the plain hit lines, which carry the block line's
     note for a hit that names code (`code_change.hit_note`), under the block's
     sentence on what was compared. A labelled hit's line (`served_label.line_label`: out
@@ -1161,10 +1163,10 @@ def _memory_section_lines(
     `Check …` line each under its line (`check_flags.check_lines`). A hit copied from
     outside Loom has its excerpt fenced on its line (`_untrusted`), and a claim copied so
     has its body fenced on its item's line, as the block fences them
-    (`render_reader_block`).
+    (`reader_block`).
 
     The block prints the other claims of a disputed definition under its paragraph
-    (`render_reader_block`). The plain lines print them too: under the hit's line, one
+    (`reader_block`). The plain lines print them too: under the hit's line, one
     indented item per other claim, its body on one line and cut as the hit's excerpt
     is. A claim that is itself a hit of `namespace`, the one the search addressed, is
     printed once: its own line starts with the lead. A disputed definition whose
@@ -1177,11 +1179,11 @@ def _memory_section_lines(
     if block:
         instr = str(memory.get("reader_instructions") or "").strip()
         if instr:
-            # The full rule once per session, then a pointer.
+            # The full rule once per session, then a pointer. The sentence on the data
+            # markers is the text's own line (`_fence_note`), never repeated here.
+            rule = instr.replace(f" {prompt_fence.UNTRUSTED_NOTE}", "", 1)
             out.append(
-                "\nHow to read the memories below: " + instr
-                if instructions
-                else READER_RULE_POINTER
+                "\nHow to read the memories below: " + rule if instructions else READER_RULE_POINTER
             )
         total = int(memory.get("candidates_total") or 0)
         head = "\nMemory hits"
@@ -1497,7 +1499,8 @@ def _knowledge_hit_lines(
     who speaks in it, when and where (`_discussion_labels`). A hit copied from outside Loom
     has its labels, title and passage fenced together after the bare address
     (`_untrusted`), since its speakers' names are its upstream's text too, and its
-    low-confidence words on their own."""
+    low-confidence words on their own. A note that names the repository path by its field
+    is followed by that field, fenced (`text_owner.named_path`)."""
     uri = h.get("source_uri") or "-"
     excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
     guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
@@ -1508,6 +1511,7 @@ def _knowledge_hit_lines(
         shown, labels = _untrusted(f"{labels.strip()} {shown}".strip()), ""
     # what changed in the code its section describes, before the guidance
     note = str(h.get("stale_note") or "")
+    note += named_path(note, str((h.get("text_owner") or {}).get("repo_path") or ""))
     lines = [f"  - [{uri}{labels}] {shown}".rstrip() + note + guidance]
     if h.get("hidden"):
         # The passage was hidden in the original (a hidden slide or sheet).

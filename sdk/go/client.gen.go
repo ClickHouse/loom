@@ -2750,6 +2750,9 @@ type KnowledgeSourceCrawlProof = wire.KnowledgeSourceCrawlProof
 // KnowledgeSourceCrawlSubject is a model used by Loom operations.
 type KnowledgeSourceCrawlSubject = wire.KnowledgeSourceCrawlSubject
 
+// KnowledgeSourceDisabled is a model used by Loom operations.
+type KnowledgeSourceDisabled = wire.KnowledgeSourceDisabled
+
 // KnowledgeSourceDocument is a model used by Loom operations.
 type KnowledgeSourceDocument = wire.KnowledgeSourceDocument
 

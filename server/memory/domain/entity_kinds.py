@@ -56,14 +56,14 @@ from server.memory.domain.entity_blocking import name_keys
 ENTITY_RECORDS_MIGRATION: Final = 325
 FIELD_NAME: Final = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _FIELD: Final = f"^{FIELD_NAME.pattern}$"
-# not settings: each bounds one record's row
+# Each bounds one record's row; the writer checks a built record against them again.
 KEY_CHARS_MAX: Final = ENTITY_KEY_CHARS_MAX
-NAMES_MAX: Final = 16
-NAME_CHARS_MAX: Final = 256
-ALIASES_MAX: Final = 32
-MATCH_VALUES_MAX: Final = 16
-ATTRIBUTE_CHARS_MAX: Final = 1_024
-PARTITION_CHARS_MAX: Final = 128
+NAMES_MAX: Final = 16  # not a setting: bounds one record's row
+NAME_CHARS_MAX: Final = 256  # not a setting: bounds one record's row
+ALIASES_MAX: Final = 32  # not a setting: bounds one record's row
+MATCH_VALUES_MAX: Final = 16  # not a setting: bounds one record's row
+ATTRIBUTE_CHARS_MAX: Final = 1_024  # not a setting: bounds one record's row
+PARTITION_CHARS_MAX: Final = 128  # not a setting: bounds one record's row
 PUT_ROWS_MAX: Final = 50_000  # not a setting: the records one write takes
 # The one origin that owns a key: a catalogue's operation or an identity stream.
 ORIGIN_RE: Final = re.compile(
