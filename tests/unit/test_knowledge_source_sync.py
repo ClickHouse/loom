@@ -5920,9 +5920,9 @@ def test_a_rolling_copy_is_derived_again_the_margin_setting_before_its_window_en
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`knowledge_source_rolling_margin_hours` is how long before its window ends a copy is
-    derived again. At 72 hours of a 28-day window, the turn 25 days after doc1 was derived
-    fetches it again and keeps doc2, derived a second later; at the default 48 hours
-    neither is due before 26 days."""
+    derived again. With a 72-hour margin on a 28-day window, the turn 25 days after doc1
+    was derived fetches it again and keeps doc2, derived a second later; at the default
+    48 hours neither is due before 26 days."""
     monkeypatch.setattr(settings, "knowledge_source_rolling_margin_hours", 72)
     r = _Rolling(world, monkeypatch)
     world.files = [_file("doc1", DOCS, REV1)]
