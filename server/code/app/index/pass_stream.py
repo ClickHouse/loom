@@ -54,12 +54,9 @@ async def _slice_done(repo: Any, org: str, ns: str, slice_key: str) -> int | Non
     return int(n) if key == slice_key and n.isdigit() else 0
 
 
-# Cursors of commits the pass will not resume, newest first, joined by ';'. A commit's cursor
-# stays in `commit_slice` or here for as long as a row it wrote may be live and wrong. Only a
-# settler takes it out, and only after it has itself replaced or retired every row of every path
-# that commit could have written, counted from after the cursor was in the row. A file row is no
-# proof, because a round writes its tables one after another. A cursor added since the settler
-# read the row stays, also when it has the text of one the settler read.
+# Cursors of commits the pass will not resume, newest first, joined by ';'. One stays here or
+# in `commit_slice` while a row its commit wrote may be live and wrong. A settler takes out only
+# the cursors it read before its first write, once it replaced or retired every such row.
 ABANDONED_KEY = "abandoned_slice"
 
 

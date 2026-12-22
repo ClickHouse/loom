@@ -513,13 +513,12 @@ def _manifest(live: dict[str, str]) -> Any:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("partial", [False, True], ids=["healed", "cut"])
-async def test_the_settle_reads_again_only_the_paths_the_abandoned_commit_left_wrong(
+async def test_the_settle_reads_a_changed_path_again_and_tombstones_one_the_head_lacks(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch, partial: bool
 ) -> None:
     """After the rewind, the index holds b's x.py and b's new.py live. The settle reads x.py
     again at a whatever its file row says, tombstones new.py, which a lacks, and clears the
-    row. A heal the budget cut
-    leaves the row for the next pass. The row is read as this pass wrote it (the pass may
+    row. A heal the budget cut leaves the row for the next pass. The row is read as this pass wrote it (the pass may
     have just moved a cursor there), never from a replica behind that write. The dependents
     of the paths it writes are owed first, as every reconcile writer does."""
     import contextlib
