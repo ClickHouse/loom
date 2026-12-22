@@ -104,12 +104,14 @@ CARDS_RUN_STEPS: Final = 33
 VALUES_S: Final = 20.0
 # not a setting: the rows a value read scans at most, far below a pinned max_rows_to_read
 VALUE_SCAN_ROWS: Final = 100_000
-# not a setting: tries to take the live.cards claim after a change
+# not a setting: tries to take the live.cards claim after a change; the run that holds
+# the claim builds the same cards, so more tries would add none
 CARDS_LEASE_TRIES: Final = 3
 # not a setting: the wait between those tries, from which a refused remove's
 # `retry_after_s` is derived
 CARDS_LEASE_WAIT_S: Final = 10.0
-# not a setting: a run's waits in a row for a card owed to ClickHouse
+# not a setting: a run's waits in a row for a card owed to ClickHouse; how long a card
+# takes to publish is the delivery worker's settings, not a second knob here
 OWED_WAITS: Final = 3
 # not a setting: each wait is for the knowledge delivery worker to publish the card, and
 # matches that worker's default idle interval (`pg_delivery_idle_interval_seconds`)
@@ -122,12 +124,13 @@ CARDS_STEPS_AT_ONCE: Final = 2
 # op's client timeout
 RETIRE_S: Final = 150.0
 # not a setting: an applied remove's wait for a cards step that holds the claim; the
-# `_removing` mark's lease is derived from it and RETIRE_S, whose sum stays under
-# `live.source.remove`'s client timeout of 180 s
+# `_removing` mark's lease is derived from it and RETIRE_S, which together stay under
+# `live.source.remove`'s `client_timeout_s`
 RETIRE_WAIT_S: Final = 20.0
 # not a setting: schema cards one retirement deletes at once
 RETIRE_AT_ONCE: Final = 4
-# not a setting: a page of the stored cards under a source's prefix
+# not a setting: a page of the stored cards under a source's prefix; _PAGES_MAX is sized
+# from it
 _PAGE: Final = 500
 # not a setting: four pages of _PAGE hold the cards of OBJECTS_MAX tables, with room for
 # cards still waiting to be retired
