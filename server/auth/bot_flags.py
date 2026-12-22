@@ -47,11 +47,11 @@ CLAIM: Final = "bot_flags"
 # replica enforces read-only, grants-only and strict acting-for bots, and a bot may be
 # registered with those flags.
 BOT_FLAGS_MIGRATION: Final = 323
-# schemas/migrations/333_require_audience_gate.sql: once every live replica runs it, every
+# schemas/migrations/349_require_audience_gate.sql: once every live replica runs it, every
 # replica refuses a call that answers content, by a bot that requires an audience, that
 # names none, and a bot may be registered with the flag; an earlier one refuses the bot's
 # tokens with 503.
-REQUIRE_AUDIENCE_MIGRATION: Final = 333
+REQUIRE_AUDIENCE_MIGRATION: Final = 349
 # The narrowing flags this build enforces; a token with any other is refused. Kept apart
 # from the flags a token carries (`BotFlags.narrowing`) so a flag can be read (and its
 # tokens refused) a release before it is enforced.

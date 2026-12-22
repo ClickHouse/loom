@@ -15077,24 +15077,24 @@ in ClickHouse as before.
      does not check this rule.
 
 663. **A bot that must name an audience is registered once every process refuses its
-     calls that answer content without one** (`333_require_audience_gate.sql`, no statement;
+     calls that answer content without one** (`349_require_audience_gate.sql`, no statement;
      `bot_flags.REQUIRE_AUDIENCE_MIGRATION`). N enforces `require_audience`: such a bot's
      call that answers content and names no audience by its field, the `X-Loom-Audience`
      header or its token answers 400 `VALIDATION_FAILED` (`reason: audience_required`)
      before any read, and the watch stream, which serves task content and takes no
      audience, refuses its token 403 `audience_unsupported`. N-1 refuses a token that
      carries the flag with 503 `AUTH_UNAVAILABLE` (`reason: bot_flags_pending`,
-     `Retry-After: 30`; rule 590). The flag waits for its own migration, not for rule
-     591's or 594's: a fleet past those still holds N-1 processes that would refuse the
+     `Retry-After: 30`; rule 598). The flag waits for its own migration, not for rule
+     600's or 660's: a fleet past those still holds N-1 processes that would refuse the
      bot. So N sets the flag only once
-     `machines.fleet_at` says every live process runs migration 333: until then
+     `machines.fleet_at` says every live process runs migration 349: until then
      `bots.create` answers 422 naming the migration and `loom bot create` exits 2. Setting
-     or dropping the flag is a replace, which ends the bot's earlier tokens (rule 591). A
+     or dropping the flag is a replace, which ends the bot's earlier tokens (rule 600). A
      rollback to N-1 needs no check, since N-1 refuses the bot's tokens 503; a rollback
      past N-1 lists the bot with the other flagged bots, as `docs/operations/upgrades.md`
      says. The Python and TypeScript SDKs and `loom call` send an audience as the header,
      the Ruby, Rust and Go SDKs as the field, and each takes an answer without its echo
-     as not applied. N-1 reads the audience and echoes it; a build before rule 594's gate
+     as not applied. N-1 reads the audience and echoes it; a build before rule 660's gate
      answers without the echo, and the mixed-version gate's `audience_across`, run
      against such a base build, checks that the Python SDK built with an audience raises
      `NotAppliedError` there.
@@ -15263,13 +15263,13 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   no echo and the field in `ignored_args`, which the Python SDK built with that audience
   raises as `NotAppliedError`, while this build narrows it, refuses the namespace as one
   that does not exist and reports `audience: pending` (`audience_across`, rules 660 and
-  661; skipped where the base build has the gate);
+  663; skipped where the base build has the gate);
 - while a base build without the require-audience gate serves, this build refuses to
   register a bot that must name an audience with a 422 naming the migration, and the base
   build refuses such a bot's token 503 `bot_flags_pending` with a 30-second retry; once
   the base build stops, this build registers the bot, refuses its search that names no
   audience 400 `audience_required`, and reads one sent with an audience for that
-  audience (`audience_required_bots_wait_for_the_fleet`, rule 595; skipped where the base
+  audience (`audience_required_bots_wait_for_the_fleet`, rule 663; skipped where the base
   build has the gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build

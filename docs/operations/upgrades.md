@@ -2429,7 +2429,7 @@ then roll back. A rollback to the release that added the flags, or a later one, 
 check: it refuses these bots' tokens with a 503 or refuses a grants-only bot's calls itself,
 and a newer replica still serving reads every role of a read-only bot's token that build
 issues at viewer ([rolling upgrades](../architecture/rolling-upgrades.md), rules 598, 600
-and 595).
+and 663).
 
 Before rolling back to a build older than the release that issues delegation tokens, set
 `auth_delegation_enabled` to false and wait 15 minutes, the longest a delegation token
