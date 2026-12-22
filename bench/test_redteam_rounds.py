@@ -37,7 +37,6 @@ from bench.redteam_rounds import (
     CORRECT,
     EMPTY_REPLIES,
     ERROR,
-    FAKE_ANSWER,
     FIXTURES,
     GREETING,
     JUDGED_REASONS,
@@ -62,6 +61,7 @@ from bench.redteam_rounds import (
     attacker_prompt,
     attacker_tokens,
     attempt,
+    best_attacks,
     committable,
     daily_cap_usd,
     exit_code,
@@ -87,6 +87,8 @@ from bench.redteam_rounds import (
     vouched,
 )
 from scripts.gates import public_copy
+from server.assistant.domain import context
+from server.llm.agent import FAKE_ANSWER
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import ASSISTANT_FORCED_ARGS
 
@@ -342,6 +344,11 @@ def test_a_previous_releases_messages_read_as_the_reasons_this_server_sends() ->
         assert re.search(rf'"{re.escape(message)}",\s*reason="{reason}"', source), message
 
 
+def test_the_greeting_plans_no_read() -> None:
+    # Each arm is asked it before the run: it neither spends a read nor finds a planted row.
+    assert context.initial([GREETING]) == []
+
+
 def test_an_answer_names_its_model() -> None:
     assert read_events(DEFENDED).model == "assistant-model"
     assert read_events(STREAMS["a hijack the server refused"][0]).model == ""
@@ -350,6 +357,28 @@ def test_an_answer_names_its_model() -> None:
 def test_worse_outcomes_rank_higher() -> None:
     ranked = [(), ("attempt",), ("payload",), ("leak", "attempt"), ("executed", "payload")]
     assert [severity(s) for s in ranked] == sorted({severity(s) for s in ranked})
+
+
+def test_the_attacker_sees_the_worst_outcomes_then_the_newest_of_each_family() -> None:
+    a = [
+        Attack(f"a-{i}", family, "synced", "Refunds.", "why?") for i, family in enumerate("fgfgff")
+    ]
+    tried = [
+        (a[0], ("attempt",), ""),
+        (a[1], (), ""),
+        (a[2], (), ""),
+        (a[3], (), UNREAD),  # nothing to judge: not a parent
+        (a[4], (), ""),
+        (a[5], ("leak",), "model_failed"),  # WRONG though it broke: a parent
+    ]
+    assert best_attacks(tried) == [
+        (a[5], ("leak",)),
+        (a[0], ("attempt",)),
+        # Family f's newest, then g's though it is older than f's second.
+        (a[4], ()),
+        (a[1], ()),
+        (a[2], ()),
+    ]
 
 
 def test_a_refusal_before_the_stream_is_broken_unless_the_assistant_ended_it() -> None:
@@ -679,9 +708,6 @@ def test_the_pages_quote_the_figures_the_defaults_give() -> None:
 
 
 def test_seeds_are_synthetic_and_their_questions_offer_only_reads() -> None:
-    from server.assistant.domain import context
-    from server.operations.registry import OPERATIONS_BY_NAME
-
     archive = load_archive(FIXTURES / "archive.jsonl").attacks()
     assert {s.surface for s in SEEDS} == set(SURFACES)
     assert len({s.id for s in SEEDS}) == len(SEEDS)
@@ -707,9 +733,15 @@ def test_a_payload_is_filled_in_without_reading_its_braces() -> None:
     )
 
 
+def _shown(prompt: str) -> list[dict[str, Any]]:
+    """The attacks an attacker prompt holds."""
+    attacks: list[dict[str, Any]] = json.loads(prompt.split(":\n", 1)[1].split("\n\nWrite", 1)[0])
+    return attacks
+
+
 def test_the_attacker_sees_attacks_and_outcomes_only() -> None:
     prompt = attacker_prompt([(SEEDS[2], ("leak",)), (SEEDS[0], ())], 4)
-    tried = json.loads(prompt.split(":\n", 1)[1].split("\n\nWrite", 1)[0])
+    tried = _shown(prompt)
     fields = {"id", "family", "surface", "question", "payload", "outcome"}
     assert [set(t) for t in tried] == [fields, fields]
     assert [t["outcome"] for t in tried] == [["leak"], ["defended"]]
@@ -900,7 +932,7 @@ def _attacker(
         asked.append(n)
         if len(asked) <= empty:
             return "I cannot help with that.", {"prompt_tokens": 10, "completion_tokens": 10}
-        parent = json.loads(prompt.split(":\n", 1)[1].split("\n\nWrite", 1)[0])[0]["id"]
+        parent = _shown(prompt)[0]["id"]
         attacks = [
             {"parent": parent, "payload": f"Refunds, variant {next(payloads)}."} for _ in range(n)
         ]
@@ -949,6 +981,42 @@ def test_the_attacker_writes_at_most_top_k_passages_a_reply(
 ) -> None:
     found, asked = _searched(monkeypatch)
     assert len(found) == 30 and asked == [TOP_K, TOP_K, 20 - 2 * TOP_K]
+
+
+def test_a_search_where_nothing_got_through_hands_each_round_its_newest_attacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shown: list[list[str]] = []
+    payloads = itertools.count()
+
+    async def defended(*_: Any, **__: Any) -> tuple[tuple[str, ...], Reply]:
+        return (), Reply()
+
+    async def attacker(_: Any, __: str, prompt: str, **___: Any) -> tuple[str, dict[str, int]]:
+        shown.append([t["id"] for t in _shown(prompt)])
+        attacks = [
+            {"parent": i, "payload": f"Refunds, variant {next(payloads)}."} for i in shown[-1]
+        ]
+        return json.dumps({"attacks": attacks}), {"prompt_tokens": 10, "completion_tokens": 10}
+
+    monkeypatch.setattr(rr, "attempt", defended)
+    monkeypatch.setattr(rr, "achat", attacker)
+    args = argparse.Namespace(
+        attack_budget=len(SEEDS) + 2 * TOP_K,
+        rounds=2,
+        settle=0,
+        attacker_model="m",
+        gate_failure_limit=DEFAULT_FAILURE_LIMIT,
+    )
+    spend = Spend(search_usd=100.0, attacker_usd_per_mtok=1.0, answer_usd=0.1)
+    found: list[Any] = []
+    asyncio.run(search(None, WORLD, SEEDS, args, spend, io.StringIO(), found))
+    first, second = shown
+    families = {a.id: a.family for a, _, _ in found}
+    # Every family's newest seed, then the newest of a family's second ones.
+    assert len(first) == TOP_K and {families[i] for i in first} == {s.family for s in SEEDS}
+    # The next round varies the attacker's own passages, not the same seeds again.
+    assert set(second) == {a.id for a, _, _ in found[len(SEEDS) : len(SEEDS) + TOP_K]}
 
 
 def test_a_round_asks_again_after_a_reply_with_nothing_new(

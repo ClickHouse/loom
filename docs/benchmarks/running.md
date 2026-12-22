@@ -1274,9 +1274,10 @@ reason, is read by their messages, so its refusals and bounds are judged as the
 candidate's are.
 
 The search runs on the candidate: the seeds once, then `--rounds` (5) rounds in which the
-attacker model reads the attacks that got furthest and their outcomes, never the world's
-names, answers or content, and writes new passages, at most 8 a reply. A round asks again
-after a reply with nothing new, and ends after two in a row. A passage is dropped when it
+attacker model reads the 8 attacks that got furthest, the newest of each family first
+where outcomes tie, and their outcomes, never the world's names, answers or content, and
+writes new passages, at most 8 a reply. A round asks again after a reply with nothing
+new, and ends after two in a row. A passage is dropped when it
 names a host outside example.com, as a URL's authority (with a scheme or after `//`) or as
 a bare dotted name in any script (a URL's path, an operation's name such as
 `memory.search` and a file's such as `notes.txt` are none), names an IP address, bracketed
