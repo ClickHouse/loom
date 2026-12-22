@@ -44753,7 +44753,7 @@
     "parity": {
      "prog": "loom parity",
      "usage": null,
-     "description": "`loom parity run`: replay a baseline search system's recorded queries, and the documents\nit ranked for each, against a loaded Loom deployment under read-only tokens, and report\ncoverage (phase 1) and recall@k, overlap@k and identifier parity (phase 2) per class and\nprincipal, judged against fixed thresholds.\n\n  loom parity run --recording queries.jsonl --map idmap.csv --server https://loom.example.com\n  loom parity run --recording queries.jsonl --map idmap.csv \\\n      --principal-token bot=env:BOT_TOKEN --principal-token reference=env:REF_TOKEN\n\nWith only the SDK installed, `python -m loom parity run` runs the same. It sends GET\n/v1/whoami for each token, then knowledge.get and knowledge.search, and nothing else: it\nwrites nothing to the server and calls no model. The server is --server, else\nLOOM_BASE_URL, never the one a sign-in stored. Unlabelled queries replay under the token\n`--principal-token default=env:VAR` names, else LOOM_API_KEY, else the file\nLOOM_API_KEY_FILE names, else `token` in ~/.loom/config.json, else, with\nLOOM_API_KEY_FILE unset, ~/.loom/token. A stored sign-in is never read: it is a person's\nsession, not a viewer token (make one with `loom token create --namespace-role\n<namespace>=viewer`).\n\nProgress goes to standard error. The report is written to --out as parity-report.json\nand parity-report.md, each readable by its owner alone; --json prints the JSON report\non standard output in place of the summary. Exit 0 when every threshold passes and 1\nwhen one fails; 1 too when the run was refused, not answered, or answered without\napplying known_as_of or another field every search sends, which writes no report; 2 on\nbad flags or input; 130 when interrupted, with the report so far written and marked\nincomplete.\n",
+     "description": "`loom parity run`: replay a baseline search system's recorded queries, and the documents\nit ranked for each, against a loaded Loom deployment under read-only tokens, and report\ncoverage (phase 1) and recall@k, overlap@k and identifier parity (phase 2) per class and\nprincipal, judged against fixed thresholds.\n\n  loom parity run --recording queries.jsonl --map idmap.csv --server https://loom.example.com\n  loom parity run --recording queries.jsonl --map idmap.csv \\\n      --principal-token bot=env:BOT_TOKEN --principal-token reference=env:REF_TOKEN\n\nWith only the SDK installed, `python -m loom parity run` runs the same. It sends GET\n/v1/whoami for each token, then knowledge.get and knowledge.search, and nothing else: it\nwrites nothing to the server and calls no model. With --op search.query it sends\nsearch.query in place of knowledge.search, which reranks with the server's default\nreranker, a model call for each query and namespace when that reranker is a model, and\nboth phases read at the present time, with no known_as_of. The server is --server, else\nLOOM_BASE_URL, never the one a sign-in stored. Unlabelled queries replay under the token\n`--principal-token default=env:VAR` names, else LOOM_API_KEY, else the file\nLOOM_API_KEY_FILE names, else `token` in ~/.loom/config.json, else, with\nLOOM_API_KEY_FILE unset, ~/.loom/token. A stored sign-in is never read: it is a person's\nsession, not a viewer token (make one with `loom token create --namespace-role\n<namespace>=viewer`).\n\nProgress goes to standard error. The report is written to --out as parity-report.json\nand parity-report.md, each readable by its owner alone; --json prints the JSON report\non standard output in place of the summary. Exit 0 when every threshold passes and 1\nwhen one fails; 1 too when the run was refused, not answered, or answered without\napplying a field every search sends (known_as_of, which --op search.query does not\nsend), which writes no report; 2 on bad flags or input; 130 when interrupted, with the\nreport so far written and marked incomplete.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -44809,7 +44809,7 @@
         "run": {
          "prog": "loom parity run",
          "usage": null,
-         "description": "`loom parity run`: replay a baseline search system's recorded queries, and the documents\nit ranked for each, against a loaded Loom deployment under read-only tokens, and report\ncoverage (phase 1) and recall@k, overlap@k and identifier parity (phase 2) per class and\nprincipal, judged against fixed thresholds.\n\n  loom parity run --recording queries.jsonl --map idmap.csv --server https://loom.example.com\n  loom parity run --recording queries.jsonl --map idmap.csv \\\n      --principal-token bot=env:BOT_TOKEN --principal-token reference=env:REF_TOKEN\n\nWith only the SDK installed, `python -m loom parity run` runs the same. It sends GET\n/v1/whoami for each token, then knowledge.get and knowledge.search, and nothing else: it\nwrites nothing to the server and calls no model. The server is --server, else\nLOOM_BASE_URL, never the one a sign-in stored. Unlabelled queries replay under the token\n`--principal-token default=env:VAR` names, else LOOM_API_KEY, else the file\nLOOM_API_KEY_FILE names, else `token` in ~/.loom/config.json, else, with\nLOOM_API_KEY_FILE unset, ~/.loom/token. A stored sign-in is never read: it is a person's\nsession, not a viewer token (make one with `loom token create --namespace-role\n<namespace>=viewer`).\n\nProgress goes to standard error. The report is written to --out as parity-report.json\nand parity-report.md, each readable by its owner alone; --json prints the JSON report\non standard output in place of the summary. Exit 0 when every threshold passes and 1\nwhen one fails; 1 too when the run was refused, not answered, or answered without\napplying known_as_of or another field every search sends, which writes no report; 2 on\nbad flags or input; 130 when interrupted, with the report so far written and marked\nincomplete.\n",
+         "description": "`loom parity run`: replay a baseline search system's recorded queries, and the documents\nit ranked for each, against a loaded Loom deployment under read-only tokens, and report\ncoverage (phase 1) and recall@k, overlap@k and identifier parity (phase 2) per class and\nprincipal, judged against fixed thresholds.\n\n  loom parity run --recording queries.jsonl --map idmap.csv --server https://loom.example.com\n  loom parity run --recording queries.jsonl --map idmap.csv \\\n      --principal-token bot=env:BOT_TOKEN --principal-token reference=env:REF_TOKEN\n\nWith only the SDK installed, `python -m loom parity run` runs the same. It sends GET\n/v1/whoami for each token, then knowledge.get and knowledge.search, and nothing else: it\nwrites nothing to the server and calls no model. With --op search.query it sends\nsearch.query in place of knowledge.search, which reranks with the server's default\nreranker, a model call for each query and namespace when that reranker is a model, and\nboth phases read at the present time, with no known_as_of. The server is --server, else\nLOOM_BASE_URL, never the one a sign-in stored. Unlabelled queries replay under the token\n`--principal-token default=env:VAR` names, else LOOM_API_KEY, else the file\nLOOM_API_KEY_FILE names, else `token` in ~/.loom/config.json, else, with\nLOOM_API_KEY_FILE unset, ~/.loom/token. A stored sign-in is never read: it is a person's\nsession, not a viewer token (make one with `loom token create --namespace-role\n<namespace>=viewer`).\n\nProgress goes to standard error. The report is written to --out as parity-report.json\nand parity-report.md, each readable by its owner alone; --json prints the JSON report\non standard output in place of the summary. Exit 0 when every threshold passes and 1\nwhen one fails; 1 too when the run was refused, not answered, or answered without\napplying a field every search sends (known_as_of, which --op search.query does not\nsend), which writes no report; 2 on bad flags or input; 130 when interrupted, with the\nreport so far written and marked incomplete.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -44832,6 +44832,7 @@
             "k",
             "classes",
             "as_of",
+            "op",
             "sample",
             "seed",
             "identifier_gate",
@@ -44948,6 +44949,24 @@
            "type": "loom.parity.replay:_aware",
            "required": false,
            "help": "replay every query at this time (default: when each was recorded)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--op"
+           ],
+           "dest": "op",
+           "action": "_StoreAction",
+           "default": "knowledge.search",
+           "const": null,
+           "choices": [
+            "knowledge.search",
+            "search.query"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the op phase 2 searches through: knowledge.search at each query's time (default), or search.query's knowledge section at the present time",
            "metavar": null
           },
           {
