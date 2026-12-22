@@ -14899,22 +14899,22 @@ export interface LiveSourceAddInput {
   namespace: string;
   /** The source's name in the namespace. */
   name: string;
-  /** The database engine. */
-  engine?: "clickhouse";
+  /** The database engine; default clickhouse. */
+  engine?: "clickhouse" | "postgres";
   /** Whose credential the source reads with; default service. */
   credential_mode?: "service" | "connected" | "obo" | "none";
   /** The database's host name or IP literal. */
   host?: string | null;
-  /** The HTTP interface port; default 8443. */
+  /** The port: ClickHouse's HTTP interface, default 8443, or Postgres's, default 5432. */
   port?: number | null;
   /** Whether the connection uses TLS; default true. */
   secure?: boolean;
-  /** The default database; default `default`. */
+  /** The database: ClickHouse's default one, default `default`; required for Postgres. */
   database?: string | null;
   /** The database user Loom logs in as. */
   login?: string | null;
   credential?: string | null;
-  /** The `<db>.<table>` tables and views the source may read. */
+  /** The `<db>.<table>` (ClickHouse) or `<schema>.<table>` (Postgres) tables and views the source may read. */
   objects?: string[];
   /** Other hosts of the same database a cancel may reach, vetted like `host`. */
   replica_hosts?: string[];

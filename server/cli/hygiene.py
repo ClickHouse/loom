@@ -605,7 +605,9 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
     attestation made before it and the documents that name them as their publisher,
     protector or hidden-passage reviewer since before it (`PERSON_COLUMNS`), which an older
     build's erasure did not know either. 1 while any are left or a user saga's directory
-    cannot be read, else 0."""
+    cannot be read, else 0. The checks run inside the removal path `erasure.request`, as
+    quorum writes, and write no record: the erasure's own covers them."""
+    from server.core import governance_journal
     from server.erasure.app.saga_steps import erased_scope
     from server.erasure.store import mutations as erasure_mutations
 
@@ -626,7 +628,10 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
     if spellings is None:
         return 1
     print(f"  {row['id']} {org}/{row['scope_type']} completed")
-    with erasure_mutations.recorded_scope(row["requested_at"]):
+    with (
+        erasure_mutations.recorded_scope(row["requested_at"]),
+        governance_journal.journalled_by("erasure.request"),
+    ):
         # With the scope's mirrors, as the saga erased them.
         async with erased_scope(org, scope_type, scope_value, ch=ch) as scope:
             links = await _orphan_row_links_left(ch, org, scope_type, scope, cut, resume=resume)

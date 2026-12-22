@@ -78313,6 +78313,8 @@ pub struct LiveSourceRow {
 pub enum LiveSourceAddInputEngine {
     #[serde(rename = "clickhouse")]
     Clickhouse,
+    #[serde(rename = "postgres")]
+    Postgres,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

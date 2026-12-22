@@ -2122,13 +2122,14 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   at once across the deployment. A name opens the source's details under its row: its
   connection, its checklist with each failing item's sentence and the statement that fixes
   it, its active and pending spec, and the operations the reader's audience admits with
-  their probe state. A namespace admin adds a source, edits it (a save sends only the
-  fields changed), rotates its credential, runs its checklist with **Check**, sets a spec,
-  approves a pending one by the digest the dialog shows after reading what approving it
-  changes and the hosts it lets the source reach, and removes a source after reading the
-  server's summary and typing its name; a source removed since the list was read shows
-  the summary that nothing was removed, with nothing to confirm. A server that does not
-  serve live sources reads so, and the tab reads nothing more.
+  their probe state. A namespace admin adds a source, of ClickHouse or
+  [Postgres](../guides/live-postgres-registration.md#from-the-dashboard), edits it (a save
+  sends only the fields changed), rotates its credential, runs its checklist with
+  **Check**, sets a spec, approves a pending one by the digest the dialog shows after
+  reading what approving it changes and the hosts it lets the source reach, and removes a
+  source after reading the server's summary and typing its name; a source removed since
+  the list was read shows the summary that nothing was removed, with nothing to confirm. A
+  server that does not serve live sources reads so, and the tab reads nothing more.
 
 All documents, **My files** and a repository's trunk have no document sources of their
 own: opened there, the panel says so.

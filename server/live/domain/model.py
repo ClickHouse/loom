@@ -368,6 +368,13 @@ class Estimate:
         )
 
 
+def estimate_ceiling(op: Operation | None, limits: Limits) -> int:
+    """The most rows a call may read: the lower of its operation's own bound and the live
+    source's, the live source's alone for an ad hoc statement (`op` None)."""
+    own = op.estimate_max_rows if op is not None else None
+    return min(limits.estimate_max_rows, own or limits.estimate_max_rows)
+
+
 @dataclass(frozen=True, slots=True)
 class LegContext:
     """What a runner knows of its leg's run. Never the caller's token or reach."""
@@ -451,8 +458,10 @@ class LegFailure(Exception):
     and time is left. `breaker=None` lets the broker judge the outcome by the one breaker
     rule (`outcomes.breaker_verdict`); False frees the breaker's probe whatever the
     state. `code`: the error code the upstream answered with, when it named one.
-    `sent_before`: the statements the attempt sent before the one that failed, which the
-    broker counts with it."""
+    `answered`: the upstream refused the statement with an error of its own, a code or a
+    SQLSTATE; its end at its own time limit, a dropped connection or a failed read is
+    none. `sent_before`: the statements the attempt sent before the one that failed,
+    which the broker counts with it."""
 
     def __init__(
         self,
@@ -464,6 +473,7 @@ class LegFailure(Exception):
         breaker: bool | None = None,
         detail: Mapping[str, str] | None = None,
         code: int | None = None,
+        answered: bool = False,
     ) -> None:
         super().__init__(state, reason)
         self.state: LegState = state
@@ -473,6 +483,7 @@ class LegFailure(Exception):
         self.breaker = breaker
         self.detail: Mapping[str, str] = detail or {}
         self.code = code
+        self.answered = answered
         # The leg's estimate, set when its estimate statement answered before this failure:
         # the failed leg keeps it.
         self.estimate: Estimate | None = None
