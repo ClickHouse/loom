@@ -30,6 +30,9 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
  *   whose role there is `admin` (`rowRole`).
  *   Registry ops gate on the grant, so a password-login user whose token
  *   carries WRITER but who owns the namespace is still its admin.
+ * - `canSeeReads`: the caller administers some namespace of the org, the one the Audit log's
+ *   Reads tab is shown on: `audit.reads` answers each admin the receipts of the namespaces it
+ *   administers, whichever namespace is current.
  * - Gates only lazy pages read live in `lib/namespaceUpdate.ts`, out of the boot chunk:
  *   `hasWriterClaim`, `holdsAdminGrant` (the rule for a screen that read the namespace's own
  *   grant list, `grants.list`), `canEditGuide`, `canUpdateNamespace`, the restricted
@@ -154,4 +157,14 @@ export function isNamespaceAdmin(whoami: WhoAmI | null, mine: MyNamespaceEntry[]
   if (mine === null) return true;
   const row = mine.find((m) => m.namespace === namespace);
   return !!row && rowRole(whoami, row) === "admin";
+}
+
+/** An org admin claim, an admin claim read as admin everywhere, or an admin row on any
+ *  namespace list_mine names (`rowRole`); while list_mine is unread (`mine` null), shown, and
+ *  the server decides. */
+export function canSeeReads(whoami: WhoAmI | null, mine: MyNamespaceEntry[] | null): boolean {
+  if (hasOrgAdminClaim(whoami) || adminEverywhere(whoami)) return true;
+  if (!whoami) return false;
+  if (mine === null) return true;
+  return mine.some((row) => rowRole(whoami, row) === "admin");
 }

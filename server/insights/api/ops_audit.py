@@ -6,7 +6,9 @@ from server.insights.api.models_audit import (
     AuditListInput,
     AuditListOutput,
 )
+from server.insights.api.models_reads import AuditReadsInput, AuditReadsOutput
 from server.insights.app.audit import handle_audit_list
+from server.insights.app.reads import handle_audit_reads
 from server.operations.base import Operation, Role
 
 audit_list = Operation(
@@ -31,4 +33,20 @@ audit_list = Operation(
 )
 
 
-OPERATIONS: list[Operation] = [audit_list]
+audit_reads = Operation(
+    name="audit.reads",
+    maturity="experimental",
+    input_model=AuditReadsInput,
+    output_model=AuditReadsOutput,
+    handler=handle_audit_reads,
+    idempotent=True,
+    # As audit.list: the handler admits the caller by its admin reach on each namespace,
+    # so a collection admin whose token's flat role is lower passes the transport.
+    required_role=Role.VIEWER,
+    skip_namespace_authz=True,
+    row_scoped=True,
+    audit=False,  # reading receipts writes no audit row, as reading the audit log writes none
+)
+
+
+OPERATIONS: list[Operation] = [audit_list, audit_reads]

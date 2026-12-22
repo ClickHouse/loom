@@ -26,6 +26,7 @@ export type {
   AssistantUsage,
 } from "./assistant.js";
 export { ASSISTANT_ROUTE } from "./assistant.js";
+export { auditReads, auditReadsPage } from "./audit-reads.js";
 export type { ProbeResult } from "./capabilities.js";
 export { Capabilities, capabilities, probe } from "./capabilities.js";
 export type {

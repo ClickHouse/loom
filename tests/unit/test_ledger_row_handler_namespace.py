@@ -1402,7 +1402,7 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
     """Fails when a call site in `server/` that decides the namespace of a ledger row is
     added, moved or removed without this list. `request_work.note_row_namespace` is called
     by the five checks that note the namespace they admitted the caller on, once each.
-    `files_row` is passed by the checks of the thirteen functions listed, which decide the
+    `files_row` is passed by the checks of the fourteen functions listed, which decide the
     namespace of the row their call acts on (`readable_repository` passes on what its
     caller chose), and by no other check of those files. The transport passes it once,
     for the namespace a stored answer of a call by a row's id records. And
@@ -1424,6 +1424,7 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
         ("files_row", "server/code/app/repo_scope.py", "requested_repository"): 1,
         ("files_row", "server/erasure/app/handlers.py", "_authorize_status_read"): 1,
         ("files_row", "server/insights/app/audit.py", "handle_audit_list"): 1,
+        ("files_row", "server/insights/app/reads.py", "reads_scope"): 1,
         ("files_row", "server/memory/app/apply_everywhere.py", "_resolve"): 1,
         ("files_row", "server/memory/app/blacklist.py", "handle_blacklist_remove"): 1,
         ("files_row", "server/memory/app/blacklist.py", "handle_blacklist_sweep"): 1,
@@ -1467,6 +1468,7 @@ _ASKS_THE_RULES = {
     ("server/memory/app/copy_ops.py", "handle_memory_copy_to"): "memory.copy_to",
     ("server/memory/app/copy_ops.py", "handle_memory_cross_promote"): "memory.cross_promote",
     ("server/insights/app/audit.py", "handle_audit_list"): "audit.list",
+    ("server/insights/app/reads.py", "reads_scope"): "audit.reads",
     ("server/code/app/why.py", "handle_code_why"): "code.why",
     ("server/code/app/catch_up.py", "handle_code_catch_up"): "code.catch_up",
     ("server/code/app/draft_targets.py", "handle_code_draft_targets"): "code.draft_targets",
@@ -1533,7 +1535,7 @@ def test_every_op_that_finds_a_rows_namespace_asks_that_namespaces_history_rules
     when a function that calls such a finder, in the finder's file or in another, is not
     one the finder names, or is one that neither asks after the call nor is a finder
     itself: the history rules of that namespace would not judge its call. Or when the ops
-    those functions ask for are not the eighteen whose handler notes a row's namespace, or
+    those functions ask for are not the nineteen whose handler notes a row's namespace, or
     an op marked `row_scoped` is neither one of them nor listed in `_NOTES_NO_ROW`:
     whoever adds an op addressed by a row's id, or a handler that calls a finder, places
     it. Or when those ops are not the ones `policy_gate.HANDLER_ASKS` names: `policy.check`
@@ -1549,7 +1551,7 @@ def test_every_op_that_finds_a_rows_namespace_asks_that_namespaces_history_rules
             assert -1 < source.find(f"{finder[1]}(") < source.rfind("await gate_row("), caller
     judged = set(_ASKS_THE_RULES.values())
     assert judged <= set(OPERATIONS_BY_NAME)
-    assert len(judged) == 18
+    assert len(judged) == 19
     assert judged == policy_gate.HANDLER_ASKS
     row_scoped = {op.name for op in ALL_OPERATIONS if op.row_scoped}
     # A copy names the namespace it writes to, and an update of a registered namespace
@@ -1638,6 +1640,7 @@ def _function_of(where: tuple[str, str]) -> Any:
 # The function of its handler's module in which an op finds the namespace of the row it
 # acts on, where that is not the handler itself.
 _FINDS_THE_ROW_IN = {
+    "audit.reads": "reads_scope",
     "code.catch_up": "requested_repository",
     "code.draft_doc": "_require_target",
     "code.why": "requested_repository",
@@ -1693,6 +1696,7 @@ def test_every_op_by_id_that_takes_text_files_its_row_through_its_handlers_check
 # namespace, and under no namespace for a first registration, which needs no role.
 _FILED_BY_THE_HANDLERS_CHECK = (
     "audit.list",
+    "audit.reads",
     "code.catch_up",
     "code.draft_doc",
     "code.draft_targets",

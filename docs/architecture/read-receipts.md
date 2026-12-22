@@ -638,8 +638,10 @@ ops above, the named consumer also stands in for an agent the input cannot name.
 `run.reliance` serves one run's items in the namespaces its caller names
 ([the op that reads a run](#the-op-that-reads-a-run)), and `run.revision_runs` serves
 one item's revisions with the reads of each
-([the op that reads an item's revisions](#the-op-that-reads-an-items-revisions)); every
-other question is answered with SQL. Bound every statement by time: an item that is read often has many rows, and a
+([the op that reads an item's revisions](#the-op-that-reads-an-items-revisions)), and
+`audit.reads` lists the receipts of the namespaces its caller administers
+([the op that lists receipts](#the-op-that-lists-receipts)); every other question is
+answered with SQL. Bound every statement by time: an item that is read often has many rows, and a
 run's rows sit in every namespace it read.
 
 Which revision of an item a run saw:
@@ -902,6 +904,36 @@ When writing a statement over the table:
 - **The query behind a read** is not in a receipt. The exposure row of the same
   `request_id` in `loom.memory_exposures` carries the query's digest and the keys
   returned.
+
+### The op that lists receipts
+
+`audit.reads` (`server/insights/app/reads.py`, statements in
+`server/insights/store/receipts.py`) pages the receipts of a window newest first, ordered by
+`(ts, receipt_id)` descending. Who reads which namespaces and which filters it takes are on the
+[audit log page](../features/observability/audit.md#read-receipts).
+
+A page is one statement per month slice. The first slice ends at `until`, or at the
+continuation's position, and starts at the first of its month; each later slice reaches back
+twice as many months as the one before (1, 2, 4, ...), and the walk stops once the page is
+full or a slice reaches `since`. A day's window is one statement, and a page whose rows lie
+months back takes a few. Each statement is a `UNION ALL` of one branch per store the caller
+reads, `loom.read_receipts` and, for a platform admin, `loom.read_receipts_private`. A branch
+puts `org` and the slice's `ts` bounds in `PREWHERE`, the scope and the filters in `WHERE`, and
+sorts and limits itself, so ClickHouse reads the wide columns only for the rows it returns
+(`LazilyReadFromMergeTree` in its plan). A continuation reads below its position: `ts`
+before the position's second, or at it with `toString(receipt_id)` below the position's id.
+
+Every filter value is bound. `person` is matched lower-cased against `person`, `actor`,
+`user_id` and the audience's `user:` members, under each spelling the directory ties to it;
+`actor` both lower-cased and exactly; `bot`, `source_id` and `request_id` exactly. Each is
+served by its bloom index (`person_lc_bloom_idx`, `actor_lc_bloom_idx`,
+`user_id_lc_bloom_idx`, `audience_lc_bloom_idx`, `bot_bloom_idx`, `source_id_bloom_idx`,
+`request_id_bloom_idx`), so a filtered page reads only the granules that may hold the value. `item` is the ordinary table's sort key `(kind, item_key)` and the
+private table's `item_key_bloom_idx`.
+
+A page without a filter reads the narrow columns of the scope's receipts in the months its
+slices touch, and the wide columns of at most `limit + 1` rows per store. A walk of a window
+reads a month's narrow columns once per page positioned in it.
 
 ### The op that reads a run
 

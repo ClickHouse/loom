@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import {
   adminEverywhere,
+  canSeeReads,
   hasAdminClaim,
   hasOrgAdminClaim,
   hasPlatformAdminClaim,
@@ -140,6 +141,24 @@ describe("readsOrg and hasOwnReach (whoami's reads_org: the reach past the claim
     expect(hasOwnReach(platform)).toBe(true);
     expect(hasOwnReach(star)).toBe(false);
     expect(hasOwnReach({ ...orgAdmin, reads_org: false })).toBe(false);
+  });
+});
+
+describe("canSeeReads (the Audit log's Reads tab)", () => {
+  it("is an admin of any namespace of the org, not only the current one", () => {
+    expect(canSeeReads(writerJwt, [row("team-a", "viewer"), row("team-b", "admin")])).toBe(true);
+    expect(canSeeReads(writerJwt, [row("team-a", "writer")])).toBe(false);
+    expect(canSeeReads(viewerJwt, [row("team-a", "admin", "pending")])).toBe(false);
+  });
+
+  it("is an org admin claim or auth off, and unknown grants leave it to the server", () => {
+    const orgAdmin: WhoAmI = { ...viewerJwt, roles: ["ORG_ADMIN"] };
+    expect(canSeeReads(orgAdmin, [])).toBe(true);
+    expect(canSeeReads(platform, [])).toBe(true);
+    expect(canSeeReads(authOff, [])).toBe(true);
+    expect(canSeeReads(viewerJwt, null)).toBe(true);
+    expect(canSeeReads(null, null)).toBe(false);
+    expect(canSeeReads(heldOnly, [row("team-a", "writer")])).toBe(false);
   });
 });
 

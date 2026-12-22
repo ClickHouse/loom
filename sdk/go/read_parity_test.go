@@ -49,6 +49,9 @@ func typedCall[In, Out any](call func(context.Context, *Client, In) (*Out, error
 
 // One entry per vector, written by hand: TestReadParity fails when a vector has none.
 var parityCalls = map[string]parityCall{
+	"audit.reads": typedCall(func(ctx context.Context, c *Client, in AuditReadsInput) (*AuditReadsOutput, error) {
+		return c.Audit.Reads(ctx, WithInput(in))
+	}),
 	"code.repos": typedCall(func(ctx context.Context, c *Client, in CodeReposInput) (*CodeReposOutput, error) {
 		return c.Code.Repos(ctx, WithInput(in))
 	}),
