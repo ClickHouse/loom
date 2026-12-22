@@ -19,7 +19,7 @@ import { ListTime } from "../../components/ui/ListTime";
 import { TableSkeleton } from "../../components/Skeleton";
 import { PageHeader, SectionHeading } from "../../components/ui";
 import { PageContainer } from "../../layout/PageContainer";
-import { AbandonDialog } from "./Transfers";
+import { AbandonDialog } from "./AbandonDialog";
 
 export const SHAPE_LABEL: Record<DeploymentShape, string> = {
   lite: "Loom Lite",
@@ -128,7 +128,11 @@ function AbsorbsTable({
     <Table
       aria-label="Absorbs begun here"
       size="sm"
-      headers={[{ label: "Orgs" }, { label: "From" }, { label: <span className="sr-only">Actions</span>, width: "120px" }]}
+      headers={[
+        { label: "Orgs" },
+        { label: "From" },
+        { label: <span className="sr-only">Actions</span>, width: "120px" },
+      ]}
       rows={absorbs.map((a) => ({
         id: a.absorb_id,
         items: [

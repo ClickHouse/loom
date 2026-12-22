@@ -47,6 +47,13 @@ _RECENT = (
     "AS payload FROM loom.jobs WHERE org = $1 AND kind = $2 AND state <> 'cancelled' "
     "ORDER BY created_at DESC LIMIT $3"
 )
+# The absorb transfers queued or running, oldest first.
+_OPEN_ABSORBS = (
+    "SELECT id, payload->>'source' AS source FROM loom.jobs WHERE org = $1 AND kind = $2 "
+    "AND state IN ('ready', 'running') AND payload->>'kind' = 'absorb' "
+    "AND payload->>'status' IN ('queued', 'running') "
+    "ORDER BY created_at"
+)
 # Every transfer whatever its state, a page in id order after `$3`, each without its result.
 _PAGE = (
     "SELECT id, payload || jsonb_build_object('result', '') AS payload FROM loom.jobs "
@@ -228,6 +235,12 @@ async def recent(limit: int) -> list[dict[str, Any]]:
     """The newest transfers first, deleted ones left out, each with no map or result."""
     found = await pg.fetch(_RECENT, ORG, KIND, limit)
     return [_row(r["id"], r["payload"]) for r in found]
+
+
+async def open_absorbs() -> list[dict[str, Any]]:
+    """The absorb transfers queued or running here, as `instance_transfers.open_absorbs`."""
+    found = await pg.fetch(_OPEN_ABSORBS, ORG, KIND)
+    return [{"id": str(r["id"]), "source": r["source"] or ""} for r in found]
 
 
 async def page(after: str, limit: int) -> list[dict[str, Any]]:

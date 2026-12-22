@@ -56,14 +56,15 @@ for as long as the data takes, so it stays a CLI command; the alternative, a job
 of the target runs, would need the target's settings before the target serves and a
 second way to stop the source.
 
-Bringing two installations into one is not a move. Their rows are sealed and signed under
-two root secrets, some keys derive from org names, and deployment-wide rows (accounts keyed
-by email, bot names, OAuth clients, revocations) collide, so a row copy would have to
-re-seal every sealed column and re-sign every chain. `loom instance merge` wraps the
-logical export and import instead, which map orgs, namespaces and subjects and write
-through the target's own write paths. It fetches the bundle from a Lite directory, a
-settings file or a running deployment's servers, and keeps it between the reviewed dry run
-and the apply: a second export would be a later bundle, with another plan digest.
+Bringing two installations into one is not a move. Their rows are sealed under two sealing
+roots and signed under two root secrets, some keys derive from org names, and
+deployment-wide rows (accounts keyed by email, bot names, OAuth clients, revocations)
+collide, so a row copy would have to re-seal every sealed column and re-sign every chain.
+`loom instance merge` wraps the logical export and import instead, which map orgs,
+namespaces and subjects and write through the target's own write paths. It fetches the
+bundle from a Lite directory, a settings file or a running deployment's servers, and keeps
+it between the reviewed dry run and the apply: a second export would be a later bundle,
+with another plan digest.
 
 ## Versions
 

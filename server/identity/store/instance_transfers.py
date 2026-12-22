@@ -195,6 +195,17 @@ async def open_transfers(
     return rows
 
 
+async def open_absorbs(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:
+    """The absorb transfers queued or running here, each with its id and `source`: what
+    keeps an abandon and a pass from running at once (`instance_transfers._refuse_beside`)."""
+    ch = ch or _default_client()
+    rows: list[dict[str, Any]] = await ch.query_all(
+        f"SELECT id, source FROM {LEDGER} FINAL "
+        "WHERE kind = 'absorb' AND status IN ('queued', 'running') ORDER BY created_at"
+    )
+    return rows
+
+
 async def leftovers(limit: int, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
     """What a run cut off after its transfer ended left behind: the id, kind, status and
     version of each deleted or failed transfer that still holds parts, of each deleted one

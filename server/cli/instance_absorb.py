@@ -283,6 +283,7 @@ def _checked(request: Request, say: Say) -> _Checked:
     except move_ch.MoveRefused as e:
         raise AbsorbRefused(str(e)) from None
     _check_versions(src, source.database, dst, target.database, pg_side)
+    _refuse_moved_away(src, source.database)
     _check_mode_steps(pg_side)
     telemetry = _check_roll_ups(src, source.database, dst, target.database)
     held_there = _held_there(src, source.database, pg_side)
@@ -434,10 +435,11 @@ def _drop_left(
 
 def abandon(absorb_id: str, *, dry_run: bool = True, say: Say = print) -> Outcome:
     """Abandon the absorb `absorb_id` begun here and not landed (`deployment.status` lists
-    each): delete what its passes copied here, as a pass deletes what it copied of an org
-    the source let go (`_Landing._track_orgs`), then its record and, last, its claim, which
-    frees its orgs' names here. Only the orgs its record names were copied: an org its
-    claim alone names was refused, or not yet checked, and rows of it here are another's.
+    each): delete its units, then what its passes copied here, as a pass deletes what it
+    copied of an org the source let go (`_Landing._track_orgs`), then its record and, last,
+    its claim, which frees its orgs' names here. Only the orgs its record names were
+    copied: an org its claim alone names was refused, or not yet checked, and rows of it
+    here are another's.
     It reads this deployment's stores alone, so a source that is gone keeps no claim here.
     Refused once the absorb landed, and once its Postgres copy committed, from when its
     orgs are served here. Run with no pass of the absorb running; a dry run reports what it
@@ -485,7 +487,10 @@ def abandon(absorb_id: str, *, dry_run: bool = True, say: Say = print) -> Outcom
         )
         say("  then its record and its claim: the orgs' names are free here again")
         return Outcome(list(absorb.orgs))
-    # The objects first: an abandon that stops after them finds the rows naming them again.
+    # The units first: a pass run after an abandon that stopped copies each again rather
+    # than skip one whose rows are gone. Then the objects: an abandon that stops after
+    # them finds the rows naming them again.
+    cc.forget_units(dst, database, absorb_id)
     asyncio.run(objects.delete_locations(copies))
     dropped = {f"{d}.{t}": n for d in databases for t, n in cc.drop_orgs(dst, d, orgs).items()}
     derived = side.drop_worker_state(orgs) if side is not None and orgs else 0
@@ -858,6 +863,9 @@ def _preflight(
     # which joins the record unchecked otherwise, and whose rows here each pass's copy
     # would then delete as its own.
     fresh = sorted(set(orgs) - set(cc.recorded_orgs(done))) if resuming else orgs
+    if copied and fresh:
+        # Before the checks of those orgs, whose advice is an abandon, which refuses now.
+        raise _changed_since_copy(cc.recorded_orgs(done), orgs)
     if resuming and fresh:
         _refuse_beside_named(checked, fresh, own=own)
     # Before the rows held here, whose refusal advises a merge that absorb would delete.
@@ -1090,12 +1098,7 @@ class _Landing:
 
         before = cc.recorded_orgs(done)
         if committed and set(self.orgs) != set(before):
-            now = ", ".join(self.orgs) or "none of them"
-            raise AbsorbRefused(
-                f"this absorb's Postgres copy brought {', '.join(before)}, and the source "
-                f"holds {now} now. The orgs have been served here since that copy, so neither "
-                "side is overwritten: keep the source stopped from the last pass on"
-            )
+            raise _changed_since_copy(before, self.orgs)
         return sorted(set(before) - set(self.orgs))
 
     def _row(self, request: Request, source: Any, target: Any) -> dict[str, Any]:
@@ -1113,6 +1116,16 @@ class _Landing:
             "updated_at": datetime.now(UTC),
             "actor": request.actor,
         }
+
+
+def _changed_since_copy(before: Sequence[str], now: Sequence[str]) -> AbsorbRefused:
+    """The refusal of a pass whose source's orgs changed since its absorb's Postgres copy
+    committed here, from when those orgs are served here."""
+    return AbsorbRefused(
+        f"this absorb's Postgres copy brought {', '.join(before)}, and the source holds "
+        f"{', '.join(now) or 'none of them'} now. The orgs have been served here since that "
+        "copy, so neither side is overwritten: keep the source stopped from the last pass on"
+    )
 
 
 def _refuse_held_here(held: dict[str, int]) -> None:
@@ -1401,6 +1414,26 @@ def _source_checks(src: Any, database: str, here_pg: bool) -> str:
     if why := rules.shape_refusal(there, POSTGRES if here_pg else CLICKHOUSE):
         raise AbsorbRefused(why)
     return str(deployment_id)
+
+
+def _refuse_moved_away(src: Any, database: str) -> None:
+    """Refuse a source whose stores `loom deployment move` moved away: they hold its copy of
+    the move's time, and the deployment serves its orgs from the move's target, where an
+    absorb would not see what they took since. No process of it beats in these stores, so
+    the check that the source stopped would pass. A row an absorb's last pass wrote is no
+    move: that source was absorbed, and `_refuse_taken_on` judges it."""
+    rows = src.query(
+        f"SELECT target, updated_at FROM `{database}`.deployment_moves FINAL "
+        "WHERE role = 'source' AND state = 'moved' AND NOT startsWith(move_id, {p:String}) "
+        "ORDER BY updated_at DESC LIMIT 1",
+        parameters={"p": absorbs_here.ABSORB_PREFIX},
+    ).result_rows
+    if rows:
+        target, moved_at = rows[0]
+        raise AbsorbRefused(
+            f"the source moved to {target} at {moved_at}: its stores hold its copy of that "
+            "time. Absorb from the stores it moved to"
+        )
 
 
 def _check_versions(

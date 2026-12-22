@@ -132,8 +132,8 @@ steps run with it empty, and the printed settings say to clear it, or to name a 
 on the target's storage. The root secret and the embedding model stay as they were: the
 target holds the deployment's published configuration, and a process with another one
 refuses to start. The sealing root (`LOOM_SEALING_SECRET`, or `LOOM_SEALING_KMS_KEY` with
-its command) stays as it was too: a stored credential opens only under the root that
-sealed it.
+its command) stays as it was too, and so does `LOOM_SEALING_SECRET_PREVIOUS` while a
+reseal is unfinished: a stored credential opens only under the root that sealed it.
 
 ## Adding Postgres
 

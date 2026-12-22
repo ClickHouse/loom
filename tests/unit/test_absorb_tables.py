@@ -1774,9 +1774,10 @@ class _KeptClient:
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 def test_an_abandon_deletes_the_absorbs_own_records_and_no_others(tmp_path: Path) -> None:
-    """On clickhouse-local: `forget_absorb` deletes the absorb's units, its record and its
-    claim, and `_forget_move` its move row here; another absorb's rows stay, and the
-    abandoned one is listed no more."""
+    """On clickhouse-local: `forget_units` deletes the absorb's units alone, so an abandon
+    run again finds its orgs; `forget_absorb` its record and its claim, and `_forget_move`
+    its move row here. Another absorb's rows stay, and the abandoned one is listed no
+    more."""
     kept = KeptCH(
         tmp_path,
         ddl("move_partitions"),
@@ -1798,6 +1799,9 @@ def test_an_abandon_deletes_the_absorbs_own_records_and_no_others(tmp_path: Path
         "absorb:d2:beta",
         "absorb:d:*",
     ]
+    cc.forget_units(client, "loom", "absorb:d:*")
+    assert set(cc.recorded(client, "loom", "absorb:d:*")) == {cc.ORGS_RECORD}
+    assert cc.begun_absorbs(client, "loom", "absorb:d:") == {"absorb:d:*": ["acme", "sandbox"]}
     instance_absorb._forget_move(client, "loom", "absorb:d:*")
     cc.forget_absorb(client, "loom", "absorb:d:*")
     assert cc.recorded(client, "loom", "absorb:d:*") == {}
@@ -1807,6 +1811,35 @@ def test_an_abandon_deletes_the_absorbs_own_records_and_no_others(tmp_path: Path
     assert instance_absorb._move_row(client, "loom", "absorb:d:*", "target") is None
     assert instance_absorb._move_row(client, "loom", "absorb:d2:beta", "target") is not None
     assert set(cc.recorded(client, "loom", "absorb:d2:beta")) == {("memory", "all"), cc.ORGS_RECORD}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_an_absorb_refuses_stores_their_deployment_moved_away_from(tmp_path: Path) -> None:
+    """On clickhouse-local: stores `loom deployment move` moved away from hold the copy of
+    the move's time, so an absorb from them is refused, naming where the deployment went.
+    A move whose source was released since, and the row an absorb's last pass wrote, refuse
+    nothing here."""
+    moved = (
+        "INSERT INTO loom.deployment_moves (move_id, role, target, state, updated_at) VALUES "
+        "('move-1', 'source', 'http://team-c:8123/loom', '{state}', '2030-01-0{day} 00:00:00')"
+    )
+    kept = KeptCH(
+        tmp_path,
+        ddl("deployment_moves"),
+        "INSERT INTO loom.deployment_moves (move_id, role, target, state, updated_at) VALUES "
+        "('absorb:d:*', 'source', 'http://team-a:8123/loom', 'moved', '2030-01-01 00:00:00')",
+    )
+    client = _KeptClient(kept)
+    instance_absorb._refuse_moved_away(client, "loom")
+    client.command(moved.format(state="moved", day=2))
+    with pytest.raises(
+        instance_absorb.AbsorbRefused,
+        match=r"^the source moved to http://team-c:8123/loom at 2030-01-02 00:00:00: its "
+        "stores hold its copy of that time. Absorb from the stores it moved to$",
+    ):
+        instance_absorb._refuse_moved_away(client, "loom")
+    client.command(moved.format(state="released", day=3))
+    instance_absorb._refuse_moved_away(client, "loom")
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")

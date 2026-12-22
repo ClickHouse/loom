@@ -245,14 +245,15 @@ GENERIC_SQL_EXCLUSIONS = {
     # rows to this deployment's table, and the delete of the rows an earlier pass attached
     # there before a partition is copied again, or of every row copied of an org the
     # source no longer holds, the delete of the claim a refused first pass wrote in
-    # `move_partitions`, and an abandoned absorb's delete of its record there; a cell
-    # refuses the absorb.
+    # `move_partitions`, and an abandoned absorb's deletes of its units, then of its record
+    # there; a cell refuses the absorb.
     "server/cli/consolidate_ch.py": {
         ("_Unit.absorb", "DROP TABLE IF EXISTS", "{self._q(staging)}"): 1,
         ("_Unit._stage_checked", "TRUNCATE TABLE", "{self._q(staging)}"): 1,
         ("_Unit._copy", "ALTER TABLE", "{self._q(self.table.name)}"): 1,
         ("_delete_orgs", "ALTER TABLE", "{move_ch.quoted(database)}"): 1,
         ("forget_claim", "DELETE FROM", "{move_ch.quoted(database)}"): 1,
+        ("forget_units", "DELETE FROM", "{move_ch.quoted(database)}"): 1,
         ("forget_absorb", "DELETE FROM", "{move_ch.quoted(database)}"): 1,
     },
     # Its Postgres copy: the absorbed orgs' rows of the state this deployment's workers

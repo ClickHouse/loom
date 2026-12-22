@@ -51,7 +51,8 @@ SETTINGS non_replicated_deduplication_window = 1000;
 
 -- An absorb a platform admin queues with `instance.absorb`, run by the instance_transfers
 -- worker: `source` holds the source deployment's addresses and whether the pass runs while
--- it serves (JSON, never a password); `sealed` its passwords and root secret, sealed with
--- this deployment's root secret, cleared once the pass ends, fails or is deleted.
+-- it serves, or the id of the absorb it abandons (JSON, never a password); `sealed` its
+-- passwords and sealing root, sealed under this deployment's sealing root, cleared once the
+-- pass ends, fails or is deleted.
 ALTER TABLE loom.instance_transfers ADD COLUMN IF NOT EXISTS source String DEFAULT '';
 ALTER TABLE loom.instance_transfers ADD COLUMN IF NOT EXISTS sealed String DEFAULT '';

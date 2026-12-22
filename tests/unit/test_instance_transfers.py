@@ -120,6 +120,17 @@ class _Store:
         ]
         return sorted(rows, key=lambda r: r["created_at"])[:limit]
 
+    async def open_absorbs(self) -> list[dict[str, Any]]:
+        rows = [
+            r
+            for r in self.rows.values()
+            if r["kind"] == "absorb" and r["status"] in ("queued", "running")
+        ]
+        return [
+            {"id": r["id"], "source": r["source"]}
+            for r in sorted(rows, key=lambda r: r["created_at"])
+        ]
+
     async def put_part(self, transfer_id: str, seq: int, data: bytes, expires_at: Any) -> None:
         self.parts[(transfer_id, seq)] = data
 
@@ -185,6 +196,7 @@ def ledger(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Store]:
         "get",
         "recent",
         "open_transfers",
+        "open_absorbs",
         "put_part",
         "part",
         "held_parts",

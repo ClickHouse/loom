@@ -844,6 +844,9 @@ def _print_next(source: Side, target: Side, steps: Steps) -> None:
         )
     elif settings.sealing_secret:
         print("  LOOM_SEALING_SECRET=<the same sealing root as the source>")
+    if settings.sealing_secret_previous:
+        # A value sealed before the source's reseal finished opens only under it.
+        print("  LOOM_SEALING_SECRET_PREVIOUS=<the same as the source's>")
     if steps.copy_clickhouse:
         release = (
             moved_away.lite_release(settings.chdb_path)

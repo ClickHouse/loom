@@ -928,11 +928,11 @@ def copied_objects(dst: Any, database: str, orgs: Sequence[str], root: str) -> l
 
 
 def drop_orgs(dst: Any, database: str, orgs: Sequence[str]) -> dict[str, int]:
-    """Delete every row of `orgs` from this deployment's tables an absorb copies: those an
-    absorb's earlier passes copied of orgs the source no longer holds, which never landed
-    here and which no one but the absorb wrote (each org was new here when it joined the
-    absorb's record, and nothing of theirs is served before the last pass lands them).
-    Table -> rows."""
+    """Delete every row of `orgs` from this deployment's tables an absorb copies: what an
+    absorb's earlier passes copied of orgs the source no longer holds, or, for an abandon,
+    of every org its record names. None of it landed here, and no one but the absorb wrote
+    it: each org was new here when it joined the absorb's record, and nothing of theirs is
+    served before the last pass lands them. Table -> rows."""
     out = {}
     for name, table in org_tables(dst, database).items():
         n, _ = org_tally(dst, database, table, orgs, None)
@@ -1052,9 +1052,29 @@ def forget_claim(dst: Any, database: str, absorb_id: str) -> None:
     )
 
 
+def forget_units(dst: Any, database: str, absorb_id: str) -> None:
+    """Delete an abandoned absorb's units, before what they copied: a pass run after an
+    abandon that stopped then copies each unit again rather than skip one whose rows are
+    gone (`_Unit.absorb`). Its orgs (`ORGS_RECORD`) and its claim stay, so the abandon
+    run again finds what to delete."""
+    dst.command(
+        f"DELETE FROM {move_ch.quoted(database)}.{move_ch.PARTITIONS_TABLE} WHERE move_id = "
+        "{m:String} AND NOT (table_name = {rt:String} AND partition_id = {ri:String}) "
+        "AND NOT (table_name = {ct:String} AND partition_id = {ci:String})",
+        parameters={
+            "m": absorb_id,
+            "rt": ORGS_RECORD[0],
+            "ri": ORGS_RECORD[1],
+            "ct": ORGS_CLAIM[0],
+            "ci": ORGS_CLAIM[1],
+        },
+        settings={"lightweight_deletes_sync": 2},
+    )
+
+
 def forget_absorb(dst: Any, database: str, absorb_id: str) -> None:
-    """Delete an abandoned absorb's record, its units and its orgs (`ORGS_RECORD`), then
-    its claim, once what it copied here is deleted. The claim goes last: an abandon that
+    """Delete an abandoned absorb's record, any unit left and its orgs (`ORGS_RECORD`),
+    then its claim, once what it copied here is deleted. The claim goes last: an abandon that
     stops part way is still listed (`absorbs_here.unlanded_in`), and runs again."""
     dst.command(
         f"DELETE FROM {move_ch.quoted(database)}.{move_ch.PARTITIONS_TABLE} WHERE move_id = "

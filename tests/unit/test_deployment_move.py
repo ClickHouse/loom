@@ -1283,11 +1283,13 @@ def test_the_settings_after_a_move_name_the_sealing_root(
     """A stored credential opens only under the sealing root it was sealed under, so the
     settings after a move name the source's: Lite's root secret when Lite sealed under it
     (auth off and no sealing root, where Lite's child runs with one equal to it), a key
-    manager's wrapped root, or none when the source had none."""
+    manager's wrapped root, or none when the source had none, and its previous sealing
+    root when it has one."""
     target = _side(dm.CLICKHOUSE, "b")
     root = "r" * 40
     monkeypatch.setattr(settings, "jwt_secret", root)
     monkeypatch.setattr(settings, "sealing_kms_key", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     cases = [
         (dm.LITE, root, "  LOOM_SEALING_SECRET=<the same value as LOOM_JWT_SECRET, which"),
         (dm.LITE, "s" * 40, "  LOOM_SEALING_SECRET=<the same sealing root as the source>"),
@@ -1308,6 +1310,14 @@ def test_the_settings_after_a_move_name_the_sealing_root(
     out = capsys.readouterr().out
     assert "  LOOM_SEALING_KMS_KEY=<the same as the source's>" in out
     assert "  LOOM_SEALING_KMS_COMMAND=<the same as the source's>" in out
+    # A source mid-reseal holds values only its previous sealing root opens.
+    monkeypatch.setattr(settings, "sealing_kms_key", "")
+    monkeypatch.setattr(settings, "sealing_secret", "s" * 40)
+    monkeypatch.setattr(settings, "sealing_secret_previous", "p" * 40)
+    dm._print_next(
+        _side(dm.CLICKHOUSE, "a"), target, dm.steps_for(_side(dm.CLICKHOUSE, "a"), target)
+    )
+    assert "  LOOM_SEALING_SECRET_PREVIOUS=<the same as the source's>" in capsys.readouterr().out
 
 
 def test_the_settings_after_a_move_name_the_release_the_source_takes(

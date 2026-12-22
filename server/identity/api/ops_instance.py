@@ -37,7 +37,7 @@ def _import_subject(inp: InstanceImportInput, response: Any) -> dict[str, Any]:
 
 
 def _absorb_subject(inp: InstanceAbsorbInput, response: Any) -> dict[str, Any]:
-    """The source's addresses as the transfer keeps them: no password, nor its root secret."""
+    """The source's addresses as the transfer keeps them: no password, nor its sealing root."""
     return {
         "transfer_id": response["id"],
         "orgs": inp.orgs,
@@ -102,7 +102,7 @@ OPERATIONS: list[Operation] = [
         replays=False,
         audit=True,
         audit_subject=_absorb_subject,
-        # Two passwords and a root secret: no diagnostic keeps them, whatever capture says.
+        # Two passwords and a sealing root: no diagnostic keeps them, whatever capture says.
         retains_no_payload=True,
     ),
     # The rest change nothing a replay must reproduce.

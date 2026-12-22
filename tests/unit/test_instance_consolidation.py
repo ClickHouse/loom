@@ -1631,10 +1631,10 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
             yield r
 
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
-    # An absorb from d2 not landed brings u, and one from d3 that landed brought t.
+    # An absorb from d2 not landed claims u, and one from d3 that landed claimed t.
     await ch.execute(
         "INSERT INTO loom.move_partitions (move_id, table_name, partition_id, source_parts) "
-        """VALUES ('absorb:d2:u', '', 'orgs', '["u"]'), ('absorb:d3:t', '', 'orgs', '["t"]')"""
+        """VALUES ('absorb:d2:u', '', 'claim', '["u"]'), ('absorb:d3:t', '', 'claim', '["t"]')"""
     )
     await ch.execute(
         "INSERT INTO loom.deployment_moves (move_id, role, source, state) VALUES "

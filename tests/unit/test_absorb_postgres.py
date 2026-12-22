@@ -609,6 +609,7 @@ def test_an_absorb_refuses_while_a_first_boot_step_is_open_on_either_side(
     monkeypatch.setattr(move_ch, "refuse_rebuilding", lambda client, database: None)
     monkeypatch.setattr(instance_absorb, "_source_checks", lambda client, database, pg: "d1")
     monkeypatch.setattr(instance_absorb, "_check_versions", lambda *args: None)
+    monkeypatch.setattr(instance_absorb, "_refuse_moved_away", lambda *args: None)
     monkeypatch.setattr(instance_absorb, "_held_there", unread)
     monkeypatch.setattr(instance_absorb._PgSide, "mode_state", lambda self: (there, here, True))
     request = instance_absorb.Request(
@@ -639,6 +640,7 @@ def test_an_absorb_refuses_a_source_whose_plain_rows_wait_for_its_seal(
     monkeypatch.setattr(move_ch, "refuse_rebuilding", lambda client, database: None)
     monkeypatch.setattr(instance_absorb, "_source_checks", lambda client, database, pg: "d1")
     monkeypatch.setattr(instance_absorb, "_check_versions", lambda *args: None)
+    monkeypatch.setattr(instance_absorb, "_refuse_moved_away", lambda *args: None)
     monkeypatch.setattr(instance_absorb, "_check_roll_ups", past)
     monkeypatch.setattr(instance_absorb._PgSide, "mode_state", lambda self: ([], [], sealed))
     request = instance_absorb.Request(
