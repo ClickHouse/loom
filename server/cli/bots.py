@@ -57,7 +57,7 @@ def register_bot_cli(sub: Any) -> None:
         "--issuer", default="", help="CI trust: the platform's OIDC issuer (https)"
     )
     p_create.add_argument(
-        "--audience", default="", help="CI trust: the audience its token must name"
+        "--audience", default="", help="CI trust: the OIDC audience its token must name"
     )
     p_create.add_argument(
         "--claim",
@@ -122,6 +122,11 @@ def register_bot_cli(sub: Any) -> None:
         default="attribution",
         help="strict: acting for a person reads only what that person may read, within the "
         "bot's roles",
+    )
+    p_create.add_argument(
+        "--require-audience",
+        action="store_true",
+        help="Answer audience: refuse this bot's calls that answer content and name no audience",
     )
     p_create.add_argument(
         "--delegation",
@@ -205,6 +210,7 @@ def _cmd_create(args: argparse.Namespace) -> int:
             grants_only=args.grants_only is not None,
             grants_only_max_role=args.grants_only or "viewer",
             acting_for=args.acting_for,
+            require_audience=args.require_audience,
             delegation=args.delegation,
             redirect_uris=args.redirect_uri,
             reads_as=args.reads_as,

@@ -159,7 +159,13 @@ server; on the stock stack's fake providers it abstains or returns a stub.
 60 s by default), `retry`,
 `ratelimitMaxWaitS` (15 s by default; 0 disables 429 waiting), `consumer`,
 `onBehalfOf` (sent as `X-Loom-On-Behalf-Of`; the server honours it only when
-the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `headers`, `logger`, `logLevel`, and injectable
+the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `audience` (who will read every
+answer, sent as `X-Loom-Audience` on every op call and the assistant's chat, `LOOM_AUDIENCE`
+when left out and none when blank; the account and upload routes, which answer no content and
+refuse it, are sent none; a content answer that does not echo it rejects with
+`NotAppliedError`, see
+[reading for an audience](../guides/audience-scoped-retrieval.md#clients-that-carry-the-audience)),
+`headers`, `logger`, `logLevel`, and injectable
 `fetch`, `sleep` and `now` for tests. A function given as `fetch` must honour the
 `redirect: "manual"` every request asks it for. Per call (`CallOptions`): `timeoutMs`,
 `idempotencyKey`, `requestId`, `signal`, `retry` and `runId`, which labels the

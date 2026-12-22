@@ -324,6 +324,17 @@ def with_flags(flags: Mapping[str, Any], token_fields: Mapping[str, Any]) -> dic
     return {**flags, **token_fields}
 
 
+def token(name: str, value: Any) -> str:
+    """The token that sends `value` as `name` when printed in a command: `name=text` for a
+    text a terminal shows as written, else `name:=json`. A text that starts with `@`,
+    which `name=@file` reads as a file, or holds a character a printed command escapes, is
+    sent as JSON too, and its JSON is ASCII where the text itself would not print."""
+    if isinstance(value, str) and value.isprintable() and not value.startswith("@"):
+        return f"{name}={value}"
+    sent = json.dumps(value, ensure_ascii=False)
+    return f"{name}:={sent if sent.isprintable() else json.dumps(value)}"
+
+
 def forms(op: str) -> list[FieldForm]:
     """One `FieldForm` per field of `op`'s body, in the body's order; none for a body that
     declares no field."""

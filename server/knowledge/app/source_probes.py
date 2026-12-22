@@ -29,6 +29,7 @@ from server.clients._checked_access import CheckedAccess, Credential
 from server.core.errors import BadConfigError
 from server.knowledge.domain import failures, recording_scope
 from server.knowledge.domain import slack as slack_domain
+from server.knowledge.domain.kinds import github
 from server.knowledge.domain.sources import (
     SAMPLE_ITEMS,
     channel_items,
@@ -536,8 +537,11 @@ async def _probe_github(
 
     try:
         app = source_sync_github.application(credential if isinstance(credential, str) else "")
-    except ValueError as e:
-        raise CredentialRefused(str(e), detail={"reason": "credential_form"}) from None
+    except ValueError:
+        # The form's own text, which echoes no value, and nothing of the caught error's.
+        raise CredentialRefused(
+            github.CREDENTIAL_FORM, detail={"reason": "credential_form"}
+        ) from None
     keys = item_ids(items, "repository")
     attested: bool | Collection[int] = config.get(GITHUB_ATTESTED) or ()
     gate = asyncio.Semaphore(_PROBE_AT_ONCE)

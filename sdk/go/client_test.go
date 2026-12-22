@@ -648,3 +648,27 @@ func TestTheAudienceHeaderCountsInAnyCase(t *testing.T) {
 		t.Fatalf("an echoed audience was applied: %v", e)
 	}
 }
+
+func TestAnAudienceAnOlderServerIgnoredIsNotAppliedAndItsEchoReturns(t *testing.T) {
+	// A build before audiences names the field in ignored_args and echoes none.
+	for _, tc := range []struct {
+		name   string
+		header http.Header
+		body   map[string]any
+	}{
+		{"field", nil, map[string]any{"query": "renewal", "audience": "group:g"}},
+		{"header", http.Header{"X-Loom-Audience": {"group:g"}}, map[string]any{"query": "renewal"}},
+	} {
+		request, err := json.Marshal(tc.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		older := notApplied("search.query", 200, request, []byte(`{"results":[],"ignored_args":["audience"]}`), tc.header, "rid")
+		if older == nil || !reflect.DeepEqual(older.Fields(), []string{"audience"}) || older.Stored() {
+			t.Fatalf("%s: error = %+v, want audience not applied", tc.name, older)
+		}
+		if e := notApplied("search.query", 200, request, []byte(`{"results":[],"audience":"group:g"}`), tc.header, "rid"); e != nil {
+			t.Fatalf("%s: an echoed audience was applied: %v", tc.name, e)
+		}
+	}
+}

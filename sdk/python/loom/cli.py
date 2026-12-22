@@ -485,6 +485,7 @@ async def _call(args: argparse.Namespace) -> tuple[Any, str]:
         "loom-cli",
         base_url=_server(args),
         profile=args.profile,
+        audience=args.audience,
         **agent_options(),
     )
     try:
@@ -894,6 +895,7 @@ def _call_parser(sub: Any) -> None:
     )
     p.add_argument("--data", help="a JSON body, @file, or - for stdin")
     p.add_argument("--org", help="org for an op (default: the token's)")
+    p.add_argument("--audience", help=cli_docs.AUDIENCE_HELP)
     p.add_argument(
         "--namespace", help="namespace for an op (default: your token's default namespace)"
     )
