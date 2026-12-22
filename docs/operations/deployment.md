@@ -1299,11 +1299,14 @@ the square of the input.
   has two, its text and its key: with
   `local:qwen3-0.6b` about 7,000 texts of 63 tokens an hour, or 1,200 of 511, and with
   `local:arctic-m-v2` about 9,000 of 64 tokens or 2,500 of 510, at the table's upper
-  bounds. Each step embeds a page of 64 rows after the 3 s wait between configuration
-  refreshes, and loads the target model again for it: on a 32-CPU Arm machine, at 4
-  threads or 32, 2 to 2.7 s where its process loaded the model before, and 3.1 to 5.4 s
-  at the process's first step (16 to 19 s from a cold page cache). That is 5 to 6 s a
-  page beyond those times, up to a quarter more for a table of short texts, one to a row.
+  bounds. Those are at 4 threads: a step embeds on its process's share of the CPUs, and
+  at 1 thread, as with the chart's 2 CPUs and 2 server processes, a text takes about
+  three times as long. Each step embeds a page of 64 rows after the 3 s wait between
+  configuration refreshes, and loads the target model again for it: on a 32-CPU Arm
+  machine, at 4 threads or 32, 2 to 2.7 s where its process loaded the model before, and
+  3.1 to 5.4 s at the process's first step (16 to 19 s from a cold page cache). That is
+  5 to 6 s a page beyond those times, up to a quarter more for a table of short texts,
+  one to a row.
   Until it ends, data-plane requests get a retryable maintenance response
   ([provider reconfiguration](../architecture/provider-reconfiguration.md)), so switch a
   large store when it can wait.
