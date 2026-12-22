@@ -246,6 +246,50 @@ def test_a_checkout_that_shares_another_repositorys_git_metadata_is_left_alone(
     assert not Path(str(repos["calls"])).exists()
 
 
+@pytest.mark.parametrize(
+    "link", ["to-the-entry", "to-another-clone", "dangling", "entry-links-to-it"]
+)
+def test_a_linked_python_checkout_is_left_alone(repos, link: str) -> None:
+    """A link at Python's own checkout, or one at the entry's that names it, would send the
+    forced checkout into a tree someone edits. The pass stops before git writes."""
+    entry = Path(str(repos["checkout"]))
+    own = Path(f"{entry}.python")
+    target = entry
+    if link == "entry-links-to-it":
+        entry.rename(own)
+        entry.symlink_to(own, target_is_directory=True)
+        target = own
+    else:
+        if link == "to-another-clone":
+            target = Path(str(repos["tmp"])) / "someone-else"
+            subprocess.run(["git", "clone", "-q", str(repos["bare"]), str(target)], check=True)
+            _git(target, "checkout", "-q", str(repos["c1"]))
+        own.symlink_to(
+            target if link != "dangling" else Path(str(repos["tmp"])) / "gone",
+            target_is_directory=True,
+        )
+    (target / "a.py").write_text("edited\n")
+    done = _script(
+        repos,
+        **_ident(
+            repos,
+            "org",
+            "code-x",
+            str(repos["c1"]),
+            str(repos["c2"]),
+            str(repos["bare"]),
+            "manual",
+            str(own),
+        ),
+    )
+    assert done.returncode != 0, done.stdout
+    assert "is a link or the entry's own checkout" in done.stderr
+    assert _git(target, "rev-parse", "HEAD") == repos["c1"]
+    assert (target / "a.py").read_text() == "edited\n"
+    assert not (Path(str(repos["tmp"])) / "gone").exists()
+    assert not Path(str(repos["calls"])).exists()
+
+
 def _worker_checkout(path: Path, bare: Path, sha: str) -> None:
     """A checkout made as the compiler worker makes one: `git init`, then one commit
     fetched from the bare clone onto `refs/loom/scip-head`. It names no origin."""

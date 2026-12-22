@@ -42,7 +42,7 @@ from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
 from server.code.app.index.scip_delta import DELTA_VERSIONS
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
-from server.code.domain.index.repos import checkout_for, externally_indexed
+from server.code.domain.index.repos import checkout_for, entry_checkout, externally_indexed
 from server.code.domain.index.tier_health import REFUSAL_HELD
 from server.core import governance_journal, org_registry, pg
 from server.core.errors import EgressRefused, caller_text
@@ -371,7 +371,8 @@ async def _record_success(
 
 async def gc_tier_checkout(cfg: RepoConfig, producer: str) -> None:
     """`gc_if_due` of the `producer` tier's checkout of `cfg`, when it is a standalone
-    repository (`_checkout_metadata_error`); a failure is logged, never raised."""
+    repository (`_checkout_metadata_error`) of the tier's own (`shared_tree`); a failure is
+    logged, never raised."""
     import asyncio
 
     from server.code.app.index.mirrors import gc_if_due
@@ -379,7 +380,10 @@ async def gc_tier_checkout(cfg: RepoConfig, producer: str) -> None:
     checkout = Path(checkout_for(cfg, producer))
     git_dir = checkout / ".git"
     try:
-        if await asyncio.to_thread(_checkout_metadata_error, checkout) is None:
+        if (
+            not shared_tree(cfg, producer)
+            and await asyncio.to_thread(_checkout_metadata_error, checkout) is None
+        ):
             await gc_if_due(str(git_dir))
     except Exception as e:  # noqa: BLE001 — housekeeping never fails the tier: a pass not due records nothing to clear it
         logger.warning(
@@ -620,6 +624,22 @@ def _share_mirror_packs(checkout: Path, bare: Path) -> None:
             logger.warning("compiler tier: %s keeps its own objects: %s", checkout, e)
 
 
+def shared_tree(cfg: RepoConfig, producer: str) -> str:
+    """Why `producer` must not move its checkout, '' when it may. A tier beside the entry's
+    primary one works in a sibling directory: a link there, or a link at the entry's
+    checkout that names the sibling, would send the tier's forced checkout into a tree
+    someone edits. The entry's own checkout may be a link, and so may a parent, which both
+    share."""
+    base, tree = entry_checkout(cfg), checkout_for(cfg, producer)
+    if tree == base:
+        return ""
+    if os.path.islink(tree):
+        return "it is a link; give the tier a directory of its own"
+    if os.path.exists(tree) and os.path.exists(base) and os.path.samefile(tree, base):
+        return "it is the entry's own checkout; give the tier a directory of its own"
+    return ""
+
+
 def _prepare_checkout(checkout: Path, bare: Path) -> str | None:
     """Initialize only empty directories; an existing tree must own its Git root. With
     `code_compiler_share_mirror_packs`, a valid checkout shares the mirror `bare`'s
@@ -668,7 +688,7 @@ def resolve_checkout(cfg: RepoConfig, producer: str) -> tuple[Path, Path, str | 
     bare = Path(cfg.git_dir)
     if not bare.exists():
         return checkout, bare, f"bare clone missing at {bare}"
-    if reason := _prepare_checkout(checkout, bare.resolve()):
+    if reason := shared_tree(cfg, producer) or _prepare_checkout(checkout, bare.resolve()):
         return checkout, bare, f"checkout missing at {checkout} ({reason})"
     return checkout, bare.resolve(), None
 

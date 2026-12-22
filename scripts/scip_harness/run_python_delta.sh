@@ -142,6 +142,11 @@ PYEOF
   fi
   ENTRY_CHECKOUT=""
   if [[ -n "$OWN_CHECKOUT" ]]; then
+    # git would follow a link here, or one at the entry's checkout, into a tree someone edits
+    if [[ -L "$OWN_CHECKOUT" || "$OWN_CHECKOUT" -ef "$CHECKOUT" ]]; then
+      echo "run_python_delta: $OWN_CHECKOUT is a link or the entry's own checkout; give Python a directory of its own there" >&2
+      exit 1
+    fi
     # a first pass starts it empty; the entry's checkout stays a fetch source below
     ENTRY_CHECKOUT=$CHECKOUT
     if [[ ! -e "$OWN_CHECKOUT" ]] || [[ -z "$(ls -A "$OWN_CHECKOUT")" ]]; then

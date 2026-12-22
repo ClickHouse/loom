@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from server.code.app.index.compiler_tier import resolve_checkout
+from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
 from tests.unit.code_fixtures import repo_config
 from tests.unit.git_repo import git
 
@@ -215,6 +216,74 @@ def test_ancestor_worktree_configuration_never_supplies_checkout_metadata(
     assert {
         p.relative_to(ancestor): p.read_bytes() for p in ancestor.rglob("*") if p.is_file()
     } == before
+
+
+def _files(root: Path) -> dict[Path, bytes]:
+    return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("link", ["sibling-to-entry", "entry-to-sibling"])
+@pytest.mark.parametrize("producer", TIER_PRODUCERS)
+def test_a_linked_sibling_is_refused(tmp_path: Path, producer: str, link: str) -> None:
+    """A tier beside the entry's primary one forces its checkout: a link there, or one at
+    the entry's checkout that names it, would reach a tree someone edits."""
+    bare = _packed_bare(tmp_path)
+    entry = tmp_path / "checkout"
+    sibling = tmp_path / f"checkout.{producer}"
+    target = entry if link == "sibling-to-entry" else sibling
+    subprocess.run(["git", "clone", "-q", "--no-local", str(bare), str(target)], check=True)
+    other, linked = (sibling, entry) if link == "sibling-to-entry" else (entry, sibling)
+    other.symlink_to(linked, target_is_directory=True)
+    (target / "main.py").write_text("edited\n")
+    primary = "go" if producer != "go" else "python"
+    cfg = repo_config(git_dir=str(bare), scip_checkout_dir=str(entry), scip_producer=primary)
+    before, head = _files(target), _head(target)
+
+    _actual, _bare, missing = resolve_checkout(cfg, producer)
+
+    assert missing is not None and "give the tier a directory of its own" in missing
+    assert (_files(target), _head(target)) == (before, head)
+
+
+@pytest.mark.parametrize("layout", ["linked-entry", "linked-parent"])
+def test_a_linked_entry_checkout_or_parent_still_works(tmp_path: Path, layout: str) -> None:
+    """The entry's own checkout may be a link for the tier it names, and every tier may sit
+    under a linked parent, which the entry's checkout shares."""
+    bare = _bare_repo(tmp_path)
+    real = tmp_path / "real"
+    real.mkdir()
+    if layout == "linked-entry":
+        subprocess.run(["git", "clone", "-q", str(bare), str(real / "tree")], check=True)
+        entry = tmp_path / "checkout"
+        entry.symlink_to(real / "tree", target_is_directory=True)
+    else:
+        (tmp_path / "linked").symlink_to(real, target_is_directory=True)
+        entry = tmp_path / "linked" / "checkout"
+    cfg = repo_config(git_dir=str(bare), scip_checkout_dir=str(entry), scip_producer="go")
+
+    for producer in ("go", "python"):
+        _actual, _bare, missing = resolve_checkout(cfg, producer)
+        assert missing is None
+
+
+def test_checkout_gc_leaves_a_linked_sibling_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import compiler_tier, mirrors
+
+    bare = _bare_repo(tmp_path)
+    entry = tmp_path / "checkout"
+    subprocess.run(["git", "clone", "-q", str(bare), str(entry)], check=True)
+    (tmp_path / "checkout.python").symlink_to(entry, target_is_directory=True)
+    cfg = repo_config(git_dir=str(bare), scip_checkout_dir=str(entry), scip_producer="go")
+    gc = AsyncMock()
+    monkeypatch.setattr(mirrors, "gc_if_due", gc)
+
+    asyncio.run(compiler_tier.gc_tier_checkout(cfg, "python"))
+
+    gc.assert_not_awaited()
 
 
 @pytest.mark.parametrize("producer", ["python", "go"])
