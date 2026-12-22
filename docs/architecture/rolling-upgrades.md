@@ -13544,7 +13544,10 @@ in ClickHouse as before.
      the build that serves the call. So for an operator's `external` entry whose
      remote names its host in brackets, a header built to the other build's key is
      refused (422 `INDEXER_MISMATCH`) until the indexer instance and every replica
-     run N; a staged batch keeps the header it was started with. The
+     run N. A staged batch keeps the header it was started with, and the
+     `code_paths_apply` worker holds that header to the key of its own build: a
+     batch staged to the other build's key fails at its apply and writes nothing, so
+     such an entry is shipped again once every replica and worker run N. The
      mirror of a registry entry is named from its org and that key, so the mirror of
      an entry whose remote is such a URL has another name on N than on N-1. N-1 can
      hold one kind of such entry: a branch `code.repo.add_branch` added from an operator's
