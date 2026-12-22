@@ -796,7 +796,6 @@ async def test_a_configured_entry_wins_over_a_registered_one_by_name(_cfg, monke
 # ---------------------------------------------------------------- check / rotate / remove
 
 
-@pytest.mark.asyncio
 def _root_secret_replaced(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The deployment's root secret is another and the one before it is gone: a password
     sealed until now opens no more. Returns the probes made from here on."""
@@ -848,12 +847,21 @@ async def test_a_stored_password_that_no_longer_opens_is_named_before_the_source
     assert probed == []
     # Nothing was written over the stored value, which the secret that sealed it opens.
     assert ch.inserted["loom.qa_sources"][-1]["password_enc"] == stored
+    read: list[str] = []
+
+    async def _freshness(org: str, namespace: str) -> dict[str, Any]:
+        read.append(namespace)
+        return {}
+
+    monkeypatch.setattr("server.tracker.app.sources._freshness", _freshness)
     listed = await handle_tracker_source_list(TrackerSourceListInput(org=ORG))
     (card,) = [s for s in listed.sources if s["name"] == "clickstack"]
     assert (card["contract"]["ok"], card["contract"]["summary"]) == (
         None,
-        "the stored password no longer opens: rotate the credential",
+        "the stored password no longer opens; rotate the credential",
     )
+    # No freshness read of the source that is not signed in to; the operator's is read.
+    assert read == ["tracker-clickhouse"]
 
     await handle_tracker_source_rotate(
         TrackerSourceRotateInput(org=ORG, name="clickstack", user="loom_ro", password="n3w")
@@ -892,6 +900,50 @@ async def test_no_client_is_built_for_a_source_whose_stored_password_no_longer_o
     assert not qs.credential_unopened("qa")
 
 
+async def test_a_source_registered_with_no_password_is_read_whatever_the_root_secret(
+    _cfg, monkeypatch
+) -> None:
+    """Fails when a source that stores no password is taken for one whose password does
+    not open: it has nothing sealed, and signs in with its user alone under any secret."""
+    await handle_tracker_source_add(_add_input(password=""))
+    _root_secret_replaced(monkeypatch)
+    await rs.refresh_db_sources(force=True)
+    connected: list[dict[str, Any]] = []
+
+    async def _connect(host: str, **kw: Any) -> Any:
+        connected.append({"host": host, **kw})
+        return object()
+
+    monkeypatch.setattr(qi, "connect", _connect)
+    monkeypatch.setattr(qi, "_build_client", REAL_BUILD_CLIENT)
+
+    assert not qs.credential_unopened(KEY) and qs.credentials_for(KEY) == ("loom_ro", "")
+    await qi._get_client(KEY)
+    assert [c["host"] for c in connected] == ["cs.clickhouse.cloud"]
+
+
+async def test_a_check_reads_the_registry_again_before_it_refuses_a_stored_password(
+    _cfg, monkeypatch
+) -> None:
+    """Fails when a check answers from a snapshot older than a rotate another process
+    served: the admin who has just rotated the credential is told to rotate it."""
+    await handle_tracker_source_add(_add_input())
+    _root_secret_replaced(monkeypatch)
+    await rs.refresh_db_sources(force=True)
+    lagging = qs.registered()
+    await handle_tracker_source_rotate(
+        TrackerSourceRotateInput(org=ORG, name="clickstack", user="loom_ro", password="n3w")
+    )
+    qs.set_registered(lagging)  # this process has not read the rotate yet
+    assert qs.credential_unopened(KEY)
+
+    out = await handle_tracker_source_check(TrackerSourceCheckInput(org=ORG, name="clickstack"))
+
+    assert not qs.credential_unopened(KEY) and qs.credentials_for(KEY) == ("loom_ro", "n3w")
+    assert out.reachable is False  # no tracker service answers in a unit test
+
+
+@pytest.mark.asyncio
 async def test_check_runs_the_contract_now_and_says_unreachable(monkeypatch) -> None:
     described = _full_schema()
 

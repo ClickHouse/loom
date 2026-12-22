@@ -356,6 +356,18 @@ async def _forget_feed(org: str, name: str) -> None:
         logger.warning("tracker.source.remove: feed report of %s/%s not cleared: %s", org, name, e)
 
 
+def _no_verdict(summary: str) -> dict[str, Any]:
+    """The contract view of a source no check answered for, with why in `summary`."""
+    return {
+        "ok": None,
+        "summary": summary,
+        "checked_at": "",
+        "optional_present": [],
+        "features": {},
+        "readiness": None,
+    }
+
+
 async def _contract_view(
     key: str, name: str, database: str, configured: bool, org: str = ""
 ) -> dict[str, Any]:
@@ -365,14 +377,7 @@ async def _contract_view(
     from server.tracker.domain import sources
 
     if sources.credential_unopened(key):
-        return {
-            "ok": None,
-            "summary": "the stored password no longer opens: rotate the credential",
-            "checked_at": "",
-            "optional_present": [],
-            "features": {},
-            "readiness": None,
-        }
+        return _no_verdict("the stored password no longer opens; rotate the credential")
     rep = contract_reports.cached(key)
     if rep is None and configured and org:
         # A verdict another process reached within the minute — the check itself costs ~120 ms
@@ -393,14 +398,7 @@ async def _contract_view(
             logger.info("tracker.source.list: contract check of %r did not answer: %s", key, e)
             rep = None
     if rep is None:
-        return {
-            "ok": None,
-            "summary": "unchecked",
-            "checked_at": "",
-            "optional_present": [],
-            "features": {},
-            "readiness": None,
-        }
+        return _no_verdict("unchecked")
     d = rep.to_dict()
     rows = template_readiness(rep)
     view = {
@@ -593,6 +591,7 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
     for key in keys:
         name, ep = shown[key], by_key.get(key)
         configured = ep is not None and sources.credential_configured(key)
+        read = configured and not sources.credential_unopened(key)
         ns_views = [
             _namespace_view(input.org, e, rows.get(ns), grants.get(ns), creator_grants)
             for ns, e in sorted(entries.items())
@@ -601,7 +600,7 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
         fresh_ns = next((v["namespace"] for v in ns_views if v["classification"] == "standard"), "")
         contract_view, freshness = await asyncio.gather(
             _contract_view(key, name, ep.database if ep else "", configured, org=input.org),
-            _freshness(input.org, fresh_ns) if (configured and fresh_ns) else _none(),
+            _freshness(input.org, fresh_ns) if (read and fresh_ns) else _none(),
         )
         out.append(
             {
@@ -1473,7 +1472,7 @@ async def _authority(org: str, name: str, need: Need) -> tuple[str, DbSource]:
     return key, src
 
 
-def _password_unopened(name: str) -> ValidationError:
+def _unopened_refusal(name: str) -> ValidationError:
     """The refusal of a call that would use a source's stored password while no secret
     of this process opens it: the call would sign in with none and answer the source's
     own authentication error."""
@@ -1489,7 +1488,7 @@ def _password_unopened(name: str) -> ValidationError:
 def _stored_password(src: DbSource) -> str:
     """`src`'s stored password, opened; refuses one that does not open."""
     if src.password_unopened:
-        raise _password_unopened(src.name)
+        raise _unopened_refusal(src.name)
     return src.password
 
 
@@ -1693,6 +1692,10 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
     await registry_sources.refresh_db_sources()
     name = str(input.name).strip().lower()
     key = sources.key_for(input.org, name)
+    if key is not None and sources.credential_unopened(key):
+        # A rotate or a reseal another process served may be newer than this snapshot.
+        await registry_sources.refresh_db_sources(force=True)
+        key = sources.key_for(input.org, name)
     ep = sources.endpoint(key) if key is not None else None
     if key is None or ep is None or not sources.credential_configured(key):
         raise ValidationError(
@@ -1700,7 +1703,7 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
             code="NOT_A_SOURCE",
         )
     if sources.credential_unopened(key):
-        raise _password_unopened(name)
+        raise _unopened_refusal(name)
     # One deadline for the contract read and every audience check after it
     deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
     entries = [e for e in sources.namespace_entries_for(input.org).values() if e.source == key]

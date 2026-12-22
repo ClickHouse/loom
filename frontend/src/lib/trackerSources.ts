@@ -68,7 +68,7 @@ export interface TrackerAudienceCheck {
 }
 
 export interface TrackerContract {
-  /** null = no verdict yet ("unchecked"). */
+  /** null = no verdict: "unchecked", or the reason nothing is read from the source. */
   ok: boolean | null;
   summary: string;
   checked_at: string;
@@ -703,6 +703,11 @@ export function trackerStatus(
       label: "schema failing",
       detail: `Reads are paused until the views match: ${s.contract.summary || "a table or column is missing"}.`,
     };
+  }
+  // No verdict, with the reason the server gives for reading nothing (a stored password
+  // that no longer opens); "unchecked" is a check that has not answered yet.
+  if (s.contract.ok === null && s.contract.summary && s.contract.summary !== "unchecked") {
+    return { tone: "danger", label: "not read", detail: `Nothing is read from it: ${s.contract.summary}.` };
   }
   if (s.breaker.state === "OPEN") {
     return {

@@ -636,6 +636,7 @@ __all__ = [
     "TrackerEndpoint",
     "column_renames",
     "credential_configured",
+    "credential_unopened",
     "credentials_for",
     "endpoint",
     "endpoints",
