@@ -309,7 +309,7 @@ async def test_an_unknown_repository_is_quoted_without_its_user_info(world: Worl
     read = "https://git.example/acme/nope.git"
     assert _skips(out) == [("repository_unknown", read)]
     assert run.skipped == [f"code: repository {read} is unknown or not readable"]
-    assert "made-up" not in out.model_dump_json() and not any("made-up" in s for s in run.skipped)
+    assert "made-up" not in out.model_dump_json()
 
 
 @pytest.mark.asyncio
