@@ -288,6 +288,7 @@ measures no store's latency.
 | `notion`, one page and one database of two pages               | 3                        | 74                     | covers the 8 shared and crawl sources a namespace may hold      |
 | `linear`, two projects with one document each                  | 2                        | 100                    | covers the 8 shared and crawl sources a namespace may hold      |
 | `recording`, one meeting with one recording                    | 2                        | 150                    | covers the 8 shared and crawl sources a namespace may hold      |
+| `recording_users`, a `recording` source reading three people   | 4                        | 75                     | covers the 8 shared and crawl sources a namespace may hold      |
 | `slack`, one channel the app is in                             | 3                        | 45                     | covers the 8 shared and crawl sources a namespace may hold      |
 | `crawl`, one person with one document                          | 15                       | 5                      | below the 8 shared and crawl sources a namespace may hold       |
 | `snapshot`, a registered worker source with two copies         | 2                        | 75                     | covers the 64 connected and worker sources a namespace may hold |
@@ -295,6 +296,10 @@ measures no store's latency.
 | `assigned`, one listed document its worker does not upload     | 3, and 5 Loom operations | 8 turns in one run     | covers the 8 sources one claim reads                            |
 
 A crawl source's count holds its directory and delegation calls as well as the store's.
+A `recording` source read by scope (`recording_users`) sends the token exchange and one
+listing of the days since its last listing for each person it reads, so its count is one
+more than its people: at three people a pass polls 75 such sources, and at 500 people one
+turn holds 501 requests.
 A `slack` source's count is its token check, one page of the app's channels and one page
 of the channel's last three UTC days (leg 1); the token check has no documented rate.
 A `selected_refresh` source's count holds the one call that asks its source worker which
@@ -1286,7 +1291,7 @@ replica. The list reads the states itself, and a served read compares the stamps
 process kept for up to 30 s: for that long after a worker verifies, the list can show a
 source as served while a search on another process still leaves its copies out.
 
-This is the one exception to the rule that Loom deletes only what its writer asked to
+This is an exception to the rule that Loom deletes only what its writer asked to
 delete ([invariants](memory-architecture.md#invariants)): nobody asked for this
 retirement. A copy is served to every reader of the namespace on the strength of the
 worker subject's last read, and `verified_at` is that subject's own statement, no
@@ -1879,7 +1884,8 @@ the redirect URI registered with the store is built from it, never from a reques
 - The flow is bound to the browser that starts it, as SSO account linking binds its
   ticket (`_link_cookie` in `server/auth/oauth.py`). The dashboard's page calls
   `POST /v1/connect/<kind>/start` with its bearer token, which must carry a sign-in
-  session (`sid`), which a service-account token lacks; the cookie below, not the token,
+  session (`sid`), which a password sign-in's or a service account's token lacks
+  (`reason: sign_in_session_required`); the cookie below, not the token,
   is what ties the connection to one browser. The server keeps a single-use `state` in
   Keeper for 10 minutes, bound to the subject and to a random binding it sets in that
   browser as an HttpOnly, `SameSite=Lax` cookie, and answers the store's consent URL,
@@ -2931,6 +2937,9 @@ A token reads as one person, for both the `owner` entry and the emails, or as no
   only the person's own primary first-party sign-in session can mint through
   `POST /v1/me/personal_tokens.create`, for the dashboard's own-agent connection flow;
   delegation never copies it) reads as its creator;
+- a delegation token, which a bot the person consented to exchanges every few minutes
+  (`sub` and `creator` the person, `act` the bot; [bots that read as a person](delegation.md)),
+  reads as the person;
 - the assistant's answer token, delegated from the caller's for that answer alone,
   carries a reads-as claim that the bridge sets at delegation to the person the caller's
   token reads as, or to nobody, and reads as that; the check never infers it from the

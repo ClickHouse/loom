@@ -152,6 +152,8 @@ LOOM_CODE_REPOS_JSON='[
 | `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API; `git` for a server whose `#N` names a pull request, read from the mirror ([self-hosted servers](../features/code-index/history-and-prs.md#self-hosted-servers)) |
 | `git_proxy_identity`                 | the user name its git presents to an operator's [git proxy](#git-through-a-forward-proxy); unset, the deployment's default                                                                                                                    |
 | `indexer`                            | who builds the index: `local` (default) or `external`, [another Loom instance](#an-entry-indexed-by-another-loom-instance)                                                                                                                    |
+| `trunk`                              | `true` makes the entry its repository's trunk, before one on `master` or `main`: its readers read the branches. With two marked, its branches have no trunk (`several_trunks`)                                                                |
+| `inherits_trunk_access`              | whether a branch entry takes its trunk's readers ([branch inheritance](../architecture/branch-inheritance.md)); unset: true, unless the entry is restricted or its join rule is stricter than the trunk's                                     |
 
 Name a `git_remote` host in ASCII, as punycode for an internationalised name: a page
 add refuses any other, so the two spell a host alike.
@@ -262,6 +264,20 @@ own token reads the repository on its host can still add another of its branches
 `code.repo.add`, into a new standard namespace; that person can already read the
 repository. Set up each configured branch of a private repository in the order above.
 
+`code.repo.add` takes an optional `name`, the stem of the namespace it makes:
+`code-<name>` for a `main` or `master` branch and `code-<name>-<branch>` for any other,
+in place of the last segment of the repository's path. Two repositories whose paths end
+alike (`team-a/api` and `team-b/api`) can then both be added. It is lowercase letters,
+digits and single hyphens between them, at most 56 characters, so a branch's namespace
+stays distinct from the stem's own. The stem is kept on the entry's row (`code_repos.name_stem`), so `code.repo.add_branch` and a
+restart read it back; a branch takes it only while it gives the entry's own namespace.
+Without a name the namespace is derived as before. A name that makes
+a namespace already in use is refused as `REPO_EXISTS`. For an external index, give
+either `name` to derive the namespace or `index_namespace` to specify it in full.
+During a rollout, a named add or a branch that inherits a name can return
+`rollout_incomplete`. Retry once all servers support named adds. Check `skipped` for
+extra branches to add separately with `code.repo.add_branch`.
+
 An entry that names no `scip_producer` keeps `scip_checkout_dir` for C/C++ (see
 [Compiler tier](#compiler-tier)), so name the producer when you prepare that tree for
 another language.
@@ -303,6 +319,12 @@ LOOM_CODE_REPOS_JSON='[
 ]'
 ```
 
+An org can register such an entry itself, with no change to the configuration:
+`code.repo.add` with `indexer: external`
+([self-service repositories](../features/code-index/repositories.md#an-index-another-loom-instance-builds)).
+The add needs `LOOM_CODE_PATHS_APPLY_ENABLED=true` and no sandbox, and changing an entry's
+`indexer` means removing it and adding it again.
+
 This deployment's workers do not clone, fetch or index such an entry, and no replica keeps a
 mirror of it. Its index is the one another instance ships for it
 ([shipped index uploads](#shipped-index-uploads)), which the `code_paths_apply` worker
@@ -343,9 +365,10 @@ reads it; an older build ignores it and clones the entry's remote
 
 The indexer instance uploads the entry's index with `code.paths_ingest`, as a writer on the
 entry's namespace, in parts under one batch id: part 0 carries the header, each part a slice
-of the body (base64 of gzip, one JSON record a line). The operation is off until
-`LOOM_CODE_PATHS_APPLY_ENABLED=true`; off, every part answers 422 `SHIPMENTS_OFF`. A part
-for an entry this deployment indexes answers 422 `INDEXED_HERE`.
+of the body (base64 of gzip, one JSON record a line);
+[`loom code ship`](../features/code-index/shipping.md) is that sender. The operation is off
+until `LOOM_CODE_PATHS_APPLY_ENABLED=true`; off, every part answers 422 `SHIPMENTS_OFF`. A
+part for an entry this deployment indexes answers 422 `INDEXED_HERE`.
 
 - **The header must fit the entry.** Part 0 is refused whole, 422 `INDEXER_MISMATCH`, when
   its format version is not the one this build reads or its shape differs from the entry's:
@@ -356,7 +379,8 @@ for an entry this deployment indexes answers 422 `INDEXED_HERE`.
   does not compare them: the apply holds a delta to the stamps and settings the entry
   records ([the apply](#the-apply-of-a-shipped-index)). `code.paths_status` without a
   `batch_id` shows the format version and the shape this deployment holds the entry to,
-  the stamps and settings recorded on it and its newest batch.
+  the stamps and settings recorded on it, the batch it applied last (`index_shipment`) and
+  its newest batch.
 - **A stored header or part never changes.** An upload of the same content again is taken
   and writes nothing; other content under the same batch id or part number answers 422
   `BATCH_CONFLICT`. A part before its batch's part 0 answers 422 `BATCH_NOT_STARTED`. A
@@ -706,6 +730,14 @@ After the pass it rechecks the memories linked to the namespace's code under the
 worker's per-repository lease, with no model call, so link state does not wait for the
 `memory_code_links` interval; a busy lease or a failed recheck is logged and left to
 that worker.
+
+`loom code backfill`, except with `--phase embed`, and `loom code reconcile --heal` take the
+namespace's refresh lease (`code_refresh:<org>/<namespace>`) too, from before the run
+resolves the head to its end. Each waits for it up to the `code_ingest` deadline, so neither
+a refresh nor, in Postgres mode, the pass indexes the entry beside it, and `loom code ship`
+exits 75 while it writes. When the lease store does not answer, the run stops in Postgres
+mode and goes on without the lease under ClickHouse alone, as a refresh does. A run that
+loses the lease stops; run it again to resume.
 
 Open pull requests are not indexed; the working tree stays the client's own.
 

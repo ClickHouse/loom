@@ -240,8 +240,8 @@ export const CONDITIONAL_SENTENCES = {
 };
 
 /** Refusals about the token itself, not the caller's role (the assistant's, in
- *  `server/assistant/app/runtime.py`, and a coding-agent token asked for from a session that
- *  is no password or SSO sign-in; docs/reference/errors.md). */
+ *  `server/assistant/app/runtime.py`, and a coding-agent token asked for from a token that
+ *  is no single sign-on or `loom login` session; docs/reference/errors.md). */
 const TOKEN_REASONS = new Set(["org_wide", "narrowed", "token_expires_soon", "sign_in_required"]);
 
 /** The code's own sentence, when it says more than its category or status. */
@@ -290,6 +290,26 @@ function listedErrors(err: ApiError): string {
  *  words are left to the command line, which prints them. */
 export const ROLLOUT_LINE = "Loom is finishing an upgrade on its servers; try again in a minute.";
 
+/** The lines for a connected-account call refused for how the person signed in (403
+ *  `AUTH_INSUFFICIENT`, reason `sign_in_session_required`,
+ *  server/knowledge/app/connected_accounts.py): no role is missing, only a single sign-on
+ *  sign-in can connect accounts, so the line says how to get one. Signing out helps only
+ *  where this host's sign-in page offers single sign-on (`__LOOM_SSO`); behind a proxy that
+ *  supplies the token there is no sign-out, and the proxy's sign-in is the one refused. */
+export const SIGN_IN_SESSION_LINES = {
+  signIn: "Connected accounts need a single sign-on sign-in. Sign out, then sign in with single sign-on.",
+  noSso:
+    "Connected accounts need a single sign-on sign-in, which this sign-in page does not offer. Ask an admin to set up single sign-on.",
+  proxy:
+    "Connected accounts need your own single sign-on sign-in, and the sign-in this page's proxy supplies cannot hold them.",
+};
+
+function signInSessionLine(err: ApiError): string | undefined {
+  if (err.code !== "AUTH_INSUFFICIENT" || err.detail.reason !== "sign_in_session_required") return undefined;
+  if (window.__LOOM_PROXY_AUTH) return SIGN_IN_SESSION_LINES.proxy;
+  return window.__LOOM_SSO ? SIGN_IN_SESSION_LINES.signIn : SIGN_IN_SESSION_LINES.noSso;
+}
+
 /** A call refused until every live server runs this release. The code and the reason together:
  *  an `OVERLOADED` without this reason is load, and keeps the busy line and its retry tail. */
 export function isRolloutIncomplete(err: unknown): boolean {
@@ -310,6 +330,9 @@ function humanizeApiError(err: ApiError, bare: boolean, read: boolean): string {
   if (isPublicationPending(err)) return PUBLICATION_PENDING;
   // Ahead of the code's sentence, so no sentence for `OVERLOADED` ever words an upgrade as load.
   if (isRolloutIncomplete(err)) return ROLLOUT_LINE;
+  // Ahead of the code's sentence, which words any other `AUTH_INSUFFICIENT` as a role refusal.
+  const session = signInSessionLine(err);
+  if (session) return session;
   // The server's words for it carry only the request id: the line says it once, in words,
   // wherever it is shown; a caller that also prints ids beside a line skips one it holds.
   if (err.code === "INTERNAL_ERROR") {

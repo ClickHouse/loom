@@ -1,8 +1,8 @@
 """A qualification turn of a mirrored source whose `qualify` names an access probe: once the
 harness passes `document_permissions`, the turn puts that probe, alone and with the
 access list the claim named, before its listing; keeps it out of the absence check; and
-its last commit says whether the put was stored. Every claim lists `qualify_canary` among
-its `features`."""
+its last commit says whether the put was stored. Every claim lists `qualify_canary` and
+`qualify_revision` among its `features`."""
 
 from __future__ import annotations
 
@@ -242,7 +242,7 @@ async def test_no_probe_for_a_report_that_does_not_pass_the_word_or_a_namespace_
     assert "canary_put" not in plain.sent("commit")[-1]
 
 
-async def test_every_claim_lists_qualify_canary() -> None:
+async def test_every_claim_lists_qualify_canary_and_qualify_revision() -> None:
     sent: list[dict[str, Any]] = []
 
     def serve(request: httpx.Request) -> httpx.Response:
@@ -261,5 +261,5 @@ async def test_every_claim_lists_qualify_canary() -> None:
     )
     await loom.claim(["pages"], ["d" * 64])
     [arguments] = sent
-    assert arguments["features"] == ["qualify_canary"]
+    assert arguments["features"] == ["qualify_canary", "qualify_revision"]
     _CLAIM.validate(arguments)

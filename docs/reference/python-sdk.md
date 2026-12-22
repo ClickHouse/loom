@@ -26,11 +26,14 @@ The package ships `py.typed` and passes `mypy --strict`.
 
 ## Credentials
 
-The constructor's `profile` names a `loom login` session and its server.
-Otherwise its `base_url` and `api_key` win, and the SDK reads `LOOM_BASE_URL`
+A login the constructor gets as `auth` (`MachineLogin` or `StoredLogin`) is the only
+credential, for `base_url`, else `LOOM_BASE_URL`, else localhost. Otherwise its
+`profile` names a `loom login` session and its server; without either, its `base_url`
+and `api_key` win, and the SDK reads `LOOM_BASE_URL`
 (default `http://localhost:7777`), then `LOOM_API_KEY`, then a bot's
 `LOOM_CLIENT_ID` with its key or workload token (`loom.machine`, tokens of an
-hour, or the bot's shorter maximum, that it renews itself), then the session
+hour, or the bot's shorter maximum, that it renews itself; with `LOOM_DPOP=1` bound to a
+key the process holds, `loom.dpop`, where the server binds bot tokens), then the session
 `loom.login()` / `loom login` stored in `~/.loom/credentials` for that server
 (profile `LOOM_PROFILE`, default `default`; it refreshes itself), and finally
 the first line of `~/.loom/token`, the file `loom mint-token --save` writes. A
@@ -140,7 +143,7 @@ then refuses a key the op never sends, and reading `got["value"]` works as befor
 Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_s=None,
       pacing=True, coalesce_sets=True, ratelimit_max_wait_s=None, auto_run=None,
       retry=None, consumer="", mentor_brief=None, profile=None, session_protection=None,
-      declare_session_protection=False)
+      declare_session_protection=False, auth=None)
 ```
 
 | Argument                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -148,6 +151,7 @@ Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_
 | `org`, `namespace`, `agent` | The identity stamped on every call; see [Identity defaults](#identity-defaults) for what may be left empty. `user_id`, `session_id` and `run_id` are per call (the wire's `"-"` when omitted).                                                                                                                                                                                                                                                                                                                                                                                             |
 | `timeout_s`                 | Per-attempt timeout. Unset, it is 60 s, and an op the server declares a longer client timeout for (`OpSpec.client_timeout_s` in `loom.ops`) waits that long for its answer: 300 s for `memory.redact`, `erasure.request`, `collection.delete`, `knowledge.move`, `knowledge.restore`, `knowledge.source.worker_preview` and `erasure.export`. A set `timeout_s` applies to every op, these included, except in a method that sets its own (`agent.tasks.pull`, `agent.tasks.stream`, `agent.tasks.updates`, `agent.mentor`, `agent.guide`); a per-call `timeout_s` changes one call alone. |
 | `profile`                   | The `loom login` session to use, on the server it signed in to; not combined with `api_key` or another `base_url` ([Credentials](#credentials)).                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `auth`                      | A login object, `MachineLogin` (`loom.machine`) or `StoredLogin` (`loom.credentials`), that is the credential: it sends and renews its own token, and no `api_key`, `LOOM_API_KEY`, bot, session or token file is read. Its server must be the `base_url` (else `LOOM_BASE_URL`, else localhost); a login for another server, or `auth` with `api_key` or `profile`, raises `ValueError` before any request.                                                                                                                                                                               |
 | `consumer`                  | The product this process speaks for; stamped on every body that does not name its own and stored on the ledgers. `""` stamps nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `pacing`                    | Read `X-RateLimit-*`, sleep a refill tick when the budget is at the floor, and wait out a 429 after `Retry-After` (each sleep capped at 5 s) for up to `ratelimit_max_wait_s` (15 s by default) per call. `False` raises `RateLimited` at once.                                                                                                                                                                                                                                                                                                                                            |
 | `retry`                     | A `RetryPolicy` (or a dict of its fields); see [Retries](#retries-and-logging).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -368,41 +372,50 @@ print(OPS["memory.search"].idempotent, OPS["memory.search"].role)
 
 ### The assistant
 
-`agent.assistant.stream(question, history=..., namespace=..., answer_chars=...)` asks the
-Loom assistant through `POST /v1/assistant/chat/completions` as the Agent's token, about
-the Agent's namespace unless `namespace` names another. It yields an `AssistantText` for
-each piece of the answer, then one `AssistantAnswer` (`text`, `run_id`, `model`, token
-usage, and the `citations` the server checked, each an `AssistantCitation` with
-`verified`, `reason` and `ref`, and for a verified one the display fields of the item it
-matched, such as `title`, `link`, `date` and `snippet`
+`agent.assistant.stream(question, history=..., namespace=..., answer_chars=..., turn_key=...)`
+asks the Loom assistant through `POST /v1/assistant/chat/completions` as the Agent's
+token, about the Agent's namespace unless `namespace` names another. It yields an
+`AssistantText` for each piece of the answer, then one `AssistantAnswer` (`text`,
+`run_id`, `model`, token usage, and the `citations` the server checked, each an
+`AssistantCitation` with `verified`, `reason` and `ref`, and for a verified one the
+display fields of the item it matched, such as `title`, `link`, `date` and `snippet`
 ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
 server); `.verified` holds the verified ones), and its `support`
 ([support](../architecture/assistant.md#support): `supported`, `unsupported`, `unchecked`
 or `none`; a value the SDK does not know, or none from an older server, reads as
-`unchecked`), and `steps`: what it read, one `AssistantStep` (`op`, `text`, `ok`) per tool
-call ([steps](../architecture/assistant.md#steps); empty from an older server, and when
-the server could not read the run (a run that made no call has none either)), with
-`steps_cut` when the run held more than 200 ledger rows, so `steps` lists its first ones,
-and what its searches covered: `searched`, one entry per distinct set of filters such as
+`unchecked`), and `steps`: what it did, one `AssistantStep` (`op`, `ok`, `origin`,
+`duration_ms`, `phase`, `label`, and for a SQL query the `statement` it ran) per tool call
+and per step the server took itself, such as starting the text
+([steps](../architecture/assistant.md#steps); a step with no `label`, as an older server
+sends, is left out; keep those whose `origin` is not `host` for the calls alone), with
+`steps_cut` when `steps` lists only the run's first steps, and what its searches covered:
+`searched`, one entry per distinct set of filters such as
 `"all sources"`, and `coverage`, the union of their coverage blocks as a mapping, or None
 when no search reported one ([what an answer searched](../architecture/assistant.md#what-an-answer-searched);
 `()` and None from an older server), and `completion`, how it ran: an
 `AssistantCompletion` with `cost_usd` (None when unknown, never 0 for unknown),
 `cost_status`, `duration_ms`, `queue_ms`, `usage` (an `AssistantUsage`), `steps`,
-`tool_calls`, `run_id`, `model`, `request_id` and `outcome`
+`tool_calls`, `run_id`, `model`, `request_id`, `outcome` and `turn_key_checked`
 ([how an answer ran](../architecture/assistant.md#how-an-answer-ran); None from an older
 server). `answer_chars` asks for about that many characters, a hint the model is told,
 sent in the body's `loom` object; `ignored_args` names the options the server did not
-read. A server that predates options sends no completion, so with `completion` None they
-may not have been read. The live `loom.step` events, `loom.text_done` and any other
-`loom.*` event, such as one a newer server sends, are skipped, and `loom.done` is read
-into `completion`. `ask` returns the `AssistantAnswer` whole. The generated
-`client.assistant_ask` op method returns the server's output as it is. A refusal raises
-its typed error before any text, and an `error` event after the answer began raises the
-same way. An answer that began is never resent, nor one refused with a 429; a stored
-login's 401, which comes before the answer starts, is sent once more with a fresh token.
-`read_timeout_s` (300 s) bounds each read, as an answer is silent while a tool call runs.
-`SyncAgent` iterates `stream` blocking.
+read. `turn_key` names the question (1 to 128 letters, digits, `.`, `_`, `:` or `-`): a
+repeat with the same key while that answer runs, or after it completed, raises
+`AnswerAlreadyStarted` with `.reason` (`running` or `completed`) and the first answer's
+`.run_id`, so a client that may send a question twice uses the first answer
+([turn keys](../architecture/assistant.md#turn-keys)). A server that predates options
+sends no completion, so with `completion` None they may not have been read. The live
+`loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
+server sends, are skipped, and `loom.done` is read into `completion`. `ask` returns the
+`AssistantAnswer` whole. The generated `client.assistant_ask` op method returns the
+server's output as it is. A refusal raises its typed error before any text, and an `error`
+event after the answer began raises the same way. A stream that ends before the answer
+began, or before its end, raises a `LoomError` whose `.category` is `dependency`, not
+retryable, as a response that was cut off does: the answer may have run. An answer that
+began is never resent, nor one refused with a 429; a stored login's 401, which comes
+before the answer starts, is sent once more with a fresh token. `read_timeout_s` (300 s)
+bounds each read, as an answer is silent while a tool call runs. `SyncAgent` iterates
+`stream` blocking.
 
 ## Sessions and tools
 
@@ -550,6 +563,32 @@ async with bot.session("thread-42", user_id="u1") as s:
 it never uses, with the counts behind each hint) and logs up to three hints.
 `await bot.guide()` returns how to use Loom as Markdown (`mentor.guide`), for the
 system prompt of an agent with no plugin; `part="reference"` lists every plane.
+
+## Reading as a person
+
+A bot registered to read as people (`delegation` on, a key in `LOOM_CLIENT_KEY_*`) gets a
+token that reads as one person from `agent.delegation`, a `DelegationClient`:
+
+- `await agent.delegation.token_for(person, *, client_state="", refused="")` answers a
+  `DelegatedToken` (`access_token`, `expires_at` in Unix seconds, `consent_expires_at`, and
+  `renewal_link` within the renewal notice). It hands out the cached token while it has
+  30 s left, and exchanges the person's refresh grant with a fresh proof of the bot's key
+  otherwise, or when `refused` is the token a call just answered 401 for. With no grant, or
+  one whose consent was revoked or ended, it raises `DelegationRequired` (an
+  `AuthInvalid`) whose `consent_link` the bot shows that person alone. `client_state` rides
+  through the approval to the return URL.
+- `await agent.delegation.redeem(code, person=person)` turns the `code` the approval sent
+  the return URL into the person's grant.
+
+The return URL is `LOOM_DELEGATION_RETURN_URL`, one of the bot's registered redirect URIs;
+`token_for` raises `ValueError` without one, and `AuthInvalid` for an agent with no bot key.
+Grants and PKCE verifiers live in a `GrantStore` (`get`, `put` and `drop` by key), by
+default a `MemoryGrantStore` in the process, which logs a warning on its first link. A bot
+on several replicas, or one that restarts, passes its own once:
+`agent.delegation = DelegationClient(agent, store=..., return_url=...)`. The `repr` of a
+`DelegatedToken` shows neither the token nor the link. The
+[headless bots guide](../guides/headless-bots.md#reading-as-the-person-who-asks) shows the
+loop a bot runs each turn.
 
 ## Publications
 
@@ -811,6 +850,7 @@ whose body has neither, or one the SDK raised itself:
 | `PreconditionFailed`   | `PRECONDITION_FAILED`; status 409, 412 without a known code   | `.current_sha256`: a write retries with it; empty for a `high` row, read by key; `memory.verify` and a definition approval read again first  |
 | `IdempotentConflict`   | `IDEMPOTENT_CONFLICT`                                         |                                                                                                                                              |
 | `WrongCell`            | `WRONG_CELL`                                                  | subclass of `PreconditionFailed`; `.org` and `.cell` (the org's cell, or ''): look its host up with the router's `GET /cells/lookup`         |
+| `AnswerAlreadyStarted` | `ANSWER_ALREADY_STARTED`                                      | subclass of `PreconditionFailed`; `.reason` (`running` or `completed`) and `.run_id` of the answer the turn key already started              |
 | `Locked`               | `LOCKED`; status 423                                          | nothing stored; `.reason`, `.repo`, `.repo_path` name a mirrored document's file to edit and commit, `.refused_action` a locked memory's act |
 | `BackendUnavailable`   | `BACKEND_UNAVAILABLE`, any 5xx, and `NETWORK` (no response)   | `cannot reach <base_url>: …`, `no response from <base_url>: …` (a write that broke off, a timeout), or `response from <base_url> cut off: …` |
 | `RateLimited`          | `RATE_LIMITED`; status 429                                    | subclass of `BackendUnavailable`; `.retry_after_s`                                                                                           |
@@ -833,12 +873,12 @@ Only `PRECONDITION_FAILED` carries `.current_sha256`. The other 409s that land i
 `PreconditionFailed` (`PINNED_CONFLICT`, `GRANT_WOULD_DOWNGRADE`, `READS_LLM_FREE`)
 are not fixed by resending; match on `.code`.
 
-`loom` re-exports `LoomError`, `ValidationError`, `AuthInvalid`,
-`AuthInsufficient`, `NotFound`, `PreconditionFailed`, `IdempotentConflict`, `WrongCell`,
-`Locked`, `BackendUnavailable`, `RateLimited`, `PastTimeNotAnswered`, `NotAppliedError` and
-`OlderReplicaError`, with the two codes
-`NETWORK_ERROR_CODE` and `INVALID_RESPONSE_CODE`; `Overloaded`,
-`BackendTimeout`, `SchemaPending` and `IdempotentInProgress` import from `loom.errors`. What each server
+`loom` re-exports `LoomError`, `ValidationError`, `AuthInvalid`, `AuthInsufficient`,
+`NotFound`, `PreconditionFailed`, `IdempotentConflict`, `WrongCell`,
+`AnswerAlreadyStarted`, `Locked`, `BackendUnavailable`, `RateLimited`,
+`PastTimeNotAnswered`, `NotAppliedError` and `OlderReplicaError`, with the two codes
+`NETWORK_ERROR_CODE` and `INVALID_RESPONSE_CODE`; `Overloaded`, `BackendTimeout`,
+`SchemaPending` and `IdempotentInProgress` import from `loom.errors`. What each server
 code means and what to do about it is in the [errors reference](./errors.md).
 
 ```python

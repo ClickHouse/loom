@@ -1,14 +1,19 @@
 """The identity domain's answers to the authorization gate's namespace
 questions (`server.auth.directory.NamespaceDirectory`): the classification
-cache, the code-plane repo config and the kind directory, read at call time; and
-whether a name a path would register as new already holds data or grants."""
+cache, the code-plane repo config and the kind directory, read at call time;
+which repository branches take their trunk's readers; and whether a name a path
+would register as new already holds data or grants."""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from typing import Literal
 
 from server.auth.directory import ClassificationUnavailable, repositories_read
+from server.code.app.index import inheritance_state
+from server.code.domain import inheritance
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
 from server.core.ch import sequential_reads
@@ -31,6 +36,59 @@ def _registry_unread(org: str, namespace: str, e: Exception) -> ClassificationUn
         log_value(e),
     )
     return ClassificationUnavailable("the repository registry could not be read")
+
+
+@dataclass(frozen=True)
+class BranchInheritance:
+    """A branch's inheritance as `code.repos` states it (`branch_inheritance`)."""
+
+    field: bool | None = None
+    state: Literal["", "inherits", "from_upgrade", "off"] = ""
+    blocked_by: inheritance.Blocked = ""
+
+
+async def inheriting_trunk(org: str, namespace: str) -> str:
+    """The trunk whose readers read the branch `namespace`, '' when it does not take them,
+    whether or not the fleet applies inheritance yet. A lookup in the entry index
+    (`repos.entry_index`), and the org's classification snapshot, read when it lapsed:
+    `ClassificationUnavailable` when it cannot be read."""
+    cfg, trunk = repos.entry_index().entries.get((org, namespace), (None, None))
+    if cfg is None or trunk is None:
+        return ""
+    await namespace_classification.restricted_set(org)
+    branch = namespace_classification.branch_access(cfg)
+    if inheritance.inherits(branch, namespace_classification.branch_access(trunk)):
+        return trunk.namespace
+    return ""
+
+
+async def branch_inheritance(org: str, namespace: str) -> BranchInheritance:
+    """How `code.repos` states the branch's inheritance: its stored or configured value,
+    whether it takes its trunk's readers (`inherits`), or will once every live process
+    runs migration 339 (`from_upgrade`), or keeps its own (`off`, with the reason, the
+    entry index's where its repository's trunk entries give it no trunk); all empty for a
+    trunk and for an entry whose repository has none."""
+    index = repos.entry_index()
+    cfg, trunk = index.entries.get((org, namespace), (None, None))
+    if cfg is None:
+        return BranchInheritance()
+    if trunk is None:
+        if kept_own := index.kept_own.get((org, namespace)):
+            return BranchInheritance(cfg.inherits_trunk_access, "off", kept_own)
+        return BranchInheritance()
+    try:
+        await namespace_classification.restricted_set(org)
+    except ClassificationUnavailable:
+        return BranchInheritance(cfg.inherits_trunk_access, "off", "unknown")
+    blocked = inheritance.blocked_by(
+        namespace_classification.branch_access(cfg),
+        namespace_classification.branch_access(trunk),
+    )
+    if blocked:
+        return BranchInheritance(cfg.inherits_trunk_access, "off", blocked)
+    if inheritance_state.applied():
+        return BranchInheritance(cfg.inherits_trunk_access, "inherits")
+    return BranchInheritance(cfg.inherits_trunk_access, "from_upgrade")
 
 
 def configured_restricted_pairs() -> set[tuple[str, str]]:
@@ -107,6 +165,29 @@ class IdentityDirectory:
         return {
             namespace for entry_org, namespace in configured_restricted_pairs() if entry_org == org
         }
+
+    async def trunk_of(self, org: str, namespace: str) -> str:
+        if not inheritance_state.applied():
+            return ""
+        return await inheriting_trunk(org, namespace)
+
+    def inheriting_branches(self, org: str, trunks: Iterable[str]) -> dict[str, tuple[str, ...]]:
+        if not inheritance_state.applied():
+            return {}
+        index = repos.entry_index()
+        found: dict[str, tuple[str, ...]] = {}
+        for trunk in trunks:
+            branches = index.branches.get((org, trunk))
+            if not branches:
+                continue
+            trunk_access = namespace_classification.branch_access(index.entries[(org, trunk)][0])
+            if taking := tuple(
+                cfg.namespace
+                for cfg in branches
+                if inheritance.inherits(namespace_classification.branch_access(cfg), trunk_access)
+            ):
+                found[trunk] = taking
+        return found
 
     async def fanout_namespaces(
         self, org: str, namespaces: list[str], kinds: str | None = None

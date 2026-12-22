@@ -140,6 +140,22 @@
           "minLength": 1,
           "title": "Question",
           "type": "string"
+        },
+        "turn_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A client key (1-128 of A-Z, a-z, 0-9, '.', '_', ':', '-') under which a repeat while this answer runs, or within the turn-key window after it completes, is refused with its run id; none by default.",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+          "title": "Turn Key"
         }
       },
       "required": [
@@ -196,6 +212,14 @@
               ],
               "title": "Date Kind",
               "type": "string"
+            },
+            "doc_sets": {
+              "description": "For sql: the document sets the statement read, in name order.",
+              "items": {
+                "$ref": "#/$defs/CitationDocSet"
+              },
+              "title": "Doc Sets",
+              "type": "array"
             },
             "kind": {
               "enum": [
@@ -396,6 +420,19 @@
               "title": "Tool Calls",
               "type": "integer"
             },
+            "turn_key_checked": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Whether the request's turn key was checked against the answers running and completed under it: false when the check could not run and the answer ran anyway; null when the request sent no key.",
+              "title": "Turn Key Checked"
+            },
             "usage": {
               "$ref": "#/$defs/AssistantUsage"
             }
@@ -465,6 +502,118 @@
             "cache_write"
           ],
           "title": "AssistantUsage",
+          "type": "object"
+        },
+        "CitationDocSet": {
+          "description": "One document set that a sql citation's statement read.\n\nIt holds every filter of the set as the op applied it, each empty or false when not\nsent, and what the statement's answer reported the set held.",
+          "properties": {
+            "contains_whole": {
+              "default": false,
+              "description": "True when `predicate` matched whole identifiers only.",
+              "title": "Contains Whole",
+              "type": "boolean"
+            },
+            "cut": {
+              "default": "",
+              "description": "Why it held fewer: cap or deadline; '' when it held every match.",
+              "title": "Cut",
+              "type": "string"
+            },
+            "documents": {
+              "default": 0,
+              "description": "How many documents it held.",
+              "minimum": 0,
+              "title": "Documents",
+              "type": "integer"
+            },
+            "kinds": {
+              "description": "The kinds of source its documents came from; empty for all.",
+              "items": {
+                "type": "string"
+              },
+              "title": "Kinds",
+              "type": "array"
+            },
+            "match": {
+              "default": "any",
+              "description": "With `query`: any word kept a document, or all of them.",
+              "enum": [
+                "any",
+                "all"
+              ],
+              "title": "Match",
+              "type": "string"
+            },
+            "name": {
+              "description": "The set's name: the statement read it as `docs_<name>`.",
+              "title": "Name",
+              "type": "string"
+            },
+            "predicate": {
+              "default": "",
+              "description": "The literal text its documents hold (`contains`); '' for none.",
+              "title": "Predicate",
+              "type": "string"
+            },
+            "prefix": {
+              "description": "The address prefixes its documents start with (`uri_prefix`).",
+              "items": {
+                "type": "string"
+              },
+              "title": "Prefix",
+              "type": "array"
+            },
+            "query": {
+              "default": "",
+              "description": "The words its documents hold (`query`); '' for none.",
+              "title": "Query",
+              "type": "string"
+            },
+            "sources": {
+              "description": "The sources its documents came from; empty for all.",
+              "items": {
+                "type": "string"
+              },
+              "title": "Sources",
+              "type": "array"
+            },
+            "tags": {
+              "description": "The tags its documents carry: one of them, or each with `tags_every`.",
+              "items": {
+                "type": "string"
+              },
+              "title": "Tags",
+              "type": "array"
+            },
+            "tags_every": {
+              "default": false,
+              "description": "True when its documents carry every tag of `tags`.",
+              "title": "Tags Every",
+              "type": "boolean"
+            },
+            "truncated": {
+              "default": false,
+              "description": "True when more documents matched than it held.",
+              "title": "Truncated",
+              "type": "boolean"
+            },
+            "window": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DocSetWindow"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The dates its documents fall between; null for no date filter."
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "title": "CitationDocSet",
           "type": "object"
         },
         "Coverage": {
@@ -762,6 +911,35 @@
             "summary"
           ],
           "title": "Coverage",
+          "type": "object"
+        },
+        "DocSetWindow": {
+          "description": "The dates a document set kept its documents between.",
+          "properties": {
+            "date": {
+              "default": "modified",
+              "description": "The date compared: modified or created.",
+              "enum": [
+                "modified",
+                "created"
+              ],
+              "title": "Date",
+              "type": "string"
+            },
+            "since": {
+              "default": "",
+              "description": "The earliest date kept, ISO UTC; '' for none.",
+              "title": "Since",
+              "type": "string"
+            },
+            "until": {
+              "default": "",
+              "description": "The latest date kept, ISO UTC; '' for none.",
+              "title": "Until",
+              "type": "string"
+            }
+          },
+          "title": "DocSetWindow",
           "type": "object"
         },
         "Gap": {
@@ -1125,7 +1303,7 @@
           "type": "object"
         },
         "RerankLeg": {
-          "description": "The second-stage reranker a leg's head went through, or why it did not.",
+          "description": "The second-stage reranker a leg's head went through, or why it did not.\n\nBuilt by `rerank_leg`.",
           "properties": {
             "endpoint": {
               "title": "Endpoint",
@@ -1150,6 +1328,18 @@
               ],
               "title": "State",
               "type": "string"
+            },
+            "words": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Words"
             }
           },
           "required": [
@@ -1550,6 +1740,10 @@
         [
           "ASSISTANT_UPSTREAM_FAILED",
           "tool_failed"
+        ],
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
+          "tool_outside_plan"
         ]
       ]
     },
@@ -1740,6 +1934,22 @@
     }
   ],
   "streams": {
+    "duplicate": {
+      "detail": {
+        "category": "input",
+        "code": "ANSWER_ALREADY_STARTED",
+        "message": "an answer with this turn key is running",
+        "next_step": "This question is already being answered; use that answer.",
+        "outcome": "duplicate",
+        "reason": "running",
+        "retryable": false,
+        "run_id": "<run_id>"
+      },
+      "headers": {
+        "X-Request-Id": "<request_id>"
+      },
+      "status": 409
+    },
     "error": [
       {
         "error": {
@@ -1777,9 +1987,12 @@
         "object": "loom.step",
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },
@@ -1797,14 +2010,20 @@
         "object": "loom.step",
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           },
           {
+            "duration_ms": 0,
+            "label": "Searching documents",
             "ok": true,
             "op": "knowledge.search",
-            "text": "Searched documents"
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },
@@ -1815,6 +2034,37 @@
         "object": "loom.context",
         "operation": "knowledge.search",
         "origin": "host_context"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ]
       },
       {
         "choices": [
@@ -1900,14 +2150,28 @@
         ],
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           },
           {
+            "duration_ms": 0,
+            "label": "Searching documents",
             "ok": true,
             "op": "knowledge.search",
-            "text": "Searched documents"
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
           }
         ],
         "support": "none",
@@ -1925,6 +2189,7 @@
           "run_id": "<run_id>",
           "steps": 1,
           "tool_calls": 2,
+          "turn_key_checked": null,
           "usage": {
             "cache_read": 0,
             "cache_write": 0,
@@ -1945,9 +2210,12 @@
         "object": "loom.step",
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },
@@ -1965,14 +2233,20 @@
         "object": "loom.step",
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           },
           {
+            "duration_ms": 0,
+            "label": "Searching documents",
             "ok": true,
             "op": "knowledge.search",
-            "text": "Searched documents"
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },
@@ -2000,19 +2274,28 @@
         "object": "loom.step",
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           },
           {
+            "duration_ms": 0,
+            "label": "Searching documents",
             "ok": true,
             "op": "knowledge.search",
-            "text": "Searched documents"
+            "origin": "host_context",
+            "phase": "searching"
           },
           {
+            "duration_ms": 0,
+            "label": "Searching team-wiki",
             "ok": true,
             "op": "knowledge.search",
-            "text": "Searched documents"
+            "origin": "model_tool",
+            "phase": "searching"
           }
         ]
       },
@@ -2023,6 +2306,45 @@
         "object": "loom.tool",
         "operation": "knowledge.search",
         "origin": "model_tool"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching team-wiki",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "model_tool",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ]
       },
       {
         "choices": [
@@ -2084,6 +2406,7 @@
             "created_at": "",
             "date": "2026-03-02T09:30:00+00:00",
             "date_kind": "modified",
+            "doc_sets": [],
             "kind": "doc",
             "link": "https://wiki.example.com/handbook/deploys",
             "modified_at": "2026-03-02T09:30:00+00:00",
@@ -2133,19 +2456,36 @@
         ],
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           },
           {
+            "duration_ms": 0,
+            "label": "Searching documents",
             "ok": true,
             "op": "knowledge.search",
-            "text": "Searched documents"
+            "origin": "host_context",
+            "phase": "searching"
           },
           {
+            "duration_ms": 0,
+            "label": "Searching team-wiki",
             "ok": true,
             "op": "knowledge.search",
-            "text": "Searched documents"
+            "origin": "model_tool",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
           }
         ],
         "support": "supported",
@@ -2163,6 +2503,7 @@
           "run_id": "<run_id>",
           "steps": 2,
           "tool_calls": 3,
+          "turn_key_checked": null,
           "usage": {
             "cache_read": 0,
             "cache_write": 0,
@@ -2183,9 +2524,12 @@
         "object": "loom.step",
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },
@@ -2203,14 +2547,20 @@
         "object": "loom.step",
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           },
           {
+            "duration_ms": 0,
+            "label": "Searching documents",
             "ok": true,
             "op": "knowledge.search",
-            "text": "Searched documents"
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },
@@ -2243,9 +2593,12 @@
         "object": "loom.step",
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },
@@ -2263,14 +2616,20 @@
         "object": "loom.step",
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           },
           {
+            "duration_ms": 0,
+            "label": "Searching documents",
             "ok": true,
             "op": "knowledge.search",
-            "text": "Searched documents"
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },

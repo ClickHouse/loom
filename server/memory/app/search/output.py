@@ -51,7 +51,7 @@ from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
 from server.memory.domain.memory_kinds import kind_tags, of_kind, serve_kinds_first
 from server.memory.domain.search_sql import hard_tag_filter
-from server.memory.domain.search_types import is_shared_row
+from server.memory.domain.search_types import PageFilters, is_shared_row
 from server.memory.store.entities import RowEntities, row_entities
 from server.observability import degradations as _degradations
 from server.settings import settings
@@ -62,7 +62,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__package__)
 
 
-def _parked_tag_filter(input: MemorySearchInput) -> list[Any] | None:
+def parked_tag_filter(input: MemorySearchInput) -> list[Any] | None:
     """The request's hard tag filter as a parked page stores it, `[tags, match, exclude]`,
     in one spelling per set of rows kept: each list sorted without repeats, and every one
     of a single tag read as any one; None without one."""
@@ -75,7 +75,7 @@ def _parked_tag_filter(input: MemorySearchInput) -> list[Any] | None:
 
 
 def _tag_filter_changed(asked: list[Any] | None, payload: dict[str, Any]) -> bool:
-    """Whether a page call's hard tag filter (`_parked_tag_filter`) differs from the one
+    """Whether a page call's hard tag filter (`parked_tag_filter`) differs from the one
     its parked tail was kept by. A call with none reads the page as parked."""
     if asked is None:
         return False
@@ -140,7 +140,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         raise ValidationError(
             "since and until cannot change between pages: send the first page's or none"
         )
-    if _tag_filter_changed(_parked_tag_filter(input), payload):
+    if _tag_filter_changed(parked_tag_filter(input), payload):
         # The parked tail holds the rows the first page's hard tag filter kept alone.
         raise ValidationError(
             "tags, tags_every and exclude_tags cannot change between pages: "
@@ -188,6 +188,11 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         retrieval_risk=verdict.retrieval_risk,
         score_explanation=verdict.score_explanation,
     )
+    # The page's own filters, which the call that reads it need not send again.
+    out._page_filters = PageFilters(
+        bool(payload.get("reviewed_only")), payload.get("date_window"), payload.get("tag_filter")
+    )
+    out._reply_cut = bool(payload.get("reply_cut"))
     return out
 
 
@@ -772,17 +777,10 @@ async def _finish_search_output(
                 degraded=[*ctx.pool_degraded, *tail_degraded],
                 reviewed_only=input.reviewed_only,
                 date_window=date_window.parked_window(input),
-                tag_filter=_parked_tag_filter(input),
+                tag_filter=parked_tag_filter(input),
             )
             _blob_key = await _pages.store_page(
-                get_client(),
-                org=input.org,
-                namespace=input.namespace,
-                agent=str(getattr(input, "agent", "*") or "*"),
-                user_id=str(getattr(input, "user_id", "-") or "-"),
-                session_id=str(getattr(input, "session_id", "-") or "-"),
-                run_id=str(getattr(input, "run_id", "-") or "-"),
-                content=_content,
+                get_client(), **_pages.page_owner(input), content=_content
             )
             _output.next_page = _pages.make_handle(_blob_key, 0)
             ctx.actual_work["page_tail_rows"] = len(ctx.page_tail)

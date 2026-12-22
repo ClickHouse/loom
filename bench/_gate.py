@@ -294,24 +294,44 @@ class JudgeCalibration:
 def parse_calibration(spec: str) -> JudgeCalibration | None:
     """`--judge-calibration`: '' = off; a JSON file written by
     `bench/judge_calibration.py` ({tpr, fpr, n_pos, n_neg, judge_model});
-    or an inline `tpr,fpr,n_pos,n_neg`."""
+    or an inline `tpr,fpr,n_pos,n_neg`. A spec it cannot read raises a `ValueError`
+    that names the value, not the flag: a caller that read the flag names it."""
     s = (spec or "").strip()
     if not s:
         return None
     p = Path(s)
-    if p.exists():
-        obj = json.loads(p.read_text())
-        return JudgeCalibration(
-            tpr=float(obj["tpr"]),
-            fpr=float(obj["fpr"]),
-            n_pos=int(obj["n_pos"]),
-            n_neg=int(obj["n_neg"]),
-            judge_model=str(obj.get("judge_model", "")),
-        )
+    # Python's own text for a path `exists()` cannot stat (one in a directory the user may
+    # not enter, or a name too long), a directory, a JSON array, a missing or null field or
+    # an `n_pos` of 1e999 names neither the file nor the fields it wants.
+    try:
+        if p.exists():
+            obj = json.loads(p.read_text())
+            return JudgeCalibration(
+                tpr=float(obj["tpr"]),
+                fpr=float(obj["fpr"]),
+                n_pos=int(obj["n_pos"]),
+                n_neg=int(obj["n_neg"]),
+                judge_model=str(obj.get("judge_model", "")),
+            )
+    except (OSError, KeyError, TypeError, ValueError, OverflowError) as e:
+        # An OSError's text repeats the path, and a KeyError's is only the quoted key.
+        if isinstance(e, OSError):
+            cause = e.strerror or str(e)
+        elif isinstance(e, KeyError):
+            cause = f"no {e}"
+        else:
+            cause = str(e)
+        raise ValueError(
+            f"{s} cannot be read as a calibration file (tpr, fpr, n_pos, n_neg): {cause}"
+        ) from e
     parts = [x.strip() for x in s.split(",")]
     if len(parts) != 4:
-        raise ValueError("--judge-calibration wants a JSON path or tpr,fpr,n_pos,n_neg")
-    return JudgeCalibration(float(parts[0]), float(parts[1]), int(parts[2]), int(parts[3]))
+        raise ValueError(f"{s!r} is neither a file nor tpr,fpr,n_pos,n_neg")
+    # Python's text for `50.5` or `x` names neither the spec nor the form it wants.
+    try:
+        return JudgeCalibration(float(parts[0]), float(parts[1]), int(parts[2]), int(parts[3]))
+    except ValueError as e:
+        raise ValueError(f"{s!r} is not tpr,fpr,n_pos,n_neg: {e}") from e
 
 
 # ---------------------------------------------------------------- the gate
@@ -973,11 +993,18 @@ def measurement_fields(op: str, *, credit: bool = False) -> dict[str, Any]:
 
 
 def add_gate_arguments(
-    p: argparse.ArgumentParser, *, repeats: bool = True, credit: bool = True, prefix: str = "gate"
+    p: argparse.ArgumentParser,
+    *,
+    repeats: bool = True,
+    credit: bool = True,
+    verdict: bool = True,
+    prefix: str = "gate",
 ) -> None:
     """The shared flags. `repeats=False` for a bench that already has
     `--repeats` with its own help text, or a command that asks nothing again;
-    `credit=False` for a command that reads no memory."""
+    `credit=False` for a command that reads no memory; `verdict=False` for a
+    command that prints the verdict block of every published pair, so `--gate` would
+    change nothing."""
     p.add_argument(
         f"--{prefix}-failure-limit",
         type=float,
@@ -994,15 +1021,16 @@ def add_gate_arguments(
             "MAJORITY label (tie = WRONG); reports the per-item flip rate beside the "
             f"delta. Gate runs use {GATE_REPEATS}; default 1.",
         )
-    p.add_argument(
-        f"--{prefix}",
-        action="store_true",
-        help="print the statistical verdict block of a published comparison: delta, 95%% "
-        "paired clustered bootstrap CI over majority labels, per-item flip rate and a "
-        "verdict pass|fail|unresolved (unresolved = the CI straddles the threshold; inside "
-        "a measured null band it is the noise floor, not a null). Run health is checked on every "
-        "comparison, with or without this flag, and a withheld comparison has no block",
-    )
+    if verdict:
+        p.add_argument(
+            f"--{prefix}",
+            action="store_true",
+            help="print the statistical verdict block of a published comparison: delta, 95%% "
+            "paired clustered bootstrap CI over majority labels, per-item flip rate and a "
+            "verdict pass|fail|unresolved (unresolved = the CI straddles the threshold; inside "
+            "a measured null band it is the noise floor, not a null). Run health is checked on "
+            "every comparison, with or without this flag, and a withheld comparison has no block",
+        )
     p.add_argument(
         f"--{prefix}-band",
         type=float,
@@ -1052,7 +1080,10 @@ def gate_from_args(
     """`paired_gate` with the shared flags read off the parsed namespace."""
     band = float(getattr(args, f"{prefix}_band", DEFAULT_BAND_PP) or DEFAULT_BAND_PP)
     min_delta = float(getattr(args, f"{prefix}_min_delta", 0.0) or 0.0)
-    cal = parse_calibration(str(getattr(args, "judge_calibration", "") or ""))
+    try:
+        cal = parse_calibration(str(getattr(args, "judge_calibration", "") or ""))
+    except ValueError as e:
+        raise ValueError(f"--judge-calibration: {e}") from e
     return paired_gate(
         a,
         b,

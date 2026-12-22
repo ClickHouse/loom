@@ -35,6 +35,7 @@ from server.knowledge.app.search import HybridSearchQuery, hybrid_search
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.docset import DocSetFilter
+from server.knowledge.domain.kinds import created_date_kinds
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.observability import degradations, provider_health
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
@@ -357,6 +358,7 @@ _NOT_A_FILTER = {
     "query_vec",
     "top_k",
     "tags_every",  # narrows only a search that names `tags`
+    "created_kinds",  # how `dated` compares a row: narrows only a search that names `dated`
     "keys",
     "tokens",
     "idfs",
@@ -369,6 +371,8 @@ _NOT_A_FILTER = {
     "include_hidden",  # widens the scope past what an index holds: scanned, as a filter is
     "literals",  # the literal leg's terms: that leg is a scan of its own, the others read none
     "literal_leg",  # marks the literal leg's scan, which reads no vector index
+    "rewrite_vec",  # the rewrite leg's vector: its statement ranks by it, as by `query_vec`
+    "measured_from",  # the rewrite leg's statement measures a column from it, keeps every row
 }
 _FILTERS: dict[str, Any] = {
     "tags": ["policy"],
@@ -395,6 +399,7 @@ def test_every_field_of_the_query_is_a_filter_or_named_as_none() -> None:
     fields = {f.name for f in dataclasses.fields(HybridSearchQuery)}
     assert fields == _NOT_A_FILTER | set(_FILTERS)
     assert not search.filtered(_q())
+    assert not search.filtered(_q(created_kinds=created_date_kinds()))
     for name, value in _FILTERS.items():
         assert search.filtered(_q(**{name: value})), name
     # The literal leg's own scan filters on its terms; it never reads an index.
@@ -685,6 +690,26 @@ async def test_a_deeper_fetch_of_a_namespace_replaces_what_the_first_recorded(
         await hybrid_search(_q(top_k=100), ch=ch)  # type: ignore[arg-type]
     assert report.vector_methods() == ["hnsw"]
     assert report.vector_index_skipped() == []
+
+
+async def test_the_rewrite_leg_leaves_the_report_to_the_vector_leg(clock: ManualClock) -> None:
+    """The rewrite leg runs beside the vector leg and ranks by another vector, so its
+    read records nothing: when its index read fails and the vector leg's did not, the
+    answer still names the vector leg's method, with no skip and no note, whichever leg
+    ends last."""
+    _hold(_state())
+    ch = _CH(candidates=[_candidate("doc://a", 0.1)], scan=[_scanned("doc://a", 0.4)])
+
+    with vector_index_read.reporting() as report:
+        await hybrid_search(_q(), ch=ch)  # type: ignore[arg-type]
+        ch.candidate_error = TimeoutError("1 s")
+        rewritten = _q(rewrite_vec=[0.25] * WIDTH)
+        (hit,) = await search.rewrite_search(rewritten, ch=ch)  # type: ignore[arg-type]
+
+    assert ch.kinds() == ["candidates", "keyed", "candidates", "scan"]
+    assert ch.calls[2][2]["q"] == [0.25] * WIDTH and hit.source_uri == "doc://a"
+    assert report.vector_methods() == ["hnsw"] and report.vector_index_skipped() == []
+    assert degradations.current() == []
 
 
 async def test_the_fallback_note_stays_out_of_provider_health(clock: ManualClock) -> None:

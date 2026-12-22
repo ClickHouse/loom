@@ -1,11 +1,16 @@
-"""Citation parsing preserves complete source keys and section names, and a knowledge.grep
-line verifies a citation of its document alone."""
+"""Citation parsing preserves complete source keys and section names, a knowledge.grep
+line verifies a citation of its document alone, and a sql citation binds to the one
+`insights.query` call whose statement it quotes."""
 
 from __future__ import annotations
+
+import pytest
 
 from server.assistant.app import evidence
 from server.assistant.app.tools import Receipt
 from server.assistant.domain.citations import parse
+from server.insights.domain.doc_sets import statement_of
+from server.observability.event_args import text_digest
 
 SQL = "SELECT agent, count() FROM memory GROUP BY agent"
 ANSWER = f"""handbook-bot wrote 7 [memory:policy/deploy/freeze@v12], see
@@ -57,3 +62,118 @@ def test_a_grep_line_does_not_verify_a_citation_that_names_a_section_or_a_revisi
         receipts,
     )
     assert [c.verified for c in cited] == [False, False]
+
+
+# ---- statements over document sets
+
+COUNT = "SELECT count() FROM docs_a"
+
+
+def _run(
+    sets: dict[str, dict[str, object]] | None, sql: str = COUNT, documents: int = 3
+) -> Receipt:
+    """An `insights.query` receipt as the op answers it: the statement headed by one
+    comment line per set, its digest, and each set's report; a call with no set returns
+    no statement, and its digest is the SQL's."""
+    statement = statement_of(sql, sets or {})
+    result = {
+        "columns": [{"name": "count()", "type": "UInt64"}],
+        "rows": [[documents]],
+        "sql_digest": text_digest(statement),
+        "doc_sets": [{"name": n, "documents": documents} for n in sorted(sets or {})],
+        "statement": statement if sets else "",
+    }
+    arguments: dict[str, object] = {"sql": sql, **({"doc_sets": sets} if sets else {})}
+    return Receipt("insights.query", arguments, result, "model_tool", 1)
+
+
+def _fenced(text: str) -> str:
+    return f"```sql\n{text}\n```"
+
+
+def test_a_statement_cited_from_either_of_two_runs_verifies_against_its_own_run() -> None:
+    x, y = _run({"a": {"contains": "x"}}, documents=4), _run({"a": {"contains": "y"}}, documents=9)
+    assert x.result["statement"] != y.result["statement"]
+    cited = evidence.verify(
+        f"{_fenced(x.result['statement'])} and {_fenced(y.result['statement'])}", [x, y]
+    )
+    assert [c.verified for c in cited] == [True, True]
+    for citation, run, predicate, documents in ((cited[0], x, "x", 4), (cited[1], y, "y", 9)):
+        assert citation.sql_digest == run.result["sql_digest"]
+        (doc_set,) = citation.doc_sets
+        assert (doc_set.name, doc_set.predicate, doc_set.documents) == ("a", predicate, documents)
+    assert cited[0].sql_digest != cited[1].sql_digest
+
+
+def test_the_bare_sql_of_two_runs_with_different_sets_is_ambiguous() -> None:
+    runs = [_run({"a": {"contains": "x"}}), _run({"a": {"contains": "y"}})]
+    (cited,) = evidence.verify(_fenced(COUNT), runs)
+    assert not cited.verified and cited.reason == evidence._SQL_AMBIGUOUS
+    assert cited.sql_digest == "" and cited.doc_sets == []
+
+
+def test_the_bare_sql_of_one_run_verifies_with_that_run_s_digest() -> None:
+    run = _run({"a": {"contains": "x"}})
+    (cited,) = evidence.verify(_fenced(COUNT), [run])
+    assert cited.verified and cited.sql_digest == run.result["sql_digest"]
+    assert [s.name for s in cited.doc_sets] == ["a"]
+
+
+def test_the_bare_sql_of_runs_with_the_same_sets_verifies() -> None:
+    runs = [_run({"a": {"contains": "x"}}), _run({"a": {"contains": "x"}})]
+    (cited,) = evidence.verify(_fenced(COUNT), runs)
+    assert cited.verified and cited.sql_digest == runs[0].result["sql_digest"]
+
+
+def test_a_run_with_no_set_verifies_the_sql_it_sent() -> None:
+    sql = "SELECT count() FROM memory"
+    (cited,) = evidence.verify(_fenced(sql), [_run(None, sql)])
+    assert cited.verified and cited.sql_digest == text_digest(sql) and cited.doc_sets == []
+
+
+def _refused(sets: dict[str, dict[str, object]] | None) -> Receipt:
+    """An `insights.query` receipt of a call refused for a reply past its budget, whose
+    refusal names `limit` to narrow: it read nothing."""
+    result = {
+        "tool_error": "the reply needs more than its budget",
+        "reason": "reply_budget_too_small",
+    }
+    arguments = {"sql": COUNT, "limit": 1000, **({"doc_sets": sets} if sets else {})}
+    return Receipt("insights.query", arguments, result, "model_tool", 1)
+
+
+@pytest.mark.parametrize("sets", [None, {"a": {"contains": "x"}}])
+def test_the_bare_sql_of_a_refused_run_binds_the_retry_that_ran(
+    sets: dict[str, dict[str, object]] | None,
+) -> None:
+    retry = _run(sets)
+    (cited,) = evidence.verify(_fenced(COUNT), [_refused(sets), retry])
+    assert cited.verified and cited.sql_digest == retry.result["sql_digest"]
+    assert [s.name for s in cited.doc_sets] == sorted(sets or {})
+
+
+@pytest.mark.parametrize("sets", [None, {"a": {"contains": "x"}}])
+def test_the_bare_sql_of_a_lone_refused_run_is_unread(
+    sets: dict[str, dict[str, object]] | None,
+) -> None:
+    (cited,) = evidence.verify(_fenced(COUNT), [_refused(sets)])
+    assert not cited.verified and cited.reason == evidence._UNREAD
+    assert cited.sql_digest == "" and cited.doc_sets == []
+
+
+def test_a_statement_with_a_changed_literal_is_unread() -> None:
+    run = _run({"a": {"contains": "x"}})
+    changed = run.result["statement"].replace('"x"', '"z"')
+    (cited,) = evidence.verify(_fenced(changed), [run])
+    assert not cited.verified and cited.reason == evidence._UNREAD
+
+
+def test_a_statement_with_its_comment_lines_reordered_is_unread() -> None:
+    run = _run(
+        {"a": {"contains": "x"}, "b": {"tags": ["incident"]}},
+        "SELECT (SELECT count() FROM docs_a), (SELECT count() FROM docs_b)",
+    )
+    first, second, sql = run.result["statement"].split("\n")
+    assert first.startswith("-- doc_set a:") and second.startswith("-- doc_set b:")
+    (cited,) = evidence.verify(_fenced(f"{second}\n{first}\n{sql}"), [run])
+    assert not cited.verified and cited.reason == evidence._UNREAD

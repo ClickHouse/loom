@@ -1622,15 +1622,22 @@ def test_a_check_indexes_a_meeting_once_for_all_its_quotes(monkeypatch: pytest.M
 
 def test_only_a_found_quote_of_a_meeting_is_placed() -> None:
     """`_cited_span` records the stored address, revision and served link and date of a
-    found meeting quote, and nothing for a document that is no meeting or chat."""
-    from types import SimpleNamespace
+    found meeting quote, and nothing when the check passes no discussion kind."""
+    from server.knowledge.store.documents import DocumentRow
 
-    row = SimpleNamespace(
+    # a recording source's meeting
+    row = DocumentRow(
+        org="acme",
         namespace="team",
         source_uri="https://api.zoom.us/v2/meetings/abc/recordings",
-        revision=3,
+        doc_id="d",
         title="Weekly sync",
-        metadata='{"discussion_kind": "meeting", "source_link": "http://insecure", '
+        content=_MEETING,
+        version=1,
+        revision=3,
+        ingested_at=datetime.fromisoformat("2026-11-03T15:00:00"),
+        metadata='{"source_kind": "recording", "source_name": "weekly", '
+        '"ingested_format": "transcript", "source_link": "http://insecure", '
         '"source_modified_at": "2026-11-03T14:00:00+00:00"}',
     )
     answer = app._verdicts([_pending(0, "ship on Tuesday")], _MEETING, 3, place=True)[0]

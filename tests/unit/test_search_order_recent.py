@@ -34,6 +34,7 @@ from server.memory.app import rerank as rerank_mod
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.fusion_fake import DEFAULT_FUSION
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -152,7 +153,7 @@ async def test_a_reranker_and_span_narrowing_are_served_off_and_named(
     async def no_rerank(**_k: Any) -> Any:
         raise AssertionError("a search ordered by date called a reranker")
 
-    monkeypatch.setattr(rerank_mod, "rerank", no_rerank)
+    monkeypatch.setattr(rerank_mod, "rerank_outcome", no_rerank)
     _world(monkeypatch, [_page_row("new", 9), _page_row("old", 3)])
     out = await ks.handle_knowledge_search(
         _input(rerank="builtin:cohere", narrow_spans=True, coverage="full")
@@ -185,7 +186,7 @@ async def test_an_empty_rerank_and_the_default_narrow_spans_are_not_refused(
         raise AssertionError("a search ordered by date called a reranker")
 
     monkeypatch.setattr(settings, "knowledge_search_rerank_default", "builtin:openai")
-    monkeypatch.setattr(rerank_mod, "rerank", no_rerank)
+    monkeypatch.setattr(rerank_mod, "rerank_outcome", no_rerank)
     _world(monkeypatch, [_page_row("old", 3), _page_row("new", 9)][::-1])
     for fields in ({}, {"rerank": ""}, {"rerank": "none"}, {"narrow_spans": False}):
         out = await ks.handle_knowledge_search(_input(coverage="full", **fields))
@@ -506,6 +507,7 @@ async def test_the_mirrored_pass_orders_the_same_way(monkeypatch: pytest.MonkeyP
         legs=("recent",),
         fallback=pool,
         top_k=3,
+        fusion=DEFAULT_FUSION,
     )
     # The copy of `wharf` is shadowed by the ordinary document at that address.
     assert [(r.chunk.namespace, r.chunk.source_uri, r.mirrored) for r in ranked] == [

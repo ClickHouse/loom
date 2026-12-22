@@ -35,6 +35,11 @@ module ClickHouse
       CODE = "ANALYSIS_UNAVAILABLE"
     end
 
+    # `ANSWER_ALREADY_STARTED`: HTTP 409. An answer with this request's turn key is running (`detail.reason` `running`) or completed within the turn-key window (`completed`), on any replica; `detail.run_id` names that answer ('' when the…
+    class AnswerAlreadyStarted < Error
+      CODE = "ANSWER_ALREADY_STARTED"
+    end
+
     # `ARCHIVE_KIND_UNSUPPORTED`: Server code
     class ArchiveKindUnsupported < Error
       CODE = "ARCHIVE_KIND_UNSUPPORTED"
@@ -970,7 +975,7 @@ module ClickHouse
       CODE = "PASSWORD_LOGIN_SSO"
     end
 
-    # `PAST_TIME_UNSUPPORTED`: HTTP 422. 422 — the request carries a time field (`known_as_of`, `as_of`, `as_of_basis`) the op cannot honour, or combines one with an argument that only today's state answers.
+    # `PAST_TIME_UNSUPPORTED`: HTTP 422. 422 — a time field (`known_as_of`, `as_of`, `as_of_basis`) the op cannot honour, or one sent with an argument only today's state answers (`lines` or `chars` on a passages answer of `knowledge.get`).
     class PastTimeUnsupported < Error
       CODE = "PAST_TIME_UNSUPPORTED"
     end
@@ -1568,6 +1573,7 @@ module ClickHouse
       "ALREADY_REDIRECTED" => AlreadyRedirected,
       "AMBIGUOUS_KEY" => AmbiguousKey,
       "ANALYSIS_UNAVAILABLE" => AnalysisUnavailable,
+      "ANSWER_ALREADY_STARTED" => AnswerAlreadyStarted,
       "ARCHIVE_KIND_UNSUPPORTED" => ArchiveKindUnsupported,
       "ARCHIVE_TOO_LARGE" => ArchiveTooLarge,
       "ASSISTANT_SELF_CALL" => AssistantSelfCall,

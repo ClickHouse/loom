@@ -15,6 +15,7 @@ fixtures stand in for, and `REGISTRY_READS`, each with the consistency it is sen
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -23,18 +24,28 @@ from typing import Any
 
 import pytest
 
-from server.auth import alias_rows, aliases, authz, revocation, scim, scim_people
+from server.auth import alias_rows, aliases, authz, consent, revocation, scim, scim_people
 from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
+from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
-from server.core import ch, control_state, grant_cache, idempotency
+from server.core import ch, control_state, grant_cache, idempotency, lease_writes
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
-from server.erasure.store import census, speaker_code_rows
+from server.erasure.store import (
+    census,
+    hold_waits,
+    speaker_code_rows,
+    steps_living_documents,
+    steps_memory,
+    steps_pg,
+    steps_principals,
+)
 from server.erasure.store.org_deletions import Deletion
+from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification
@@ -65,6 +76,7 @@ from server.knowledge.store import (
     transcribed_audio,
 )
 from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
 
@@ -75,8 +87,15 @@ from server.live.domain import reduce as live_reduce
 from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
-from server.memory.app import decision_people_read, decision_versions_read
+from server.memory.app import (
+    decision_cascade_acts,
+    decision_people_read,
+    decision_purge,
+    decision_versions_read,
+)
 from server.memory.store import MemoryRow, entity_records, history
+from server.memory.store import decision_purge as decision_purge_store
+from server.memory.store import shared as shared_repo
 
 OFF = {"use_query_condition_cache": 0}
 # Kept before the unit suite's stand-in replaces it for every read of withheld sources.
@@ -343,6 +362,36 @@ async def _org_deletion_count(client: _SettingsRecorder) -> None:
     assert record.step == org_delete.CLOSE
 
 
+async def _catalog_walk(client: _SettingsRecorder) -> None:
+    """The walk of a held namespace's catalog, which a namespace erasure's step and its
+    census read beside a legal hold: one page of one original with no bytes row, so the
+    walk also reads the namespace's holds and the originals the held heads name."""
+    sha = "a" * 64
+
+    async def page(org: str, namespace: str, after: str, limit: int, root: str) -> list[Any]:
+        return [] if after else [steps_pg.CatalogRow(sha, "", False, datetime(2026, 1, 1))]
+
+    async def no_bytes_row(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        client._record(sql, settings)
+        return [{"sha": sha}] if sql == steps_memory._NO_BYTES_ROW else []
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(steps_pg, "catalog_page", page)
+        patch.setattr(client, "query_all", no_bytes_row)
+        walked = [
+            rows
+            async for _, rows in steps_memory.catalog_rows_without_bytes(
+                "acme",
+                ["held"],
+                ch=client,  # type: ignore[arg-type]
+            )
+        ]
+    assert [[row.sha for row in rows] for rows in walked] == [[sha]]
+    assert len(client.sent) == 3  # the bytes rows, the holds, the held heads' originals
+
+
 async def _provisioning_decision(client: _SettingsRecorder) -> None:
     """A name of a token of `acme` decided in `globex` on a cell that requires
     provisioning, as far as the link-time read, whose row refuses the token."""
@@ -364,7 +413,7 @@ async def _provisioning_decision(client: _SettingsRecorder) -> None:
         patch.setattr(client, "query_all", owners)
         patch.setattr(client, "query_one", one_row)
         patch.setattr(scim_people, "requires_provisioning", lambda: True)
-        patch.setattr(authz, "_remembered", unkept)
+        patch.setattr(authz, "remembered", unkept)
         assert await scim_people.refuses_subject("ada", org="globex", home="acme", issued_at=0)
     assert "loom.sso_links" in client.sent[-1][0]
 
@@ -385,6 +434,49 @@ async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
         patch.setattr(namespace_classification, "_cache", {})
         patch.setattr(namespace_classification, "_closed", {})
         await read()
+
+
+class _AddStopped(Exception):
+    pass
+
+
+async def _repo_add_registry_read(client: _SettingsRecorder) -> None:
+    """The registry read an add of a repository makes under its claim, whose snapshot decides
+    whether the repository is already indexed. The add is stopped at its next check."""
+
+    @asynccontextmanager
+    async def claim(org: str, namespace: str) -> AsyncIterator[None]:
+        yield
+
+    async def taken(org: str, namespace: str) -> bool:
+        raise _AddStopped
+
+    read = repo_registry.read_registry
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(repo_admin, "account_change", claim)
+        patch.setattr(repo_admin, "_namespace_taken", taken)
+        patch.setattr(repo_admin, "current_caller", lambda: ("ada", None))
+        patch.setattr(repo_admin.reg, "read_registry", lambda: read(client))
+        patch.setattr(repo_registry, "set_registry_repos", lambda *_: None)
+        patch.setattr(repo_registry, "_LOADED_AT", repo_registry._LOADED_AT)
+        patch.setattr(repo_registry.settings, "code_self_service_enabled", True)
+        patch.setattr(repo_registry.pg, "enabled", lambda: False)
+        patch.setattr(repo_admin.code_repos, "configured_repos", lambda: [])
+        with pytest.raises(_AddStopped):
+            await repo_admin._register(
+                org="acme",
+                namespace="code-x",
+                repo="o/x",
+                git_remote="https://github.com/o/x",
+                provider="github",
+                branch="main",
+                classification="standard",
+                join_policy="open",
+                github_token="",
+                path_prefixes=[],
+                exclude=[],
+                remote_head="abc",
+            )
 
 
 async def _withheld_sources(client: _SettingsRecorder) -> None:
@@ -432,8 +524,65 @@ async def _deleted_item_retraction(client: _SettingsRecorder) -> None:
     await item_links_write._retract("acme", "docs", [gone], item_links_write.EVERY_ASSERTER)
 
 
+async def _decision_purge_reads(client: _SettingsRecorder) -> None:
+    """The decision purge's reads: the rows derived from a decision a provider's terms
+    purge, the suggestions it deletes, a group's reads before its deletes (a busy fence
+    stops it there), what its mutations take, and its residue check."""
+    c: Any = client
+    await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
+    await decision_purge_store.suggestion_prints(
+        "acme", "team", ["note:a"], [("agent-x", "u1", "s1", "note:b")], ch=c
+    )
+    await decision_purge_store.mutations_due(
+        "acme", "team", {("agent-x", "u1", "s1", "note:a"): {"m1"}}, ch=c
+    )
+
+    @asynccontextmanager
+    async def busy(names: list[str], **_: Any) -> AsyncIterator[Any]:
+        raise lease_writes.FenceUnavailableError("busy", kind="busy")
+        yield
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(lease_writes, "fenced_many", busy)
+        group = await decision_purge._purge_group(
+            "acme",
+            "team",
+            ("agent-x", "u1", "s1"),
+            ["note:a"],
+            derived=True,
+            vectors="window",
+            due_by=None,
+        )
+    assert group == []
+    await decision_purge_store.residue("acme", "team", ["note:a"], {"note:a": {"m1"}}, ch=c)
+
+
+async def _derived_purge_reads(client: _SettingsRecorder) -> None:
+    """The reads that decide which rows a provider's terms purge with a decision and how:
+    the edges into its key, a derived decision's own terms marks, the edges a wait between
+    decisions is traced along, whether a promoted row is live to be demoted, and whether a
+    derived memory head is live to be tombstoned."""
+    acts = decision_cascade_acts
+    c: Any = client
+    await shared_repo.promotion_heads("acme", "team", ["note:s"], ch=c)
+    head: Any = SimpleNamespace(created_at=datetime(2026, 12, 1, tzinfo=UTC))
+    batch = acts.Batch(
+        "acme", "team", "p1", {"decision:k": head}, {}, lambda ref: True, {}, Counter()
+    )
+    due = datetime(2026, 12, 2, tzinfo=UTC)
+    assert await acts.purge_derived_of(
+        batch, ["decision:k"], cause="rolling_expired", due_by=due, purging=()
+    ) == {"decision:k"}
+    assert await acts._terms_marked(batch, ["decision:e"]) == set()
+    assert await acts._waiting_on(batch, {"decision:e"}, ["decision:k"]) == set()
+    row = ("acme", "team", "agent-x", "-", "-", "note:x")
+    assert await acts._leave_reads(batch, [row], {}, "rolling_expired") == ([row], set())
+
+
 # Each decision funnel, driven against the recording client.
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
+    "decision purge reads": _decision_purge_reads,
+    "derived purge reads": _derived_purge_reads,
     "erasure residue census": lambda c: census.residue_census(
         "acme",
         "user_id",
@@ -471,6 +620,31 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "hold release residue": _hold_release_residue,
+    "erasure catalog walk": _catalog_walk,
+    "erasure wait rows": lambda c: hold_waits.waiting_addresses(
+        "acme",
+        "00000000-0000-0000-0000-000000000001",
+        [("legal", "doc://held")],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A name rewrite after a completed erasure keeps the held heads this read answers.
+    "held documents naming a user": lambda c: steps_living_documents.held_documents_naming_before(
+        "acme",
+        ["ada"],
+        [("legal", "doc://held")],
+        before=datetime(2026, 1, 1),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # What a re-verify's count of the versions naming a user takes off: those at the
+    # addresses its name rewrite keeps.
+    "named versions at kept addresses": lambda c: steps_living_documents.count_document_people_at(
+        "acme",
+        ["ada"],
+        [("legal", "doc://held")],
+        before=datetime(2026, 1, 1),
+        held={},
+        ch=c,  # type: ignore[arg-type]
+    ),
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     # The grants a widening's confirm hashes.
     "namespace grants": lambda c: direct_roles.namespace_grants("acme", "team"),
@@ -486,8 +660,28 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme", ["ada", "ada@example.com"], c
     ),
     "org deletion count": _org_deletion_count,
+    "repository add registry read": _repo_add_registry_read,
     "provisioning decision": _provisioning_decision,
     "scim deactivation check": _scim_deactivation,
+    # A person's consent to a bot, by bot and person and by its whole key, the consents a
+    # disable revokes, and those an erasure revokes, the unended ones, before it deletes them.
+    "delegation consent": lambda c: consent.live("acme", "helpdesk", "ada"),
+    "delegation consent by key": lambda c: consent._by_key(
+        "acme", consent.ConsentKey("helpdesk", "ada", "c" * 32)
+    ),
+    "a bot's unended consents": lambda c: consent.unended("acme", "helpdesk"),
+    "erased user's consents": lambda c: steps_principals.matched_consents(
+        "acme",
+        CONSENT_PERSON,
+        {"spellings": ["ada"]},
+        unended=consent.UNENDED,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The consents a person lists, cut to their view, and the one a revoke names by its id.
+    "delegation consent listing": lambda c: consent.listing(
+        "acme", persons=["ada"], view=None, limit=10
+    ),
+    "delegation consent by id": lambda c: consent.by_id("acme", "c" * 32),
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),
@@ -546,6 +740,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "idempotency replay": lambda c: idempotency._stored("key-1"),
+    "turn key marker read": lambda c: idempotency.read_marker(
+        idempotency.Scope(key="key-1", org="acme", subject="alice")
+    ),
     "transcription quota read": lambda c: transcribed_audio.seconds_today(
         "acme",
         "docs",
@@ -587,6 +784,15 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "docs",
         "source:notes",
         ["kb://acme/notes.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "rolling source addresses past their age": lambda c: rolling_store.stale_addresses(
+        "acme",
+        "docs",
+        "source:notes",
+        stale_before=datetime(2026, 1, 1),
+        after="",
+        limit=10,
         ch=c,  # type: ignore[arg-type]
     ),
     "source revalidation page": lambda c: source_store.revalidation_page(

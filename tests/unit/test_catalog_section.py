@@ -1,6 +1,7 @@
 """The `catalog` section of `search.query`: how it ranks the index lines it reads, when it
-does not run, the index lines a namespace's cards give, and the hits it serves through
-the cards a reader is shown (`catalog.cards_for`, over the catalogue tests' faked stores)."""
+does not run, the index lines a namespace's cards give, the hits it serves through the
+cards a reader is shown (`catalog.cards_for`, over the catalogue tests' faked stores), how
+the caller's own reads of them reorder them, and how a parked card is served again."""
 
 from __future__ import annotations
 
@@ -15,10 +16,13 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import query_tag as query_tag_of
 from server.core.errors import EmbedTimeoutError
+from server.core.evidence import card_ref
 from server.knowledge.api.models_contract import DeclaredContract
 from server.knowledge.app import catalog, catalog_section, conformance
 from server.knowledge.app.catalog_section import RankedCard, exact_names, rank, terms
+from server.knowledge.domain import catalog_usage
 from server.knowledge.domain.catalog_card import (
     INDEX_LINE_MAX,
     card_uri,
@@ -43,6 +47,7 @@ from tests.unit.test_catalog_cards import (
     _ask,
     _clocks,
     _row,
+    _source,
     _waiting,
     _World,
 )
@@ -95,6 +100,60 @@ def test_a_card_scores_by_its_rank_of_similarity_and_of_shared_words() -> None:
     assert ranked[2].score == pytest.approx(1 / (k + 1))
 
 
+def _fixture_cards(pick: random.Random) -> list[RankedCard]:
+    """Fifty cards of a namespace: twenty sources, each with an item, and ten more items,
+    with a similarity and shared words drawn at random."""
+    sources = [f"src-{i:02d}" for i in range(20)]
+    cards = [
+        _card(name, sim=round(pick.uniform(0.3, 0.95), 3), lexical=pick.randint(0, 3))
+        for name in sources
+    ]
+    for i in range(30):
+        source = sources[i % 20]
+        item = f"channel:c{i:02d}"
+        cards.append(
+            _card(
+                f"{source}/{item}",
+                sim=round(pick.uniform(0.3, 0.95), 3),
+                lexical=pick.randint(0, 3),
+                card_type="item",
+                name=f"topic-{i:02d}",
+                item_key=item,
+            )
+        )
+    return cards
+
+
+def test_a_card_the_query_names_is_first_among_fifty_and_the_order_is_stable() -> None:
+    """Fails when a card the query names by its name or key is not the first of fifty
+    cards that all reach the floor, or when the same cards rank in another order."""
+    pick = random.Random(5)
+    cards = _fixture_cards(pick)
+    for named in cards:
+        marked = [replace(c, exact=c is named) for c in cards]
+        assert rank(marked, min_similarity=0.3)[0].card_key == named.card_key
+        assert exact_names(named.card_key)[0] == named.card_key
+        if named.card_type == "source":  # a word of a longer query names a source alone
+            assert named.name in exact_names(f"where is {named.name}")[1]
+    first = rank(cards, min_similarity=0.3)
+    for _ in range(20):
+        assert rank(pick.sample(cards, len(cards)), min_similarity=0.3) == first
+
+
+def test_a_hit_says_how_it_matched_and_its_ref_names_its_card() -> None:
+    named = _card("named", sim=0.1, exact=True, lexical=2)
+    assert named.matched_by == ["key"]
+    assert _card("near", sim=0.8, lexical=1).matched_by == ["words", "meaning"]
+    assert _card("near", sim=0.8).matched_by == ["meaning"]
+    refs = {
+        _card("a", sim=0.5).ref,
+        _card("a", sim=0.9, lexical=3).ref,
+    }
+    assert len(refs) == 1 and next(iter(refs)).startswith("card:")
+    assert _card("a", sim=0.5, namespace="other").ref not in refs
+    assert _card("a", sim=0.5, card_type="item").ref not in refs
+
+
 def test_a_query_names_itself_and_each_of_its_words() -> None:
     assert exact_names("The  zq-Ledger-7f3a?") == (
         "the zq-ledger-7f3a?",
@@ -136,6 +195,55 @@ def test_a_request_the_cards_cannot_answer_skips_the_section(
 
 def test_a_plain_question_runs_the_section() -> None:
     assert catalog_section.CatalogSection().applies(_plan()) is None
+
+
+def test_a_listing_and_an_order_by_date_skip_the_section() -> None:
+    """Fails when the section runs for a query with no word or one ordered by date: it
+    ranks by relevance alone."""
+    section = catalog_section.CatalogSection()
+    listing = section.applies(replace(_plan(), query="   ", listing=True))
+    recent = section.applies(replace(_plan(), order="recent"))
+    assert listing is not None and (listing.state, listing.reason) == ("skipped", "no_query")
+    assert recent is not None and (recent.state, recent.reason) == ("skipped", "order_recent")
+
+
+def _source_scope(*srcs: Any) -> Any:
+    """The scope `build_plan` resolves under a source filter that selects `srcs`, all kept
+    in NS."""
+    from server.knowledge.app.knowledge_search import SearchScope
+    from server.knowledge.app.source_filter import SourceSelection
+
+    return SearchScope((NS,), (), SourceSelection.of(srcs))
+
+
+async def test_a_source_filter_reads_the_selected_sources_lines_alone(
+    world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `sources` or `kinds` skip the section, when the section reads a line of
+    a source they do not select, or when it resolves the scope again instead of reading
+    the one the plan resolved under them, which holds the namespaces of the selected
+    sources alone: a second fan-out and source read per search."""
+    from server.knowledge.app import knowledge_search
+
+    monkeypatch.setattr(catalog_section, "bounded_embed", _embedded)
+    index.on("similarity", [])
+    _lines_held(index, {NS: 2})
+
+    async def resolve_scope(*_args: Any, **_kw: Any) -> Any:
+        raise AssertionError("the scope the plan resolved is resolved again")
+
+    monkeypatch.setattr(knowledge_search, "resolve_scope", resolve_scope)
+    plan = replace(_plan(sources=["chat"]), source_scope=_source_scope(SHARED))
+    assert catalog_section.CatalogSection().applies(plan) is None
+    result = await catalog_section.CatalogSection().run(plan)
+    assert result.leg.state == "searched"
+    [read] = index.statements("similarity")
+    assert read.params["sources"] == [SHARED.source_id] and read.params["ns"] == [NS]
+    assert "source_id IN {sources:Array(String)}" in read.sql
+    # A selection of no source reads no line.
+    plan = replace(plan, source_scope=_source_scope())
+    assert (await catalog_section.CatalogSection().run(plan)).value == {"results": []}
+    assert len(index.statements("similarity")) == 1
 
 
 def test_a_line_is_short_and_holds_no_figure_its_inputs_do_not() -> None:
@@ -608,12 +716,16 @@ async def test_a_hit_carries_its_cards_text_and_the_call_that_fetches_it(
         "description": "Billing questions.",
         "mode": item["mode"],
         "state": item["state"],
+        "source_uri": card_uri(NS, "chat"),
+        "ref": card_ref(NS, "item", "chat/channel:b"),
+        "matched_by": ["meaning"],
         "evidence": "discovery",
         "next": fetch,
     }
     assert item["mode"] is not None
     assert (source["type"], source["description"]) == ("source", "Support chat.")
-    assert source["next"] == fetch
+    assert source["next"] == fetch and source["source_uri"] == card_uri(NS, "chat")
+    assert source["ref"] == card_ref(NS, "source", "chat") != item["ref"]
     [read] = index.statements("similarity")
     assert read.params["floor"] == pytest.approx(0.30) and read.params["q"] == [1.0, 0.0]
 
@@ -677,3 +789,246 @@ async def test_a_line_of_a_card_gone_since_is_not_served(
         ),
     )
     assert (await catalog_section.search(ORG, [NS], "retired", top_k=5))[0] == []
+
+
+def _two_sources(index: RecordingCH, *, chat_exact: bool = False) -> None:
+    """Two source cards the query means: `chat` ranked first, `private` second."""
+    index.on(
+        "similarity",
+        _rows(
+            {
+                "card_type": "source",
+                "card_key": "chat",
+                "name": "chat",
+                "similarity": 0.9,
+                "exact": chat_exact,
+            },
+            {
+                "card_type": "source",
+                "card_key": "private",
+                "name": "private",
+                "similarity": 0.85,
+                "exact": False,
+            },
+        ),
+    )
+
+
+class _Reads:
+    """`read_receipts.card_reads` stood in: the cards each call asks for, with the query
+    tag it ran under, answered with `reads` or by raising `fails`."""
+
+    def __init__(self, reads: dict[Any, int], fails: Exception | None = None) -> None:
+        self.reads, self.fails = reads, fails
+        self.asked: list[list[Any]] = []
+        self.tags: list[str] = []
+
+    async def __call__(self, org: str, cards: Any, *, days: int) -> dict[Any, int]:
+        from server.core.ch import current_query_tag
+
+        assert (org, days) == (ORG, 30)
+        self.asked.append(list(cards))
+        self.tags.append(current_query_tag())
+        if self.fails is not None:
+            raise self.fails
+        return self.reads
+
+
+@pytest.fixture
+def embedded(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def vector(*_args: Any) -> list[float]:
+        return [1.0]
+
+    monkeypatch.setattr(catalog_section, "bounded_embed", vector)
+
+
+def _usage(monkeypatch: pytest.MonkeyPatch, reads: _Reads, weight: float) -> None:
+    """The prior at `weight`, with receipts on and the reads `reads` answers."""
+    from server.memory.app import read_receipts
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "search_catalog_usage_prior_weight", weight)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    monkeypatch.setattr(read_receipts, "card_reads", reads)
+
+
+@pytest.mark.usefixtures("world", "embedded")
+async def test_with_no_weight_the_cards_reads_are_not_asked(
+    index: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads = _Reads({(NS, "source:private"): 9})
+    _usage(monkeypatch, reads, 0.0)
+    _two_sources(index)
+    hits, _ = await catalog_section.search(ORG, [NS], "chat", top_k=5)
+    assert [h.name for h in hits] == ["chat", "private"] and reads.asked == []
+
+
+@pytest.mark.usefixtures("world", "embedded")
+async def test_the_callers_reads_lift_a_shown_card_from_past_top_k(
+    index: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the reads of a card shown past `top_k` do not lift it into the answer,
+    when the cards asked for are not those shown, or when the read runs under no tag of
+    its own."""
+    reads = _Reads({(NS, "source:private"): 3})
+    _usage(monkeypatch, reads, 0.06)
+    _two_sources(index)
+    with query_tag_of("search.query"):
+        hits, failed = await catalog_section.search(ORG, [NS], "chat", top_k=1)
+    assert ([h.name for h in hits], failed) == (["private"], None)
+    assert reads.asked == [[(NS, "source:chat"), (NS, "source:private")]]
+    assert reads.tags == ["search.query search.catalog.usage"]
+
+
+@pytest.mark.usefixtures("embedded")
+async def test_a_card_the_query_names_leaves_the_prior_its_first_twenty_cards(
+    world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a card the query names exactly takes a place among the cards the prior
+    can move, so the twentieth card after it is not asked for and can never rise."""
+    others = [f"s{i:02}" for i in range(catalog_usage.PRIOR_TOP)]
+    world.sources[NS] = [*world.sources[NS], *map(_source, others)]
+    meant = (
+        {"card_type": "source", "card_key": n, "name": n, "similarity": 0.9 - i / 1000}
+        for i, n in enumerate(others)
+    )
+    named = {"card_type": "source", "card_key": "chat", "name": "chat", "similarity": 0.99}
+    index.on("similarity", _rows(named, *({**row, "exact": False} for row in meant)))
+    reads = _Reads({(NS, f"source:{others[-1]}"): 4})
+    _usage(monkeypatch, reads, 0.06)
+    hits, _ = await catalog_section.search(ORG, [NS], "chat", top_k=5)
+    assert reads.asked == [[(NS, f"source:{n}") for n in others]]
+    assert [h.name for h in hits] == ["chat", *others[:4]]
+
+
+@pytest.mark.usefixtures("embedded")
+async def test_a_card_or_item_the_reader_is_not_shown_is_neither_asked_for_nor_served(
+    world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the usage read names a card of a namespace the caller reads that it is
+    not shown, one its source list no longer holds or an item its access list hides, or
+    when a hit names one, however often the caller read it."""
+    world.cards[("private", PRIVATE.source_id)] = {"item_descriptions": {"channel:p": "Plans."}}
+    reads = _Reads({(NS, "source:retired"): 9, (NS, "source:private"): 9})
+    _usage(monkeypatch, reads, 0.06)
+    hidden_item = {"card_type": "item", "card_key": "private/channel:p", "item_key": "channel:p"}
+    rows = (
+        {"card_type": "source", "card_key": "retired", "name": "retired", "similarity": 0.95},
+        {**hidden_item, "name": "plans", "similarity": 0.9},
+        {"card_type": "source", "card_key": "chat", "name": "chat", "similarity": 0.8},
+    )
+    index.on("similarity", _rows(*({**row, "exact": False} for row in rows)))
+    hits, _ = await catalog_section.search(ORG, [NS], "plans", top_k=5)
+    assert [h.name for h in hits] == ["chat"]
+    assert reads.asked == [[(NS, "source:chat")]]
+
+
+@pytest.mark.parametrize("unreadable", ["receipts_off", "delegated"])
+@pytest.mark.usefixtures("world", "embedded")
+async def test_a_request_whose_own_reads_cannot_be_read_asks_none_and_shows_top_k(
+    index: RecordingCH, monkeypatch: pytest.MonkeyPatch, unreadable: str
+) -> None:
+    """Fails when a request whose own card reads cannot be read asks for them, or is
+    shown more cards than `top_k` for a prior that cannot move them."""
+    from server.auth import context as auth_context
+    from server.settings import settings
+    from tests.unit.test_catalog_cards import AUTH
+
+    reads = _Reads({(NS, "source:private"): 3})
+    _usage(monkeypatch, reads, 0.06)
+    if unreadable == "receipts_off":
+        monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    else:
+        monkeypatch.setattr(auth_context, "current_auth", lambda: replace(AUTH, creator="root"))
+    limits: list[int] = []
+    served = catalog_section._served
+
+    async def counted(org: str, ranked: Any, limit: int) -> Any:
+        limits.append(limit)
+        return await served(org, ranked, limit)
+
+    monkeypatch.setattr(catalog_section, "_served", counted)
+    _two_sources(index)
+    hits, _ = await catalog_section.search(ORG, [NS], "chat", top_k=1)
+    assert ([h.name for h in hits], reads.asked, limits) == (["chat"], [], [1])
+
+
+@pytest.mark.usefixtures("world", "embedded")
+async def test_a_card_the_query_names_stays_first_whatever_the_reads(
+    index: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads = _Reads({(NS, "source:private"): 50})
+    _usage(monkeypatch, reads, 0.06)
+    _two_sources(index, chat_exact=True)
+    hits, _ = await catalog_section.search(ORG, [NS], "chat", top_k=5)
+    assert [h.name for h in hits] == ["chat", "private"]
+    assert reads.asked == [[(NS, "source:private")]]  # the named card is not moved
+
+
+@pytest.mark.usefixtures("world", "embedded")
+async def test_an_unread_usage_serves_the_order_without_it_and_says_so(
+    index: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.observability import degradations
+
+    _usage(monkeypatch, _Reads({}, fails=ConnectionError("down")), 0.06)
+    _two_sources(index)
+    with degradations.scoped() as notes:
+        hits, failed = await catalog_section.search(ORG, [NS], "chat", top_k=1)
+    assert ([h.name for h in hits], failed) == (["chat"], None)
+    assert any("search.query: catalog_usage_unread" in str(n) for n in notes)
+
+
+@pytest.mark.usefixtures("world", "embedded")
+async def test_an_excluded_card_ref_is_left_out(index: RecordingCH) -> None:
+    _two_sources(index)
+    hits, _ = await catalog_section.search(
+        ORG, [NS], "chat", top_k=5, seen=frozenset({card_ref(NS, "source", "chat")})
+    )
+    assert [h.name for h in hits] == ["private"]
+
+
+@pytest.mark.usefixtures("world", "embedded")
+async def test_a_shown_card_is_noted_and_its_parked_ref_serves_it_again(
+    index: RecordingCH,
+) -> None:
+    """Fails when a shown hit is not noted as its card in a bound ref book, or when its
+    parked ref does not serve the hit as the reader is shown it now, as it matched: a
+    card gone, of a namespace the caller no longer reads or malformed counts as failed."""
+    from server.memory.app.loom_search import parked
+
+    index.on(
+        "similarity",
+        _rows(
+            {
+                "card_type": "item",
+                "card_key": "chat/channel:b",
+                "name": "beta",
+                "item_key": "channel:b",
+                "similarity": 0.8,
+                "exact": False,
+                "lexical": 1,
+            },
+        ),
+    )
+    with parked.ref_book() as book:
+        [hit], _ = await catalog_section.search(ORG, [NS], "beta", top_k=5)
+    ref = book.notes[("catalog", hit.ref)]
+    assert ref == parked.catalog_ref(NS, "item", "chat/channel:b", "channel:b")
+    stored = {**ref, "matched_by": hit.matched_by}
+    gone = parked.catalog_ref(NS, "item", "chat/channel:zz", "channel:zz")
+    served, failed = await catalog_section.serve_parked(
+        ORG,
+        {NS},
+        [
+            (0, stored),
+            (1, gone),
+            (2, {**stored, "ns": "finance"}),
+            (3, {**stored, "card": ["later", "x", ""]}),
+            (4, {**stored, "card": "chat"}),
+        ],
+    )
+    assert served == [(0, hit.model_dump())] and failed == 4
+    assert hit.matched_by == ["words", "meaning"]
+    served, failed = await catalog_section.serve_parked(ORG, {"finance"}, [(0, stored)])
+    assert (served, failed) == ([], 1)

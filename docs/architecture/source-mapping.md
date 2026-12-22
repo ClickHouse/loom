@@ -354,7 +354,11 @@ in any case and the rest starts with what the pattern holds before `{id}` and en
 what it holds after. The link's fragment is dropped, and so is its query when the
 pattern has no `?`. When `{id}` follows the host directly, the id is the link's path and
 query. `source_worker/tests/fixtures/link_pattern_cases.json` holds the cases every copy
-of these rules is held to.
+of these rules is held to, the worker's and the server's. The harness checks a declared
+pattern on the spec's recorded fixtures, and the server resolves a link through it only
+once that check passed under the assigned digest
+([the link pattern](source-contract.md#the-link-pattern)). A reader profile declares one
+in the same key.
 
 ## Dates and authors
 

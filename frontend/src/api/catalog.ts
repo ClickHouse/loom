@@ -103,6 +103,29 @@ export interface QualificationView {
   requalify: boolean;
 }
 
+/** The link template a spec declares, with one `{id}`, and whether its check on the
+ *  spec's recorded fixtures passed; a link resolves through it only then. */
+export interface LinkPatternView {
+  pattern: string;
+  proven: boolean;
+  proven_at: string | null;
+  /** Why the check failed, its rule and fixture file, to a namespace admin; "" otherwise. */
+  reason: string;
+}
+
+/** A revision of a worker source's spec a namespace admin asked to qualify, to a namespace
+ *  admin: its words, link pattern and report, and whether an approval would pass now. */
+export interface RevisionView {
+  spec_digest: string;
+  requested_at: string;
+  words: Record<string, WordView>;
+  link_pattern: LinkPatternView | null;
+  qualification: QualificationView | null;
+  approvable: boolean;
+  /** `revision_unqualified`, `link_pattern_failed` or `rung_unproven`; "" when approvable. */
+  refusal: string;
+}
+
 /** A source's contract: its words, bounds, terms, each data set's mode and what reads do
  *  once its deletion clock is past its bound. */
 export interface ContractView {
@@ -119,6 +142,9 @@ export interface ContractView {
   qualification: QualificationView | null;
   /** When a namespace admin asked for a qualification no turn has reported on yet. */
   qualify_requested_at: string | null;
+  link_pattern: LinkPatternView | null;
+  /** The revision of the spec that waits for approval, to a namespace admin. */
+  revision: RevisionView | null;
 }
 
 export interface CatalogItem {
@@ -149,17 +175,34 @@ export interface PendingItem {
   age_s: number | null;
 }
 
-/** One example's last run: `ok`, `no_hit` (it found nothing) or `unknown`. */
+/** One example's last run: `ok`, `no_hit` (it failed, `reason` saying why) or `unknown`.
+ *  `card_rank` is the card's place among the catalogue hits for its question: 0 past the
+ *  first ten, null when that search did not rank every card. */
 export interface ExampleResult {
   example: number;
   outcome: string;
   reason: string;
+  card_rank: number | null;
 }
 
 export interface ProbeView {
   ran_at: string;
   failing: boolean;
   examples: ExampleResult[];
+  hit_at_1: number | null;
+}
+
+/** The read that answers an example's question: an op and its arguments. */
+export interface ExpectedCall {
+  op: string;
+  arguments: Record<string, unknown>;
+}
+
+/** What an example's answer must show. */
+export interface ExpectedProperty {
+  min_hits: number;
+  from_source: boolean;
+  contains: string | null;
 }
 
 /** A question the source answers, which the catalogue runs as a plain reader. */
@@ -167,6 +210,8 @@ export interface CardExample {
   query: string;
   tags: string[];
   fields: string[];
+  expected_call: ExpectedCall | null;
+  expected_property: ExpectedProperty | null;
 }
 
 /** A card's archive: `archived` from `archived_on` on, `current` before it; `preferred`

@@ -209,8 +209,10 @@ operator entry keeps the directories its configuration names.
   whatever `LOOM_GIT_HISTORY` says: a pass that cloned its mirror publishes the bound of
   what it indexed, and a host without the directory starts no git and leaves the row to
   a pass on a host that has it.
-- **An entry indexed by another Loom instance** (`indexer: "external"` on an entry of
-  `LOOM_CODE_REPOS_JSON`, `repos.externally_indexed`) has no mirror on any host. For it
+- **An entry indexed by another Loom instance** (an entry whose `indexer` is `external`,
+  configured in `LOOM_CODE_REPOS_JSON` or added with
+  [`code.repo.add`](../features/code-index/repositories.md#an-index-another-loom-instance-builds);
+  `repos.externally_indexed`) has no mirror on any host. For it
   the gate answers `no_git_mirror: <entry> is indexed by another Loom instance` before it
   reads `LOOM_GIT_HISTORY` or the disk, so a directory left at its `git_dir` serves no
   read, and `present_dir` and `dir_on_disk` answer that there is none. No loop names its
@@ -949,8 +951,8 @@ has still to retire from the live file rows, so whatever a round that fails has 
 the next pass or the next complete snapshot finds.
 
 What a batch is checked against is its header and the entry's state, never the build or
-the extractor of the process that applies it, so two processes of any builds decide a
-batch alike. The header must be in a format this build reads and fit the entry's shape. A
+the extractor of the process that applies it, so two processes that derive one registry
+key for the entry decide a batch alike. The header must be in a format this build reads and fit the entry's shape. A
 delta applies only on the commit it follows, while no other shipment is half applied, and
 at the extractor stamps (combined, per stage and per language family) and the row-shaping
 settings the entry records, with no heal of this deployment's recorded over them. A
@@ -2242,10 +2244,15 @@ those children alone. Every print but the text writes the definition's own name 
 definition renamed with no other edit keeps them. Where whitespace beside punctuation is
 layout (SQL, proto, Thrift, Prisma, FlatBuffers, GraphQL, C#, Kotlin, PHP, Jsonnet, HCL)
 every print but the text drops it outside strings, so `id : ID!` prints as `id:ID!`, and
-keeps a space between two operator characters (`i++ + j` is not `i + ++j`). A string ends
-at its line, so the text of a heredoc (PHP, HCL), a Jsonnet `|||` block, a SQL `$$` body
-and the lines of a multi-line string after its first lose the spaces too. Ruby, the
-shell, Swift, Scala, YAML and markup keep them, as a space there can separate arguments
+keeps a space between two operator characters that can join one operator (`i++ + j` is not
+`i + ++j`): not one after `=`, `<`, `>`, `*` or `/` before a sign, so `x = -1` prints as
+`x=-1`. PostgreSQL joins a sign to an operator that holds one of `~`, `!`, `@`, `#`, `%`,
+`^`, `&`, `|`, `?` or a backtick (such as `!=`, `@>` or `~=`), into one operator it has not
+got, so a statement edited between `!= -1` and `!=-1` reads unchanged, and so does HCL's
+`<<-EOT` heredoc opener edited to `<< -EOT`. A string ends at its line, so the text of a
+heredoc (PHP, HCL), a Jsonnet `|||` block, a SQL `$$` body and the lines of a multi-line
+string after its first lose the spaces too. Ruby, the shell, Swift, Scala, YAML and markup
+keep them, as a space there can separate arguments
 or tokens (`empty_? : Boolean` is not `empty_?: Boolean` in Scala). A head
 runs from the definition's first line through the attribute and annotation lines before
 the line naming it (`[HttpGet]`, `@Throws(...)`), on through the lines a parameter list
@@ -2677,6 +2684,7 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
   [freshness](../features/code-index/freshness.md),
   [history and PRs](../features/code-index/history-and-prs.md).
 - [Repositories with several branches](repository-branches.md) (shared chunk storage, the trunk and repository memories).
+- [Branch inheritance](branch-inheritance.md) (who reads a branch through its trunk).
 - [Code index operations](../operations/code-index-operations.md).
 - [Adding language support](../development/adding-language-support.md).
 - [ClickHouse](clickhouse.md), [operations reference](../reference/operations.md#code).

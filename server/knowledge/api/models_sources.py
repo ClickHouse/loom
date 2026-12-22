@@ -72,7 +72,7 @@ from server.knowledge.domain.sources import (
 )
 from server.operations.arguments import PerItemInput
 from server.operations.base import CREDENTIAL
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 # A pasted link is short; anything longer is no link to a folder or a page.
 MAX_LINK_CHARS = 2048  # not a setting: the wire's bound on one link
@@ -697,9 +697,10 @@ class KnowledgeSourceProbe(BaseModel):
 
     # Documents the source lists now: the first page, 1000 at most, of the folders, of
     # each shared drive and of each filter, and each file item (gdrive); at most 1000
-    # (recording); each project's first page (linear); the listed pages and the first
-    # 100 pages of each of up to three databases (notion); slack: 0 (a probe reads no
-    # message).
+    # (recording; for a recording source read by scope, the meetings of the newest month
+    # of the first person it reads, never the whole scope: `users` says how many people it
+    # reads); each project's first page (linear); the listed pages and the first 100 pages
+    # of each of up to three databases (notion); slack: 0 (a probe reads no message).
     documents: int = 0
     # True when more documents match than were listed, so `documents` is a lower bound.
     more: bool = False
@@ -721,6 +722,9 @@ class KnowledgeSourceProbe(BaseModel):
     # With `participants` `unavailable`: the scope the token lacks (Slack: the first of
     # the two).
     missing_scope: str = ""
+    # Recording source read by scope: the people whose meetings it reads, exclusions
+    # removed; null otherwise.
+    users: int | None = None
 
 
 class KnowledgeSourceFollow(BaseModel):
@@ -942,6 +946,72 @@ class KnowledgeSourceSync(BaseModel):
         description="Drive only: the copies fetched and derived again before their rolling "
         "window ended, since the source began rolling; each is embedded again and "
         "charged as any sync write.",
+    )
+    max_derived_age_s: int = Field(
+        default=0,
+        description="Only for a shared Drive source whose copies are in its namespace: the "
+        "age in seconds of the oldest copy within its window, as the governance pass last "
+        "read it; a copy derived before the source began rolling is not counted. 0 with "
+        "none, for a source that is not rolling, and for every other source, whose overdue "
+        "age only the governance pass's WARNING log line names.",
+    )
+    purged_unrederived: int = Field(
+        default=0,
+        description="Only for a shared Drive source whose copies are in its namespace, 0 "
+        "for every other: the live copies removed at their window's end, a day before it, "
+        "because none was derived again in time, since the source began rolling; the next "
+        "sync that reaches the file writes it again, except in strict mode, which waits "
+        "for the file to change.",
+    )
+    window_phase: Literal["backfill", "full", "incremental"] | None = Field(
+        default=None,
+        description="Recording source read by scope: backfill while its first full listing "
+        "runs (none has completed since it was added or its config changed), full while a "
+        "later one lists its last backfill_days again, incremental while it keeps up with "
+        "new meetings. Null for every other source.",
+    )
+    days_listed: int | None = Field(
+        default=None,
+        description="Recording source read by scope: days of the current listing whose "
+        "windows are listed for every user. Null for every other source.",
+    )
+    days_total: int | None = Field(
+        default=None,
+        description="Recording source read by scope: days the current listing covers, its "
+        "backfill_days in a full listing, the incremental window's days otherwise. Null for "
+        "every other source.",
+    )
+    users_walked: int | None = Field(
+        default=None,
+        description="Recording source read by scope: users whose listing of the window being "
+        "walked is done. Null for every other source.",
+    )
+    users_total: int | None = Field(
+        default=None,
+        description="Recording source read by scope: users the walk reads, exclusions "
+        "removed. Null for every other source.",
+    )
+    window_end: str | None = Field(
+        default=None,
+        description="Recording source read by scope: the newest day of the window being "
+        "walked, ISO. Null for every other source.",
+    )
+    window_advanced_at: str | None = Field(
+        default=None,
+        description="Recording source read by scope: when the last user's window was listed "
+        "to its end, ISO UTC. Null for every other source.",
+    )
+    page_token_expired: int | None = Field(
+        default=None,
+        description="Recording source read by scope: windows the last sync pass walked again "
+        "from their first page because the store refused a page token. Null for every other "
+        "source.",
+    )
+    users_not_found: int | None = Field(
+        default=None,
+        description="Recording source read by scope: users the store answered not found for "
+        "since the current full listing began; not asked again until the next one, and "
+        "their copies stay. Null for every other source.",
     )
     # Files the sync pass's listing returned (every file on a full listing, else those
     # changed since the last complete one).
@@ -1530,7 +1600,7 @@ class KnowledgeSourceEntry(BaseModel):
         return omit_none(handler(self), _ADMIN_FIELDS)
 
 
-class KnowledgeSourceListInput(ReplyChars, PerItemInput):
+class KnowledgeSourceListInput(ReplyResume, PerItemInput):
     """A namespace's document sources, each with its sync state and who reads its copies.
     Any reader of the namespace may list them; the credential is never returned."""
 
@@ -1694,7 +1764,12 @@ class KnowledgeSourceAddInput(PerItemInput):
         "pptx, docx, sheets, xlsx, md, txt, csv, html] (default docs, slides, pdf, pptx)}; "
         "linear: {project_ids: [1-20 project ids, "
         "UUIDs]}; notion: {page_ids: [...], database_ids: [...]} (1-20 ids in all); "
-        "recording (config only): {provider: zoom, ids: [1-20 meeting ids]}.",
+        "recording (config only): {provider: zoom, scope: ids|users (default ids), ids: [1-20 "
+        "meeting ids] (ids scope), users: [1-500 store user ids or emails] (users scope), "
+        "exclude_users: [up to 500] (users scope), backfill_days: 1-3650 (users scope, "
+        "default 30), participants_notified: true once the notice in detail.notice was given "
+        "to the people whose meetings it reads (never stored)}; every recording option goes "
+        "in config, none in kind_options.",
     )
     include: list[str] | None = Field(
         None,
@@ -1832,9 +1907,12 @@ class KnowledgeSourceAddOutput(BaseModel):
     backfill_days: int | None = None
     notice: str = Field(
         default="",
-        description="slack only: the notice to post in each channel before members_notified is "
-        "sent: what Loom reads, who can see it, how long it is kept and how to exclude a "
-        "thread. '' for other kinds, and when it could not be built.",
+        description="The notice to give before members_notified (slack) or "
+        "participants_notified (recording read by scope) is sent: for slack, posted in each "
+        "channel, it says what Loom reads, who can see it, how long it is kept and how to "
+        "exclude a thread; for a recording source, it goes to the people whose meetings it "
+        "reads; '' for other kinds and an id-list recording source, and when it could not be "
+        "built.",
     )
     recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
     card: SourceCardSummary | None = Field(default=None, description=_CARD_ADDED)
@@ -1922,6 +2000,11 @@ class KnowledgeSourceUpdateInput(PerItemInput):
         description="gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, "
         "sheets, xlsx, md, txt, csv, html, replacing the stored ones; default unchanged.",
         fail_fast=True,
+    )
+    config: dict[str, Any] | None = Field(
+        default=None,
+        description="Recording only: the whole config, replacing the stored one and checked "
+        "as on add; default unchanged.",
     )
     mine_decisions: bool | None = Field(
         None,
@@ -2106,8 +2189,9 @@ class KnowledgeSourceUpdateOutput(BaseModel):
     # shorter, which counts back from today, not from a channel's read_from; each
     # channel's read_floor is the day it reads back to. None for other kinds.
     read_floor_days: int | None = None
-    # Slack only: the notice to post in each channel as it reads after the update, so a
-    # client can tell when it changed; '' for other kinds, and when it could not be built.
+    # The notice as it reads after the update, so a client can tell when it changed: the
+    # one a slack source posts in each channel, or the one a recording source's widened
+    # scope needs, as add answers it; '' otherwise, and when it could not be built.
     notice: str = ""
     optout_reaction: str | None = Field(
         default=None,
@@ -2128,7 +2212,7 @@ class KnowledgeSourceUpdateOutput(BaseModel):
     )
 
 
-class KnowledgeSourceParseLinksInput(ReplyChars):
+class KnowledgeSourceParseLinksInput(ReplyResume):
     """Read pasted links as a source's items, with no request to any store and
     nothing written: each link answers its kind and item, or why it is unreadable.
     Any reader of the namespace may."""
@@ -2157,7 +2241,7 @@ class KnowledgeSourceParseLinksOutput(BaseModel):
     links: list[KnowledgeSourceParsedLink] = Field(default_factory=list)
 
 
-class KnowledgeSourceInspectInput(ReplyChars, PerItemInput):
+class KnowledgeSourceInspectInput(ReplyResume, PerItemInput):
     """One document source: its items, sync state, documents and who reads its copies.
     The documents are the 200 most recently ingested. Any reader of the namespace may;
     the credential is never returned."""
@@ -2494,8 +2578,10 @@ class KnowledgeSourceCheckOutput(BaseModel):
     reachable: bool = True
     # Documents the source lists now: the first page, 1000 at most, of the folders, of
     # each shared drive and of each filter, and each file item (gdrive); at most 1000
-    # (recording); each project's first page (linear); the listed pages and the first
-    # 100 pages of each of up to three databases (notion).
+    # (recording; for a recording source read by scope, the meetings of the newest month
+    # of the first person it reads, never the whole scope: `users` says how many people it
+    # reads); each project's first page (linear); the listed pages and the first 100 pages
+    # of each of up to three databases (notion).
     documents: int = 0
     # True when more documents match than were listed, so `documents` is a lower bound.
     more: bool = False
@@ -2507,7 +2593,8 @@ class KnowledgeSourceCheckOutput(BaseModel):
     # True when the source holds more items than were checked.
     sampled: bool = False
     # One line: what was found, or why it failed; for slack how many channels are readable
-    # and why the others are not, in words.
+    # and why the others are not, and for a recording source read by scope how many people
+    # it reads, in words.
     summary: str = ""
     # When the probe ran, ISO UTC.
     checked_at: str = ""
@@ -2521,6 +2608,9 @@ class KnowledgeSourceCheckOutput(BaseModel):
     # With `participants` `unavailable`: the scope the token lacks (Slack: the first of
     # the two).
     missing_scope: str = ""
+    # Recording source read by scope: the people whose meetings it reads, exclusions
+    # removed; null otherwise.
+    users: int | None = None
 
 
 class KnowledgeSourceRotateInput(PerItemInput):
@@ -2686,7 +2776,11 @@ class KnowledgeSourceSyncNowInput(BaseModel):
     (`contract.qualify_requested_at`) until that turn's report lands. It goes alone:
     BAD_CONFIG with `reason` `qualify_alone` beside `full` or `accept_absent`, and
     `qualify_not_applicable` for any other source, whose words its release proves or
-    which no qualification turn reaches."""
+    which no qualification turn reaches. With `profile_digest` it asks to qualify a
+    revision of the spec mounted beside the assigned one instead (`contract.revision`),
+    which `knowledge.source.worker_assign` approves once it qualifies; a later request
+    names the one revision that waits. `profile_digest` without `qualify` is BAD_CONFIG
+    `profile_digest_needs_qualify`."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -2708,6 +2802,14 @@ class KnowledgeSourceSyncNowInput(BaseModel):
         description="Ask the worker's next turn of a source assigned to a worker subject to "
         "qualify its spec, its access probe included; namespace admins only, and sent "
         "without `full` or `accept_absent`. Default false.",
+    )
+    profile_digest: str = Field(
+        "",
+        pattern=r"^([0-9a-f]{64})?$",
+        description="With `qualify`: the SHA-256 of a revision of the source's spec, mounted "
+        "beside the assigned one on a worker that holds both, to qualify before "
+        "`knowledge.source.worker_assign` approves it; '' or the assigned digest qualifies "
+        "the assigned spec.",
     )
 
 
@@ -2880,7 +2982,7 @@ class KnowledgeSourceWorkerAssignOutput(BaseModel):
     contract: ContractView | None = Field(
         default=None,
         description="The source's contract after the call; null when the call set no "
-        "contract field.",
+        "contract field and approved no revision of the source's spec.",
     )
 
 
