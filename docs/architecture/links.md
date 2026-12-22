@@ -742,8 +742,9 @@ links the caller needs. Inside one read, a key's next page starts past the last 
 its page before (a `RowPosition` over the six key columns), so a link asserted by more
 owners than a page holds still advances. A link is whole once every key that has not
 ended has read past its `(relation, direction, other_key)`; a page carries a link that
-is not whole into the next. A read stops when it holds more than `want` whole links,
-and keeps the first `want + 1` of them in key order, or when its keys end.
+is not whole into the next, and a link's rows are checked only once it is whole, every
+row of it at hand. A read stops when it holds more than `want` whole links, and keeps
+the first `want + 1` of them in key order, or when its keys end.
 
 ### Resolution and visibility
 
@@ -757,15 +758,19 @@ it resolves on the next read, with no job:
   asserts it, as a link's owner; in a mirror, whose source mappings name no item whose
   access list could be checked, only a copy's own alias counts;
 - the candidates are where the alias names the item, then each stored form of the
-  address in the asserting row's namespace and in the seed's; in a mirror each form is
-  read as the copy of each admitted source;
+  address in the namespace of each item asserting a link to it that the reader may
+  read, in row order, then in the seed's; in a mirror each form is read as the copy of
+  each admitted source. An item the reader cannot read never decides where an end is
+  found, so it never makes a readable link appear;
 - one head read per namespace answers the candidates, the aliases' owners and the new
   link owners together; the first live head the reader may read wins, else a deleted one
   (`gone`), else the row is dropped, as one that names nothing. A move names the end's
   own address in `moved_from` only when the item it names is the one found.
 
-Every list a read binds (the end keys, the alias keys, a namespace's head addresses) is
-cut to what one form field carries (`ch_params.chunks`), and the parts run four at once.
+Each end key is bound as one parameter of its arm, 128 arms to a statement. The alias
+keys and a namespace's head addresses are cut to what one form field carries
+(`ch_params.chunks`). The statements of each kind run four at once. The owner
+namespaces are bound whole.
 
 A head is readable when the caller reaches its namespace and the address is not a copy
 withheld from reads (`link_targets.readable`) and its label scope admits the row

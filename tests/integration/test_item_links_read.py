@@ -3,11 +3,12 @@ written into the tables through the store's builders, as the link writer stores 
 each item owns a lookup alias of its own address. A link is served only to a reader of
 the item that asserts it and of both its ends; a link toward an item the reader cannot
 read is absent and uncounted, the graph the same as with no such row, its cut and
-remainder included; and each read prunes by its primary key on the server's tables.
+remainder included; each read prunes by its primary key on the server's tables; and a
+read of an item's links at depth 1 stays within its latency budget.
 
 A defect these fail on: an owner namespace the statement does not filter, an end
 resolved in a namespace the reader does not read, a count taken before the ends are
-checked, or a read that stops pruning by its key.
+checked, a read that stops pruning by its key, or one that adds round trips.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
@@ -16,8 +17,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import statistics
+import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import httpx
@@ -38,7 +41,7 @@ from server.knowledge.domain.item_links import (
 from server.knowledge.store import item_links as store
 from server.knowledge.store.item_links import alias_row, link_row
 from tests.fixtures.links.index_analysis import assert_key_read, explain_sql, key_reads
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit_sync, unique_org
 from tests.unit.ch_fake import RecordingCH
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -70,12 +73,16 @@ class _World:
         self.version += 1
         return self.version
 
-    def _insert(self, table: str, row: dict[str, Any]) -> None:
+    def _insert(self, table: str, rows: Sequence[dict[str, Any]]) -> None:
+        """`rows` in one insert, so a read finds them in one part."""
         self.ch.insert(
-            table, [list(row.values())], column_names=list(row), settings={"optimize_on_insert": 0}
+            table,
+            [list(row.values()) for row in rows],
+            column_names=list(rows[0]),
+            settings={"optimize_on_insert": 0},
         )
 
-    def call(self, token: str, op: str, **body: Any) -> httpx.Response:
+    def post(self, token: str, op: str, **body: Any) -> httpx.Response:
         return httpx.post(
             f"{self.url}/v1/{op}",
             json={"org": self.org, **body},
@@ -83,43 +90,62 @@ class _World:
             timeout=120.0,
         )
 
+    def call(self, token: str, op: str, **body: Any) -> httpx.Response:
+        """`op`'s answer, sent again past a rate limit's refusal."""
+        return past_rate_limit_sync(lambda: self.post(token, op, **body))
+
+    def docs(self, ns: str, uris: Sequence[str]) -> list[str]:
+        """Store each of `uris` in `ns`, with the lookup alias of its address it owns."""
+        for uri in uris:
+            r = self.call(
+                self.writer,
+                "knowledge.add",
+                namespace=ns,
+                source_uri=uri,
+                title=f"Notes {uri}",
+                content=f"Notes of {uri}.",
+            )
+            assert r.status_code == 200, r.text[:400]
+        aliases = [
+            alias_row(
+                ItemRef(self.org, ns, uri, 1),
+                _WRITER,
+                alias_address=uri,
+                canonical_address=uri,
+                reason=AliasReason.LOOKUP_FORM,
+                asserted_at=_now(),
+                version=self._next(),
+            )
+            for uri in uris
+        ]
+        self._insert("loom.address_aliases", aliases)
+        return list(uris)
+
     def doc(self, ns: str, uri: str) -> str:
-        """Store `uri` in `ns`, with the lookup alias of its address it owns."""
-        r = self.call(
-            self.writer,
-            "knowledge.add",
-            namespace=ns,
-            source_uri=uri,
-            title=f"Notes {uri}",
-            content=f"Notes of {uri}.",
-        )
-        assert r.status_code == 200, r.text[:400]
-        alias = alias_row(
-            ItemRef(self.org, ns, uri, 1),
-            _WRITER,
-            alias_address=uri,
-            canonical_address=uri,
-            reason=AliasReason.LOOKUP_FORM,
-            asserted_at=_now(),
-            version=self._next(),
-        )
-        self._insert("loom.address_aliases", alias)
-        return uri
+        return self.docs(ns, [uri])[0]
+
+    def links(
+        self, ns: str, owner: str, source: str, targets: Sequence[str], *, removed: bool = False
+    ) -> None:
+        """`owner` in `ns` asserts `source -references-> target` for each of `targets`;
+        `removed` retracts them."""
+        rows = [
+            link_row(
+                ItemRef(self.org, ns, owner, 1),
+                LinkAssertion(
+                    "references", source, target, Basis.STATED, Authority.STRONG, STATED_ASSERTER
+                ),
+                _WRITER,
+                asserted_at=_now(),
+                version=self._next(),
+                removed_at=_now() if removed else None,
+            )
+            for target in targets
+        ]
+        self._insert("loom.item_links", rows)
 
     def link(self, ns: str, owner: str, source: str, target: str, *, removed: bool = False) -> None:
-        """`owner` in `ns` asserts `source -references-> target`; `removed` retracts it."""
-        a = LinkAssertion(
-            "references", source, target, Basis.STATED, Authority.STRONG, STATED_ASSERTER
-        )
-        row = link_row(
-            ItemRef(self.org, ns, owner, 1),
-            a,
-            _WRITER,
-            asserted_at=_now(),
-            version=self._next(),
-            removed_at=_now() if removed else None,
-        )
-        self._insert("loom.item_links", row)
+        self.links(ns, owner, source, [target], removed=removed)
 
     def reader(self, *namespaces: str) -> str:
         return self.mint(
@@ -221,3 +247,39 @@ def test_each_read_prunes_by_its_primary_key(
     assert_key_read(aliases, "loom.address_aliases", ("org", "alias_key"))
     owned = analysed(lambda rec: store.owned_alias_addresses(w.org, w.pub, seed, ch=rec))
     assert_key_read(owned, "loom.address_alias_owners", ("org", "namespace", "owner_uri"))
+
+
+@pytest.mark.slow
+def test_a_depth_1_read_meets_its_latency_budget(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """Fails when a depth-1 read of an item with 120 links takes more than 300 ms at the
+    95th percentile of 50 reads: a guard against a read that adds statements or round
+    trips, not a measure at scale."""
+    w = _World(control_plane_url, mint_test_token, ch_client, "linkbudget")
+    seed = w.doc(w.pub, "kb://docs/hub.md")
+    targets = w.docs(w.pub, [f"kb://docs/t{i:03d}.md" for i in range(120)])
+    w.links(w.pub, seed, seed, targets)
+    reader = w.reader(w.pub)
+
+    def read() -> float:
+        """One read's seconds, the send a rate limit refused left out."""
+        took = 0.0
+
+        def send() -> httpx.Response:
+            nonlocal took
+            started = time.perf_counter()
+            r = w.post(reader, "knowledge.get", namespace=w.pub, source_uri=seed, links={})
+            took = time.perf_counter() - started
+            return r
+
+        r = past_rate_limit_sync(send)
+        assert r.status_code == 200, r.text[:400]
+        assert len(r.json()["graph"]["edges"]) == 120
+        return took
+
+    for _ in range(5):  # the caches a first read fills
+        read()
+    took = [read() for _ in range(50)]
+    p95 = statistics.quantiles(took, n=20)[18]
+    assert p95 <= 0.3, f"p95 {p95 * 1000:.0f} ms; median {statistics.median(took) * 1000:.0f} ms"

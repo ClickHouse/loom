@@ -198,21 +198,33 @@ async def test_a_link_is_served_only_to_a_reader_of_its_owner_and_both_ends(
     assert graph["nodes"][0]["degree"] == 2 and len(graph["nodes"]) == 2
 
 
+def seed_ref() -> item_links_read.SeedRef:
+    """The seed as a links read of it starts: stored in `pub`, linked by its own key."""
+    return item_links_read.SeedRef("pub", SEED, SEED, "pub", (key(ORG, SEED),))
+
+
 async def test_invisible_rows_never_fill_a_page(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when a page counts its rows before they are checked: 30 rows toward items
+    the reader cannot read, ahead of 3 readable links in key order, would end a read that
+    wants 2 links at its first page of 11 rows."""
     monkeypatch.setattr(settings, "knowledge_links_hub_degree", 10)
-    for i in range(30):
-        world.doc(f"a/{i:02d}.md", ns="restricted")
-        world.link(SEED, SEED, f"a/{i:02d}.md")
-    for t in ("z/1.md", "z/2.md", "z/3.md"):
-        world.doc(t)
+    names = sorted((f"t/{i:02d}.md" for i in range(33)), key=lambda t: key(ORG, t))
+    for i, t in enumerate(names):
+        world.doc(t, ns="restricted" if i < 30 else "pub")
         world.link(SEED, SEED, t)
+    scope, seed = await item_links_read.scope_for(ORG, "pub"), seed_ref()
 
-    graph = await world.get(SEED, limit=5)
+    got = await node_links(scope, seed, [], authority_terms(scope, "strong"), 2)
 
-    assert targets(graph) == ["z/1.md", "z/2.md", "z/3.md"]
-    assert graph["nodes"][0]["degree"] == 3 and "cut" not in graph["nodes"][0]
+    assert sorted(link.other_address for link in got.links) == sorted(names[30:])
+    assert got.degree == 3 and not got.degree_bounded
+    assert [p.rows for p in world.pages] == [11, 11, 11, 0]
+    # Each page starts past the last row of the page before.
+    positions = [p.after[seed.node_key] for p in world.pages[1:]]
+    assert all(isinstance(a, RowPosition) for a in positions)
+    assert positions == sorted(set(positions))
 
 
 async def test_an_entity_end_is_unresolved_and_a_deleted_one_gone(world: LinkWorld) -> None:
@@ -234,6 +246,91 @@ async def test_an_entity_end_is_unresolved_and_a_deleted_one_gone(world: LinkWor
     )
     assert nodes["docs/old.md"]["state"] == "gone"
     assert nodes["docs/new.md"]["state"] == "revised"
+
+
+async def test_a_retired_owners_links_vanish_and_a_link_toward_it_reads_gone(
+    world: LinkWorld,
+) -> None:
+    """Fails when an owner is read by its deleted head: the rows of an item retired before
+    its links are retracted would still be served and counted."""
+    world.doc("docs/o.md", deleted=True)  # retired, its link rows not yet retracted
+    world.doc("docs/l.md")
+    for t in ("docs/t.md", "docs/u.md"):
+        world.doc(t)
+    world.link("docs/o.md", SEED, "docs/t.md", relation="mentions")
+    world.link("docs/l.md", SEED, "docs/u.md", relation="mentions")
+    world.link(SEED, SEED, "docs/o.md", at=AT - timedelta(minutes=1))
+
+    graph = await world.get(SEED)
+
+    assert [(e["relation"], e["to"]) for e in graph["edges"]] == [
+        ("mentions", "docs/u.md"),
+        ("references", "docs/o.md"),
+    ]
+    assert graph["nodes"][0]["degree"] == 2
+    assert {n["address"]: n["state"] for n in graph["nodes"][1:]}["docs/o.md"] == "gone"
+
+
+async def test_an_end_is_found_in_the_namespace_of_any_item_asserting_it(
+    world: LinkWorld,
+) -> None:
+    """Fails when an end is looked for in one asserting row's namespace alone: the row of
+    `zeta`, last in key order, would decide, and the link toward T, stored in `team`,
+    would be dropped for both its asserters."""
+    world.reach |= {"team", "zeta"}
+    world.doc("docs/t.md", ns="team")
+    world.doc("docs/a.md", ns="team")
+    world.doc("docs/z.md", ns="zeta")
+    world.link("docs/a.md", SEED, "docs/t.md", ns="team", asserter="person:a")
+    world.link("docs/z.md", SEED, "docs/t.md", ns="zeta", asserter="person:z")
+
+    graph = await world.get(SEED)
+
+    assert [(e["to"], e["asserters"]) for e in graph["edges"]] == [
+        ("docs/t.md", ["person:a", "person:z"]),
+    ]
+    assert graph["nodes"][1]["namespace"] == "team"
+
+
+async def test_an_unreadable_asserter_never_decides_where_an_end_is_found(
+    world: LinkWorld,
+) -> None:
+    """Fails when an end is looked for in the namespace of an item the reader cannot
+    read: that item's row would find T in `team` for a readable link of `pub`, and the
+    answer would tell the reader that the item exists."""
+    world.reach.add("team")
+    world.doc("docs/t.md", ns="team")
+    world.doc("docs/r.md")
+    world.doc("docs/hidden.md", ns="team")
+    world.withheld.add(("team", "docs/hidden.md"))
+    world.link("docs/r.md", SEED, "docs/t.md", asserter="person:r")
+    without = await world.get(SEED)
+
+    world.link("docs/hidden.md", SEED, "docs/t.md", ns="team", asserter="person:h")
+
+    assert without["edges"] == [] and await world.get(SEED) == without
+
+
+async def test_a_link_across_pages_is_checked_with_every_row(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page decides the rows it read alone: the first page holds the link's
+    rows of `alpha`, where T is not stored, and would drop them before the page whose row
+    of `team` finds T, leaving the link 2 of its 13 asserters."""
+    monkeypatch.setattr(settings, "knowledge_links_hub_degree", 10)
+    world.reach |= {"alpha", "team"}
+    world.doc("docs/t.md", ns="team")
+    for i in range(12):
+        world.doc(f"o/{i:02d}.md", ns="alpha")
+        world.link(f"o/{i:02d}.md", SEED, "docs/t.md", ns="alpha", asserter=f"person:p{i:02d}")
+    world.doc("docs/b.md", ns="team")
+    world.link("docs/b.md", SEED, "docs/t.md", ns="team", asserter="person:b")
+    scope = await item_links_read.scope_for(ORG, "pub")
+
+    got = await node_links(scope, seed_ref(), [], authority_terms(scope, "strong"), 5)
+
+    (link,) = got.links
+    assert len(link.asserters) == 13 and len(world.pages) == 2
 
 
 async def test_a_target_stored_after_its_link_resolves_on_the_next_read(world: LinkWorld) -> None:
@@ -338,7 +435,8 @@ async def test_resolve_binds_keys_and_addresses_a_form_field_at_a_time(
     scope = LinkScope(ORG, ("pub",), 0, plan, (), LabelScope(targets=("pub",)))  # type: ignore[arg-type]
     addresses = [f"https://example.com/{'p' * 60}/{i}" for i in range(6_000)]
 
-    await item_links_read.resolve(scope, {key(ORG, a): EndRef(a, "pub", "pub") for a in addresses})
+    owners = (("pub", "docs/o.md"),)
+    await item_links_read.resolve(scope, {key(ORG, a): EndRef(a, owners, "pub") for a in addresses})
 
     aliases = [c for c in ch.calls if "loom.address_aliases" in c.sql]
     heads = [c for c in ch.calls if "loom.documents" in c.sql]
@@ -541,8 +639,7 @@ async def test_node_links_carries_a_link_across_pages(
     for i in range(6):
         world.doc(f"docs/s{i}.md")
         world.link(SEED, SEED, f"docs/s{i}.md", relation="mentions")
-    scope = await item_links_read.scope_for(ORG, "pub")
-    seed = item_links_read.SeedRef("pub", SEED, SEED, "pub", (key(ORG, SEED),))
+    scope, seed = await item_links_read.scope_for(ORG, "pub"), seed_ref()
 
     got = await node_links(scope, seed, [], authority_terms(scope, "strong"), 5)
 
@@ -606,9 +703,11 @@ async def test_a_reply_cursor_continues_as_nodes(world: LinkWorld) -> None:
     assert targets(graph) == hub[-2::-1]
 
 
-async def test_depth_past_one_is_served_as_one_and_named_in_applied(world: LinkWorld) -> None:
-    graph = await world.get(SEED, depth=3)
-    assert graph["_applied"] == [{"field": "links.depth", "requested": 3, "served": 1}]
+async def test_depth_past_one_is_served_as_one_and_named_in_applied(fetched: LinkWorld) -> None:
+    out = await handled(links={"depth": 3})
+    assert [a.model_dump(exclude_none=True) for a in out.applied] == [
+        {"field": "links.depth", "requested": 3, "served": 1}
+    ]
 
 
 async def test_a_request_is_checked_before_the_gate(
@@ -639,13 +738,7 @@ async def test_before_every_replica_reads_the_tables_nothing_is_read(
     world.hub(SEED, 3)
     monkeypatch.setattr(item_links_read, "fleet_at_cached", behind)
 
-    assert await world.get(SEED) == {
-        "nodes": [],
-        "edges": [],
-        "truncated": False,
-        "_applied": [],
-        "_unread": 0,
-    }
+    assert await world.get(SEED) == {"nodes": [], "edges": [], "truncated": False, "_unread": 0}
     assert world.pages == []
 
 
@@ -702,6 +795,48 @@ async def test_a_graph_past_the_reply_budget_is_cut_and_continued(fetched: LinkW
     assert all(units.reply_chars(p.model_dump(mode="json")) <= budget for p in pages)
     assert [e.to for p in pages if p.graph for e in p.graph.edges] == hub[::-1]
     assert all(p.content == "text" and p.complete for p in pages)  # the text keeps its page
+
+
+async def test_a_graph_is_fitted_beside_the_fields_the_links_read_adds(world: LinkWorld) -> None:
+    """Fails when the room is measured before `applied`, `ignored_args` and the unread
+    count are set: an answer with no text, its graph fitted to that room, ends past its
+    budget whenever the last link left out was shorter than they are."""
+    world.hub(SEED, 80)
+    world.skipped = [f"far-{i}" for i in range(12)]
+    inp = KnowledgeGetInput(
+        org=ORG, namespace="pub", source_uri=SEED,
+        links={"depth": 2, "as_of": "2026-01-01T00:00:00Z", "derived": True},
+    )  # fmt: skip
+
+    for budget in range(8_000, 8_400, 20):  # across more than one link's share of a reply
+        out = KnowledgeGetOutput(found=True, source_uri=SEED)
+        with bind_budget(ReplyBudget(budget, "transport_ceiling")):
+            await document_reads._links(inp, world.seed_row(SEED), out)
+        assert out.graph is not None and out.graph.cut is not None
+        assert units.reply_chars(out.model_dump(mode="json")) <= budget, budget
+    assert (out.applied, out.namespaces_unread_count) != ([], None)
+
+
+async def test_a_links_next_repeats_the_calls_text_and_budget_fields(fetched: LinkWorld) -> None:
+    """Fails when a links `next` names the item and its links alone: it would read on
+    under another budget than the call's `reply_chars` (over HTTP, none, so every link
+    left at once) and serve another span of the text."""
+    fetched.hub(SEED, 300)
+    asked: dict[str, Any] = {
+        "reply_chars": 9_000,
+        "chars": {"start": 0, "end": 2},
+        "include_superseded": True,
+    }
+
+    limited = await handled(**asked, links={"limit": 5})
+    fitted = await handled(9_000, **asked, links={})
+
+    assert limited.graph is not None and fitted.graph is not None
+    node_cut, graph_cut = limited.graph.nodes[0].cut, fitted.graph.cut
+    assert node_cut is not None and graph_cut is not None
+    for nxt in (node_cut.next, graph_cut.next):
+        assert {k: nxt.arguments[k] for k in asked} == asked
+        assert {"reply_offset", "reply_set"}.isdisjoint(nxt.arguments)
 
 
 async def test_a_deleted_document_answers_no_graph(

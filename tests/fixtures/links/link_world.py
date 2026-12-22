@@ -304,12 +304,11 @@ class LinkWorld:
         self, uri: str, *, ns: str = "pub", room: Any = None, **links: Any
     ) -> dict[str, Any]:
         """The graph `knowledge.get` answers for `uri` with `links`, cut to `room`, dumped
-        as on the wire, with `applied` and the unread count beside it."""
+        as on the wire, with the unread count beside it."""
         inp = KnowledgeGetInput(org=ORG, namespace=ns, source_uri=uri, links=links)
         row = self.seed_row(uri, ns=ns)
-        graph, applied, unread = await item_links_read.read_links(inp, row, room)
+        graph, unread = await item_links_read.read_links(inp, row, lambda _: room, call={})
         dumped = graph.model_dump(mode="json")
-        dumped["_applied"] = [a.model_dump(exclude_none=True) for a in applied]
         dumped["_unread"] = unread
         return dumped
 

@@ -22,6 +22,23 @@ def test_a_links_request_keeps_its_knobs_and_counts_its_relations() -> None:
     assert "links" not in project_args({"links": "text"})
 
 
+def test_a_knob_sent_with_a_value_the_request_refuses_is_left_out() -> None:
+    """Fails when a knob is kept as sent: a refused request's address or other text in
+    `direction` or `authority` would reach the ledger row."""
+    args = project_args(
+        {
+            "links": {
+                "authority": "https://example.com/private", "direction": ["out"],
+                "depth": "docs/a.md", "limit": True,
+            },
+        }
+    )  # fmt: skip
+    assert args["links"] == "default"
+    assert project_args({"links": {"authority": "all", "depth": 3}})["links"] == (
+        "authority=all,depth=3"
+    )
+
+
 def test_a_graph_reports_its_depth_and_nodes() -> None:
     answer = {
         "found": True,

@@ -800,19 +800,32 @@ def held_args(raw: dict[Any, Any], model: type[BaseModel]) -> dict[Any, Any]:
 
 
 # The fields of a links read (`knowledge.get` with `links`) its row keeps: knobs, and how
-# many relations it named; never a relation name, an address or the cursor.
+# many relations it named; never a relation name, an address or the cursor. A knob is
+# kept only with a value `LinksRequest` takes, one of its choices or a whole number, so a
+# refused request's text never reaches the row.
+_LINKS_CHOICES: dict[str, tuple[str, ...]] = {
+    "authority": ("strong", "all"),
+    "direction": ("out", "in", "both"),
+}
 _LINKS_KNOBS = ("authority", "depth", "direction", "limit")
+
+
+def _links_knob(name: str, value: Any) -> bool:
+    """Whether `value` is one the `name` knob of a links request takes."""
+    if name in _LINKS_CHOICES:
+        return value in _LINKS_CHOICES[name]
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _links_arg(value: Any) -> str | None:
     """A links request as `authority=..,depth=..,direction=..,limit=..,relations=<n>`,
-    each field it sent."""
+    each knob it sent with a value the request takes."""
     if not isinstance(value, dict):
         return None
     parts = [
         f"{k}={_clip(str(value[k]))}"
         for k in _LINKS_KNOBS
-        if isinstance(value.get(k), (str, int)) and not isinstance(value.get(k), bool)
+        if k in value and _links_knob(k, value[k])
     ]
     if isinstance(value.get("relations"), list):
         parts.append(f"relations={len(value['relations'])}")

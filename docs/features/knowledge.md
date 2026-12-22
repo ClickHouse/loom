@@ -6146,7 +6146,9 @@ reason `nodes` and its `next`. A node marked `degree_bounded` stopped counting b
 its links ended, and its cut has no `remaining`. A graph past the reply budget is cut at
 the last link that fits, leaving the text at least its smallest page: the graph's `cut`
 names the budget's reason, `reply_budget` or `transport_ceiling` as a cut text does,
-and its `next` serves the links past it.
+and its `next` serves the links past it. Every `next` repeats the call's own
+`reply_chars`, `chars` and `lines`, so the links that follow are read under the same
+budget beside the same span of the text.
 
 A read with `known_as_of` or `revision` reads no links and names `links` in
 `ignored_args`; `links.as_of` and `links.derived` are named there too. A server a

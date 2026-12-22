@@ -144,6 +144,25 @@
    }
   ]
  ],
+ "source_kinds": [
+  [
+   "query_all",
+   "SELECT namespace, name, toString(source_id) AS source_id, kind FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND ((namespace, name) IN {names:Array(Tuple(String, String))} OR toString(source_id) IN {ids:Array(String)})",
+   "",
+   {
+    "ids": [
+     "00000000-0000-4000-8000-000000000001"
+    ],
+    "names": [
+     [
+      "team",
+      "docs"
+     ]
+    ],
+    "org": "acme"
+   }
+  ]
+ ],
  "active_sources_in": [
   [
    "query_all",
