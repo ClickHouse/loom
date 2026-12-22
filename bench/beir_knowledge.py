@@ -28,16 +28,16 @@ the namespace does not hold yet, so a failed one is resumed by running it again.
 A search over a namespace that does not hold exactly this corpus, embedded with
 the server's current model, fails the run, and so does one that finds nothing.
 `--param KEY=VALUE` sets one ranking knob of `knowledge.search`, as
-`knowledge_retrieval.py` does, except `collapse_sections`, which the harness
-holds: false on `knowledge.search`, and at `search.query`'s default on that op, which is
-judged as an agent gets the section; filters, scope, depth, order and reply shape are
-refused. `--setting NAME` records the value in force of a runtime setting in the report,
-as `knowledge_retrieval.py` does, for an arm set through `loom settings set`. An arm
-that leaves `rerank` out runs with `rerank="none"`, whatever the deployment default. A
-run records the server's embedding model and build and the corpus, queries and
-judgements it scored, and refuses a fake embedder; a hybrid or lexical arm whose lexical
-leg never fired fails, and so does an arm whose reranker did not run as it says
-(`check_reranked`).
+`knowledge_retrieval.py` does, except `collapse_sections`, which the harness holds:
+false on `knowledge.search`, and on `search.query` at that op's default, so the section
+is judged as an agent gets it; filters, scope, depth, order and reply shape are refused.
+`--setting NAME` records the value in force of a runtime setting in the report, as
+`knowledge_retrieval.py` does, for an arm set through `loom settings set`. An arm on
+`knowledge.search` that leaves `rerank` out runs with `rerank="none"`, whatever the
+deployment default. A run records the server's embedding model and build and the corpus,
+queries and judgements it scored, and refuses a fake embedder; a hybrid or lexical arm
+whose lexical leg never fired fails, and so does an arm whose reranker did not run as it
+says (`check_reranked`).
 
 `--op search.query` scores the knowledge section of `search.query` instead, as
 `knowledge_retrieval.py --op search.query` does: under the similarity floor, with that
