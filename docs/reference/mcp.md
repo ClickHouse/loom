@@ -915,31 +915,31 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 
 | Listing                                        | Tools |   Bytes |    KB | Tokens |
 | ---------------------------------------------- | ----: | ------: | ----: | -----: |
-| Default: `core`, `standard`                    |     9 |  20,569 |  20.6 |  5,142 |
-| `core`, `compact`                              |     9 |  12,355 |  12.4 |  3,088 |
-| `core`, `full`                                 |     9 |  96,134 |  96.1 | 24,033 |
-| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` |    17 |  34,434 |  34.4 |  8,608 |
-| `coding`, `standard`                           |    24 |  41,896 |  41.9 | 10,474 |
-| `coding`, `compact`                            |    24 |  29,342 |  29.3 |  7,335 |
+| Default: `core`, `standard`                    |     9 |  21,026 |  21.0 |  5,256 |
+| `core`, `compact`                              |     9 |  12,764 |  12.8 |  3,191 |
+| `core`, `full`                                 |     9 |  96,148 |  96.1 | 24,037 |
+| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` |    17 |  34,891 |  34.9 |  8,722 |
+| `coding`, `standard`                           |    24 |  41,908 |  41.9 | 10,477 |
+| `coding`, `compact`                            |    24 |  29,306 |  29.3 |  7,326 |
 | `coding`, `compact`, `X-Loom-Code-Scope` set   |    14 |  16,117 |  16.1 |  4,029 |
 | `coding`, `plugin`                             |    21 |  26,415 |  26.4 |  6,603 |
 | `coding`, `plugin`, `mode=memory`              |     7 |  10,097 |  10.1 |  2,524 |
 | `coding`, `plugin`, `mode=code`                |    14 |  16,185 |  16.2 |  4,046 |
-| `atomic`, `standard`                           |    11 |  22,281 |  22.3 |  5,570 |
-| `tasks`, `standard`                            |    16 |  19,431 |  19.4 |  4,857 |
-| `tracker`, `standard`                          |    16 |  23,695 |  23.7 |  5,923 |
-| `readonly`, `standard`                         |    47 |  53,172 |  53.2 | 13,293 |
-| `assistant`, `standard`                        |    36 |  57,103 |  57.1 | 14,275 |
-| `all`, `standard`                              |    80 | 113,757 | 113.8 | 28,439 |
+| `atomic`, `standard`                           |    11 |  22,724 |  22.7 |  5,681 |
+| `tasks`, `standard`                            |    16 |  19,429 |  19.4 |  4,857 |
+| `tracker`, `standard`                          |    16 |  24,138 |  24.1 |  6,034 |
+| `readonly`, `standard`                         |    47 |  54,388 |  54.4 | 13,597 |
+| `assistant`, `standard`                        |    36 |  57,130 |  57.1 | 14,282 |
+| `all`, `standard`                              |    80 | 114,562 | 114.6 | 28,640 |
 | `context`, `standard`                          |     3 |   8,380 |   8.4 |  2,095 |
-| `core+context`, `standard`                     |    10 |  24,735 |  24.7 |  6,183 |
-| `coding+context`, `standard`                   |    25 |  46,669 |  46.7 | 11,667 |
+| `core+context`, `standard`                     |    10 |  24,749 |  24.7 |  6,187 |
+| `coding+context`, `standard`                   |    25 |  46,683 |  46.7 | 11,670 |
 
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
-without a `compact` row, `compact` is `atomic` 17,423 bytes, `tasks` 14,165,
-`tracker` 13,866, `readonly` 40,736, `assistant` 45,501, `all` 83,746, `context` 7,091,
-`core+context` 16,933 and `coding+context` 35,350. `full` on `all` is 483,630 bytes
-(120,907 tokens).
+without a `compact` row, `compact` is `atomic` 17,832 bytes, `tasks` 14,129,
+`tracker` 14,275, `readonly` 41,918, `assistant` 45,528, `all` 84,602, `context` 7,091,
+`core+context` 16,933 and `coding+context` 35,350. `full` on `all` is 483,638 bytes
+(120,909 tokens).
 
 What selects the array:
 
@@ -957,9 +957,9 @@ What selects the array:
   which tools a plugin connection leaves out.
 - `LOOM_MCP_CODE_TOOLS=true` adds `loom_code_search`, `loom_code_ask`,
   `loom_code_symbol`, `loom_code_callers`, `loom_code_grep`, `loom_code_enclosing`,
-  `loom_code_outline` and `loom_code_context_pack` to `core`. `all` becomes 98 tools,
-  138,107 bytes, 34,526 tokens, `readonly` 64 tools, 75,957 bytes, 18,989 tokens, and
-  `core+context` 18 tools, 38,600 bytes, 9,650 tokens. `coding` and `tracker` already
+  `loom_code_outline` and `loom_code_context_pack` to `core`. `all` becomes 97 tools,
+  137,326 bytes, 34,331 tokens, `readonly` 64 tools, 77,152 bytes, 19,288 tokens, and
+  `core+context` 18 tools, 38,614 bytes, 9,653 tokens. `coding` and `tracker` already
   list their code tools, and `context` alone lists none.
 - `LOOM_MCP_CODE_UPLOAD_TOOLS=true` adds `loom_code_scip_ingest` and
   `loom_code_scip_status` to `all` when code tools are listed (99 tools, 138,361
