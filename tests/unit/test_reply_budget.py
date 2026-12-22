@@ -343,6 +343,62 @@ async def test_a_retry_at_the_least_budget_serves_an_item_whole_or_clipped(
         assert HTTP_MEASURE.whole(fitted.payload) <= least
 
 
+def _cursor_resume(args: Any, _result: Any, kept: int) -> NextCall:
+    return NextCall(op="knowledge.list", arguments={**args, "cursor": "c" * 150})
+
+
+@pytest.mark.parametrize(
+    ("rows", "clipped"),
+    [
+        ([{"source_uri": f"doc/{i}", "description": "d" * 3_000} for i in range(3)], True),
+        ([{"source_uri": f"doc/{i}", "title": "t" * 3_000} for i in range(3)], False),
+    ],
+    ids=("a text field to clip", "nothing to clip"),
+)
+async def test_a_retry_at_the_least_budget_serves_an_item_beside_the_cursor_it_names(
+    rows: list[dict[str, Any]], clipped: bool
+) -> None:
+    """The least a refusal names counts the continuation the reply names, here a cursor of
+    the answer's own sent twice (`cut.next` and `next_cursor`), not the skeleton's
+    placeholder: a retry at it serves an item."""
+    shape = dataclasses.replace(
+        _PLAIN, resume=_cursor_resume, resume_field=("next_cursor", "cursor")
+    )
+    payload = {"rows": rows, "next_cursor": None}
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _fit(payload, 50, shape, op="knowledge.list")
+    least = refused.value.extra["min_reply_chars"]
+    fitted = await _fit(payload, least, shape, op="knowledge.list")
+    (served,) = fitted.payload["rows"]
+    assert served.get("description", "").endswith(CLIP_MARKER) is clipped
+    assert fitted.payload["next_cursor"] == fitted.payload["cut"]["next"]["arguments"]["cursor"]
+    assert HTTP_MEASURE.whole(fitted.payload) <= least
+
+
+async def test_a_retry_at_the_least_budget_counts_what_rides_with_an_item_it_cannot_clip() -> None:
+    """With the text block the longer half of the reply with no item (a sentence before its
+    JSON, here), and an item that cannot be clipped written outside ASCII, the sum the cut
+    checks, the skeleton plus the item and the entry paired with it, both escaped, is the
+    larger size: a refusal names it, and a retry at it serves the item."""
+    lead = "s" * 2_000
+
+    def whole(payload: dict[str, Any]) -> int:
+        escaped = json.dumps(payload, default=str)
+        return max(len(lead) + len(json.dumps(payload, ensure_ascii=False)), len(escaped))
+
+    measure = Measure(whole=whole, ascii=True)
+    shape = dataclasses.replace(_PLAIN, paired=(("rows", "notes"),))
+    rows = [{"source_uri": f"doc/{i}", "title": "港" * 200} for i in range(3)]
+    payload = {"rows": rows, "notes": ["注" * 200 for _ in rows]}
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _fit(payload, 50, shape, measure=measure, op="knowledge.list")
+    least = refused.value.extra["min_reply_chars"]
+    fitted = await _fit(payload, least, shape, measure=measure, op="knowledge.list")
+    assert [r["source_uri"] for r in fitted.payload["rows"]] == ["doc/0"]
+    assert len(fitted.payload["notes"]) == 1
+    assert whole(fitted.payload) <= least
+
+
 async def test_a_clip_cuts_a_text_field_and_never_an_address():
     hit = {"source_uri": "doc/" + "a" * 3_000, "description": "d" * 2_000, "title": "t"}
     fitted = await _fit({"rows": [hit]}, 4_000, _PLAIN, op="knowledge.list")
@@ -606,6 +662,24 @@ async def test_a_range_cut_names_the_least_reply_with_its_own_continuation() -> 
     assert HTTP_MEASURE.whole(served) <= least
     with pytest.raises(ReplyBudgetTooSmallError):
         await _fit({"content": text}, least - MIN_MARGIN_CHARS - 1, shape, op="context.fetch")
+
+
+async def test_a_range_cut_whose_continuation_outgrows_its_text_stops_at_its_floor() -> None:
+    """A continuation that grows faster than the text a cut keeps sends the cut's retries
+    below the text's first non-blank character: the cut stops there, at the least reply,
+    which the budget a refusal names serves, never at a page of whitespace."""
+    text = " " * 200 + "x" * 1_000
+
+    def resume(_args: Any, _result: Any, kept: int) -> NextCall:
+        return NextCall(op="context.fetch", arguments={"pad": "p" * (2 * kept)})
+
+    shape = ReplyShape(kind="ranges", paths=("content",), narrow=("limit",), resume=resume)
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _fit({"content": text}, 50, shape, op="context.fetch")
+    least = refused.value.extra["min_reply_chars"]
+    served = (await _fit({"content": text}, least, shape, op="context.fetch")).payload
+    assert served["content"] == text[:201]
+    assert HTTP_MEASURE.whole(served) <= least
 
 
 def test_a_fetch_by_pattern_skips_the_matches_served_whole():

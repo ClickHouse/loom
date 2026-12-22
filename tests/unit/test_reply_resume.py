@@ -280,6 +280,27 @@ async def test_a_clip_of_no_character_is_refused_rather_than_read_again() -> Non
     assert served[0] > least - 2 * MIN_MARGIN_CHARS and served[-1] == least
 
 
+@pytest.mark.parametrize("blank", [" ", "\n"], ids=["spaces", "newlines"])
+async def test_a_text_of_whitespace_alone_pages_by_characters(blank: str) -> None:
+    """A text of whitespace alone holds no non-blank character to keep, and no fence wraps
+    it: it pages by characters, each page counting what remains."""
+    payload = {"body": blank * 9_000, "title": "t"}
+    pages = await _walk(payload, DEFAULT_SHAPE, 2_000)
+    assert len(pages) > 1
+    assert "".join(page.payload["body"] for page in pages) == payload["body"]
+    assert all(page.payload["cut"]["remaining"] >= 0 for page in pages[:-1])
+
+
+async def test_a_lead_of_whitespace_alone_is_cut_and_its_items_follow() -> None:
+    """A lead text of whitespace alone that overflows its page is cut by characters, and
+    the pages after it serve every item."""
+    payload = {"content": " " * 5_000, "files": _rows(3)}
+    pages = await _walk(payload, LEAD, 1_200)
+    assert "".join(page.payload.get("content", "") for page in pages) == payload["content"]
+    served = [f["key"] for page in pages for f in page.payload.get("files", [])]
+    assert served == ["k00", "k01", "k02"]
+
+
 async def test_a_text_answer_pages_by_characters():
     payload = {"body": "z" * 9_000, "title": "t"}
     pages = await _walk(payload, DEFAULT_SHAPE, 2_000)

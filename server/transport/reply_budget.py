@@ -53,11 +53,13 @@ parked page that read part of its list): it is cut then, as one over its budget 
 keeping what fits beside the continuation.
 
 A cut keeps at least one item, clipped or whole, or a range's text through its first
-non-blank character: a reply that cannot is refused with `ReplyBudgetTooSmallError`, which
-names the least budget that serves one with its continuation. Fitting measures the skeleton
-once, each item once and a text by the escaped length of its slices, and measures the whole
-reply only to find it over, to confirm the result and, for a refusal, to size the least
-reply that keeps an item or a range's text, so a large reply costs a few full measures.
+non-blank character (one character of a text of whitespace alone): a reply that cannot is
+refused with `ReplyBudgetTooSmallError`, which names the least budget that serves one with
+its continuation. Fitting measures the skeleton once, each item once and a text by the
+escaped length of its slices, and measures the whole reply only to find it over, to confirm
+the result, to size the least reply that keeps a range's text, which bounds the cut, and,
+for a refusal, the least reply that keeps an item, so a large reply costs a few full
+measures.
 """
 
 from __future__ import annotations
@@ -123,8 +125,8 @@ CLIP_MARKER: Final = "…[clipped: read the item by its address]"
 # A continuation argument as long as the handles a parker writes, so a reply measured with
 # it seldom overflows once the real continuation is filled in.
 _PLACEHOLDER_ARG: Final = "0" * 64
-# The tries a range cut makes while a filled continuation outgrows the placeholder, each
-# shorter by what the last went over.
+# The tries a range cut makes while the continuation a cut names outgrows the one its
+# least reply names, each shorter by what the last went over.
 _RANGE_TRIES: Final = 4
 # What a cut reply's `degraded` names when its parker could not store the items it left
 # out: its `cut` names no `next`, so they are not read again.
@@ -722,7 +724,7 @@ async def _fit_items(fit: _Fit) -> Fitted:
     base = fit.measure.whole(skeleton)
     key = fit.first_clip(flat[0]) if flat else None
     if base > fit.chars:
-        raise fit.refuse(_least_kept(fit, lists, flat, key, base) if flat else base)
+        raise fit.refuse(await _least_kept(fit, lists, flat, key, base) if flat else base)
     # A list's paired entries ride with their items, and its derived fields with its last
     # item: the skeleton left them out.
     riding = _riding_sizes(fit, lists)
@@ -741,7 +743,7 @@ async def _fit_items(fit: _Fit) -> Fitted:
         if clip is None:
             alone = await _lead_alone(fit, lists, flat)
             if alone is None:
-                raise fit.refuse(_least_kept(fit, lists, flat, key, base))
+                raise fit.refuse(await _least_kept(fit, lists, flat, key, base))
             return alone
         k = 1
     while True:
@@ -894,31 +896,36 @@ def _clipped(item: Any, key: str | None, room: int, fit: _Fit) -> tuple[Any, int
     return {**item, key: item[key][:kept] + CLIP_MARKER}, kept
 
 
-def _least_kept(
+async def _least_kept(
     fit: _Fit, lists: list[tuple[str, list[Any]]], flat: list[Any], key: str | None, base: int
 ) -> int:
     """The size a refusal names for a reply that keeps the first of `flat` at its least
-    (clipped in `key` to its marker, or whole): the larger of the sum the cut checks, the
-    skeleton's measure `base` plus the item's least room (`_least`) and, for an item that
-    cannot be clipped, the entries that ride with it (`_riding_sizes`), and the whole reply
-    that keeps it (`_least_reply`). Either can be the larger: the text block and the
-    escaped structured half grow by different lengths for one item, and either half can
-    lead."""
+    (clipped in `key` to its marker, or whole). The larger of two sizes: the sum the cut
+    checks (`base` plus `_least`, plus the riding entries of an item that cannot be
+    clipped) and the whole reply that keeps the item (`_least_reply`); either half of an
+    MCP reply can lead."""
     riding = _riding_sizes(fit, lists).get(0, 0) if key is None else 0
-    return max(base + _least(flat[0], key, fit) + riding, _least_reply(fit, lists, flat, key))
+    whole = await _least_reply(fit, lists, flat, key)
+    return max(base + _least(flat[0], key, fit) + riding, whole)
 
 
-def _least_reply(
+async def _least_reply(
     fit: _Fit, lists: list[tuple[str, list[Any]]], flat: list[Any], key: str | None
 ) -> int:
     """The size of the least reply that keeps an item: the first of `flat` clipped in `key`
     to its marker, or whole when it cannot be clipped, measured whole, so what an item
     adds to the reply beside its own entry (the line on the fence markers a copied item
-    brings to the text block, the cut's clip count) counts."""
+    brings to the text block, the cut's clip count) counts. It names the continuation the
+    cut would name (a resume's cursor, which the answer may repeat in its own field, or a
+    replay); with a parker, which would store a page if asked, the placeholder."""
     first = flat[0] if key is None else {**flat[0], key: CLIP_MARKER}
     payload = _shortened(fit, lists, [first, *flat[1:]], 1, key is not None)
     cut = Cut(reason=fit.reason, dropped=len(flat) - 1, clipped=None if key is None else 1)
-    return fit.measure.whole(fit.with_cut(payload, cut, fit.placeholder()))
+    if fit.park is not None:
+        next_call = fit.placeholder()
+    else:
+        next_call = await fit.next_call(flat[1:], 1, None if key is None else 0)
+    return fit.measure.whole(fit.with_cut(payload, cut, next_call))
 
 
 def _least(item: Any, key: str | None, fit: _Fit) -> int:
@@ -946,9 +953,10 @@ async def _fit_range(fit: _Fit, *, lead: bool = False) -> Fitted:
     `lead`, the text is the shape's lead and every item is left out with it. A cut of a
     page continued by offset counts the characters it leaves in `remaining`."""
     key = fit.shape.lead_of(fit.payload) if lead else _text_field(fit.payload, fit.shape)
-    if key is None:
+    text: str = value_at(fit.payload, key) if key is not None else ""
+    if key is None or not text:
+        # No text a cut can keep a character of: the reply is refused for its whole size.
         raise fit.refuse(fit.measure.whole(fit.payload))
-    text: str = value_at(fit.payload, key)
     lists = lists_at(fit.payload, fit.shape.paths) if lead else []
     flat = [item for _, items in lists for item in items]
     rest = without(
@@ -961,11 +969,12 @@ async def _fit_range(fit: _Fit, *, lead: bool = False) -> Fitted:
         return Cut(reason=fit.reason, dropped=len(flat) or None, clipped=1, remaining=remaining)
 
     # A cut that keeps no character is no answer, and its continuation would read the same
-    # range again: it is refused for the least that keeps one past any leading whitespace.
-    # That reply is measured whole, with the continuation it names, so the fence a copied
-    # text gets, which a blank one does not, counts, and what is left of it once that text
-    # is taken out bounds the rest.
-    one = len(text) - len(text.lstrip()) + 1
+    # range again: it is refused for the least that keeps one past any leading whitespace,
+    # or one of a text of whitespace alone, which no fence wraps. That reply is measured
+    # whole, with the continuation it names, so the fence a copied text gets, which a blank
+    # one does not, counts, and what is left of it once that text is taken out bounds the
+    # rest.
+    one = len(text) - len(text.lstrip()) + 1 if text.strip() else 1
     least = fit.measure.whole(
         fit.with_cut(with_values(rest, {key: text[:one]}), cut_of(one), fit.text_next(one))
     )
@@ -980,9 +989,10 @@ async def _fit_range(fit: _Fit, *, lead: bool = False) -> Fitted:
         if over <= 0:
             kept_counts = _kept_counts(lists, 0, fit.offset)
             return Fitted(payload, [*fit.skipped, *flat], cut, kept_counts)
-        kept -= over
-        if kept < one:
+        if kept == one:
             break
+        # Never below the floor: there the reply is the least one, which fits.
+        kept = max(kept - over, one)
     raise fit.refuse(least)
 
 
