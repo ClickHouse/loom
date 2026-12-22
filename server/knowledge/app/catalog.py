@@ -353,6 +353,18 @@ class Mirrored:
         return _whole_counts(self.stats)
 
 
+def may_count(
+    row: ShownStat, *, mirrored: bool, platform_admin: bool, admitted: frozenset[AccessSet]
+) -> bool:
+    """Whether a reader may count a source's count row, the one rule the catalogue and a
+    source's answers (`source_items_view`) count by: every row of a namespace-wide source,
+    and every row to a platform admin; a mirrored source's row when its access set is one
+    of `admitted`, the sets that admit the reader (`Mirrored.admitted`)."""
+    if not mirrored or platform_admin:
+        return True
+    return (row["namespace"], row["source_id"], row["access_json"]) in admitted
+
+
 async def _viewer(auth: AuthInfo | None, org: str, namespace: str) -> Viewer:
     """The caller's admin roles on `namespace`: an unverifiable grant is no grant."""
     return Viewer(
@@ -471,7 +483,7 @@ async def read_mirrored(
     *,
     pin: datetime | None = None,
     plan: access.ReadPlan | None = None,
-    shows: Callable[[str], bool] | None = None,
+    shows: Callable[[str], bool],
     op: str,
     code: str,
 ) -> Mirrored:
@@ -493,7 +505,7 @@ async def read_mirrored(
     if plan is None:
         plan = await access.prepare(org, [namespace])
     bound = {sid for sid in source_ids if (mirror, sid) in plan.sources}
-    shown = sorted(sid for sid in source_ids if sid in bound or (shows is not None and shows(sid)))
+    shown = sorted(sid for sid in source_ids if sid in bound or shows(sid))
     if not shown:
         return Mirrored(unread=plan.unread or plan.failed)
     if not (plan.marked or request_work.mark_mirrored()):
@@ -768,11 +780,13 @@ class _Seen:
     sets_modes: bool = False
 
     def count(self, row: ShownStat, mirrored: bool) -> bool:
-        """Whether the reader may see a count row: every row of a namespace-wide source,
-        a mirrored one when its access list admits the reader or to a platform admin."""
-        if not mirrored or self.viewer.platform_admin:
-            return True
-        return (row["namespace"], row["source_id"], row["access_json"]) in self.admitted
+        """Whether the reader may see a count row (`may_count`)."""
+        return may_count(
+            row,
+            mirrored=mirrored,
+            platform_admin=self.viewer.platform_admin,
+            admitted=self.admitted,
+        )
 
 
 @dataclass(frozen=True, slots=True)

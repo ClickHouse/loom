@@ -4447,9 +4447,8 @@ every reader of the namespace reads (`namespace`) shows each reader the channels
 with their counts, and a followed channel it does not read (waiting for its notice, past
 the follow limit before it was read, read by an older source, or stopped) only to an
 admin, by name. With sign-in off every caller is that admin, as for confirming a waiting
-channel.
-A channel with no copy yet admits no member. `listing_state` says whether a member-access
-source's access lists are current: `fresh`, `stale` (past
+channel. A channel with no copy yet admits no member. `listing_state` says whether a
+member-access source's access lists are current: `fresh`, `stale` (past
 `knowledge_source_acl_stale_seconds`, so the copies admit nobody until the next listing)
 or `unknown`. The counts are the catalogue's, as its last refresh counted them; a count
 that cannot be read admits nobody. The follow item's patterns and the follow block's

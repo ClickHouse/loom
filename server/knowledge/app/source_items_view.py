@@ -33,7 +33,7 @@ from server.auth.context import current_auth
 from server.core.request_work import mark_mirrored
 from server.knowledge.api.models_sources import KnowledgeSourceChannel
 from server.knowledge.app import source_access
-from server.knowledge.app.source_access import ReadPlan
+from server.knowledge.app.source_access import AccessSet, ReadPlan
 from server.knowledge.domain import listing_visibility, slack_follow
 from server.knowledge.domain.catalog_card import (
     CHANNEL_ITEM,
@@ -70,27 +70,19 @@ class ItemsView:
 
 
 @dataclass(frozen=True, slots=True)
-class _Counts:
-    """One source's copies per channel key: over every count row, and over the rows whose
-    access list admits the caller."""
-
-    every: Mapping[str, int]
-    admitted: Mapping[str, int]
-
-
-@dataclass(frozen=True, slots=True)
 class Seen:
     """What one caller may see of the channels of its namespace's chat sources: whether it
     reads as a platform admin, the sources whose channels it reads as an admin of the
     namespace (`admin_of`, by source id), the op whose answer it is (which names a
-    degraded read), the mirror plan that judged its counts, and each source's counts by
-    source id, absent for one whose copies were not counted or could not be read."""
+    degraded read), the mirror plan that judged its counts, and each source's copies per
+    channel key that it may count (`catalog.may_count`), by source id, absent for one
+    whose copies were not counted or could not be read."""
 
     platform_admin: bool
     admin_of: frozenset[str]
     op: str
     plan: ReadPlan | None = None
-    counts: Mapping[str, _Counts] = field(default_factory=dict)
+    counts: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
 
     def view(self, src: KnowledgeSource, channels: Sequence[KnowledgeSourceChannel]) -> ItemsView:
         """What the caller is shown of `src`'s `channels`, as `channels_answer` built them."""
@@ -100,16 +92,14 @@ class Seen:
         viewer = Viewer(
             namespace_admin=src.source_id in self.admin_of, platform_admin=self.platform_admin
         )
-        every_row = viewer.platform_admin or not mirrored
         visibility: dict[str, Visibility] = {}
         documents: dict[str, int] = {}
         for c in channels:
-            key = CHANNEL_ITEM + c.id
-            admitted = counts is not None and counts.admitted.get(key, 0) > 0
+            copies = None if counts is None else counts.get(CHANNEL_ITEM + c.id, 0)
             private = private_item(mirrored=mirrored, private_source=private_source, held=_held(c))
-            shown = visibility[c.id] = visible_item(private, mirrored, admitted, viewer)
-            if shown == "full" and counts is not None:
-                documents[c.id] = (counts.every if every_row else counts.admitted).get(key, 0)
+            shown = visibility[c.id] = visible_item(private, mirrored, bool(copies), viewer)
+            if shown == "full" and copies is not None:
+                documents[c.id] = copies
         return ItemsView(
             visibility,
             documents,
@@ -227,41 +217,45 @@ async def _counts(
     plan: ReadPlan | None,
     *,
     op: str,
-) -> dict[str, _Counts]:
-    """{source id: its copies per channel} of `sources`: a source shown to every reader of
-    the namespace counted from its rows there, every row admitting the caller; a mirrored
-    one from its rows in the namespace's mirror (`catalog.read_mirrored`), read for a
-    platform admin (every row counted) and for a source `plan` binds (its rows counted
-    when their access list admits the caller). A failed read leaves its sources out, and
-    access lists the plan fails to judge admit nobody; `op` names both."""
+) -> dict[str, dict[str, int]]:
+    """{source id: its copies per channel that the caller may count} of `sources`, by the
+    catalogue's rule (`catalog.may_count`): a source shown to every reader of the
+    namespace from its rows there; a mirrored one from its rows in the namespace's mirror
+    (`catalog.read_mirrored`), read for a platform admin and for a source `plan` binds. A
+    failed read leaves its sources out, and access lists the plan fails to judge admit
+    nobody; `op` names both."""
     from server.knowledge.app import catalog  # it reaches this module through catalog_stats
 
-    out: dict[str, _Counts] = {}
+    rows: dict[str, list[ShownStat]] = {}
     shared = [s.source_id for s in sources if s.access == NAMESPACE_ACCESS]
     try:
-        for sid, rows in (await catalog.counted_rows(org, namespace, shared)).items():
-            every = _summed(rows)
-            out[sid] = _Counts(every, every)
+        rows.update(await catalog.counted_rows(org, namespace, shared))
     except Exception as e:  # noqa: BLE001 — unread counts must not fail the source answer
         degradations.partial(op, "container_counts_unread", e)
-    mirrored = [s.source_id for s in sources if s.access != NAMESPACE_ACCESS]
-    if not mirrored or plan is None:
-        return out
-    found = await catalog.read_mirrored(
-        org,
-        namespace,
-        mirrored,
-        # The mirror read asks the platform role alone.
-        Viewer(namespace_admin=False, platform_admin=platform_admin),
-        ("count",),
-        plan=plan,
-        shows=lambda sid: platform_admin,
-        op=op,
-        code="container_counts_unread",
-    )
-    for sid, rows in found.counted().items():
-        shown = [
-            r for r in rows if (r["namespace"], r["source_id"], r["access_json"]) in found.admitted
-        ]
-        out[sid] = _Counts(_summed(rows), _summed(shown))
-    return out
+    mirrored = {s.source_id for s in sources if s.access != NAMESPACE_ACCESS}
+    admitted: frozenset[AccessSet] = frozenset()
+    if mirrored and plan is not None:
+        found = await catalog.read_mirrored(
+            org,
+            namespace,
+            sorted(mirrored),
+            # The mirror read asks the platform role alone.
+            Viewer(namespace_admin=False, platform_admin=platform_admin),
+            ("count",),
+            plan=plan,
+            shows=lambda sid: platform_admin,
+            op=op,
+            code="container_counts_unread",
+        )
+        rows.update(found.counted())
+        admitted = found.admitted
+    return {
+        sid: _summed(
+            r
+            for r in own
+            if catalog.may_count(
+                r, mirrored=sid in mirrored, platform_admin=platform_admin, admitted=admitted
+            )
+        )
+        for sid, own in rows.items()
+    }
