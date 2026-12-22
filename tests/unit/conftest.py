@@ -2402,6 +2402,31 @@ def _pass_context_left_as_found() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _budget_shape_left_as_found() -> Iterator[None]:
+    """Start every test with no budget shape noted, put back what was there, and fail a
+    test that leaves one noted.
+
+    A handler notes its request's shape in the context it runs in (`note_budget_shape`),
+    and `decision_trust.row_trust` notes it when called, not when awaited. A sync test
+    that calls such a function outside a coroutine notes the main thread's shape, which
+    every later test inherits: a later test that checks the shape its call noted reads
+    the leaked one. Async tests run in a copy of the context, so this sees only what
+    sync code left.
+    """
+    from server.observability.budget_shape import budget_shape_var
+
+    token = budget_shape_var.set("")
+    yield
+    left = budget_shape_var.get()
+    budget_shape_var.reset(token)
+    if left:
+        pytest.fail(
+            f"test left the budget shape {left!r} noted: make the call that notes it "
+            "inside a coroutine, as a handler does"
+        )
+
+
+@pytest.fixture(autouse=True)
 def _trace_tasks_left_as_found() -> Iterator[None]:
     """Drain `code_common._TRACE_TASKS` after every test.
 

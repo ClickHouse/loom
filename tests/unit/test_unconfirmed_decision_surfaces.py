@@ -490,7 +490,13 @@ def test_memory_get_reads_the_guidance_only_when_its_fields_want_it(
     """`fields=['value']` reads nothing, `fields=['use_guidance']` reads the trust fields
     its guidance is decided with, and `fields=['origin']` reads them with no guidance."""
     seen = _RowReads(monkeypatch)
-    out = asyncio.run(row_trust("o", _decision_row(), fields, guidance_op="memory.get"))
+
+    async def read() -> Any:
+        # Called inside the coroutine, as the handler calls it: the call notes the
+        # decision shape in the context it runs in.
+        return await row_trust("o", _decision_row(), fields, guidance_op="memory.get")
+
+    out = asyncio.run(read())
     guidance = out.guidance()
     assert (guidance is not None) == guided
     assert ("trust" in seen.calls) == reads
