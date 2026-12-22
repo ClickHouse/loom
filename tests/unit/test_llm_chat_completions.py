@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import json
 
 import httpx
@@ -1139,7 +1140,9 @@ def test_a_judge_cut_verdicts_re_send_rebuilt_by_a_400_is_a_first_send_again(
     assert (learned.reserve, learned.max_output) == (2 * 24, 4096)
 
 
-def test_a_judge_call_is_billed_for_at_most_max_billed_replies_each_within_its_room() -> None:
+def test_a_judge_call_cut_at_every_send_is_billed_for_max_billed_replies_each_within_its_room() -> (
+    None
+):
     """The longest billed path `achat` allows: two re-sends of cut replies refused by a 400
     that rebuilds the request, then a cut re-send. It spends every send and is billed for
     `MAX_BILLED_REPLIES` replies, none sent with more than the caller's cap and the reserve
@@ -1164,47 +1167,72 @@ def test_a_judge_call_is_billed_for_at_most_max_billed_replies_each_within_its_r
     assert all(s["max_completion_tokens"] <= room for s in sent)
 
 
+@pytest.mark.parametrize(
+    ("model", "cut", "answer", "cap_field"),
+    [
+        (
+            "judge",
+            _content("", "length", _usage(1, 8, 8)),
+            _content("yes", "stop", _usage(1, 1)),
+            "max_completion_tokens",
+        ),
+        (
+            "claude-judge",
+            {**_THINKING_STARVED, "usage": {"input_tokens": 1, "output_tokens": 8}},
+            {**_THINKING_ANSWER, "usage": {"input_tokens": 1, "output_tokens": 3}},
+            "max_tokens",
+        ),
+    ],
+    ids=["chat-completions", "messages"],
+)
 def test_no_run_of_answers_bills_a_judge_call_for_more_than_max_billed_replies(
     monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    cut: dict[str, object],
+    answer: dict[str, object],
+    cap_field: str,
 ) -> None:
-    """Every run of the four answers a send can get, one for each of the
-    `traits.MAX_RESENDS` + 1 sends: a cut 200, an answer, a 400 that rebuilds the request
-    and a starved 400. Fails when one bills a call for more replies than
-    `MAX_BILLED_REPLIES`, the bound the red-team harness budgets an attacker call by, or
-    none reaches it."""
-    import itertools
-
+    """Every run of four answers, one for each of the `traits.MAX_RESENDS` + 1 sends: a
+    cut 200, an answer, a 400 that rebuilds the request and a starved 400. Every other
+    answer raises (a 429 or 5xx, a 400 no trait explains) or acts as one of these: a cut
+    reply with text is an answer, and one that reports no count teaches a larger reserve,
+    which only stops later re-sends. Fails when a run bills a call for more replies than
+    `MAX_BILLED_REPLIES`, none reaches it, or a send's cap passes the caller's plus the
+    reserve ceiling: the bounds the red-team harness budgets an attacker call by."""
     from bench.judges import MAX_BILLED_REPLIES, achat
+    from server.llm import anthropic
+    from server.settings import settings
 
     rebuild = {"error": {"message": "rebuild the request", "param": None}}
     monkeypatch.setattr(oa, "learn_from_refusal", lambda _w, _m, r, _p: r.json() == rebuild)
+    monkeypatch.setattr(
+        anthropic, "_refusal", lambda _m, r, _p: "rebuilt" if r.json() == rebuild else None
+    )
     # Each billed reply reports one prompt token, so a call's `tin` counts its replies.
-    answers = [
-        (200, _content("", "length", _usage(1, 8, 8))),
-        (200, _content("yes", "stop", _usage(1, 1))),
-        (400, rebuild),
-        (400, _STARVED_400),
-    ]
+    answers = [(200, cut), (200, answer), (400, rebuild), (400, _STARVED_400)]
     queue: list[tuple[int, dict[str, object]]] = []
+    caps: list[int] = []
 
-    def answer(_request: httpx.Request) -> httpx.Response:
+    def reply(request: httpx.Request) -> httpx.Response:
+        caps.append(json.loads(request.content)[cap_field])
         status, body = queue.pop(0)
         return httpx.Response(status, json=body)
 
     async def walk() -> list[int]:
         billed = []
-        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
             runs = itertools.product(answers, repeat=traits.MAX_RESENDS + 1)
             for n, run in enumerate(runs):
                 queue[:] = run
                 usage: dict[str, int] = {}
                 # Its own model: what a run teaches its model's traits stays in that run.
                 with contextlib.suppress(httpx.HTTPStatusError):
-                    await achat(client, f"judge-{n}", "q", max_tokens=8, api_key="k", usage=usage)
+                    await achat(client, f"{model}-{n}", "q", max_tokens=8, api_key="k", usage=usage)
                 billed.append(usage.get("tin", 0))
         return billed
 
     assert max(asyncio.run(walk())) == MAX_BILLED_REPLIES
+    assert max(caps) == 8 + settings.llm_hidden_reasoning_reserve_max
 
 
 @pytest.mark.parametrize(
