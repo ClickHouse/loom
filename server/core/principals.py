@@ -35,7 +35,7 @@ _ID = re.compile(ID_PATTERN)
 # on a bot and in a source's mapping.
 READS_AS_LABEL = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 READS_AS_LABEL_RULE = "lower-case letters, digits, '.', '_' or '-', at most 64 characters"
-READS_AS_MAX_LABELS = 16
+READS_AS_MAX_LABELS = 16  # not a setting: the bot and mapping wire contract
 
 
 def is_principal_id(ident: str) -> bool:
