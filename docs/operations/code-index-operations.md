@@ -267,11 +267,14 @@ repository. Set up each configured branch of a private repository in the order a
 in place of the last segment of the repository's path. Two repositories whose paths end
 alike (`team-a/api` and `team-b/api`) can then both be added. It is lowercase letters,
 digits and single hyphens between them, at most 56 characters, so a branch's namespace
-stays distinct from the stem's own. The
-stem is kept on the entry's row (`code_repos.name_stem`), so `code.repo.add_branch` and a
+stays distinct from the stem's own. The stem is kept on the entry's row (`code_repos.name_stem`), so `code.repo.add_branch` and a
 restart read it back; a branch takes it only while it gives the entry's own namespace.
 Without a name the namespace is derived as before. A name that makes
-a namespace already in use is refused as `REPO_EXISTS`.
+a namespace already in use is refused as `REPO_EXISTS`. For an external index, give
+either `name` to derive the namespace or `index_namespace` to specify it in full.
+During a rollout, a named add or a branch that inherits a name can return
+`rollout_incomplete`. Retry once all servers support named adds. Check `skipped` for
+extra branches to add separately with `code.repo.add_branch`.
 
 An entry that names no `scip_producer` keeps `scip_checkout_dir` for C/C++ (see
 [Compiler tier](#compiler-tier)), so name the producer when you prepare that tree for
@@ -313,6 +316,12 @@ LOOM_CODE_REPOS_JSON='[
    "git_branch": "main", "indexer": "external"}
 ]'
 ```
+
+An org can register such an entry itself, with no change to the configuration:
+`code.repo.add` with `indexer: external`
+([self-service repositories](../features/code-index/repositories.md#an-index-another-loom-instance-builds)).
+The add needs `LOOM_CODE_PATHS_APPLY_ENABLED=true` and no sandbox, and changing an entry's
+`indexer` means removing it and adding it again.
 
 This deployment's workers do not clone, fetch or index such an entry, and no replica keeps a
 mirror of it. Its index is the one another instance ships for it

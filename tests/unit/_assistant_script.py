@@ -20,6 +20,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from server.assistant.api.models import NO_OPTIONS, AskOptions
 from server.assistant.app import routes, runtime, tools
 from server.core.errors import LoomServerError
 from server.llm import agent as model
@@ -33,9 +34,9 @@ ToolAnswer = Callable[[str, dict[str, Any]], "dict[str, Any] | Response"]
 
 @dataclass
 class Turn:
-    """One model turn: answer text, or tool calls as `(tool, arguments)`, or `frames`, a
-    provider stream with citations, after `stall` seconds; `raise_` is raised before
-    anything streams."""
+    """One model turn: answer text, or tool calls as `(tool, arguments)` after any `text`
+    streamed before them, or `frames`, a provider stream with citations, after `stall`
+    seconds; `raise_` is raised before anything streams."""
 
     text: str = ""
     calls: Sequence[tuple[str, Mapping[str, Any]]] = ()
@@ -81,6 +82,9 @@ class ScriptedModel:
         turn.sent = turn.usage_complete = True
         turn.usage = step.usage
         if step.calls:
+            if step.text:
+                turn.text = step.text
+                yield step.text
             turn.stop = "tool_calls"
             turn.calls = [
                 model.ToolCall(f"call-{len(self.requests)}-{i}", name, json.dumps(dict(args)))
@@ -125,6 +129,8 @@ def run_answer(
     live: bool = False,
     clock: ManualClock | None = None,
     search_results: bool = False,
+    options: AskOptions = NO_OPTIONS,
+    ticket: runtime.Ticket | None = None,
     **overrides: Any,
 ) -> tuple[runtime.Answer, list[Any]]:
     """Stream one answer to `question` through the runtime: the model plays `turns`, each
@@ -132,8 +138,10 @@ def run_answer(
     `overrides` are settings. The spend gate admits every call. With `clock`, the answer's
     loop runs on it (`idle_time`): a turn's stall and the answer's deadline move that
     clock alone. With `search_results`, the scripted route sends document reads as search
-    results, as a route of `SEARCH_RESULT_PROVIDERS` does. Returns the answer and the
-    events a client reads, decoded, a failure ending them as the route's error event."""
+    results, as a route of `SEARCH_RESULT_PROVIDERS` does. `options` are the request's, and
+    `ticket` the admitted answer's (one of its own by default). Returns the answer and
+    the events a client reads, decoded, a failure ending them as the route's error
+    event."""
     for name, value in {
         "assistant_enabled": True,
         "assistant_provider": "fake",
@@ -159,13 +167,17 @@ def run_answer(
 
     async def answer() -> tuple[runtime.Answer, list[Any]]:
         answered = runtime.Answer()
-        ticket = runtime.Ticket("acme", "acme-handbook", "answer-token", 1, "viewer")
+        admitted = ticket or runtime.Ticket("acme", "acme-handbook", "answer-token", 1, "viewer")
         events: list[Any] = []
         loop = asyncio.get_running_loop()
         with idle_time(loop, clock) if clock else contextlib.nullcontext():
             try:
                 async for chunk in runtime.stream(
-                    ticket, [{"role": "user", "content": question}], answered, live=live
+                    admitted,
+                    [{"role": "user", "content": question}],
+                    answered,
+                    live=live,
+                    options=options,
                 ):
                     events.append(_event(chunk))
             except LoomServerError as e:

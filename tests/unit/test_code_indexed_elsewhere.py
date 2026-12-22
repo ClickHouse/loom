@@ -450,7 +450,8 @@ async def test_refresh_reindex_and_add_branch_refuse_an_externally_indexed_entry
         (
             repo_admin.handle_code_repo_add_branch,
             CodeRepoAddBranchInput(org=ORG, namespace=NS, branch="release/1"),
-            f"{NS} {ELSEWHERE}: this deployment cannot fetch a branch of it",
+            f"{NS} {ELSEWHERE}: this deployment cannot fetch a branch of it; add the branch"
+            " with code.repo.add and indexer external",
         ),
     ]
     for handler, request, message in calls:

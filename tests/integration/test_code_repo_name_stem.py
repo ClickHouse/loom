@@ -311,6 +311,91 @@ async def test_a_custom_name_waits_for_every_serving_build_to_take_the_branch_cl
     assert named.namespace == "code-api-b"
 
 
+async def test_a_rollback_during_the_remote_probe_stops_the_named_add(
+    as_platform_admin: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import machines
+    from server.code.api.models_repos import CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+    from server.core.errors import OverloadedError
+
+    org = as_platform_admin
+    reached, go = _pause_register_of(monkeypatch, "")
+    probing, resume = asyncio.Event(), asyncio.Event()
+
+    async def probe(*_a: Any, **_k: Any) -> str:
+        if not probing.is_set():
+            probing.set()
+            await resume.wait()
+        return "0" * 40
+
+    monkeypatch.setattr(reg, "remote_has_branch", probe)
+    plain = CodeRepoAddInput(org=org, repo="team-a/api", branch="main")
+
+    async def add_named() -> None:
+        with pytest.raises(OverloadedError) as refused:
+            await repo_admin.handle_code_repo_add(plain.model_copy(update={"name": "right"}))
+        assert refused.value.to_detail()["reason"] == "rollout_incomplete"
+
+    async with asyncio.TaskGroup() as group:
+        named = group.create_task(add_named())
+        await asyncio.wait_for(probing.wait(), 30)
+        monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+        older = group.create_task(repo_admin.handle_code_repo_add(plain))
+        await asyncio.wait_for(reached.wait(), 30)
+        resume.set()
+        await named
+        assert await reg.active_count(org) == 0
+        go.set()
+    assert older.result().namespace == "code-api"
+    assert await reg.active_count(org) == 1
+
+
+async def test_a_rollback_during_an_extra_branch_keeps_only_the_primary(
+    as_platform_admin: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import machines
+    from server.code.api.models_repos import CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+
+    async def probe(_repo: str, branch: str, *_a: Any, **_k: Any) -> str:
+        if branch == "dev":
+            monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+        return "0" * 40
+
+    monkeypatch.setattr(reg, "remote_has_branch", probe)
+    org = as_platform_admin
+    out = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-a/api", branch="main", name="right", branches=["dev"])
+    )
+    assert out.namespace == "code-right" and not out.also
+    assert out.skipped == [{"branch": "dev", "reason": machines.ROLLOUT_INCOMPLETE}]
+    assert await reg.active_count(org) == 1
+
+
+async def test_an_older_add_after_the_named_add_drains_sees_the_branch(
+    as_platform_admin: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import machines
+    from server.code.api.models_repos import CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+    from server.core.errors import ValidationError
+
+    org = as_platform_admin
+    await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-a/api", branch="main", name="right")
+    )
+    # The returning build checks the registry before it claims the default namespace.
+    monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+    with pytest.raises(ValidationError) as refused:
+        await repo_admin._require_unindexed(org, "team-a/api", reg.remote_for("team-a/api"), "main")
+    assert refused.value.to_detail()["code"] == "REPO_EXISTS"
+    assert await reg.active_count(org) == 1
+
+
 async def test_a_stem_a_branch_inherits_waits_for_the_fleet_too(
     as_platform_admin: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -341,6 +426,18 @@ async def test_a_stem_a_branch_inherits_waits_for_the_fleet_too(
     )
     assert ok.namespace == "code-api-dev"
     monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=True))
+    with monkeypatch.context() as rollback:
+
+        async def probe(*_a: Any, **_k: Any) -> str:
+            rollback.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+            return "0" * 40
+
+        rollback.setattr(repo_admin.reg, "remote_has_branch", probe)
+        with pytest.raises(OverloadedError) as interrupted:
+            await repo_admin.handle_code_repo_add_branch(
+                CodeRepoAddBranchInput(org=org, namespace=named.namespace, branch="dev")
+            )
+        assert interrupted.value.to_detail()["reason"] == "rollout_incomplete"
     later = await repo_admin.handle_code_repo_add_branch(
         CodeRepoAddBranchInput(org=org, namespace=named.namespace, branch="dev")
     )

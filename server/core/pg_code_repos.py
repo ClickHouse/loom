@@ -68,6 +68,7 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("include_contrib", "UInt8"),
     ("include_contrib_paths", "Array(String)"),
     ("ignore_file", "Nullable(String)"),
+    ("indexer", "LowCardinality(String)"),
     ("name_stem", "LowCardinality(String)"),
 )
 TYPES = dict(COLUMNS)
@@ -166,7 +167,7 @@ SELECT org, namespace,
        CASE WHEN active THEN scip_ts_projects ELSE '{}' END AS scip_ts_projects,
        include_contrib,
        CASE WHEN active THEN include_contrib_paths ELSE '{}' END AS include_contrib_paths,
-       ignore_file, row_kind, active
+       ignore_file, indexer, row_kind, active
 FROM loom.code_repos
 WHERE (active OR row_kind = 'page')"""
 

@@ -445,6 +445,46 @@ def test_a_by_name_document_search_leaves_out_default_evidence(
     assert http["results"] == hits
 
 
+def test_a_document_read_over_mcp_leaves_out_default_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `knowledge.get` answer over MCP renders `authority: "unrated"`, a null
+    `created_at` or a null `synced_from`, or drops a graded authority, a creation time or
+    an origin; HTTP's body keeps every field."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.arg_check import response_body
+
+    arguments = {"org": "acme", "namespace": "team", "source_uri": "docs/rota.md"}
+    plain = {
+        "found": True,
+        "source_uri": "docs/rota.md",
+        "content": "The lamp is trimmed at dusk.",
+        "authority": "unrated",
+        "created_at": None,
+        "synced_from": None,
+    }
+    lean = _served(monkeypatch, "knowledge.get", arguments, copy.deepcopy(plain))
+    for key in ("authority", "created_at", "synced_from"):
+        assert key not in lean["structuredContent"], key
+    origin = {"name": "notes", "kind": "pages", "document_id": "page-1", "synced_at": ""}
+    graded = {
+        **plain,
+        "authority": "primary",
+        "created_at": "2030-03-04T05:06:07+00:00",
+        "synced_from": origin,
+    }
+    kept = _served(monkeypatch, "knowledge.get", arguments, copy.deepcopy(graded))
+    assert kept["structuredContent"]["authority"] == "primary"
+    assert kept["structuredContent"]["created_at"] == "2030-03-04T05:06:07+00:00"
+    assert kept["structuredContent"]["synced_from"] == {
+        "name": "notes",
+        "kind": "pages",
+        "document_id": "page-1",
+    }
+    http = response_body(OPERATIONS_BY_NAME["knowledge.get"], arguments, copy.deepcopy(plain))
+    assert (http["authority"], http["created_at"], http["synced_from"]) == ("unrated", None, None)
+
+
 @pytest.mark.parametrize("schema_profile", ["compact", "plugin"])
 def test_a_compact_listing_keeps_the_default_next(
     monkeypatch: pytest.MonkeyPatch, schema_profile: str

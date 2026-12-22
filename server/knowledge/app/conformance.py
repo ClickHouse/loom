@@ -8,27 +8,41 @@ no report, an unreadable one, one for another digest and an offline one prove no
 A native kind's words are proven by the release (`native_proof`). The report's reasons
 are shown to the namespace's admins alone.
 
-A turn qualifies on a namespace admin's request, then while no report holds for the
-digest, and once a day after a live one (`qualify_due`). A `document_permissions` pass is
-held until the server's leak probe of the turn's access probe confirms it
-(`leak_probe`). A run that no longer proves a word the last run that read it under the
-same digest proved sets `requalify` until a later run proves it again. A run that could
-not judge a word (a reader's transient error such as an upstream rate limit, or a
-credential a person must reconnect, the deadline, a harness or fixtures that could not
-run, a pass no probe judged) says nothing of the upstream and owes nothing, and a source
-read namespace-wide, which no probe judges, owes no `document_permissions`.
+A turn qualifies on a namespace admin's request, then while no report that claims a word
+holds for the digest, and once a day after a live one (`qualify_due`). A
+`document_permissions` pass is held until the server's leak probe of the turn's access
+probe confirms it (`leak_probe`). A run that no longer proves a word the last run that
+read it under the same digest proved sets `requalify` until a later run proves it again.
+A run that could not judge a word (a reader's transient error such as an upstream rate
+limit, or a credential a person must reconnect, the deadline, a harness or fixtures that
+could not run, a pass no probe judged) says nothing of the upstream and owes nothing, and
+a source read namespace-wide, which no probe judges, owes no `document_permissions`.
 
 A worker's done commit also carries the contract its spec declares (data sets, lag bounds,
 terms, credential mode), stored for the assigned digest beside the report. A contract of
 another digest, or none, declares one data set and no bound tighter than the
 deployment's, and one of the assigned digest this build cannot read also forbids copies;
-it proves nothing either way, since only the report proves words.
+it proves nothing either way, since only the report proves words. So does the link
+pattern the spec declares, stored for the assigned digest, and the harness's check of
+it on the recorded fixtures, stored inside the report: a link resolves through the
+pattern only while that check passed under the assigned digest (`link_pattern_for`).
+
+A revision of the spec, mounted beside the assigned one, takes effect only once it
+qualifies under its own digest and a namespace admin approves it. A namespace admin asks
+for its qualification (`REVISION_KEY`), and the next claim of a worker that holds both
+digests and qualifies revisions is a turn bound to the revision, unless a request for the
+assigned spec made since waits (`revision_due`); that claim is the revision's try
+(`revision_claimed`). The turn's report, declared contract and link pattern go to a
+record beside the assigned spec's (`revision_recorded`). An approval is refused until
+that record holds a live report of the revision and a passed check of the link pattern
+it declares (`revision_refusal`), and then carries it into the assigned keys
+(`approved`).
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import Any, Final, Literal
@@ -38,12 +52,13 @@ import pydantic
 from server.core.logging_config import log_value
 from server.knowledge.api.models_contract import DeclaredContract
 from server.knowledge.api.models_source_worker import (
+    KnowledgeSourceWorkerLinkPatternCheck,
     KnowledgeSourceWorkerQualification,
     KnowledgeSourceWorkerWordResult,
 )
 from server.knowledge.domain import kinds
 from server.knowledge.domain.assigned_source import AssignedSourceRefused, assigned_config
-from server.knowledge.domain.contract_choice import DEFAULT_DATA_SET
+from server.knowledge.domain.contract_choice import DEFAULT_DATA_SET, ChoiceRefused
 from server.knowledge.domain.native_proof import NATIVE_PROVEN, native_digest
 from server.knowledge.domain.source_contract import (
     NATIVE_WORDS,
@@ -155,8 +170,30 @@ REQUALIFY_INTERVAL_S: Final = 86_400
 # qualification turn names.
 QUALIFY_CANARY: Final = "qualify_canary"
 PERMISSIONS: Final[Word] = "document_permissions"
+# The word of a claim answer's `server_features` that says a done commit's `link_pattern`
+# and `link_pattern_check` are stored.
+LINK_PATTERNS: Final = "link_patterns"
+# The word of a claim's `features` that says the worker qualifies a revision of a spec
+# it holds beside the assigned one.
+QUALIFY_REVISION: Final = "qualify_revision"
+# {digest, pattern}: the link pattern the last done commit declared, '' for none, and the
+# digest it was stored for.
+PATTERN_KEY: Final = "declared_link_pattern"
+# Inside a stored report: the harness's check of the spec's link pattern on its fixtures.
+CHECK_KEY: Final = "link_pattern_check"
+# {digest, requested_at, claimed_at}: the one revision of the spec a namespace admin asked
+# to qualify, and when the last turn bound to it was claimed: its try, ended or not.
+REVISION_KEY: Final = "qualify_revision"
+# {holder, digest}: the turn a claim bound to a revision, until that turn's last commit;
+# the source's next claim drops it. Apart from TURN_KEY, whose every record the build
+# before reads as naming an access probe.
+REVISION_TURN_KEY: Final = "qualify_revision_turn"
+# {digest, report, contract, link_pattern, claimed_at}: what the last turn bound to a
+# revision reported: its report (the link pattern's check inside), the contract and the
+# link pattern it declares, and when that turn was claimed.
+REVISION_RECORD_KEY: Final = "qualification_revision"
 
-Status = Literal["stored", "other_digest", "not_last_commit"]
+Status = Literal["stored", "stored_revision", "other_digest", "not_last_commit"]
 Reason = Literal["first", "retry", "request", "nightly"]
 
 
@@ -201,22 +238,31 @@ def requested(detail: Mapping[str, Any], profile_digest: str) -> datetime | None
     return at if claimed is None or at > claimed else None
 
 
+def _claiming(detail: Mapping[str, Any], profile_digest: str) -> QualificationReport | None:
+    """The stored report of `profile_digest` when it claims a word; None for none, an
+    unreadable one, another digest's and one that claims no word, as an approved revision
+    whose spec has no `conformance` block holds: its turns send no report, so they are
+    asked and probed as those of any spec that sends none."""
+    report = parse_report(detail.get(REPORT_KEY))
+    if report is None or report.spec_digest != profile_digest:
+        return None
+    return report if any(r.outcome != "not_claimed" for r in report.results) else None
+
+
 def qualify_due(detail: Mapping[str, Any], profile_digest: str, *, now: datetime) -> Reason | None:
     """Why a turn of the source on `profile_digest` claimed at `now` should qualify its
     spec: `request` while a namespace admin's request made by `now` waits (`requested`),
-    whatever else holds; `first` while no report is stored for the digest; `retry` while
-    the stored one failed a word on what a later run may not meet; `nightly` while the
-    stored one ran live, once REQUALIFY_INTERVAL_S passed since a turn reported on the
-    digest. None otherwise, and within RETRY_AFTER_S of that turn. Once TIMED_OUT_RUNS of
-    its reports in a row ran out of time, `first` and `retry` stop, and `nightly` holds
-    on the same interval while the digest still holds a proven word (`_last_proven`), so
-    a word the upstream stops meeting is still found."""
+    whatever else holds; `first` while no report that claims a word is stored for the
+    digest (`_claiming`); `retry` while the stored one failed a word on what a later run
+    may not meet; `nightly` while the stored one ran live, once REQUALIFY_INTERVAL_S
+    passed since a turn reported on the digest. None otherwise, and within RETRY_AFTER_S
+    of that turn. Once TIMED_OUT_RUNS of its reports in a row ran out of time, `first` and
+    `retry` stop, and `nightly` holds on the same interval while the digest still holds a
+    proven word (`_last_proven`), so a word the upstream stops meeting is still found."""
     asked = requested(detail, profile_digest)
     if asked is not None and asked <= now:  # one made since is the next turn's
         return "request"
-    report = parse_report(detail.get(REPORT_KEY))
-    if report is not None and report.spec_digest != profile_digest:
-        report = None
+    report = _claiming(detail, profile_digest)
     tried = _tried(detail, profile_digest)
     at = parsed_time(tried.get("at"))
     # The last try is the server's own time, never older than the stored report.
@@ -241,10 +287,9 @@ def _unreported_turns(detail: Mapping[str, Any], profile_digest: str) -> int:
 def names_probe(detail: Mapping[str, Any], profile_digest: str) -> bool:
     """Whether a qualification turn of `profile_digest` names an access probe: not once
     UNREPORTED_TURNS turns in a row that named one ended with no report while the digest
-    has none stored, as a spec that runs no qualification does, so its claims write
-    nothing; again once the digest has a report."""
-    report = parse_report(detail.get(REPORT_KEY))
-    if report is not None and report.spec_digest == profile_digest:
+    has none stored that claims a word (`_claiming`), as a spec that runs no
+    qualification does, so its claims write nothing; again once the digest has one."""
+    if _claiming(detail, profile_digest) is not None:
         return True
     return _unreported_turns(detail, profile_digest) < UNREPORTED_TURNS
 
@@ -273,10 +318,15 @@ def _held(result: KnowledgeSourceWorkerWordResult, probe: WordResult | None) -> 
 
 
 def report_json(
-    report: KnowledgeSourceWorkerQualification, *, now: datetime, probe: WordResult | None = None
+    report: KnowledgeSourceWorkerQualification,
+    *,
+    now: datetime,
+    probe: WordResult | None = None,
+    check: KnowledgeSourceWorkerLinkPatternCheck | None = None,
 ) -> dict[str, Any]:
-    """The report as the sync detail stores it, with the leak probe's outcome `probe`."""
-    return {
+    """The report as the sync detail stores it, with the leak probe's outcome `probe` and
+    the link pattern's `check`."""
+    stored: dict[str, Any] = {
         "spec_digest": report.spec_digest,
         "stage": report.stage,
         "api_version": report.api_version,
@@ -285,6 +335,9 @@ def report_json(
         "ran_at": report.ran_at.isoformat(),
         "stored_at": now.replace(microsecond=0).isoformat(),
     }
+    if check is not None:
+        stored[CHECK_KEY] = check.model_dump()
+    return stored
 
 
 def proven_words(raw: object, profile_digest: str) -> frozenset[str]:
@@ -375,13 +428,15 @@ def recorded(
     now: datetime,
     claimed_at: datetime,
     probe: WordResult | None = None,
+    check: KnowledgeSourceWorkerLinkPatternCheck | None = None,
     reason: str = "",
     mirrored: bool = True,
 ) -> tuple[dict[str, Any], Status]:
     """The sync detail with the report a commit of the turn claimed at `claimed_at`
     carried applied, and the commit answer's status: stored for the assigned digest on
     the turn's last commit, its `document_permissions` pass the leak probe's outcome
-    `probe`; another digest's is not stored. Either counts as the turn's try, so the next
+    `probe` and the link pattern's `check` inside; another digest's is not stored.
+    Either counts as the turn's try, so the next
     turn does not ask again before RETRY_AFTER_S, and answers a request made by the
     claim, which it removes: a try the build before records names no claim, and would
     ask it again. A stored report whose run ran out of time extends the digest's run of
@@ -406,7 +461,7 @@ def recorded(
     if not stored:
         return after, "other_digest"
     after.pop(UNREPORTED_KEY, None)
-    after[REPORT_KEY] = report_json(report, now=now, probe=probe)
+    after[REPORT_KEY] = report_json(report, now=now, probe=probe, check=check)
     _requalified(detail, after, profile_digest, now=now, reason=reason, mirrored=mirrored)
     return after, "stored"
 
@@ -509,15 +564,16 @@ def shown(caps: Capabilities) -> Capabilities:
 
 
 def qualified(
-    src: KnowledgeSource, detail: Mapping[str, Any]
+    src: KnowledgeSource, detail: Mapping[str, Any], *, digest: str | None = None
 ) -> tuple[Capabilities, QualificationReport | None]:
     """The source's words as an admin's card shows them, each unproven one with why, and
-    the stored report of the spec the source runs, from one read of that report. A native
-    kind's words are the release's, and it has no report. A worker source's are those of
-    the report its sync state holds, read fail closed: none or an unreadable one proves
-    nothing, another digest's proves none of the words it claims and is not answered, and
-    an offline one proves none either. `shown` drops the reasons for anyone else."""
-    digest = spec_digest(src)
+    the stored report of the spec the source runs, or of the spec of `digest`, from one
+    read of that report. A native kind's words are the release's, and it has no report.
+    A worker source's are those of the report its sync state holds, read fail closed:
+    none or an unreadable one proves nothing, another digest's proves none of the words
+    it claims and is not answered, and an offline one proves none either. `shown` drops
+    the reasons for anyone else."""
+    digest = spec_digest(src) if digest is None else digest
     if not is_worker_source(src):
         return _native(src.kind, digest), None
     raw = detail.get(REPORT_KEY)
@@ -541,6 +597,246 @@ def contract_recorded(
         return detail
     stored = {"digest": profile_digest, "contract": contract.model_dump(mode="json")}
     return {**detail, CONTRACT_KEY: stored}
+
+
+def pattern_recorded(
+    detail: dict[str, Any], pattern: str | None, *, profile_digest: str, done: bool
+) -> dict[str, Any]:
+    """The sync detail with the link pattern a done commit declared, '' for none, stored
+    for the assigned digest. A None pattern, from a worker that does not send one, or a
+    commit that is not done, leaves the detail as it is."""
+    if pattern is None or not done:
+        return detail
+    return {**detail, PATTERN_KEY: {"digest": profile_digest, "pattern": pattern}}
+
+
+def _pattern_of(detail: Mapping[str, Any], digest: str) -> str:
+    """The link pattern stored for `digest`; '' for none and another digest's."""
+    held = detail.get(PATTERN_KEY)
+    if not digest or not isinstance(held, Mapping) or held.get("digest") != digest:
+        return ""
+    pattern = held.get("pattern")
+    return pattern if isinstance(pattern, str) else ""
+
+
+def check_of(raw: object) -> Mapping[str, str] | None:
+    """The link pattern's check a stored report holds, {outcome, reason, fixture}; None
+    for none and an unreadable one."""
+    check = raw.get(CHECK_KEY) if isinstance(raw, Mapping) else None
+    if not isinstance(check, Mapping) or check.get("outcome") not in ("passed", "failed"):
+        return None
+    return {key: str(check.get(key) or "") for key in ("outcome", "reason", "fixture")}
+
+
+def declared_pattern(src: KnowledgeSource, detail: Mapping[str, Any]) -> str:
+    """The link pattern the spec the source runs declares; '' for none."""
+    return _pattern_of(detail, spec_digest(src))
+
+
+def link_pattern_for(src: KnowledgeSource, detail: Mapping[str, Any]) -> str | None:
+    """The link pattern of the spec the source runs, once the stored report of that spec
+    holds a passed check of it; None otherwise, fail closed: no pattern, no report, one
+    this build cannot read (`parse_report`), a report of another digest, a check that
+    failed, none and an unreadable one. The contract view shows the pattern proven by
+    the same rule."""
+    digest = spec_digest(src)
+    pattern = _pattern_of(detail, digest)
+    raw = detail.get(REPORT_KEY)
+    report = parse_report(raw) if pattern else None
+    if report is None or report.spec_digest != digest:
+        return None
+    check = check_of(raw)
+    return pattern if check is not None and check["outcome"] == "passed" else None
+
+
+def pending_revision(detail: Mapping[str, Any]) -> tuple[str, datetime] | None:
+    """The revision of the spec a namespace admin asked to qualify and when; None for
+    none and an unreadable one."""
+    held = detail.get(REVISION_KEY)
+    if not isinstance(held, Mapping):
+        return None
+    digest, at = held.get("digest"), parsed_time(held.get("requested_at"))
+    if not isinstance(digest, str) or not digest or at is None:
+        return None
+    return digest, at
+
+
+def revision_request(digest: str, requested_at: str) -> dict[str, Any]:
+    """The change to the sync state of a namespace admin's request, stamped
+    `requested_at`, to qualify the revision `digest` of the spec, in place of any
+    revision asked for before."""
+    return {REVISION_KEY: {"digest": digest, "requested_at": requested_at}}
+
+
+def revision_record(detail: Mapping[str, Any], digest: str) -> Mapping[str, Any] | None:
+    """The record of the last turn bound to the revision `digest` that reported; None for
+    none and another digest's."""
+    held = detail.get(REVISION_RECORD_KEY)
+    if not isinstance(held, Mapping) or held.get("digest") != digest:
+        return None
+    return held
+
+
+def revision_due(
+    detail: Mapping[str, Any],
+    profile_digest: str,
+    *,
+    now: datetime,
+    held: Collection[str],
+    features: Collection[str],
+) -> str:
+    """The digest of the revision a turn of the source on `profile_digest` claimed at
+    `now` should qualify in place of its spec; '' for none. Due for a claim whose worker
+    holds the revision (`held`) and qualifies revisions (`features`), while the revision
+    a namespace admin asked for by `now` is not the assigned spec and no turn claimed
+    since that request reported on it, unless the last turn bound to it was claimed
+    within RETRY_AFTER_S (`revision_claimed`), as one whose last commit never landed or
+    carried no report. A request for the assigned spec made with it or since, by `now`,
+    goes first (`requested`); one made before it waits, so a request no turn answers, as
+    for a spec that sends no report, holds back no revision asked for later."""
+    pending = pending_revision(detail)
+    if pending is None or QUALIFY_REVISION not in features:
+        return ""
+    digest, asked = pending
+    if digest == profile_digest or digest not in held or asked > now:
+        return ""
+    assigned = requested(detail, profile_digest)
+    if assigned is not None and asked <= assigned <= now:
+        return ""
+    tried = parsed_time(detail[REVISION_KEY].get("claimed_at"))
+    if tried is None or tried < asked:
+        return digest
+    record = revision_record(detail, digest)
+    reported = parsed_time(record.get("claimed_at")) if record is not None else None
+    if reported is not None and reported >= asked:
+        return ""
+    return digest if now - tried >= timedelta(seconds=RETRY_AFTER_S) else ""
+
+
+def revision_claimed(
+    detail: dict[str, Any], digest: str, *, claimed_at: datetime
+) -> dict[str, Any]:
+    """The sync detail once a turn claimed at `claimed_at` was bound to the revision
+    `digest`: the claim is the revision's try, so a turn whose last commit never lands,
+    as one whose claim was lost, waits RETRY_AFTER_S as one that carried no report does,
+    and the source's turns go on under the assigned spec meanwhile. A request for another
+    revision, made since the claim read the state, is left as it is."""
+    pending = pending_revision(detail)
+    if pending is None or pending[0] != digest:
+        return detail
+    return {**detail, REVISION_KEY: {**detail[REVISION_KEY], "claimed_at": claimed_at.isoformat()}}
+
+
+def revision_recorded(
+    detail: dict[str, Any],
+    report: KnowledgeSourceWorkerQualification | None,
+    *,
+    digest: str,
+    contract: DeclaredContract | None,
+    pattern: str | None,
+    check: KnowledgeSourceWorkerLinkPatternCheck | None,
+    now: datetime,
+    claimed_at: datetime,
+    probe: WordResult | None = None,
+) -> tuple[dict[str, Any], Status | Literal[""]]:
+    """The sync detail once the last commit of a turn claimed at `claimed_at` and bound to
+    the revision `digest` carried `report`, and the commit answer's status ('' with no
+    report). A report of `digest` is recorded with the leak `probe`'s outcome and the
+    link pattern's `check` inside, beside the `contract` and the `pattern` the revision
+    declares; the assigned spec's report, its `requalify` and its tries are left as they
+    are. A report of another digest is not recorded. The claim already counted as the
+    revision's try (`revision_claimed`)."""
+    if report is None:
+        return detail, ""
+    if report.spec_digest != digest:
+        return detail, "other_digest"
+    record = {
+        "digest": digest,
+        "report": report_json(report, now=now, probe=probe, check=check),
+        "contract": contract.model_dump(mode="json") if contract is not None else None,
+        "link_pattern": pattern or "",
+        "claimed_at": claimed_at.isoformat(),
+    }
+    return {**detail, REVISION_RECORD_KEY: record}, "stored_revision"
+
+
+def _live_report(record: Mapping[str, Any] | None, digest: str) -> Mapping[str, Any] | None:
+    """The live report of `digest` a revision record holds; None for none."""
+    report = record.get("report") if record is not None else None
+    parsed = parse_report(report)
+    if parsed is None or parsed.spec_digest != digest or parsed.stage != "live":
+        return None
+    return report if isinstance(report, Mapping) else None
+
+
+def revision_refusal(detail: Mapping[str, Any], digest: str) -> ChoiceRefused | None:
+    """Why an approval of the revision `digest` of the source's spec is refused before
+    the rungs its record proves are checked: `revision_unqualified` while no live report
+    of the revision is recorded; `link_pattern_failed`, naming the rule and the fixture,
+    while the revision declares a link pattern whose check did not pass or did not run.
+    None when neither holds."""
+    record = revision_record(detail, digest)
+    report = _live_report(record, digest)
+    if record is None or report is None:
+        return ChoiceRefused(
+            "revision_unqualified",
+            f"profile {digest[:12]} has no live qualification report; mount it beside the "
+            "assigned profile on a worker that holds both, upgrade that worker if its build "
+            "does not qualify revisions, run Qualify with this digest, and approve it once "
+            "it passes",
+        )
+    if not record.get("link_pattern"):
+        return None
+    check = check_of(report)
+    if check is None:
+        return ChoiceRefused(
+            "link_pattern_failed",
+            "the spec's link_pattern was never checked: declare a conformance block with "
+            "fixtures and qualify the revision again",
+            rule="not_checked",
+            fixture="",
+        )
+    if check["outcome"] == "passed":
+        return None
+    reason, fixture = check["reason"] or "not_checked", check["fixture"] or "none"
+    return ChoiceRefused(
+        "link_pattern_failed",
+        f"the spec's link_pattern failed its fixture check ({reason}, fixture {fixture}); "
+        "fix the pattern or the fixtures and qualify the revision again",
+        rule=reason,
+        fixture=check["fixture"],
+    )
+
+
+def approved(detail: Mapping[str, Any], digest: str) -> dict[str, Any]:
+    """The sync detail an approval of the revision `digest` writes: the revision's report,
+    declared contract and link pattern as the assigned spec's, and the turn that reported
+    it as the digest's last try, so the next run is a day after it; the revision's
+    record, its request and the replaced spec's `requalify` dropped, every other key
+    kept, a request for another revision among them, which still waits for its own turn.
+    The caller has found the record of `digest` (`revision_record`, which
+    `revision_refusal` reads)."""
+    record = revision_record(detail, digest)
+    assert record is not None, "an approval needs the revision's record"
+    dropped = {REVISION_RECORD_KEY, REQUALIFY_KEY}
+    if (pending := pending_revision(detail)) is not None and pending[0] == digest:
+        dropped.add(REVISION_KEY)
+    after = {key: value for key, value in detail.items() if key not in dropped}
+    report = record.get("report")
+    after[REPORT_KEY] = report
+    tried: dict[str, Any] = {"digest": digest}
+    if isinstance(report, Mapping) and isinstance(report.get("stored_at"), str):
+        tried["at"] = report["stored_at"]
+    if isinstance(record.get("claimed_at"), str):
+        tried["claimed_at"] = record["claimed_at"]
+    after[TRIED_KEY] = tried
+    after[PATTERN_KEY] = {"digest": digest, "pattern": record.get("link_pattern") or ""}
+    contract = record.get("contract")
+    if contract is None:
+        after.pop(CONTRACT_KEY, None)
+    else:
+        after[CONTRACT_KEY] = {"digest": digest, "contract": contract}
+    return after
 
 
 def declared_of(detail: Mapping[str, Any], digest: str) -> DeclaredContract | None:

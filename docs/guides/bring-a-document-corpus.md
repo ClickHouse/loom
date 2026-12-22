@@ -235,9 +235,9 @@ time when the writer sent none ([filtering by date](../features/knowledge.md#fil
 [ordering by date](../features/knowledge.md#ordering-by-date),
 [exact matches](../features/knowledge.md#matching-every-word-or-an-exact-string)).
 
-**From a terminal.** `loom docs search` has flags for the tags, the date range, a
-folder, an exact text and the order, and `loom docs ls --order recent` lists the
-documents newest first:
+**From a terminal.** `loom docs search` has flags for the tags, the date range and the
+date it compares, a folder, the sources, an exact text, whole or not, and the order, and
+`loom docs ls --order recent` lists the documents newest first:
 
 ```bash
 loom docs search 'deploy' --org acme --namespace team-docs --all-tags section:deploy \
@@ -246,7 +246,8 @@ loom docs search 'deploy' --org acme --namespace team-docs --all-tags section:de
 
 **On the dashboard.** The Documents page's **Dates** button holds the list's date range,
 its sort offers **Newest at the source**, and **Find a passage** has one row with the
-date range, every tag, the order by date, every word and an exact text.
+date range and the date it compares, every tag, the sources, the order by date, every
+word and an exact text, whole or not.
 
 **Over MCP.** A toolset decides which fields a tool lists
 ([toolsets](../reference/mcp.md#toolsets)):
