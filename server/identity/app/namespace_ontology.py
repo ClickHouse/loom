@@ -439,7 +439,7 @@ def _check_names(
     holders: Counter[str] = Counter()
     # The (alias or None, row) of the first relation this build cannot read that holds each
     # key, in the shape of `held`.
-    unreadable: dict[str, tuple[str | None, Mapping[str, Any]]] = {}
+    unreadable_holders: dict[str, tuple[str | None, Mapping[str, Any]]] = {}
     for r in rows:
         if r["status"] != "accepted" or (r["kind"], r["name"]) == (input.kind, input.name):
             continue
@@ -454,7 +454,7 @@ def _check_names(
         holders.update(row_keys.keys())
         if _unreadable(r):
             for k, holding in row_keys.items():
-                unreadable.setdefault(k, (holding, r))
+                unreadable_holders.setdefault(k, (holding, r))
     # The term holding each word, by its name (None, row) before its alias (alias, row).
     held: dict[str, tuple[str | None, Mapping[str, Any]]] = {
         **aliases,
@@ -486,11 +486,11 @@ def _check_names(
     key = key_text(input.name)
     # Retiring a readable holder leaves the word held by a relation this build cannot read,
     # so that relation is named first.
-    hit = unreadable.get(key) or held.get(key)
+    hit = unreadable_holders.get(key) or held.get(key)
     if hit is None:
         return
     theirs, other = hit
-    if _unreadable(other):
+    if key in unreadable_holders:
         text = _TEXT["name_unreadable"].format(name=input.name, **_held_words(theirs, other))
     elif theirs is None:
         commands = _commands(other, input.namespace)
@@ -525,14 +525,14 @@ def _unsent_alias(
     another term holds it. `relation` is the relation verb the write stores, None for
     another kind. `held` maps each folded word another term holds to its holder; `holders`
     maps the same words to how many other terms hold one that folds to it (`_check_names`);
-    `rows` is the namespace's snapshot. The first fix changes no other term: the same write sending
-    `rest`, the aliases of `own` no other term holds, with another relation field or alias
-    set when that write would follow the seed and serve an alias another term holds
-    (`_still_held`). The second has the holder give `alias` up: by removing it where that
-    frees the term (`_frees`), by retiring otherwise. It is named only when no other alias
-    of `own` is held and `holders` counts one term for `alias`, so that one command frees
-    every alias of `own` other terms hold. It is never named for a relation this build
-    cannot read (`_unreadable`), whose `set` and `retire` this server refuses."""
+    `rows` is the namespace's snapshot. The first fix changes no other term: the same
+    write sending `rest`, the aliases of `own` no other term holds, with another relation
+    field or alias set when that write would follow the seed and serve an alias another
+    term holds (`_still_held`). The second has the holder give `alias` up: by removing it
+    where that frees the term (`_frees`), by retiring otherwise. It is named only when no
+    other alias of `own` is held and `holders` counts one term for `alias`, so that one
+    command frees every alias of `own` other terms hold. It is never named for a relation
+    this build cannot read (`_unreadable`), whose `set` and `retire` this server refuses."""
     key = key_text(alias)
     # `rest` leaves out every alias another term holds, so the same write sending it is not
     # refused for the next one.
