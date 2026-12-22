@@ -696,10 +696,7 @@ def test_a_window_that_moves_the_source_of_a_package_export_rebuilds_every_membe
     window changes no file of `app` and no manifest: it rebuilds and converts every
     member, `app` through the new alias. An added file the export reaches after the one it
     takes, an edit of the file it takes and a file it does not reach rebuild `lib` alone,
-    as does the move on a pass without the rewrite. `lib`'s own files can import `@x/lib`
-    by its name, by the export (`_self_named`), which the config check reads under each
-    form the export can be emitted from, so the added file after the one it takes
-    converts `lib` whole."""
+    as does the move on a pass without the rewrite."""
     repo = _lib_workspace(tmp_path, {"index.ts": "export const b = 1;\n"})
     base = _git(repo, "rev-parse", "HEAD")
     src = repo / "packages/lib/src"
@@ -714,16 +711,16 @@ def test_a_window_that_moves_the_source_of_a_package_export_rebuilds_every_membe
     assert "--full" in _convert_args(log)
     log = _run(tmp_path, repo, base, head, {"SCIP_TS_PATHS": "0"})
     assert _targets(_runs(log)) == ["packages/lib"]
-    for name, text, whole in (
-        ("index/index.tsx", "export const b = 2;\n", True),
-        ("index/index.ts", "export const b = 3;\n", False),
-        ("helper.ts", "export const h = 1;\n", False),
+    for name, text in (
+        ("index/index.tsx", "export const b = 2;\n"),
+        ("index/index.ts", "export const b = 3;\n"),
+        ("helper.ts", "export const h = 1;\n"),
     ):
         (src / name).write_text(text)
         window = _commit(repo, name)
         log = _run(tmp_path, repo, head, window)
         assert _targets(_runs(log)) == ["packages/lib"], name
-        assert ("--changed-files" not in _convert_args(log)) is whole, name
+        assert "--changed-files" in _convert_args(log), name
         head = window
 
 

@@ -405,6 +405,23 @@ class InEffect(NamedTuple):
     base_url: Path | None
     # `compilerOptions.moduleSuffixes`, None where no config of the chain sets them
     suffixes: list[str] | None
+    # `compilerOptions.moduleResolution` and `module`, lower case, None where unset
+    resolution: str | None = None
+    module: str | None = None
+    # whether `compilerOptions.outDir` or `declarationDir` is set, where the compiler reads
+    # a package's own export of an output path as the source it is emitted from
+    emits: bool = False
+
+    @property
+    def package_scoped(self) -> bool:
+        """Whether the compiler resolves a package's own name by its `exports`, and a `#`
+        import by its `imports`, from a file of the package: under `node16`, `nodenext`
+        and `bundler`, which `moduleResolution` names or `module` implies (`node16`,
+        `node18`, `node20` and `nodenext`, and `preserve` for `bundler`). A resolution it
+        does not know counts as one that does."""
+        if self.resolution is not None:
+            return self.resolution not in ("node", "node10", "classic")
+        return self.module in ("node16", "node18", "node20", "nodenext", "preserve")
 
     @property
     def tried(self) -> tuple[str, ...]:
@@ -427,6 +444,9 @@ def effective_options(
     resolution stack does (TS18000). Raises `ExtendsNotFollowed`."""
     paths: dict[str, Any] | None = None
     paths_dir, base_url, suffixes = cfg_dir, None, None
+    resolution: str | None = None
+    module: str | None = None
+    emits = False
     ext = cfg.get("extends")
     specs = [ext] if isinstance(ext, str) else ext if isinstance(ext, list) else []
     for spec in specs:
@@ -444,6 +464,9 @@ def effective_options(
             paths, paths_dir = inherited.paths, inherited.paths_dir
         base_url = inherited.base_url or base_url
         suffixes = inherited.suffixes if inherited.suffixes is not None else suffixes
+        resolution = inherited.resolution or resolution
+        module = inherited.module or module
+        emits = inherited.emits or emits
     co = cfg.get("compilerOptions")
     if isinstance(co, dict):
         if isinstance(co.get("paths"), dict):
@@ -452,7 +475,12 @@ def effective_options(
             base_url = _from_config(co["baseUrl"], cfg_dir, leaf_dir)
         if isinstance(co.get("moduleSuffixes"), list):
             suffixes = [s for s in co["moduleSuffixes"] if isinstance(s, str)]
-    return InEffect(paths, paths_dir, base_url, suffixes)
+        if isinstance(co.get("moduleResolution"), str):
+            resolution = co["moduleResolution"].lower()
+        if isinstance(co.get("module"), str):
+            module = co["module"].lower()
+        emits = emits or any(isinstance(co.get(k), str) for k in ("outDir", "declarationDir"))
+    return InEffect(paths, paths_dir, base_url, suffixes, resolution, module, emits)
 
 
 def _read(tsconfig: Path) -> tuple[dict[str, Any], InEffect]:
@@ -469,10 +497,12 @@ def _read(tsconfig: Path) -> tuple[dict[str, Any], InEffect]:
 def in_effect(config: Path) -> InEffect | None:
     """The options in effect for the tsconfig `config` (`effective_options`). A config
     that does not exist, such as the one the harness generates for a member with none,
-    sets none. None where `config`, or a config of its chain, cannot be read (`_read`),
-    which `_patch` then leaves as it is: its suffixes and aliases are unknown."""
+    sets none but `nodenext` resolution, as the harness writes it
+    (`run_typescript_delta.sh`). None where `config`, or a config of its chain, cannot be
+    read (`_read`), which `_patch` then leaves as it is: its suffixes and aliases are
+    unknown."""
     if not os.path.isfile(config):
-        return InEffect(None, config.parent, None, None)
+        return InEffect(None, config.parent, None, None, "nodenext", "nodenext")
     try:
         return _read(config)[1]
     except (OSError, ValueError, ExtendsNotFollowed):

@@ -1074,11 +1074,16 @@ memory the workers process has. The full index of such a tree takes about an hou
   to `src/index/index.ts` moves each other package's imports of that package. Only a
   package whose aliases the rewrite writes into another package's or member's config
   counts for an alias, so the one package of a checkout counts for none. A package's own
-  files import it by its name with no link and no alias, by its `exports`: a package with
-  `exports` counts, as the compiler resolves it itself (below), for each config it holds
-  innermost and each config whose directory holds it, under any module resolution and
-  with each form its export can be emitted from. Such a window rebuilds the projects
-  the package holds, not every member, and converts them whole. Without the rewrite only a
+  files import it by its name, by its `exports`, and a `#` import by its `imports`, with
+  no link and no alias, under `node16`, `nodenext` and `bundler` resolution (which
+  `moduleResolution` names or `module` implies; the config the harness generates for a
+  member with none is `nodenext`), or through a link that leads from a config the
+  package holds back to it: each config the package holds innermost, or whose directory
+  holds it, reaches it so, under its own suffixes, by each target as written, and where
+  the config lies in the package and sets `outDir` or `declarationDir`, by each form the
+  target can be emitted from too, as the compiler reads an output path as its source
+  there. A window that moves such an import rebuilds those configs' projects, not every
+  member, and converts them whole. Without the rewrite only a
   package a `node_modules/<name>` in a member's directory or above it leads to counts,
   and the compiler resolves it by the importing file's conditions, so the window moves
   its imports where it adds or deletes a file the compiler can take for one of the

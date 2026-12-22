@@ -2150,12 +2150,38 @@ def sources_moved(
     projects: Iterable[str] = (),
     *,
     paths: bool = True,
-    by_name: bool = True,
 ) -> bool:
-    """Whether a window that changes `changed` and deletes `deleted` moves an alias the
-    workspace rewrite writes into the configs of the members (`scip_ts_paths.py`) through
-    a file it adds or deletes, the manifests' fields left as they are (`exports_moved`
-    reads those). Without the rewrite (not `paths`) the compiler resolves a package a
+    """Whether a window that changes `changed` and deletes `deleted` moves an import of a
+    package, through an alias or a link or by the package's own name
+    (`sources_moved_for`)."""
+    moved = sources_moved_for(checkout, base, changed, deleted, projects, paths=paths)
+    return moved.aliased or bool(moved.by_name)
+
+
+class SourcesMoved(NamedTuple):
+    """What a window moves (`sources_moved_for`): an alias the rewrite writes, or the
+    resolution of a package another config reaches through a link, which can move an
+    import of every member; and the projects whose files import a package by its own name
+    whose resolution the window moves, `""` for a config of no project."""
+
+    aliased: bool
+    by_name: frozenset[str]
+
+
+def sources_moved_for(
+    checkout: Path,
+    base: str | None,
+    changed: Iterable[str],
+    deleted: Iterable[str],
+    projects: Iterable[str] = (),
+    *,
+    paths: bool = True,
+) -> SourcesMoved:
+    """What a window that changes `changed` and deletes `deleted` moves (`SourcesMoved`):
+    whether it moves an alias the workspace rewrite writes into the configs of the
+    members (`scip_ts_paths.py`) through a file it adds or deletes, the manifests' fields
+    left as they are (`exports_moved` reads those). Without the rewrite (not `paths`) the
+    compiler resolves a package a
     member reaches through a link in node_modules (`_linked`) by the importing file's
     conditions, so the window moves an import of such a package alone, where it adds or
     deletes a file the compiler can take for one of its entries or changes a link on the
@@ -2193,44 +2219,55 @@ def sources_moved(
     nor a `package.json` (`_stubbed`), which owns its generated config then: such a
     member `packages/lib/examples`, inside `@x/lib`, takes the aliases of `@x/lib`. A
     changed path the window's diff lists as added is an added one, and without `base`
-    each changed path is. The files of a package import it by its own name with no link
-    and no alias (`_self_named`), so a config the package holds, which the rewrite gives
-    no alias of it, or one whose directory holds the package, reaches it so too, unless
-    `by_name` is False, as for the member filter, which selects such a package's own projects
-    in place of every member (`self_named_projects`). A path the window changes where a
-    link lies at either end of it
+    each changed path is. A path the window changes where a link lies at either end of it
     (`_relinked_at`), a link retargeted, added or deleted, or a file turned into a link or
     back, moves an alias where a read of the sources the rewrite takes at the head passes
     it (`_reads_through`): the files the base resolved through it are not read here. Any
     other edit adds or deletes nothing, and a file no resolution reaches, or under the
-    rewrite one it reaches after the file it takes, moves no alias."""
+    rewrite one it reaches after the file it takes, moves no alias. The files of a package
+    also import it by its own name, by its `exports`, and a `#` import by its `imports`,
+    with no link and no alias, under the resolutions that read them
+    (`InEffect.package_scoped`, or where a config's options are unknown), and through a
+    link that leads from a config the package holds back to it: the configs the package
+    holds innermost, or whose directory holds it (`_self_named`), reach it so, each with
+    its own suffixes, and the window moves their projects' imports where it adds or
+    deletes a file such an import can take (`_resolution_moved`, `by_name`), each form an
+    export can be emitted from among them, or changes a link on the way to one."""
     deleted = frozenset(map(posix_path, deleted))
     changed = frozenset(map(posix_path, changed))
     added = _added_at(checkout, base, changed)
     relinked = _relinked_at(checkout, base, changed | deleted)
     if not added and not deleted and not relinked:
-        return False
+        return SourcesMoved(False, frozenset())
     if str(_HERE) not in sys.path:
         sys.path.insert(0, str(_HERE))
     rewrite = importlib.import_module("scip_ts_paths")
     root = checkout.resolve()
     packages = rewrite.workspace_packages(root)
     real = {pkg_dir for _name, pkg_dir, _data in packages}
-    configs = [(root / project_scope(p), _indexer_config(root, p)) for p in projects] or [
-        (pkg_dir, pkg_dir / "tsconfig.json")
+    projects = list(projects)
+    # each config with the project it is of, "" for a package's config with no project
+    configs = [(root / project_scope(p), _indexer_config(root, p), p) for p in projects] or [
+        (pkg_dir, pkg_dir / "tsconfig.json", "")
         for _name, pkg_dir, _data in packages
         if (pkg_dir / "tsconfig.json").exists()
     ]
     members = [root / posix_path(project).rstrip("/") for project in projects]
     seen = [*packages, *(("", member, {}) for member in members if _stubbed(member))]
     aliased: dict[Path, tuple[str, Path, dict[str, Any]]] = {}
-    # of those, the packages the compiler resolves itself, by their own name or through a
-    # link: from a config the rewrite leaves as it is, or that the package holds, each
-    # entry (None), or from one it patches, the entries it can resolve past an alias
-    # (`_through_link`), with the directory, the options in effect and whether its files
-    # can import the package by its own name (`_self_named`) of each config it patches
+    # of those, the packages the compiler resolves itself, through a link: from a config the
+    # rewrite leaves as it is, each entry (None), or from one it patches, the entries it
+    # can resolve through a link (`_through_link`), with the directory and the options in
+    # effect of each config it patches
     linked: dict[Path, frozenset[str] | None] = {}
-    patching: dict[Path, list[tuple[Path, Any, int, bool]]] = {}
+    patching: dict[Path, list[tuple[Path, Any, int]]] = {}
+    # the packages configs reach by their own name (`_self_named`), with the projects of
+    # those configs, and their suffixes and whether any are unknown, apart from the others'
+    named: dict[Path, tuple[tuple[str, Path, dict[str, Any]], set[str]]] = {}
+    named_suffixes: dict[Path, set[str]] = {}
+    named_unknown: set[Path] = set()
+    # those a config reaches that reads an export's output path as its source (`_emitted`)
+    named_emitted: set[Path] = set()
     # one number for each set of alias keys and suffixes the patched configs have
     shapes: dict[tuple[frozenset[str], tuple[str, ...]], int] = {}
     # the module suffixes of the configs that take each package, the packages a config
@@ -2240,43 +2277,101 @@ def sources_moved(
     unknown: set[Path] = set()
     bare: set[Path] = set()
     held: dict[str, frozenset[str] | None] = {}  # what each `node_modules` lists (`_linked`)
-    patched = {config_file for _config, config_file in configs}
+    patched = {config_file for _config, config_file, _project in configs}
     # each of `configs`, and each config a reference of one reaches, which the indexer
     # builds under its own options and the rewrite patches only where it is one of them
     todo, visited = list(configs), set[Path]()
     while todo:
-        config, config_file = todo.pop(0)
+        config, config_file, project = todo.pop(0)
         if config_file in visited:
             continue
         visited.add(config_file)
         options = rewrite.in_effect(config_file)
         own = None if options is None else options.tried
-        todo += [(ref.parent, ref) for ref in _references(config_file)]
+        todo += [(ref.parent, ref, project) for ref in _references(config_file)]
         # a config the rewrite cannot read it leaves as it is (`in_effect`)
         left = not paths or config_file not in patched or options is None
         if not left:
             shape = (frozenset(options.paths or ()), options.tried)
             shape_id = shapes.setdefault(shape, len(shapes))
-        # the package that holds the config, which the rewrite gives no alias of its own
-        # name (`received`), and those it gives aliases of
         holder = rewrite.owner(config, seen)
+        scoped = options is None or options.package_scoped
         for pkg in seen:
             if pkg[1] not in real:  # a stub exports nothing
                 continue
-            named = by_name and _self_named(config, pkg, holder)
-            whole = left or pkg[1] == holder
-            if whole and not (named or _linked(root, config, pkg[0], pkg[1], held)):
+            if (scoped and _self_named(config, pkg, holder)) or (
+                pkg[1] == holder and _linked(root, config, pkg[0], pkg[1], held)
+            ):
+                named.setdefault(pkg[1], (pkg, set()))[1].add(project)
+                named_suffixes.setdefault(pkg[1], {""}).update(own or ())
+                if own is None:
+                    named_unknown.add(pkg[1])
+                if _emitted(config, pkg[1], options):
+                    named_emitted.add(pkg[1])
+            # the rewrite gives a config the aliases of each package but the one holding it
+            if pkg[1] == holder or (left and not _linked(root, config, pkg[0], pkg[1], held)):
                 continue
             aliased[pkg[1]] = pkg
-            if whole:
+            if left:
                 linked[pkg[1]] = None
             else:
-                patching.setdefault(pkg[1], []).append((config, options, shape_id, named))
+                patching.setdefault(pkg[1], []).append((config, options, shape_id))
                 if "" not in options.tried:
                     bare.add(pkg[1])
             suffixes.setdefault(pkg[1], {""}).update(own or ())
             if own is None:
                 unknown.add(pkg[1])
+    at_base = _FilesAtBase(root, added, deleted)
+    by_name = frozenset(
+        project
+        for pkg, reaching in named.values()
+        if _resolution_moved(
+            root,
+            rewrite,
+            _named_entries(rewrite, pkg, pkg[1] in named_emitted),
+            at_base,
+            added | deleted,
+            relinked,
+            named_suffixes,
+            named_unknown,
+        )
+        for project in reaching
+    )
+    reach = _Reach(aliased, linked, patching, suffixes, unknown, bare, held)
+    moved = _aliased_moved(root, rewrite, reach, at_base, added | deleted, relinked)
+    return SourcesMoved(moved, by_name)
+
+
+class _Reach(NamedTuple):
+    """The packages configs reach through an alias the rewrite writes or a link
+    (`sources_moved_for`): each package, those the compiler resolves itself through a
+    link with the keys of the entries it resolves so (None for each), the configs the
+    rewrite patches that take each, with their options and shape numbers, the module
+    suffixes of the configs that take each, the packages a config of unknown suffixes
+    takes, those a config with no empty suffix takes, and what each `node_modules` lists
+    (`_linked`)."""
+
+    aliased: dict[Path, tuple[str, Path, dict[str, Any]]]
+    linked: dict[Path, frozenset[str] | None]
+    patching: dict[Path, list[tuple[Path, Any, int]]]
+    suffixes: dict[Path, set[str]]
+    unknown: set[Path]
+    bare: set[Path]
+    held: dict[str, frozenset[str] | None]
+
+
+def _aliased_moved(
+    root: Path,
+    rewrite: Any,
+    reach: _Reach,
+    at_base: _FilesAtBase,
+    touched: frozenset[str],
+    relinked: frozenset[str],
+) -> bool:
+    """Whether a window that adds or deletes `touched`, whose base `at_base` reads, and
+    relinks `relinked` moves an alias the rewrite writes or the resolution of a package a
+    config reaches through a link (`reach`, `sources_moved_for`)."""
+    aliased, linked, suffixes, bare = reach.aliased, reach.linked, reach.suffixes, reach.bare
     if relinked and aliased:
         read = _ReadPaths()
         asked: list[Path] = []
@@ -2285,7 +2380,6 @@ def sources_moved(
             asked += _alias_names(rewrite, sources.values(), suffixes[pkg_dir], pkg_dir in bare)
         if _reads_through(root, relinked, [*read.asked, *asked]):
             return True
-    at_base = _FilesAtBase(root, added, deleted)
     mapped = {
         pkg_dir: (
             rewrite.package_sources(name, pkg_dir, data),
@@ -2293,16 +2387,16 @@ def sources_moved(
         )
         for name, pkg_dir, data in aliased.values()
     }
-    for pkg_dir, takers in patching.items():
+    for pkg_dir, takers in reach.patching.items():
         if pkg_dir not in linked and (
             keys := _taken_through_links(
-                root, rewrite, aliased[pkg_dir], mapped[pkg_dir], takers, held
+                root, rewrite, aliased[pkg_dir], mapped[pkg_dir], takers, reach.held
             )
         ):
             linked[pkg_dir] = keys
     reached = [(aliased[pkg_dir], keys) for pkg_dir, keys in linked.items()]
     if reached and _resolution_moved(
-        root, rewrite, reached, at_base, added | deleted, relinked, suffixes, unknown
+        root, rewrite, reached, at_base, touched, relinked, suffixes, reach.unknown
     ):
         return True
     for _name, pkg_dir, _data in aliased.values():
@@ -2315,41 +2409,37 @@ def sources_moved(
     return False
 
 
-def self_named_projects(
-    checkout: Path,
-    base: str | None,
-    changed: Iterable[str],
-    deleted: Iterable[str],
-    projects: Iterable[str],
-) -> list[str]:
-    """The projects of `projects` whose files can import by its own name a package in which
-    the window adds or deletes a path, or changes a link (`_added_at`, `_relinked_at`):
-    each one that package, with `exports`, holds innermost (`_self_named`). The filter
-    selects them where `sources_moved` leaves such an import out (`by_name`); a project
-    whose directory holds the package holds the path too. A member indexed through a stub
-    `package.json` (`_stubbed`) holds its own files."""
-    deleted = frozenset(map(posix_path, deleted))
-    changed = frozenset(map(posix_path, changed))
-    touched = (
-        _added_at(checkout, base, changed)
-        | deleted
-        | _relinked_at(checkout, base, changed | deleted)
-    )
-    projects = list(projects)
-    if not touched or not projects:
-        return []
-    if str(_HERE) not in sys.path:
-        sys.path.insert(0, str(_HERE))
-    rewrite = importlib.import_module("scip_ts_paths")
-    root = checkout.resolve()
-    packages = rewrite.workspace_packages(root)
-    exporting = {pkg_dir for _name, pkg_dir, data in packages if data.get("exports") is not None}
-    holders = {rewrite.owner((root / path).parent, packages) for path in touched} & exporting
-    if not holders:
-        return []
-    scopes = {project: root / project_scope(project) for project in projects}
-    seen = [*packages, *(("", d, {}) for d in scopes.values() if _stubbed(d))]
-    return [p for p, scope in scopes.items() if rewrite.owner(scope, seen) in holders]
+def _named_entries(
+    rewrite: Any, package: tuple[str, Path, dict[str, Any]], emitted: bool
+) -> list[tuple[tuple[str, Path, dict[str, Any]], frozenset[str] | None]]:
+    """The entries the files of `package` import it by with no alias (`_self_named`), as
+    `_resolution_moved` reads them: its own, by its `exports` and fields, and its `#`
+    imports, by its `imports`, read as the targets of an `exports` of that name. Each by
+    the target's own form alone (each key of `scip_ts_paths.export_entries`, of the
+    module `rewrite`), or where a config that reaches it reads an output path as its
+    source (`emitted`, `_emitted`), by each form it can be emitted from too (None)."""
+    name, pkg_dir, data = package
+    fields = [data]
+    if isinstance(imports := data.get("imports"), dict):
+        fields.append({"exports": imports})
+    return [
+        (
+            (name, pkg_dir, entry),
+            None if emitted else frozenset(key for key, _ in rewrite.export_entries(entry)),
+        )
+        for entry in fields
+    ]
+
+
+def _emitted(config: Path, pkg_dir: Path, options: Any) -> bool:
+    """Whether the config in `config`, with the options `options` in effect
+    (`scip_ts_paths.InEffect`, None where unknown), reads the target of an export or a `#`
+    import of the package in `pkg_dir` as the source it is emitted from: the compiler
+    does so where `outDir` or `declarationDir` is set and the config lies in the package
+    (`tryLoadInputFileForPath`), from a source root this check does not compute, so each
+    form the target can be emitted from counts (`resolution_candidates`)."""
+    inside = config == pkg_dir or pkg_dir in config.parents
+    return inside and (options is None or options.emits)
 
 
 def _references(config: Path) -> list[Path]:
@@ -2382,15 +2472,16 @@ def _suffixed(paths: Iterable[Path], suffixes: Iterable[str]) -> list[Path]:
 
 def _self_named(config: Path, package: tuple[str, Path, dict[str, Any]], own: Path | None) -> bool:
     """Whether a file of the config in `config` can import `package` by the package's own
-    name with no link: the compiler resolves the name of the package whose `package.json`
-    is the nearest above the importing file by its `exports`
-    (`loadModuleFromSelfNameReference`), after an alias in effect and before a link. So
-    one with `exports` that is the innermost package holding the config (`own`), or lies
-    inside the config's directory, where a file of the project can be. The compiler does so
-    under `node16`, `nodenext` and `bundler` alone; reading it under any module resolution
-    rebuilds more, never less."""
+    name, or by a `#` import, with no link: the compiler resolves the name of the package
+    whose `package.json` is the nearest above the importing file by its `exports`
+    (`loadModuleFromSelfNameReference`), after an alias in effect and before a link, and
+    a `#` import by its `imports`, under the resolutions that read them
+    (`InEffect.package_scoped`). So one with either that is the innermost package holding
+    the config (`own`), or lies inside the config's directory, where a file of the project
+    can be."""
     _name, pkg_dir, data = package
-    return data.get("exports") is not None and (pkg_dir == own or config in pkg_dir.parents)
+    fields = data.get("exports") is not None or isinstance(data.get("imports"), dict)
+    return fields and (pkg_dir == own or config in pkg_dir.parents)
 
 
 def _taken_through_links(
@@ -2398,26 +2489,25 @@ def _taken_through_links(
     rewrite: Any,
     package: tuple[str, Path, dict[str, Any]],
     mapped: tuple[dict[str, Path], dict[str, Path]],
-    takers: list[tuple[Path, Any, int, bool]],
+    takers: list[tuple[Path, Any, int]],
     held: dict[str, frozenset[str] | None],
 ) -> frozenset[str]:
     """The keys of the entries of `package` (`scip_ts_paths.export_entries`, of the module
     `rewrite`), which `mapped` maps at the head and at the base of a window
-    (`package_sources`), that one of `takers`, the directory, the options in effect, the
-    number of the alias keys and suffixes, and whether its files can import the package
-    by its own name (`_self_named`), of each config the rewrite patches that takes it,
-    resolves past its alias (`_through_link`): by that name, or through a link that leads
-    it there (`_linked`, reading each `node_modules` once into `held`). Configs whose alias
-    keys and suffixes match share one `_through_link` answer; one whose answer adds no key
-    to those counted needs no link read."""
+    (`package_sources`), that one of `takers`, the directory, the options in effect and
+    the number of the alias keys and suffixes of each config the rewrite patches that
+    takes it, resolves through a link (`_through_link`) that leads it there (`_linked`,
+    reading each `node_modules` once into `held`). Configs whose alias keys and suffixes
+    match share one `_through_link` answer; one whose answer adds no key to those counted
+    needs no link read."""
     name, pkg_dir, data = package
     every = {key for key, _target in rewrite.export_entries(data)}
     found: dict[int, frozenset[str]] = {}
     keys: set[str] = set()
-    for config, options, shape, named in takers:
+    for config, options, shape in takers:
         if shape not in found:
             found[shape] = _through_link(rewrite, name, data, *mapped, options)
-        if found[shape] - keys and (named or _linked(root, config, name, pkg_dir, held)):
+        if found[shape] - keys and _linked(root, config, name, pkg_dir, held):
             keys |= found[shape]
             if keys >= every:
                 break
@@ -3295,7 +3385,8 @@ def main(argv: list[str] | None = None) -> int:
         "jsconfig, a discovered member's own config, or a config one of them, or a "
         "project, extends or references, or adds or deletes a file or changes a link "
         "that moves an alias the paths rewrite writes, or the source a linked package's "
-        "export resolves to with no alias, or a package's own files import it by",
+        "export resolves to with no alias, or one an import a package's own files make by "
+        "its name, or a `#` import, resolves to",
     )
     config.add_argument("--checkout", type=Path)
     config.add_argument("--tree", type=Path, help="oracle tree of the pass, read or written")
@@ -3394,7 +3485,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         hubs: frozenset[str] = frozenset()
         moved = False
-        own: list[str] = []  # the projects whose files import a moved package by its name
+        own: frozenset[str] = frozenset()  # projects a moved own-name import is of
         try:
             if args.umbrella and args.checkout:
                 hubs = umbrella_configs(args.checkout, args.tree)
@@ -3412,20 +3503,17 @@ def main(argv: list[str] | None = None) -> int:
                     moved = exports_moved(args.checkout, args.base, changed)
                 if not moved:
                     # the files the rewrite, or the compiler for an export it gives no
-                    # alias, can resolve a linked package's export to
-                    moved = sources_moved(
+                    # alias, can resolve a linked package's export to, and those a package's
+                    # own files can import it by, which move those files' projects alone
+                    found = sources_moved_for(
                         args.checkout,
                         args.base,
                         edited,
                         deleted,
                         args.projects,
                         paths=args.workspace_paths,
-                        by_name=False,
                     )
-                if not moved:
-                    own = self_named_projects(
-                        args.checkout, args.base, edited, deleted, args.projects
-                    )
+                    moved, own = found.aliased, found.by_name
         except subprocess.CalledProcessError as e:  # the base, which git cannot read
             print(f"filter: {e}: {e.stderr.decode(errors='replace').strip()}", file=sys.stderr)
             return 2
@@ -3442,7 +3530,7 @@ def main(argv: list[str] | None = None) -> int:
                 list(args.projects), changed, extended, hubs, missing, manifests
             )
         )
-        projects += [p for p in own if p not in projects]
+        projects += [p for p in args.projects if p in own and p not in projects]
         if tree is not None:
             # the rule above looks only at directories; see `members_listing`. A selected
             # member the tree does not hold compiles nothing now, so a file in its
