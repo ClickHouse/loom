@@ -14,9 +14,11 @@ or mark is read, and the take-up read started beside the repository gate is drop
 `hook_documents` serves the same rows to `memory.for_file`, for the coding plugins' file
 hook: the open marks of a repository document read, then the rows the hook offers with
 their notes and the text of one section, as far as the request's documents budget keeps
-them, and the symbols sections describe in the file. Its lines fence a copied document's
-path, title and text on every transport (`text_owner.noted`), since the hook prints them
-as served over HTTP; `knowledge.covering` fences them in a reply that fences copied text.
+them, and the symbols sections describe in the file. The rows' lines and the edit lines
+fence a copied document's path, title and text on every transport (`text_owner.noted`),
+since the hook prints them as served over HTTP; a mark's lines name the file as the
+request sent it, unfenced. `knowledge.covering` fences them in a reply that fences
+copied text.
 """
 
 from __future__ import annotations

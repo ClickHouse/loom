@@ -24,6 +24,10 @@ plugins keep a reference and a checkout's lookup to, which are the server's.
 
 A third table holds the text a hook hands its host: the characters a hook writes as
 escapes are the ones the MCP transport writes as escapes in a tool result.
+
+The file hook holds two of the server's texts: the sentence that says what the fence
+markers on copied text mean, which it prints once in a file's block, and the three
+sentences on what was compared, which it tells from a legend of labels by their words.
 """
 
 from __future__ import annotations
@@ -234,10 +238,19 @@ def test_the_file_hook_knows_the_sentence_on_the_markers() -> None:
 
 
 def test_the_file_hook_knows_the_sentences_on_what_was_compared() -> None:
-    """Fails when the plugin's `withoutHeld`, which tells the sentence on what was compared
-    from a legend of labels by its words, holds other words than `code_change.compared`."""
-    assert _plugin_text("file-context.mjs", "NOT_COMPARED") == code_change.NOT_COMPARED
-    assert _plugin_text("file-context.mjs", "INDEXED") == code_change.INDEXED
+    """Fails when the sentences the plugin's `withoutHeld` builds (`COMPARED`) to tell the
+    sentence on what was compared from a legend of labels are not the three
+    `code_change.compared` writes: their parts, how they join or how they end."""
+    source = (PLUGIN / "lib" / "file-context.mjs").read_text(encoding="utf-8")
+    built = re.search(r"const COMPARED = new Set\(\[(.*?)\]\);", source)
+    assert built, "lib/file-context.mjs no longer defines COMPARED"
+    parts = {name: _plugin_text("file-context.mjs", name) for name in ("NOT_COMPARED", "INDEXED")}
+    forms = {
+        re.sub(r"\$\{(\w+)\}", lambda part: parts[part.group(1)], form)
+        for form in re.findall(r"`([^`]*)`", built.group(1))
+    }
+    states = (["unlinked"], ["fresh"], ["unlinked", "fresh"])
+    assert forms == {code_change.compared(said) for said in states}
 
 
 def test_the_server_takes_a_reference_and_a_lookup_at_the_bounds_the_plugins_hold() -> None:

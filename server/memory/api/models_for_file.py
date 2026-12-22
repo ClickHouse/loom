@@ -39,7 +39,8 @@ already given a line can leave it out; a team row, a decision and a constraint
 are marked `binding`, to be left in, unless refuted or set aside. A row copied from
 outside Loom (source class `imported` or `external`) has its text fenced as data on its
 line in `rendered` and `printed`, and a copied document's path, title and text are fenced
-on the lines of the documents fields, on every transport: the hook prints them as served.
+on its rows' lines and edit lines, on every transport: the hook prints them as served. A
+mark's lines (`document_marks`) name the file as the request sent it, unfenced.
 """
 
 from __future__ import annotations

@@ -9,6 +9,7 @@ reinforced through the auto_reinforce evidence event.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 from types import SimpleNamespace as NS
 from typing import Any
@@ -17,6 +18,7 @@ import pytest
 
 import server.memory.app.handlers as mem_handlers
 from server.core import usage_counters
+from server.core.hashing import sha256_value
 from server.memory.api.models_common import MemorySetPeer, set_next_hint, set_peer_excerpt
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.app import conflicts as cf
@@ -510,6 +512,49 @@ async def test_a_duplicate_write_keeps_duplicate_of_and_adds_the_verdict(monkeyp
     assert len(ch.inserts) == 2
     assert out.duplicate_of == _PEER_ID and out.conflict_verdict == "duplicate"
     assert out.next == "" and out.peers[0].memory_id == _PEER_ID
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("trace", "stored"),
+    [("", "asserted"), ("conversation:c1", "extracted"), ("okf:batch", "imported")],
+)
+async def test_a_restatement_of_a_copied_row_under_its_own_key_stores_the_write_s_class(
+    monkeypatch, trace: str, stored: str
+) -> None:
+    """Fails when memory.set restating a copied (`imported`) row under the row's own key
+    and identity stores no new version of it, or keeps the copied class rather than the
+    one the op and the write's trace give: that restatement is how a writer makes a
+    copied rule its own, which then prints unfenced (docs/features/provenance.md)."""
+    ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    said = "Deploys happen on Tuesday"
+    copied = _existing_row().model_copy(
+        update={
+            "value": json.dumps(said),
+            "content_sha256": sha256_value(said),
+            "source_class": "imported",
+            "source_trace": "okf:batch",
+            "actor": "process:source-push",
+        }
+    )
+
+    async def by_key(*_: Any, **__: Any) -> MemoryRow:
+        return copied
+
+    monkeypatch.setattr("server.memory.store.get_by_key", by_key)
+    out = await write_mod.handle_memory_set(
+        _input(memory_key="deploy_day", value=said, source_trace=trace)
+    )
+    [row] = [row for table, rows in ch.inserts if table == "loom.memory" for row in rows]
+    assert (row["memory_key"], row["memory_id"], row["source_class"]) == (
+        "deploy_day",
+        _PEER_ID,
+        stored,
+    )
+    assert row["version"] > copied.version and row["reinforcement_count"] == 2
+    assert out.noop is False and out.memory_id == _PEER_ID
+    # The peer check runs under the row's own key, which it leaves out of the peers.
+    assert [c["memory_key"] for c in calls.check] == ["deploy_day"]
 
 
 # --- shapes -------------------------------------------------------------------
