@@ -327,19 +327,24 @@ async def test_a_cut_that_drops_catalogue_hits_parks_them_as_their_cards(
     ]
 
 
+@pytest.mark.parametrize("filters", [{}, {"sources": ["wiki"], "kinds": ["slack"]}])
 async def test_a_page_serves_a_parked_card_as_the_reader_is_shown_it_now(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, filters: dict[str, list[str]]
 ) -> None:
     """A page reads its parked cards in the namespaces the fresh search reads, the
-    knowledge section's scope; a card the reader is no longer shown counts
+    knowledge section's scope under the first call's `sources` and `kinds`, which narrow
+    the namespaces before their limit applies; a source gone since selects nothing
+    instead of refusing the page. A card the reader is no longer shown counts
     `changed_since_page`."""
     from server.knowledge.app import catalog_section, knowledge_search
     from server.knowledge.app.knowledge_search import SearchScope
 
     asked: list[tuple[str, Any, list[Any]]] = []
+    scoped: list[tuple[Any, ...]] = []
 
-    async def readable(input: Any) -> SearchScope:
-        assert (input.org, input.namespace, input.namespace_scope) == (ORG, NS, "all_mine")
+    async def readable(input: Any, *, refuse: bool = True) -> SearchScope:
+        scoped.append((input.org, input.namespace, input.namespace_scope, refuse))
+        scoped.append((input.sources, input.kinds))
         return SearchScope((NS, "other"), ("unread",))
 
     async def serve_parked(org: str, namespaces: Any, refs: Any) -> Any:
@@ -357,11 +362,13 @@ async def test_a_page_serves_a_parked_card_as_the_reader_is_shown_it_now(
         "v": 3,
         "op": "search.query",
         "principal": principal_of(_auth()),
-        "args": {"org": ORG, "namespace": NS, "query": "launch"},
+        "args": {"org": ORG, "namespace": NS, "query": "launch", **filters},
         "refs": refs,
     }
     answer = await parked.serve_page(op="search.query", found=("page/k", 0, blob))
     assert answer is not None
+    sources, kinds = filters.get("sources", []), filters.get("kinds", [])
+    assert scoped == [(ORG, NS, "all_mine", False), (sources, kinds)]
     assert [h["name"] for h in answer.hits("catalog")] == ["notes-1"]
     assert answer.failed == 1
     assert asked == [(ORG, frozenset({NS, "other"}), list(enumerate(refs)))]

@@ -207,39 +207,41 @@ def test_a_listing_and_an_order_by_date_skip_the_section() -> None:
     assert recent is not None and (recent.state, recent.reason) == ("skipped", "order_recent")
 
 
-def _selection(*srcs: Any) -> Any:
+def _source_scope(*srcs: Any) -> Any:
+    """The scope `build_plan` resolves under a source filter that selects `srcs`, all kept
+    in NS."""
+    from server.knowledge.app.knowledge_search import SearchScope
     from server.knowledge.app.source_filter import SourceSelection
 
-    return SourceSelection.of(srcs)
+    return SearchScope((NS,), (), SourceSelection.of(srcs))
 
 
 async def test_a_source_filter_reads_the_selected_sources_lines_alone(
     world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when `sources` or `kinds` skip the section, when the section reads a line of
-    a source they do not select, or when it resolves its own scope without them, which
-    would read the namespaces that hold none of the selected sources."""
-    from server.knowledge.app.knowledge_search import SearchRequest
+    a source they do not select, or when it resolves the scope again instead of reading
+    the one the plan resolved under them, which holds the namespaces of the selected
+    sources alone: a second fan-out and source read per search."""
+    from server.knowledge.app import knowledge_search
 
     monkeypatch.setattr(catalog_section, "bounded_embed", _embedded)
     index.on("similarity", [])
     _lines_held(index, {NS: 2})
-    resolved: list[tuple[list[str], list[str]]] = []
 
-    async def resolve_search(input: Any, **_kw: Any) -> Any:
-        resolved.append((input.sources, input.kinds))
-        return SearchRequest(input, (NS,), ())
+    async def resolve_scope(*_args: Any, **_kw: Any) -> Any:
+        raise AssertionError("the scope the plan resolved is resolved again")
 
-    monkeypatch.setattr(catalog_section, "resolve_search", resolve_search)
-    plan = replace(_plan(sources=["chat"]), selection=_selection(SHARED))
+    monkeypatch.setattr(knowledge_search, "resolve_scope", resolve_scope)
+    plan = replace(_plan(sources=["chat"]), source_scope=_source_scope(SHARED))
     assert catalog_section.CatalogSection().applies(plan) is None
     result = await catalog_section.CatalogSection().run(plan)
-    assert result.leg.state == "searched" and resolved == [(["chat"], [])]
+    assert result.leg.state == "searched"
     [read] = index.statements("similarity")
     assert read.params["sources"] == [SHARED.source_id] and read.params["ns"] == [NS]
     assert "source_id IN {sources:Array(String)}" in read.sql
     # A selection of no source reads no line.
-    plan = replace(plan, selection=_selection())
+    plan = replace(plan, source_scope=_source_scope())
     assert (await catalog_section.CatalogSection().run(plan)).value == {"results": []}
     assert len(index.statements("similarity")) == 1
 

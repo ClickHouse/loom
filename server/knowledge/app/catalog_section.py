@@ -307,10 +307,10 @@ async def scope(plan: SearchPlan) -> Scope:
     in, or a collection and the collections inside it under `this`). Those that hold a
     live line are taken in its order while their lines total SCOPE_LINES_MAX at most; the
     rest of them are trimmed, and one with no line is not read. The scope `build_plan`
-    resolved for the knowledge section is read as it is; it is resolved here, under the
-    request's `sources` and `kinds`, only when that section does not run, or its
-    resolution failed. Under a source filter either holds the namespaces of the selected
-    sources alone (`knowledge_search.resolve_scope`)."""
+    resolved for the knowledge section is read as it is, else the one it resolved under
+    the request's `sources` and `kinds` (`SearchPlan.source_scope`), which holds the
+    namespaces of the selected sources alone. It is resolved here only when the request
+    sends neither, and the knowledge section does not run or its resolution failed."""
     known = plan.knowledge[0] if plan.knowledge is not None else None
     request = (
         known.base
@@ -321,9 +321,8 @@ async def scope(plan: SearchPlan) -> Scope:
                 namespace=plan.namespace,
                 query=plan.query,
                 namespace_scope=plan.namespace_scope,
-                sources=list(plan.input.sources),
-                kinds=list(plan.input.kinds),
-            )
+            ),
+            scope=plan.source_scope,
         )
     )
     held = await catalog_store.live_lines(plan.org, request.namespaces)

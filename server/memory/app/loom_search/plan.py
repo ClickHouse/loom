@@ -196,7 +196,6 @@ async def build_plan(
         input, namespace_scope, order=order, cursor=cursor, exclude=seen.documents
     )
     scope = await resolve_scope(know_input, refuse=not continued) if sourced else None
-    selection = scope.sources if scope is not None else None
     # Under a literal or source filter, or an order by date, the tracker section is
     # skipped (`filter_skip`, `order_skip`): no discovery.
     skips_tracker = filters or sourced or order == "recent"
@@ -248,7 +247,7 @@ async def build_plan(
         order=order,
         listing=listing,
         order_applied=order_applied,
-        selection=selection,
+        source_scope=scope,
         exclude=seen,
     )
 

@@ -524,7 +524,7 @@ access at that time and the filters of the first call:
 - a memory row under the checks of a `memory.search` page.
 - a tracker record while the caller reads its tracker namespace.
 - a catalogue card as the caller is shown it then, in the namespaces the fresh search
-  would read.
+  would read under the first call's `sources` and `kinds`.
 
 A document chunk's write time met the first call's `since_seconds` when it was served, so
 the page does not count that window back again. A hit that changed since, was removed or

@@ -746,7 +746,7 @@ async def _serve_section(
     if section == "memory":
         hits, missed = await _serve_memory(asked, blob, refs)
     elif section == "catalog":
-        hits, missed = await _serve_catalog(asked, refs)
+        hits, missed = await _serve_catalog(_knowledge_input(asked, blob), refs)
     elif request_scope().narrowed:
         # As the fresh search: a read scoped below the namespace gets neither.
         hits, missed = [], len(refs)
@@ -758,22 +758,16 @@ async def _serve_section(
 
 
 async def _serve_catalog(
-    asked: SearchInput, refs: list[tuple[int, ParkedRef]]
+    asked: KnowledgeSearchInput, refs: list[tuple[int, ParkedRef]]
 ) -> tuple[list[tuple[int, Any]], int]:
     """Each parked card read again as the caller is shown it now, in the namespaces the
-    fresh search reads (the knowledge section's scope, `catalog_section.scope`), as the
-    section served it."""
+    fresh search read (`catalog_section.scope`): the knowledge scope of `asked`, under its
+    `sources` and `kinds`, which narrow the namespaces before their limit applies. As on a
+    continued listing, a source gone since selects nothing instead of being refused."""
     from server.knowledge.app import catalog_section
     from server.knowledge.app.knowledge_search import resolve_scope
 
-    read = await resolve_scope(
-        KnowledgeSearchInput(
-            org=asked.org,
-            namespace=asked.namespace,
-            query=asked.query,
-            namespace_scope=asked.namespace_scope or "all_mine",
-        )
-    )
+    read = await resolve_scope(asked, refuse=False)
     return await catalog_section.serve_parked(asked.org, frozenset(read.namespaces), refs)
 
 
@@ -889,7 +883,8 @@ def expired_coverage(leg: str, *, view: Any) -> Coverage:
 async def search_query_page(
     input: SearchInput, found: search_pages.ParkedPage
 ) -> SearchOutput | None:
-    """`search.query`'s answer to a version 3 page; None for the expired answer."""
+    """`search.query`'s answer to a version 3 or 5 page (`REFS_VERSIONS`); None for the
+    expired answer."""
     answer = await serve_page(op="search.query", found=found)
     if answer is None:
         return None
@@ -941,8 +936,9 @@ def _page_sections(input: SearchInput, answer: PageAnswer) -> dict[str, Any]:
 async def search_query_recent_page(
     input: SearchInput, found: search_pages.ParkedPage
 ) -> SearchOutput | None:
-    """`search.query`'s answer to a version 4 page, a page of a listing ordered by date;
-    None for the expired answer: one of another op, or parked for another principal.
+    """`search.query`'s answer to a version 4 or 6 page (`RECENT_VERSIONS`), a page of a
+    listing ordered by date; None for the expired answer: one of another op, or parked
+    for another principal.
 
     It serves the parked refs (`_served_refs`), then the documents after the listing's
     cursor (`_listed_on`), and names the page of the next ones when any follow.

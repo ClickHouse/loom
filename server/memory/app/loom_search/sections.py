@@ -45,6 +45,7 @@ from server.observability.budgets import request_time_left_s
 
 if TYPE_CHECKING:
     from server.knowledge.api.models_docset import LiteralOutcome
+    from server.knowledge.app.knowledge_search import SearchScope
     from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.knowledge.app.source_access import ReadPlan
     from server.knowledge.app.source_filter import SourceSelection
@@ -151,12 +152,18 @@ class SearchPlan:
     listing: bool = False
     # `order` as the rule served it otherwise than sent; None when served as sent.
     order_applied: Applied | None = None
-    # The sources `sources` and `kinds` select, resolved once for the sections that
-    # honour them; None when the request sends neither.
-    selection: SourceSelection | None = None
+    # The knowledge scope under `sources` and `kinds` (`resolve_scope`): the namespaces
+    # that hold the sources they select, and those sources. Resolved once for the
+    # sections that honour them; None when the request sends neither.
+    source_scope: SearchScope | None = None
     # The refs `exclude` names, which the knowledge, conversation, memory and catalogue
     # sections leave out.
     exclude: Seen = Seen()
+
+    @property
+    def selection(self) -> SourceSelection | None:
+        """The sources `sources` and `kinds` select; None when the request sends neither."""
+        return None if self.source_scope is None else self.source_scope.sources
 
 
 def filter_skip(
