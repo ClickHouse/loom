@@ -136,7 +136,7 @@ _TEXT = {
     "name_unreadable": (
         "Not registered: {name} matches the same words as {held} of relation {other}, whose "
         "stored relation fields this server cannot read; register another name, or change "
-        "{other} on a server that reads them."
+        "{other} once every server runs a build that reads them."
     ),
     "relation_unreadable": (
         "Not registered: the stored relation fields of {name} are in a form this server "
@@ -437,17 +437,23 @@ def _check_names(
     # many of its words fold to it: retiring that term frees them all, and `_frees` says
     # whether removing one alias does.
     holders: Counter[str] = Counter()
+    # The first relation this build cannot read holding each key, as `held` gives a holder.
+    unreadable: dict[str, tuple[str | None, Mapping[str, Any]]] = {}
     for r in rows:
         if r["status"] != "accepted" or (r["kind"], r["name"]) == (input.kind, input.name):
             continue
         name = key_text(r["name"])
         names.setdefault(name, r)
-        keys = {name}
+        # Each key `r` holds, with the alias that holds it (None for the name).
+        words: dict[str, str | None] = {name: None}
         for alias in _row_aliases(r):
             folded = key_text(alias)
             aliases.setdefault(folded, (alias, r))
-            keys.add(folded)
-        holders.update(keys)
+            words.setdefault(folded, alias)
+        holders.update(words.keys())
+        if _unreadable(r):
+            for key, theirs in words.items():
+                unreadable.setdefault(key, (theirs, r))
     # The term holding each word, by its name (None, row) before its alias (alias, row).
     held: dict[str, tuple[str | None, Mapping[str, Any]]] = {
         **aliases,
@@ -477,7 +483,9 @@ def _check_names(
     if not named:
         return
     key = key_text(input.name)
-    hit = held.get(key)
+    # No retire on this server frees a word a relation it cannot read holds, so that holder
+    # is named first.
+    hit = unreadable.get(key) or held.get(key)
     if hit is None:
         return
     theirs, other = hit
@@ -488,7 +496,8 @@ def _check_names(
         text = _TEXT["name_taken"].format(name=input.name, **commands, **_other(other))
     else:
         # Name the removal only when `other` alone holds the word and `_frees` says it frees
-        # it; else `other`'s retire, which frees all its words. A third holder is named next.
+        # it; else `other`'s retire, which frees all its words. If another term holds the
+        # word too, the refusal after this fix names it.
         template = "alias_taken_name"
         if holders[key] > 1 or not _frees(theirs, other, input.name, own, rows):
             template = "alias_taken_name_retire"
@@ -514,15 +523,15 @@ def _unsent_alias(
     of `own`, the aliases the term serves after the write; the write did not send it, and
     another term holds it. `relation` is the relation verb the write stores, None for
     another kind. `held` maps each folded word another term holds to its holder; `holders`
-    counts the other terms holding a word that folds to it (`_check_names`); `rows` is the
-    namespace's snapshot. The first fix changes no other term: the same write sending
+    maps the same words to how many other terms hold one that folds to it (`_check_names`);
+    `rows` is the namespace's snapshot. The first fix changes no other term: the same write sending
     `rest`, the aliases of `own` no other term holds, with another relation field or alias
     set when that write would follow the seed and serve an alias another term holds
     (`_still_held`). The second has the holder give `alias` up: by removing it where that
     frees the term (`_frees`), by retiring otherwise. It is named only when no other alias
     of `own` is held and `holders` counts one term for `alias`, so that one command frees
-    every alias of `own` other terms hold, and never for a relation this build cannot read
-    (`_unreadable`), whose `set` and `retire` this server refuses."""
+    every alias of `own` other terms hold. It is never named for a relation this build
+    cannot read (`_unreadable`), whose `set` and `retire` this server refuses."""
     key = key_text(alias)
     # `rest` leaves out every alias another term holds, so the same write sending it is not
     # refused for the next one.

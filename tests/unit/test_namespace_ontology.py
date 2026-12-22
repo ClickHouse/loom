@@ -2015,14 +2015,14 @@ UNREADABLE_RATES_REFUSALS = (
         CITES_TERM,
         "Not registered: Cites matches the same words as an alias of relation rates, whose "
         "stored relation fields this server cannot read; register another name, or change "
-        "rates on a server that reads them.",
+        "rates once every server runs a build that reads them.",
         {"reason": "alias_taken", "field": "name"},
     ),
     (
         {"kind": "entity_type", "name": "Rate"},
         "Not registered: Rate matches the same words as the name of relation rates, whose "
         "stored relation fields this server cannot read; register another name, or change "
-        "rates on a server that reads them.",
+        "rates once every server runs a build that reads them.",
         {"reason": "name_taken", "field": "name"},
     ),
 )
@@ -2042,6 +2042,20 @@ async def test_no_refusal_names_a_command_on_a_relation_this_build_cannot_read(
         with pytest.raises(ValidationError) as refused:
             await _register(name="rates", **fields)
         assert refused.value.extra["reason"] == "relation_unreadable"
+
+
+async def test_a_name_refusal_names_a_relation_this_build_cannot_read_before_a_readable_holder(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """`Paper` sorts before `rates` and holds `cites` too, but retiring it would not free the
+    name on this server, so the refusal names `rates`."""
+    await _register(kind="entity_type", name="Paper", aliases=["cites"])
+    await table.ch.insert("loom.namespace_ontology", [UNREADABLE_RATES])
+    _, message, detail = UNREADABLE_RATES_REFUSALS[1]
+    with pytest.raises(ValidationError) as refused:
+        await _register(**CITES_TERM)
+    assert refused.value.message == message
+    assert refused.value.extra == {**detail, "other": "rates", "other_kind": "relation_verb"}
 
 
 async def test_the_list_the_names_filter_and_a_register_read_the_same_aliases(
