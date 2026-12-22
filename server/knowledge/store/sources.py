@@ -1984,6 +1984,15 @@ _SERVED_STATES = _served_states() + _ACTIVE_NAMESPACE
 _WAITING_STATES = _served_states(mirrored_slack=True) + _ACTIVE_NAMESPACE
 
 
+# A source's sync state whose last turn failed, with `prefix` and `passed` bound: the rule
+# the failing-sources list and the totals' failing count both read.
+# `pg_sources._FAILING_HEAD` spells it for the Postgres reads.
+_FAILING_STATE = (
+    "startsWith(state_key, {prefix:String})"
+    " AND JSONExtractString(detail, 'status') NOT IN {passed:Array(String)}"
+)
+
+
 # The served sources whose last turn failed, newest failure first, each row with how many
 # there are.
 def _failing_sources_sql(scope: str) -> str:
@@ -1995,8 +2004,7 @@ SELECT
     count() OVER () AS failing
 FROM {STATE_TABLE} FINAL
 WHERE org = {{org:String}}
-  AND startsWith(state_key, {{prefix:String}})
-  AND JSONExtractString(detail, 'status') NOT IN {{passed:Array(String)}}
+  AND {_FAILING_STATE}
   AND {not_reserved_sql()}{scope}{_SERVED_STATES}
 ORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name
 LIMIT {{limit:UInt64}}
@@ -2124,8 +2132,8 @@ LIMIT {{limit:UInt32}}
 
 
 # How many of those sources `scope` admits, and how many of them are shown to every reader
-# of their namespace and ended their last turn failing (`_failing_sources_sql`'s rule), in
-# one read of the registry: the failing sync states are a set.
+# of their namespace and ended their last turn failing (`_FAILING_STATE`), in one read of
+# the registry: the failing sync states are a set.
 def _org_totals_sql(scope: str) -> str:
     return f"""
 SELECT
@@ -2135,9 +2143,7 @@ SELECT
         AND (namespace, concat({{prefix:String}}, name)) IN (
             SELECT namespace, state_key
             FROM {STATE_TABLE} FINAL
-            WHERE org = {{org:String}}
-              AND startsWith(state_key, {{prefix:String}})
-              AND JSONExtractString(detail, 'status') NOT IN {{passed:Array(String)}}
+            WHERE org = {{org:String}} AND {_FAILING_STATE}
         )
     ) AS failing
 FROM {TABLE} FINAL

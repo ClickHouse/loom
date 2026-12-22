@@ -16,7 +16,6 @@ import asyncio
 import json
 import re
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, get_args
 
@@ -28,6 +27,7 @@ from server.auth.context import OrgScopeFilter
 from server.auth.jwt import AuthInfo
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.paths import REPO_ROOT
 from server.core.read_envelope import Envelope, NextCall, SourceState
 from server.knowledge.api.models_source_health import (
     OrgLiveRow,
@@ -914,13 +914,13 @@ async def test_the_postgres_totals_scope_the_registry_and_read_the_sync_heads(
 def test_the_namespace_tab_counts_failing_sources_by_the_passed_statuses() -> None:
     """Fails when the dashboard's copy of the passing statuses, which a namespace admin's
     totals line counts failing sources by, drifts from the set the org-wide totals read."""
-    tab = Path(__file__).resolve().parents[2] / "frontend/src/views/admin/HealthSources.tsx"
+    tab = REPO_ROOT / "frontend/src/views/admin/HealthSources.tsx"
     found = re.search(r"const PASSED_STATUSES = new Set\(\[(.*?)\]\)", tab.read_text(), re.S)
     assert found is not None, f"PASSED_STATUSES is no longer a Set literal in {tab.name}"
     assert sorted(re.findall(r'"([^"]*)"', found.group(1))) == sorted(PASSED_STATUSES)
 
 
-_WORDS = Path(__file__).resolve().parents[2] / "frontend/src/lib/sourceHealthWords.ts"
+_WORDS = REPO_ROOT / "frontend/src/lib/sourceHealthWords.ts"
 
 
 def test_the_state_filter_offers_the_states_the_op_takes() -> None:

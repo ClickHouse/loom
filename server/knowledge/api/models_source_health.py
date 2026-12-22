@@ -45,9 +45,8 @@ class SourceListOrgInput(BaseModel):
         default=None,
         min_length=1,
         max_length=len(get_args(SourceState)),
-        description="Synced rows only: list the sources in these states. A page reads a "
-        "bounded number of pages of sources, so it may hold fewer rows than page_size, or "
-        "none, and still carry `next`: follow it to read on.",
+        description="Synced rows only: list the sources in these states; a page may then "
+        "hold fewer rows than page_size, or none, and still carry `next`.",
     )
     kinds: list[Annotated[str, StringConstraints(min_length=1, max_length=64)]] | None = Field(
         default=None,

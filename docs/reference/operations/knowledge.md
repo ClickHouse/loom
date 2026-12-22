@@ -1854,7 +1854,7 @@ Every source of the org, a page at a time, for an org admin.
 | `rows` | `Literal['synced', 'live']` | `'synced'` | synced: the document sources; live: the live registrations with a leg in the last 24 hours or a breaker change in the last 7 days. |
 | `page_size` | `int` | `50` | Rows a page holds, at most 200. |
 | `cursor` | `str \| None` | `None` | The cursor of the answer's `next`; it reads back only for the same org, rows and filters. |
-| `states` | `list[Literal['current', 'behind', 'not_syncing', 'paused', 'unknown']] \| None` | `None` | Synced rows only: list the sources in these states. |
+| `states` | `list[Literal['current', 'behind', 'not_syncing', 'paused', 'unknown']] \| None` | `None` | Synced rows only: list the sources in these states; a page may then hold fewer rows than page_size, or none, and still carry `next`. |
 | `kinds` | `list[str] \| None` | `None` | Synced rows only: list the sources of these kinds, as rows name them (gdrive, slack, mcp for a worker's registration, ...). |
 
 | Output field | Type | Meaning |

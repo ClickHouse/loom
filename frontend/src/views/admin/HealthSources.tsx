@@ -140,7 +140,8 @@ interface Pages {
   /** The request of the page shown: the first page's, or the `next.arguments` it followed. */
   request: OrgSourcesRequest;
   answer: OrgSourcePage | null;
-  /** The first page's totals, kept while paging; null before one answered them. */
+  /** The last first-page read's totals, kept while paging; null before one answered them
+   *  or after one could not read them. */
   totals: OrgSourceTotals | null;
   /** A failed first read or page change: the table shows the error state. */
   error: unknown;
@@ -197,7 +198,9 @@ function useOrgPages(org: string, rows: "synced" | "live", onRefused: () => void
           if (ctl.signal.aborted) return;
           served.current = true;
           setAnswer(a);
-          if (a.totals) setTotals(a.totals);
+          // A first page answers the totals; one whose totals read failed clears the
+          // line rather than leave an earlier read's counts. A later page keeps them.
+          if (!request.cursor) setTotals(a.totals ?? null);
           setError(null);
           setStale(null);
           setReadAt(new Date().toISOString());

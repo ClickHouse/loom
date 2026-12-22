@@ -390,6 +390,27 @@ describe("HealthSources for an org admin", () => {
     expect(screen.getByText("7 sources · 2 failing")).toBeInTheDocument();
   });
 
+  // Fails when a refresh whose totals read failed leaves an earlier read's counts on show.
+  it("drops the totals line when a refresh of the first page could not read them", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let unread = false;
+    answer(() =>
+      unread
+        ? page({
+            sources: [synced({ name: "handbook" })],
+            totals: null,
+            degraded: ["knowledge.source.list_org: totals_unread (TimeoutError)"],
+          })
+        : page({ sources: [synced({ name: "handbook" })], totals: { sources: 7, failing: 2 } }),
+    );
+    render(<HealthSources />);
+    await screen.findByText("7 sources · 2 failing");
+    unread = true;
+    await tick();
+    await waitFor(() => expect(screen.queryByText("7 sources · 2 failing")).toBeNull());
+    expect(screen.getByRole("table", { name: "Synced sources" })).toHaveTextContent("handbook");
+  });
+
   // Fails when the filter offers a state no source reads, such as a live registration's
   // Failed, which the server refuses as a filter.
   it("offers every source state and no other in the State filter", async () => {

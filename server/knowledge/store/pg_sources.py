@@ -254,7 +254,7 @@ async def org_totals(
     scoped = "".join(f" AND {term}" for term in scope.pg_terms(args))
     found = await pg.fetchrow(
         "SELECT count(*) AS sources,"
-        " count(*) FILTER (WHERE s.served AND c.status <> ALL($3::text[])) AS failing"
+        f" count(*) FILTER (WHERE s.served AND {_FAILING_HEAD}) AS failing"
         " FROM (SELECT org, namespace, name, source_id::text AS source_id,"
         f" ({SERVED_ROW}) AS served {_ORG_ROWS}{scoped}) s"
         " LEFT JOIN loom.cursors c ON c.org = s.org AND c.consumer = $2"
@@ -750,12 +750,17 @@ JOIN loom.cursors c ON c.org = s.org AND c.consumer = $2 AND c.namespace = s.nam
     AND c.scope = s.name AND c.source_id = s.source_id"""
 
 
+# A sync head whose last turn failed, with the passing statuses bound as $3: the rule the
+# failing-sources list and the totals' failing count both read (`sources._FAILING_STATE`).
+_FAILING_HEAD = "c.status <> ALL($3::text[])"
+
+
 def _failing(scope: str) -> str:
     """The served sources whose last turn failed (`sources._failing_sources_sql`): the sync
     heads' status outside `_served`."""
     return f"""
 SELECT s.namespace, s.name, c.status, count(*) OVER () AS failing{_served(scope)}
-WHERE c.status <> ALL($3::text[])
+WHERE {_FAILING_HEAD}
 ORDER BY c.last_synced_at DESC NULLS LAST, s.namespace, s.name
 LIMIT $4
 """

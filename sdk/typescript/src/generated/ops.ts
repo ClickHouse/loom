@@ -12184,7 +12184,7 @@ export interface KnowledgeSourceListOrgInput {
   rows?: "synced" | "live";
   page_size?: number;
   cursor?: string | null;
-  /** Synced rows only: list the sources in these states. A page reads a bounded number of pages of sources, so it may hold fewer rows than page_size, or none, and st */
+  /** Synced rows only: list the sources in these states; a page may then hold fewer rows than page_size, or none, and still carry `next`. */
   states?: Array<"current" | "behind" | "not_syncing" | "paused" | "unknown"> | null;
   /** Synced rows only: list the sources of these kinds, as rows name them (gdrive, slack, mcp for a worker's registration, ...). */
   kinds?: string[] | null;
