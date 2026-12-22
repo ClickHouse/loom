@@ -128,7 +128,11 @@ def _source_time(date: str | None) -> datetime | None:
 
 def row_source(row: DocumentRow) -> tuple[str | None, datetime | None]:
     """The link and source date `row`'s metadata serves (`source_fields.served`)."""
-    meta = json_object(row.metadata)
+    return metadata_source(json_object(row.metadata))
+
+
+def metadata_source(meta: Mapping[str, Any]) -> tuple[str | None, datetime | None]:
+    """The link and source date a document or its head labels can serve."""
     link, date = source_fields.served(
         meta.get(source_fields.LINK_KEY), meta.get(source_fields.DATE_KEY)
     )

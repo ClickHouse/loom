@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -142,6 +143,27 @@ async def test_a_held_preview_masks_values_in_the_turn_map_too(
     assert discussion.speakers == [discussion.turns[0].speaker]
     assert discussion.recording_link is None
     assert discussion.turns[0].permalink == ""
+
+
+@pytest.mark.parametrize("date", ["2026-11-03T14:00:00+00:00", "not a date"])
+async def test_a_preview_keeps_the_source_time_when_the_map_has_not_arrived(
+    world: World, monkeypatch: pytest.MonkeyPatch, date: str
+) -> None:
+    meta = json.dumps({"source_kind": "slack", "source_modified_at": date})
+    world.labels = {URI: {"revision": 2, "metadata": meta}}
+    world.pages = [[row(first_start=0)]]
+
+    async def maps(org: str, keys: Any) -> Any:
+        assert keys == [(MIRROR, URI, 2)]
+        return {}
+
+    monkeypatch.setattr(app.discussion_hits.discussion_turns, "turn_maps_many", maps)
+    (item,) = (await call()).items
+    assert item.discussion.kind == "chat"
+    assert item.discussion.time_precision == "section"
+    assert item.discussion.turns == []
+    expected = None if date == "not a date" else datetime.fromisoformat(date)
+    assert item.discussion.item_time == expected
 
 
 async def test_a_release_reads_the_item_in_the_mirror(world: World) -> None:

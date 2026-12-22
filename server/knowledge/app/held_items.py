@@ -251,6 +251,7 @@ def _preview_span(
     if (start := row["first_start"]) is not None:
         token = screen.HELD_TEMPLATE.format(kind=item.kind, ref=row["placeholder_ref"])
         lo, hi = held_items.preview_window((start, start + len(token)))
+    link, item_time = discussion_hits.metadata_source(metadata)
     return discussion.CitedSpan(
         namespace=home,
         source_uri=item.source_uri,
@@ -262,8 +263,8 @@ def _preview_span(
         limit=None,
         kind=kind,
         title=item.title,
-        source_link=None,
-        item_time=None,
+        source_link=link,
+        item_time=item_time,
         link_source=discussion.link_source_of(home, metadata),
     )
 
