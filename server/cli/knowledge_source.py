@@ -348,7 +348,8 @@ def _register_add(ssub: Any) -> None:
         p_add,
         "The file holding the source's read-only credential (slack: the app's xoxb- bot "
         'token, bare or as JSON; github: {"app_id", "installation_id", "private_key"} as '
-        "JSON, or the App flags instead); - reads it from stdin",
+        'JSON, or the App flags instead; linear: the API key, or an app\'s {"client_id", '
+        '"client_secret"} as JSON); - reads it from stdin',
     )
     p_add.add_argument(
         "--retention-days",

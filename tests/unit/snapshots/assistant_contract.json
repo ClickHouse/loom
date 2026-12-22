@@ -103,6 +103,20 @@
           "description": "About how many characters (not bytes) the answer should be, a hint the model is told and never a cut; none by default.",
           "title": "Answer Chars"
         },
+        "audience": {
+          "anyOf": [
+            {
+              "maxLength": 320,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read",
+          "title": "Audience"
+        },
         "history": {
           "description": "Earlier turns of the conversation, oldest first, at most 50; empty by default. Loom stores none.",
           "items": {
@@ -1539,6 +1553,18 @@
           "title": "Answer",
           "type": "string"
         },
+        "audience": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Audience"
+        },
         "citations": {
           "items": {
             "$ref": "#/$defs/AssistantCitation"
@@ -1840,6 +1866,19 @@
         [
           null,
           "audience_unresolved"
+        ]
+      ]
+    },
+    {
+      "category": "configuration",
+      "next_step": "This server does not answer under an audience yet; ask without one, or ask again once ops.capabilities reports assistant_audience as enforced.",
+      "outcome": "misconfigured",
+      "retryable": false,
+      "row": "assistant_audience_unsupported",
+      "when": [
+        [
+          "AUTH_INSUFFICIENT",
+          "assistant_audience_unsupported"
         ]
       ]
     },

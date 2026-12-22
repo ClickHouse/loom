@@ -379,6 +379,12 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "INSERT INTO", "{LINK_TABLE}"): 1,
         ("", "INSERT INTO", "{ALIAS_TABLE}"): 1,
     },
+    # A revocation purge's deletes of read receipts, over the two receipt tables (`TABLE`,
+    # loom.read_receipts; `PRIVATE_TABLE`, loom.read_receipts_private).
+    "server/memory/store/read_receipts.py": {
+        ("delete_for_addresses", "DELETE FROM", "{table}"): 1,
+        ("delete_for_source", "DELETE FROM", "{table}"): 1,
+    },
     "server/memory/store/decision_purge.py": {
         ("delete_rows", "DELETE FROM", "{table}"): 1,
         ("delete_graph", "DELETE FROM", "{table}"): 1,

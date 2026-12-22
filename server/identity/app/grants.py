@@ -16,7 +16,7 @@ from server.core import grant_cache, pg, pg_grants, pg_registry
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import GrantBusyError, ValidationError
 from server.core.listed_names import quoted_name
-from server.core.principals import is_public
+from server.core.principals import PUBLIC, is_public
 from server.identity.api.models_grants import (
     GrantsApproveInput,
     GrantsApproveOutput,
@@ -521,10 +521,15 @@ async def _live_grant_rows(
     under each spelling the gate admits the person by, matched in any case. An
     address no verified account holds (`unheld`, returned beside the rows) and
     that never held a row here also takes the live rows of the unverified
-    accounts naming it (`aliases.spellings`)."""
+    accounts naming it (`aliases.spellings`). The public principal's rows are its own:
+    a revoke of `public` takes them alone, and a revoke of a person tied to the spelling
+    `public` leaves them."""
     from server.auth.aliases import spellings, verified_tie
 
+    if is_public(subject):
+        return await _rows_under(org, namespace, [PUBLIC]), False
     verified, held = await verified_tie(org, subject)
+    verified = [s for s in verified if not is_public(s)]
     # A verified account holding the address is the person (by its verified email,
     # or a handle that is the address): an unverified account naming it too is
     # someone else, whose rows and tokens stay.
@@ -535,7 +540,9 @@ async def _live_grant_rows(
     if await grants_repo.stored_spellings(org, namespace, verified, rows="all"):
         return [], unheld  # revoked already: a retry takes nothing more
     seen = {s.lower() for s in verified}
-    others = [s for s in await spellings(org, subject) if s.lower() not in seen]
+    others = [
+        s for s in await spellings(org, subject) if s.lower() not in seen and not is_public(s)
+    ]
     return await _rows_under(org, namespace, others), unheld
 
 

@@ -792,7 +792,7 @@ describe("AddSourceDialog's kinds", () => {
     const key = screen.getByLabelText(/^Read-only API key/);
     expect(key).toHaveAttribute("type", "password");
     fireEvent.change(key, { target: { value: SECRET } });
-    await checkAndAdd(/The key reads the projects: roadmap lists 12 documents/);
+    await checkAndAdd(/The credential reads the projects: roadmap lists 12 documents/);
     expect(sentBody(0)).toEqual({
       org: "o",
       namespace: "code-x",

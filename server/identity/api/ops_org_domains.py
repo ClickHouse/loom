@@ -43,6 +43,7 @@ OPERATIONS: list[Operation] = [
         OrgDomainVerifyOutput,
         h.handle_verify,
         audit=True,
+        audit_subject=h.verify_audit_subject,
     ),
     _op("org.domain.list", OrgDomainListInput, OrgDomainListOutput, h.handle_list),
     _op(
@@ -51,5 +52,6 @@ OPERATIONS: list[Operation] = [
         OrgDomainRemoveOutput,
         h.handle_remove,
         audit=True,
+        audit_subject=h.remove_audit_subject,
     ),
 ]

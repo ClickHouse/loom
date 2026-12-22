@@ -7,8 +7,10 @@ and a pass of `knowledge_source_governance` runs it: per namespace, a page of fr
 each group of one source and cause asked of the evaluator registered for the source's kind
 and the cause (`register`). An evaluator answers each record `remove`, `cancel` or `keep`;
 a cause with no evaluator on this build keeps its records, never deletes by guesswork. A
-record the retirement queue owns (`change_id` `QUEUE`) is cancelled: the queue deletes the
-copy once nothing holds it.
+mirror holds no registry row: its records of a cause judged by the source's own state
+(`credential_revoked`) are judged by the row of the namespace it serves, and the others
+with none. A record the retirement queue owns (`change_id` `QUEUE`) is cancelled: the
+queue deletes the copy once nothing holds it.
 
 A restorable removal deletes only the sync worker's unchanged write: the head must be live,
 written by the sync worker with the source's tag, and older than the deferral; anything
@@ -46,13 +48,14 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from itertools import groupby
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from server.core import pg
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc
 from server.core.errors import HoldsUnreadableError, LegalHoldError, OverloadedError
 from server.core.logging_config import log_value
+from server.core.naming import is_mirror_name
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
 from server.knowledge.app import (
@@ -75,6 +78,7 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, 
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.store import documents
 from server.knowledge.store import legal_holds as holds_store
+from server.knowledge.store import mirrors as mirrors_store
 from server.knowledge.store import sources as sources_store
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit
@@ -103,8 +107,13 @@ Verdict = Literal["remove", "cancel", "keep"]
 Evaluator = Callable[[KnowledgeSource | None, Sequence[Removal]], Awaitable[Mapping[str, Verdict]]]
 
 _EVALUATORS: dict[tuple[str, str], Evaluator] = {}  # filled only by register()
+# Causes whose evaluators judge a record by its source's own state, which its registry row
+# and sync state hold, never by the copy's head: a mirror holds no registry row, so a
+# mirror's records of these are judged by the row of the namespace the mirror serves.
+_BY_REGISTRY_ROW: Final = frozenset({"credential_revoked"})
 # The modules whose import registers an evaluator; each PR that adds one appends its own.
 EVALUATOR_MODULES: tuple[str, ...] = (
+    "server.knowledge.app.revocation_purge",
     "server.knowledge.app.slack_release",
     "server.knowledge.app.source_governance",
     "server.knowledge.app.rolling_release",
@@ -509,20 +518,35 @@ async def run_namespace(
             verdicts["cancel"].append(r)
         else:
             groups[(r.source_name, r.cause)].append(r)
-    sources: dict[str, KnowledgeSource | None] = {}
+    rows: dict[tuple[str, str], KnowledgeSource | None] = {}  # (namespace, name) -> row
+    judged_by: dict[tuple[str, str], KnowledgeSource | None] = {}  # (name, cause) -> row
+    registry: str | None = None  # the namespace a mirror serves, once read
     for (name, cause), records in groups.items():
-        if name not in sources:
-            sources[name] = (
-                await sources_store.latest_source(org, namespace, name) if name else None
+        where = namespace
+        if cause in _BY_REGISTRY_ROW and is_mirror_name(namespace):
+            if registry is None:
+                served = await mirrors_store.owners_of([(org, namespace)])
+                registry = served.get((org, namespace), "")
+            where = registry
+        if (where, name) not in rows:
+            rows[(where, name)] = (
+                await sources_store.latest_source(org, where, name) if name and where else None
             )
-        for verdict, rs in (await _judge(sources[name], cause, records, result)).items():
+        src = judged_by[(name, cause)] = rows[(where, name)]
+        for verdict, rs in (await _judge(src, cause, records, result)).items():
             verdicts[verdict].extend(rs)
     before = result.released + result.cancelled
     await _cancel(org, namespace, verdicts["cancel"], pass_id, result)
     removing = verdicts["remove"]
     await _retire(org, namespace, [r for r in removing if r.kind == "restorable"], pass_id, result)
     await _remove_for_privacy(
-        org, namespace, [r for r in removing if r.kind == "privacy"], sources, held, pass_id, result
+        org,
+        namespace,
+        [r for r in removing if r.kind == "privacy"],
+        judged_by,
+        held,
+        pass_id,
+        result,
     )
     result.kept += len(verdicts["keep"])
     return result.released + result.cancelled > before
@@ -669,7 +693,7 @@ async def _remove_for_privacy(
     org: str,
     namespace: str,
     records: Sequence[Removal],
-    sources: Mapping[str, KnowledgeSource | None],
+    sources: Mapping[tuple[str, str], KnowledgeSource | None],
     held: HeldSet,
     pass_id: str,
     result: LegResult,
@@ -677,7 +701,8 @@ async def _remove_for_privacy(
     """Remove for privacy the documents of `records`: a live head through `privacy_remove`
     (which reuses the open record, with how it was decided, and keeps a document held
     since), a deleted or absent one by its record alone (the purge purges it, checking
-    holds again). A record written before records named a mechanism takes its cause's."""
+    holds again), each with the row it was judged by (`sources`, by name and cause). A
+    record written before records named a mechanism takes its cause's."""
     if not records:
         return
     facts = await document_state.head_facts(org, namespace, [r.source_uri for r in records])
@@ -691,17 +716,18 @@ async def _remove_for_privacy(
     written = await document_removals.set_state(org, namespace, gone, "removed", pass_id=pass_id)
     result.released += len(written)
     for (name, cause, rule_id, change_id), uris in live.items():
+        src = sources.get((name, cause))
         for start in range(0, len(uris), document_removals.MAX_ADDRESSES):
             removed = await document_removals.privacy_remove(
                 org,
                 namespace,
                 uris[start : start + document_removals.MAX_ADDRESSES],
                 cause=cause,
-                source=sources.get(name),
+                source=src,
                 pass_id=pass_id,
                 actor=SYNC_WORKER_ACTOR,
                 held=held,
-                decided=document_removals.decided_for(sources.get(name), MECHANISM_OF_CAUSE[cause]),
+                decided=document_removals.decided_for(src, MECHANISM_OF_CAUSE[cause]),
                 rule_id=rule_id,
                 change_id=change_id,
             )

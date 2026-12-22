@@ -39,6 +39,7 @@ from server.auth.jwt import (
     TokenError,
     authenticate_token,
 )
+from server.auth.reach import header_names_audience
 from server.auth.scim_routes import (
     LAST_INDEX,
     LIST_SCHEMA,
@@ -46,6 +47,7 @@ from server.auth.scim_routes import (
     SCIM_JSON,
     ScimError,
     ScimRoute,
+    audience_refused,
     int_param,
     lowered,
     patch_operations,
@@ -96,17 +98,18 @@ async def _caller(request: Request) -> _Caller:
         record_auth_refusal(None, transport="scim")
         raise ScimError(401, message)
     try:
-        if scim.authorized(token):
-            return _Caller(org="", actor="scim")
+        provider = scim.authorized(token)
     except AuthUnavailable as e:
         raise ScimError(503, "SCIM tokens cannot be checked yet; retry") from e
     except TokenError as e:
         record_auth_refusal(e, transport="scim")
         raise ScimError(401, message) from None
-    if token.startswith(org_scim_tokens.PREFIX):
-        if await org_scim_tokens.org_of(token) is None:
+    if provider or token.startswith(org_scim_tokens.PREFIX):
+        if not provider and await org_scim_tokens.org_of(token) is None:
             record_auth_refusal(TokenError(reason="invalid"), transport="scim")
             raise ScimError(401, message)
+        if header_names_audience(request.headers):
+            raise audience_refused()
         return _Caller(org="", actor="scim")
     try:
         auth: AuthInfo = await authenticate_token(token)
@@ -121,6 +124,8 @@ async def _caller(request: Request) -> _Caller:
         raise ScimError(401, message) from None
     if bot_flags.refuses(auth):  # its grants change through the grant ops alone
         raise ScimError(403, str(bot_flags.route_refusal(transport="scim")))
+    if auth.aud_principal or header_names_audience(request.headers):
+        raise audience_refused()
     # Groups decide who holds a group's grants: only an org admin's token its principal
     # uses itself pushes them (`authz.org_reach`), as only one changes who administers it.
     if not authz.org_reach(auth, auth.org) or is_end_user(auth):

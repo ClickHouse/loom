@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.naming import named
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.core.request_ids import CALLER_REQUEST_ID
 from server.memory.api.models_common import IdentityName
 from server.operations.arguments import PerItemInput
@@ -174,7 +175,7 @@ class KnowledgeReportsSubmitOutput(BaseModel):
     version: int
 
 
-class KnowledgeReportsGetInput(ReplyResume, PerItemInput):
+class KnowledgeReportsGetInput(ReplyResume, PerItemInput, AudienceInput):
     """One report, with the problem, the suggested correction and the evidence, when you
     can read its target. A mirrored document's words need the revision it reports."""
 
@@ -330,12 +331,12 @@ class KnowledgeReportDetail(KnowledgeReport):
     )
 
 
-class KnowledgeReportsGetOutput(BaseModel):
+class KnowledgeReportsGetOutput(AudienceEcho):
     found: bool
     report: KnowledgeReportDetail | None = None
 
 
-class KnowledgeReportsListInput(ReplyResume, PerItemInput):
+class KnowledgeReportsListInput(ReplyResume, PerItemInput, AudienceInput):
     """The namespace's report queue, newest change first: every report for an admin, the
     reports you filed for anyone else. Rows carry no problem text, correction or target
     state: open one with knowledge.reports.get. group_by ["target"] counts the reports,
@@ -438,7 +439,7 @@ class KnowledgeReportTarget(BaseModel):
         return self
 
 
-class KnowledgeReportsListOutput(BaseModel):
+class KnowledgeReportsListOutput(AudienceEcho):
     reports: list[KnowledgeReport] = Field(default_factory=list)
     targets: list[KnowledgeReportTarget] = Field(
         default_factory=list,

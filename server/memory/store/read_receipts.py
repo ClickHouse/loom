@@ -15,7 +15,7 @@ from server.core.ch_writes import async_insert_settings, quorum_async_insert_set
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.naming import SENTINEL, named
 from server.core.repo_base import _CHClient
-from server.memory.domain.read_receipts import Item, Noted
+from server.memory.domain.read_receipts import DOCUMENT, LIST_ENTRY, SOURCE_COPY, Item, Noted
 from server.settings import settings
 
 TABLE = "loom.read_receipts"
@@ -100,6 +100,61 @@ def build_rows(
         }
         for item, noted in served
     ]
+
+
+async def delete_for_source(
+    org: str, namespace: str, source_id: str, *, ch: _CHClient | None = None
+) -> None:
+    """Delete the receipts of both stores that name one source's items in `namespace`: a
+    lightweight delete on the namespace's key prefix, filtered by the source id's bloom
+    index, waited for on every replica, so a repeat deletes nothing more."""
+    from server.core.repo_base import _default_client
+
+    client = ch or _default_client()
+    for table in (TABLE, PRIVATE_TABLE):
+        await client.execute(
+            f"DELETE FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+            " AND source_id = {source_id:String} SETTINGS lightweight_deletes_sync = 2",
+            {"org": org, "ns": namespace, "source_id": source_id},
+        )
+
+
+async def delete_for_addresses(
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    *,
+    recalled_only: bool = False,
+    ch: _CHClient | None = None,
+) -> None:
+    """Delete the receipts of both stores in `namespace` whose item is a document at one
+    of `uris`, whatever source id they carry (a recalled document's carries none): a
+    recalled document's, a source's copy a fetch served and an entry `knowledge.list`
+    listed (a `memory.list` entry's key is a memory key); with `recalled_only`, a recalled
+    document's alone. A lightweight delete on the ordinary store's key and the private
+    store's address index, waited for on every replica, so a repeat deletes nothing
+    more."""
+    if not uris:
+        return
+    from server.core.repo_base import _default_client
+
+    params: dict[str, Any] = {"org": org, "ns": namespace, "uris": list(uris), "doc": DOCUMENT}
+    if recalled_only:
+        items = "kind = {doc:String}"
+    else:
+        items = (
+            "(kind IN ({doc:String}, {copy:String})"
+            " OR (kind = {listed:String} AND operation = {op:String}))"
+        )
+        params |= {"copy": SOURCE_COPY, "listed": LIST_ENTRY, "op": "knowledge.list"}
+    client = ch or _default_client()
+    for table in (TABLE, PRIVATE_TABLE):
+        await client.execute(
+            f"DELETE FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+            f" AND item_key IN {{uris:Array(String)}} AND {items}"
+            " SETTINGS lightweight_deletes_sync = 2",
+            params,
+        )
 
 
 async def insert(
