@@ -2435,9 +2435,11 @@ def _postgres_wiring_left_as_found() -> Iterator[None]:
     command runs it (`server.cli.dispatch.run_parsed`), as does the first import of
     `server.main`. A test that runs one under a patched `pg.enabled` would leave the
     session's ClickHouse-mode wiring in Postgres mode: every later test's publication
-    lanes would start mirror senders that open a Postgres pool with no DSN, and every
-    statement would pass the mirrors' guard. Wiring is product behaviour, not the test's
-    own change, so it is put back here rather than failing the test that ran it.
+    lanes would start mirror senders that open a Postgres pool with no DSN, and the
+    mirrors' statement guard would make a read of `loom.namespaces` or `loom.code_repos`
+    wait on its barrier, which reads the owed deliveries from Postgres, and refuse a
+    write to either with `MirrorWriteRefused`. Wiring is product behaviour, not the
+    test's own change, so it is put back here rather than failing the test that ran it.
     """
     from server.core import ch, pg_mirrors
 
