@@ -105,13 +105,14 @@ VALUES_S: Final = 20.0
 # not a setting: the rows a value read scans at most, far below a pinned max_rows_to_read
 VALUE_SCAN_ROWS: Final = 100_000
 # not a setting: tries to take the live.cards claim after a change; the run that holds
-# the claim builds the same cards, so more tries would add none
+# the claim reads the head again at each step, all but the value sample it read at its
+# start, so it builds what a later try would
 CARDS_LEASE_TRIES: Final = 3
 # not a setting: the wait between those tries, from which a refused remove's
 # `retry_after_s` is derived
 CARDS_LEASE_WAIT_S: Final = 10.0
 # not a setting: a run's waits in a row for a card owed to ClickHouse; how long a card
-# takes to publish is the delivery worker's settings, not a second knob here
+# takes to publish follows the delivery worker's settings, not a second knob here
 OWED_WAITS: Final = 3
 # not a setting: each wait is for the knowledge delivery worker to publish the card, and
 # matches that worker's default idle interval (`pg_delivery_idle_interval_seconds`)
