@@ -2416,15 +2416,18 @@ def _alias_names(
 
 def _each_extension(paths: Iterable[Path], exts: Iterable[str]) -> list[Path]:
     """Each of `paths` with each of the extensions `exts` in place of its own
-    (`_SUFFIXED_EXT`): where no module suffix finds the file an alias names, the compiler
-    tries its name with each extension it adds (`tryAddingExtensions`), `src/index.tsx`
-    and `src/index.d.ts` for `src/index.ts`, before a link."""
+    (`_SUFFIXED_EXT`), and after its whole name: where no module suffix finds the file an
+    alias names, the compiler tries its name with each extension it adds
+    (`tryAddingExtensions`), `src/index.tsx` and `src/index.d.ts` for `src/index.ts`, and
+    for an importer that is not an ES module the whole name with each, `src/index.ts.ts`,
+    before a link."""
     exts = tuple(exts)
     out: list[Path] = []
     for path in paths:
         own = found.group(0) if (found := _SUFFIXED_EXT.search(path.name)) else ""
         stem = path.name[: len(path.name) - len(own)]
         out += [Path(f"{path.parent}/{stem}{ext}") for ext in exts]
+        out += [Path(f"{path}{ext}") for ext in exts]
     return out
 
 
@@ -2563,8 +2566,10 @@ class _ReadPaths:
 def _reads_through(root: Path, relinked: frozenset[str], asked: Iterable[Path]) -> bool:
     """Whether a read of the paths `asked` passes one of `relinked`: a path it asks about,
     or a name its resolution passes (`_reported_names`), is one of them, lies below one,
-    or holds one, as a directory whose entries it lists."""
-    names = {name for path in asked for name in _reported_names(path, root, root)}
+    or holds one, as a directory whose entries it lists. `_FilesAtBase` gives each path
+    those names without the walk where it can."""
+    names_of = _FilesAtBase(root, frozenset(), frozenset())._names
+    names = {name for path in asked for name in names_of(path)}
     return any(
         n == p or n.startswith(f"{p}/") or p.startswith(f"{n}/") for p in relinked for n in names
     )
@@ -2649,7 +2654,7 @@ class _FilesAtBase:
         chain: list[str] = []
         at = directory
         while at not in self._walked:
-            if not at.startswith(self._top + "/"):
+            if not at.startswith(self._top + "/"):  # no walk from the root reaches it
                 self._walked[at] = (False, None)
                 break
             chain.append(at)
@@ -2657,9 +2662,9 @@ class _FilesAtBase:
         for at in reversed(chain):
             plain, missing = self._walked[os.path.dirname(at)]
             if plain and missing is None:
-                if os.path.islink(at) or os.path.isfile(at):
+                if os.path.islink(at):
                     plain = False
-                elif not os.path.isdir(at):
+                elif not os.path.isdir(at):  # a file on the way, or the first missing name
                     plain = not os.path.lexists(at)
                     missing = at[len(self._top) + 1 :]
             self._walked[at] = (plain, missing if plain else None)

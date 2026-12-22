@@ -3151,7 +3151,9 @@ def test_exports_moved_reads_a_directory_manifest_that_names_no_package(tmp_path
     assert _MOD.exports_moved(tmp_path, base, ["packages/app/package.json"]) is False
 
 
-def test_a_package_is_linked_by_any_node_modules_entry_on_the_way_up(tmp_path: Path) -> None:
+def test_a_package_is_linked_by_any_node_modules_entry_on_the_way_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Without the paths rewrite the compiler can resolve `@x/lib` from `packages/app`
     through a `node_modules/@x/lib` in its directory or above it that leads to
     `packages/lib`: the root's link counts whatever lies nearer, a dangling link or a copy
@@ -3165,15 +3167,16 @@ def test_a_package_is_linked_by_any_node_modules_entry_on_the_way_up(tmp_path: P
     (root / "node_modules/@x").mkdir(parents=True)
     (root / "node_modules/@x/lib").symlink_to("../../packages/lib")
     (app / "node_modules/@x/lib").symlink_to("../../missing")
+    listed: list[str] = []
+    listdir = os.listdir
+    monkeypatch.setattr(os, "listdir", lambda path: listed.append(path) or listdir(path))
     held: dict[str, frozenset[str] | None] = {}
     assert _MOD._linked(root, app, "@x/lib", lib, held) is True
-    # each `node_modules` scope directory on the way is listed once, none where there is none
-    assert held == {
-        f"{app}/node_modules/@x": {"lib"},
-        f"{root}/packages/node_modules/@x": set(),
-        f"{root}/node_modules/@x": {"lib"},
-    }
     assert _MOD._linked(root, app, "@x/other", lib, held) is False
+    assert _MOD._linked(root, root / "packages/web", "@x/lib", lib, held) is True
+    # each `node_modules/@x` on the way is listed once for the window: app's, web's, that
+    # of `packages`, which does not exist, and the root's
+    assert len(listed) == len(set(listed)) == 4
     (app / "node_modules/@x/lib").unlink()
     _write(app, "node_modules/@x/lib/package.json", json.dumps({"name": "@x/lib"}))
     assert _MOD._linked(root, app, "@x/lib", lib, {}) is True
@@ -4052,8 +4055,13 @@ def test_sources_moved_under_the_rewrite_reads_through_a_link_an_alias_that_find
 
 @pytest.mark.parametrize(
     ("added", "moved"),
-    [("src/index.native.tsx", True), ("src/index.native.d.ts", True), ("src/index.web.tsx", False)],
-    ids=["tsx", "declaration", "other-suffix"],
+    [
+        ("src/index.native.tsx", True),
+        ("src/index.native.d.ts", True),
+        ("src/index.ts.native.ts", True),
+        ("src/index.web.tsx", False),
+    ],
+    ids=["tsx", "declaration", "whole-name", "other-suffix"],
 )
 def test_sources_moved_under_the_rewrite_compares_each_extension_an_alias_with_no_bare_suffix_takes(
     tmp_path: Path, added: str, moved: bool
@@ -4061,8 +4069,9 @@ def test_sources_moved_under_the_rewrite_compares_each_extension_an_alias_with_n
     """`app`'s `moduleSuffixes` hold no empty entry, so the compiler tries the alias
     `src/index.ts` the rewrite writes for `./dist/index.js` as `src/index.native.ts`, and
     where that is no file, `src/index.native` with each extension it tries, `.tsx` and
-    `.d.ts` among them, before the link, which reads the export as written, `dist/`.
-    Adding `src/index.native.tsx` or `src/index.native.d.ts` moves the import; a file of a
+    `.d.ts` among them, and, as `app` is CommonJS, `src/index.ts.native` with each, before
+    the link, which reads the export as written, `dist/`. Adding `src/index.native.tsx`,
+    `src/index.native.d.ts` or `src/index.ts.native.ts` moves the import; a file of a
     suffix `app` does not set moves nothing."""
     options = {**_NATIVE, "moduleSuffixes": [".native"]}
     app = {"tsconfig.json": {"compilerOptions": options, "include": ["src"]}}
@@ -4129,6 +4138,27 @@ def test_a_window_s_base_names_each_path_as_the_walk_through_its_links_does(
     ):
         path = root / rel
         assert at_base._names(path) == _MOD._reported_names(path, root, root), rel
+
+
+def test_sources_moved_reads_each_config_by_its_own_suffixes_where_their_aliases_match(
+    tmp_path: Path,
+) -> None:
+    """`app` and `web` set no alias, and the rewrite writes each the alias `src/import.ts`
+    of `@x/lib`'s `import` export. Under `app`'s `[".native", ""]` the alias resolves;
+    under `web`'s `[".native"]` it finds no file, so `web` takes the `require` export
+    `./src/index.js` through the workspace's link, and adding `src/index.native.ts` moves
+    its import."""
+    app = {"tsconfig.json": {"compilerOptions": _NATIVE, "include": ["src"]}}
+    _suffixed_workspace(tmp_path, {"exports": _CONDITIONS}, app)
+    native = {**_NATIVE, "moduleSuffixes": [".native"]}
+    _write(tmp_path, "packages/web/package.json", json.dumps({"name": "@x/web"}))
+    web = {"compilerOptions": native, "include": ["src"]}
+    _write(tmp_path, "packages/web/tsconfig.json", json.dumps(web))
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/lib/src/index.native.ts", "export const b = 2;\n")
+    _commit(tmp_path, "head")
+    added = ["packages/lib/src/index.native.ts"]
+    assert _MOD.sources_moved(tmp_path, base, added, [], [], paths=True) is True
 
 
 @pytest.mark.parametrize("aliased", [False, True], ids=["unlinked-alias", "linked-alias"])
