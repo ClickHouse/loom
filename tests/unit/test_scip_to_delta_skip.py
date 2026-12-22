@@ -27,7 +27,7 @@ from tests.unit.test_scip_to_delta_cli import (
 )
 
 _MARK = b"ZZBADUTF8ZZ"
-_LIB = _CONVERTER.parent / "lib.sh"
+_LIB = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "lib.sh"
 
 
 def _index_with(tmp_path: Path, bad_symbol: str) -> Path:

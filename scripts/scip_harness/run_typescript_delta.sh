@@ -134,9 +134,9 @@ indexed_no_file() {
 paths_rewrite() {
   local args=("$CHECKOUT") cfg
   for cfg in "$@"; do args+=(--config "$cfg"); done
-  "$PYTHON" "$HARNESS_DIR/scip_ts_paths.py" "${args[@]}" >&2
-  # shellcheck disable=SC2016 # $PYTHON and $HARNESS_DIR expand when the exit hook runs
-  on_exit '"$PYTHON" "$HARNESS_DIR/scip_ts_paths.py" '"$(printf '%q ' "${args[@]}")"'--restore >/dev/null 2>&1'
+  "$PYTHON" "$SCIP_DIR/scip_ts_paths.py" "${args[@]}" >&2
+  # shellcheck disable=SC2016 # $PYTHON and $SCIP_DIR expand when the exit hook runs
+  on_exit '"$PYTHON" "$SCIP_DIR/scip_ts_paths.py" '"$(printf '%q ' "${args[@]}")"'--restore >/dev/null 2>&1'
 }
 
 # plan_field VAR WHAT: the next NUL-terminated field of the plan, read from this

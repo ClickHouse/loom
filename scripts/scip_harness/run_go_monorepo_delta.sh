@@ -150,5 +150,5 @@ run_module() {
   echo "done $(dir_token "$dir")"
 }
 export -f run_module dir_token git_paths window_files convert_delta
-export CHECKOUT SCIP_GO PYTHON HARNESS_DIR HEAD_SHA BASE LOOM_BASE_URL ORG NS MIN_GO_FILES DELTA_OUT_DIR LOOM_API_KEY EXCLUDE_GENERATED
+export CHECKOUT SCIP_GO PYTHON HARNESS_DIR SCIP_DIR HEAD_SHA BASE LOOM_BASE_URL ORG NS MIN_GO_FILES DELTA_OUT_DIR LOOM_API_KEY EXCLUDE_GENERATED
 printf '%s\0' "${DIRS[@]}" | xargs -0 -P "$JOBS" -I{} bash -c 'run_module "$@"' _ {}

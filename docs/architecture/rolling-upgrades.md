@@ -1240,7 +1240,7 @@ in ClickHouse as before.
     gate does not check this rule.
 
 70. **A TypeScript delta's held edges** (`ScipFile.held_edges`, written by
-    `scripts/scip_harness/scip_to_delta.py`): a delta that indexed one member lists a
+    `sdk/python/loom/scip/scip_to_delta.py`): a delta that indexed one member lists a
     reference to a term the index holds no definition of apart from the file's `edges`,
     and N's `code_scip_apply` moves it into `edges` when the stored compiler-tier row of
     its target is a function. The delta stays `delta_version` 1. N-1 does not know the
@@ -2992,7 +2992,7 @@ in ClickHouse as before.
      (`memory_amend_across`).
 
 150. **A SCIP delta that lists skipped files** (`skipped_files`, written by
-     `scripts/scip_harness/scip_to_delta.py`) is `delta_version` 2; one that lists none
+     `sdk/python/loom/scip/scip_to_delta.py`) is `delta_version` 2; one that lists none
      stays 1. N's `code_scip_apply` applies both and marks each skipped file stale. N-1's
      applies version 1 only and ignores `skipped_files`, so it fails a version-2 batch
      (`unsupported delta_version 2`) and leaves the tier's watermark, and a rollback past
@@ -4134,7 +4134,7 @@ in ClickHouse as before.
      ([the `loom.memory` row](../concepts/memory.md#the-loommemory-row)).
 
 201. **A full C++ delta's `full` feature** (written by
-     `scripts/scip_harness/scip_to_delta.py` on a C++ conversion with `--full` or without
+     `sdk/python/loom/scip/scip_to_delta.py` on a C++ conversion with `--full` or without
      `--changed-files`; no migration): N's apply sets `scip_ctor_calls` to `0` for a
      `clang`-tier delta that carries `full` without `ctor_calls`, which withdraws the
      claim an earlier full run recorded, and records `1` from a `clang`-tier delta only

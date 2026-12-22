@@ -11,7 +11,9 @@ from pathlib import Path
 
 import pytest
 
-_CONVERTER = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "scip_to_delta.py"
+_CONVERTER = (
+    Path(__file__).resolve().parents[2] / "sdk" / "python" / "loom" / "scip" / "scip_to_delta.py"
+)
 MOD = "github.com/ClickHouse/clickhouse-go/v2"
 
 

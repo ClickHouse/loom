@@ -44,7 +44,7 @@ _CONDITIONS = ("types", "import", "module", "default", "require", "node")
 _CONFIG_DIR = "${configdir}"
 
 
-def _pick(target):
+def _pick(target: Any) -> str:
     if isinstance(target, str):
         return target
     if isinstance(target, dict):
@@ -81,7 +81,7 @@ def _source_for(pkg_dir: Path, target: str) -> Path | None:
     return None
 
 
-def workspace_packages(root: Path) -> list[tuple[str, Path, dict]]:
+def workspace_packages(root: Path) -> list[tuple[str, Path, dict[str, Any]]]:
     """(name, directory, package.json) for every named package.json under
     `root` outside node_modules and dot-directories, sorted by path so every
     run sees the packages in the same order. The converter maps symbols to
@@ -140,7 +140,9 @@ def _relative(path: Path, base: Path, dotted: bool) -> str:
 
 
 def paths_for(
-    consumer_dir: Path, packages: list[tuple[str, Path, dict]], base_url: Path | None = None
+    consumer_dir: Path,
+    packages: list[tuple[str, Path, dict[str, Any]]],
+    base_url: Path | None = None,
 ) -> dict[str, list[str]]:
     """{specifier: [relative source path]} for every exported subpath of
     every OTHER workspace package, relative to the `baseUrl` in effect, or

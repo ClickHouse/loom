@@ -21,6 +21,7 @@
       "!integrations/claude-code-plugin/evals/mocks",
       "!dev/seccomp",
       "!scripts/scip_harness/vendor",
+      "!sdk/python/loom/scip/vendor",
       "!**/package-lock.json",
       "!skills-lock.json"
     ]

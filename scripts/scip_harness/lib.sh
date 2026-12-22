@@ -2,12 +2,14 @@
 # Sourced by the run_*_delta.sh harnesses: the steps every compiler tier shares.
 # Indexing is each tier's own; converting and delivering the delta is here.
 #
-# Sets HARNESS_DIR, LOOM_ROOT, PYTHON (default python3; the converter needs
+# Sets HARNESS_DIR, LOOM_ROOT, SCIP_DIR (the converter and its helpers, shipped in the
+# Python SDK as `loom.scip`), PYTHON (default python3; the converter needs
 # protobuf, so point it at a venv python) and WORK, a temp dir removed on exit.
 
 HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC2034 # read by the harnesses that source this file
 LOOM_ROOT="$(cd "$HARNESS_DIR/../.." && pwd)"
+SCIP_DIR="$LOOM_ROOT/sdk/python/loom/scip"
 PYTHON=${PYTHON:-python3}
 # Beside the delta when the caller names one: its directory is mounted writable in
 # the sandbox and sized for an index, which the sandbox's own /tmp is not.
@@ -61,7 +63,7 @@ require_base() {
 # text (a Python `open`, a locale-aware grep) would fail on it.
 git_paths() {
   local -a status
-  git -c core.quotePath=false "$@" | "$PYTHON" "$HARNESS_DIR/utf8_paths.py" -z
+  git -c core.quotePath=false "$@" | "$PYTHON" "$SCIP_DIR/utf8_paths.py" -z
   status=("${PIPESTATUS[@]}")
   ((status[1] == 0)) || return "${status[1]}"
   return "${status[0]}"
@@ -99,12 +101,12 @@ convert_delta() {
     set -- "$@" --stop-on-failed-document
   fi
   if [[ -n "${DELTA_OUT:-}" ]]; then
-    "$PYTHON" "$HARNESS_DIR/scip_to_delta.py" "$@" --dry-run "$DELTA_OUT"
+    "$PYTHON" "$SCIP_DIR/scip_to_delta.py" "$@" --dry-run "$DELTA_OUT"
     return
   fi
   local up=(--loom-url "${LOOM_BASE_URL:?loom url required in upload mode}"
     --token "${LOOM_API_KEY:?LOOM_API_KEY (writer token) is required in upload mode}")
   [[ -n "${ORG:-}" ]] && up+=(--org "$ORG")
   [[ -n "${NS:-}" ]] && up+=(--namespace "$NS")
-  "$PYTHON" "$HARNESS_DIR/scip_to_delta.py" "$@" "${up[@]}"
+  "$PYTHON" "$SCIP_DIR/scip_to_delta.py" "$@" "${up[@]}"
 }

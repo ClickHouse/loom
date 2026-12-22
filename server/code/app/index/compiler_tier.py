@@ -59,7 +59,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("loom.code_index.compiler_tier")
 
-# The line the converter (scripts/scip_harness/scip_to_delta.py) writes for each
+# The line the converter (sdk/python/loom/scip/scip_to_delta.py) writes for each
 # document it skipped; a harness run logs the first few of them and the count.
 SKIPPED_WARNING = "scip_to_delta: warning: skipped document"
 _SKIPPED_LOGGED = 5
@@ -1034,11 +1034,11 @@ async def run_harness(
     Go tier's module lines alone. It runs the
     repository's own build files, so only the checkout, `out_dir` and `writable`
     are writable; the checkout's .git stays read-only (a hook or config planted
-    there would run outside the sandbox later), as do the harness scripts.
+    there would run outside the sandbox later), as do the harness scripts and the converter.
     RuntimeError naming the timeout past `timeout_s`. The converter skips a document
     that fails, or stops on it with `code_scip_stop_on_failed_document`; the first
     skipped documents' warning lines are logged here, and how many there were."""
-    from server.core.paths import SCIP_HARNESS_DIR
+    from server.core.paths import SCIP_CONVERTER_DIR, SCIP_HARNESS_DIR
 
     stop = "1" if settings.code_scip_stop_on_failed_document else "0"
     try:
@@ -1047,7 +1047,7 @@ async def run_harness(
             env={**env, "SCIP_STOP_ON_FAILED_DOCUMENT": stop},
             timeout_s=timeout_s,
             writable=[checkout, out_dir, *writable],
-            readonly=[checkout / ".git", SCIP_HARNESS_DIR, *readonly],
+            readonly=[checkout / ".git", SCIP_HARNESS_DIR, SCIP_CONVERTER_DIR, *readonly],
             network=network,
             merge_stderr=True,
             forwarded=forwarded_values(env),

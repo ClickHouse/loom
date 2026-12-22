@@ -14,7 +14,7 @@ repository's rows replaced by the same checkout's symbols: what the index
 holds once the whole repository is ingested.
 
 `compare` scores it against a scip-go delta produced by
-`scripts/scip_harness/scip_to_delta.py` (keys of the form
+`sdk/python/loom/scip/scip_to_delta.py` (keys of the form
 `<dotted dir>.<clause>::Type::Method`): call edges by (path, line) — exact
 target, same bare name on another type (a WRONG binding), missed, and edges
 at lines the gold has none; `inherits` recall and precision; function

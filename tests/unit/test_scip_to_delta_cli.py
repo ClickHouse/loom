@@ -14,12 +14,12 @@ from pathlib import Path
 import pytest
 from google.protobuf.message import DecodeError
 
-_HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
-_CONVERTER = _HARNESS / "scip_to_delta.py"
+_SCIP = Path(__file__).resolve().parents[2] / "sdk" / "python" / "loom" / "scip"
+_CONVERTER = _SCIP / "scip_to_delta.py"
 
 
 def _pb():
-    spec = importlib.util.spec_from_file_location("scip_pb2", _HARNESS / "vendor" / "scip_pb2.py")
+    spec = importlib.util.spec_from_file_location("scip_pb2", _SCIP / "vendor" / "scip_pb2.py")
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules.setdefault("scip_pb2", mod)

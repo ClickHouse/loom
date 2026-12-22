@@ -27,9 +27,11 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-_VENDOR = Path(__file__).resolve().parent / "vendor"
-if str(_VENDOR) not in sys.path:
-    sys.path.insert(0, str(_VENDOR))
+_HERE = Path(__file__).resolve().parent
+# scip_pb2 ships with the converter in the Python SDK (`loom.scip`), semanticdb_pb2 here.
+for _vendor in (_HERE.parents[1] / "sdk" / "python" / "loom" / "scip" / "vendor", _HERE / "vendor"):
+    if str(_vendor) not in sys.path:
+        sys.path.insert(0, str(_vendor))
 
 try:
     import scip_pb2

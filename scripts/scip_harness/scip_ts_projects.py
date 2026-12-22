@@ -38,6 +38,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple, NoReturn
 
 _HERE = Path(__file__).resolve().parent
+# utf8_paths and scip_ts_paths ship with the converter in the Python SDK (`loom.scip`).
+_CONVERTER = _HERE.parents[1] / "sdk" / "python" / "loom" / "scip"
 _ORACLE = _HERE / "tsconfig_files.mjs"
 TS_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 LOCKFILE_NAMES = {
@@ -197,8 +199,8 @@ def _tracked_paths(root: Path) -> list[str] | None:
         ).stdout
     except (OSError, subprocess.CalledProcessError):
         return None
-    if str(_HERE) not in sys.path:
-        sys.path.insert(0, str(_HERE))
+    if str(_CONVERTER) not in sys.path:
+        sys.path.insert(0, str(_CONVERTER))
     from utf8_paths import utf8_names
 
     return list(utf8_names(name for name in out.split(b"\0") if name))
@@ -688,8 +690,8 @@ def _is_workspace(root: Path) -> bool:
 def _workspace_package_dirs(root: Path) -> list[str]:
     if not _is_workspace(root):
         return []
-    if str(_HERE) not in sys.path:
-        sys.path.insert(0, str(_HERE))
+    if str(_CONVERTER) not in sys.path:
+        sys.path.insert(0, str(_CONVERTER))
     from scip_ts_paths import workspace_packages
 
     dirs = set()
@@ -947,8 +949,8 @@ def _read_lines(path: Path | None) -> list[str]:
     it selects no member."""
     if path is None or not path.is_file():
         return []
-    if str(_HERE) not in sys.path:
-        sys.path.insert(0, str(_HERE))
+    if str(_CONVERTER) not in sys.path:
+        sys.path.insert(0, str(_CONVERTER))
     from utf8_paths import utf8_names
 
     return list(utf8_names(name for name in path.read_bytes().split(b"\0") if name))

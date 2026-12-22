@@ -14,7 +14,9 @@ import pytest
 
 from server.code.domain.extract.lang_go import go_scope
 
-_CONVERTER = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "scip_to_delta.py"
+_CONVERTER = (
+    Path(__file__).resolve().parents[2] / "sdk" / "python" / "loom" / "scip" / "scip_to_delta.py"
+)
 
 
 @pytest.fixture(scope="module")

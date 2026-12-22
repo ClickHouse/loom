@@ -800,7 +800,7 @@ only by `loom code compact --table code_chunks --apply`.
 
 The compiler tier holds `tier='scip'` symbols and edges. The server never parses
 protobuf: a producer converts SCIP output to a versioned JSON delta
-(`scripts/scip_harness/scip_to_delta.py`) and `code/app/index/scip_delta.py`
+(`sdk/python/loom/scip/scip_to_delta.py`) and `code/app/index/scip_delta.py`
 applies it. Per touched file the apply upserts what the delta emits and tombstones the
 file's `scip` rows it no longer emits; a deleted file is tombstoned whole. Re-applying a
 delta gives the same live set.
