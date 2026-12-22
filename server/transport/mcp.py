@@ -976,6 +976,7 @@ def attach(app: FastAPI) -> None:
             return refused
 
         listing, toolset = _connection_listing(request)
+        _observed = partial(_gate_and_observe, headers=request.headers, auth=auth, toolset=toolset)
 
         async def _dispatch_one(req: Any) -> dict[str, Any] | None:
             nonlocal session_id
@@ -1002,11 +1003,8 @@ def attach(app: FastAPI) -> None:
                     listing["toolset"],
                     client_name,
                     # In a call span of its own, as a client's `tools/call` is.
-                    lambda call: _gate_and_observe(
+                    lambda call: _observed(
                         call,
-                        headers=request.headers,
-                        auth=auth,
-                        toolset=toolset,
                         dispatch=lambda c: _charged_call(
                             c, auth, partial(_routed, c, client_name, listing)
                         ),
@@ -1033,13 +1031,7 @@ def attach(app: FastAPI) -> None:
                 **listing,
             )
 
-        _dispatch = partial(
-            _gate_and_observe,
-            headers=request.headers,
-            dispatch=partial(_admitted_entry, run=_dispatch_one),
-            auth=auth,
-            toolset=toolset,
-        )
+        _dispatch = partial(_observed, dispatch=partial(_admitted_entry, run=_dispatch_one))
 
         if isinstance(payload, list):
             invocation.mark_batch_request(auth)
