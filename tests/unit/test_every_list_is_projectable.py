@@ -7,6 +7,7 @@ takes `limit` either takes `fields` or is named below with a reason."""
 
 from __future__ import annotations
 
+import importlib
 import inspect
 import re
 from pathlib import Path
@@ -31,12 +32,37 @@ def _wire_model_files() -> list[Path]:
     return sorted({*(_SERVER / "operations").rglob("*.py"), *_SERVER.glob("*/api/**/*.py")})
 
 
+def _module_name(path: Path) -> str:
+    parts = path.relative_to(_SERVER.parent).with_suffix("").parts
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
 # List-shaped inputs that take `limit` but not yet `fields`. A new list
 # operation ships with `fields`; an entry here needs a reason. Remove a line
 # when its operation gains the projection; never add one without a reason.
 UNPROJECTED: dict[str, str] = {
     "HelpSearchInput": "at most ten short hits of the shipped docs, read whole",
     "CollectionListInput": "four short fields per collection; a page is read whole",
+    "CellBlacklistGlobalListInput": (
+        "a cell operator's at most 50 global patterns a page, each of at most 4096 characters"
+        " with its reason and author cut to their shown length"
+    ),
+    "CellSettingsHistoryInput": (
+        "a cell operator's at most 50 changes of one setting, each value cut at 2048 characters"
+    ),
+    "ConsolidationsListInput": (
+        "sixteen fields per consolidation run (ids, keys, model, counts), never a memory's text"
+    ),
+    "InboxListInput": (
+        "at most 500 inboxes, each its settings of short fields, the longest a description of"
+        " at most 2000 characters"
+    ),
+    "MemoryHistoryInput": "one key's revisions, read whole to audit its timeline",
+    "SessionBriefListInput": (
+        "at most 50 brief summaries a page, a goal and status each but never the brief's"
+        " text, which `brief_chars` counts"
+    ),
+    "TaskHistoryInput": "one task's events in order, read whole as its timeline",
     "BlacklistListInput": "a short admin list; no page reads it in part",
     "EntityHistoryInput": (
         "several lists of short decision and join entries in one answer, read whole; "
@@ -98,41 +124,41 @@ PROJECTED = {
 }
 
 
-def _list_inputs() -> dict[str, str]:
-    """{class name: body} for each list-shaped input model on the wire whose first base is a
-    plain model, the code identity or one of the reply and per-item mixins."""
-    out: dict[str, str] = {}
-    # An input led by another base (`_Caller`, `_Identity`, `CellActionInput`) is outside
-    # the census, and several of those take `limit` without `fields` or a reason named here.
-    pat = re.compile(
-        r"^class (\w*(?:List|Threads|Repos|History|Search)\w*Input)"
-        r"\((?:BaseModel|_CodeIdentity|ReplyChars|ReplyResume|PerItemInput)(?:, \w+)*\):\n"
-        r"((?:    .*\n|\n)*?)(?=^class |^[a-z_]+ = |\Z)",
-        re.M,
-    )
-    for f in _wire_model_files():
-        for m in pat.finditer(f.read_text()):
-            out[m.group(1)] = m.group(2)
+def _list_inputs() -> dict[str, type[BaseModel]]:
+    """{class name: model} for each list-shaped input model a wire model module defines.
+    Its fields are read from the model, whatever its bases: an inherited `limit` counts,
+    and so does `fields` in any spelling."""
+    pat = re.compile(r"\w*(?:List|Threads|Repos|History|Search)\w*Input")
+    out: dict[str, type[BaseModel]] = {}
+    for path in _wire_model_files():
+        module = importlib.import_module(_module_name(path))
+        for name, value in vars(module).items():
+            if (
+                pat.fullmatch(name)
+                and isinstance(value, type)
+                and issubclass(value, BaseModel)
+                and value.__module__ == module.__name__
+            ):
+                # A name is the census's key: two models of one name would share a reason.
+                assert out.setdefault(name, value) is value, f"two list inputs named {name}"
     return out
 
 
 def test_every_list_with_a_limit_takes_fields_or_is_named() -> None:
     inputs = _list_inputs()
-    with_limit = {n for n, body in inputs.items() if re.search(r"^\s+limit: ", body, re.M)}
+    with_limit = {n for n, model in inputs.items() if "limit" in model.model_fields}
+    unprojected = {n for n in with_limit if "fields" not in inputs[n].model_fields}
     assert PROJECTED <= set(inputs), sorted(PROJECTED - set(inputs))
-    for name in sorted(with_limit):
-        has = "fields: list[str] | None" in inputs[name]
-        if name in PROJECTED:
-            assert has, f"{name} lost its fields projection"
-        elif not has:
-            assert name in UNPROJECTED, (
-                f"{name} takes limit but not fields: give it the projection "
-                "(ProjectedRow + project_rows) or name it in UNPROJECTED with a reason"
-            )
-    stale = set(UNPROJECTED) - (
-        with_limit - {n for n in with_limit if "fields: list[str] | None" in inputs[n]}
+    assert not PROJECTED & unprojected, (
+        f"lost the fields projection: {sorted(PROJECTED & unprojected)}"
     )
-    assert not stale, f"projected now — remove from UNPROJECTED: {sorted(stale)}"
+    unnamed = sorted(unprojected - set(UNPROJECTED))
+    assert not unnamed, (
+        f"{unnamed} take limit but not fields: give each the projection "
+        "(ProjectedRow + project_rows) or name it in UNPROJECTED with a reason"
+    )
+    stale = set(UNPROJECTED) - unprojected
+    assert not stale, f"projected now, or gone: remove from UNPROJECTED: {sorted(stale)}"
 
 
 def test_the_six_rows_share_the_projected_base() -> None:
