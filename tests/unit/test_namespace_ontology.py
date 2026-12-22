@@ -1495,13 +1495,33 @@ INVOICE_NOTED = "also matches: invoice (pending)\n"
 # `related_to`; removing that alias copies the seed's other relation fields, so the message
 # names the removal. Stored with `inverse` and `from_types` cleared, the seed's alias it
 # copied is its only relation field: without it `references` follows the seed, which serves
-# `related_to` again, so the message names the retire of `references` instead.
+# `related_to` again, so the message names the retire of `references` instead. `blocks`
+# with the alias `cites` as its only relation field follows a seed that has no alias once
+# it gives `cites` up, so the message names the removal.
 CITATION_PENDING: dict[str, Any] = {
     "kind": "entity_type",
     "name": "Citation",
     "aliases": ["related_to"],
     "status": "pending",
 }
+CITES_PENDING: dict[str, Any] = {**CITATION_PENDING, "aliases": ["cites"]}
+BLOCKS_ONLY_ALIAS: dict[str, Any] = {
+    "name": "blocks",
+    "inverse": "",
+    "from_types": [],
+    "to_types": [],
+    "aliases": ["cites"],
+}
+REMOVE_FROM_BLOCKS_COMMAND = (
+    "loom ontology set blocks --kind relation_verb --namespace eng --remove-alias cites"
+)
+CITES_FREED = (
+    "Not registered: Citation would serve its stored alias cites, which is already an alias "
+    "of relation blocks; remove the alias from Citation in the same write: in Structure, or "
+    "by sending `aliases: []`, or, if `loom ontology set` sent this write, by adding "
+    "`--remove-alias cites` to that command; or remove the alias from blocks: in Structure, "
+    f"or with `{REMOVE_FROM_BLOCKS_COMMAND}`."
+)
 SEED_FOLLOWED_BY_COPY: dict[str, Any] = {"name": "references", "description": "Ours."}
 SEED_ALIAS_LEFT: dict[str, Any] = {"name": "references", "inverse": "", "from_types": []}
 ACCEPT_CITATION: dict[str, Any] = {"kind": "entity_type", "name": "Citation"}
@@ -1605,6 +1625,14 @@ CITATION_RETIRED = (
             RETIRE_REFERENCES_COMMAND,
             "",
             CITATION_RETIRED,
+            None,
+        ),
+        (
+            [CITES_PENDING, BLOCKS_ONLY_ALIAS],
+            ACCEPT_CITATION,
+            REMOVE_FROM_BLOCKS_COMMAND,
+            "",
+            CITES_FREED,
             None,
         ),
     ],
