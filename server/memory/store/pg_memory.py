@@ -68,6 +68,7 @@ from server.core.seal import SEALED
 from server.identity.domain.read_scope import ReadFilters, pg_scope_and
 from server.memory.domain import lock as _lock
 from server.memory.domain.admission import admit
+from server.memory.domain.delete_marks import CASCADE_PRIVACY_TRACE
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row, typed_over
 from server.memory.domain.memory_types import KIND_TYPES, is_embedded, is_namespace_definition
 from server.memory.domain.pg_followers import (
@@ -5221,18 +5222,51 @@ def _pairs_where(alias: str) -> str:
     )
 
 
+async def identities_at_keys(
+    org: str, namespace: str, keys: Sequence[str]
+) -> list[tuple[str, str, str, str, datetime | None, str]]:
+    """(agent, user_id, session_id, memory_key, written_at, memory_id) of every head at
+    `keys` in `namespace`, a deleted one too; one statement on `memory_current_by_key`.
+    `written_at` is the head's write time, None for another hand's delete: the decision
+    cascade's own privacy tombstone counts (`delete_marks.CASCADE_PRIVACY_TRACE`)."""
+    named = sorted({k for k in keys if not pg.unstorable_key([org, namespace, k])})
+    if not named:
+        return []
+    rows = await pg.fetch(
+        "SELECT agent, user_id, session_id, memory_key, memory_id::text AS memory_id, "
+        "CASE WHEN row->>'tombstoned_at' IS NULL OR starts_with(row->>'source_trace', $4) "
+        "THEN (row->>'updated_at')::timestamp END AS written_at FROM loom.memory_current "
+        "WHERE org = $1 AND namespace = $2 AND memory_key = ANY($3::text[])",
+        org,
+        namespace,
+        named,
+        CASCADE_PRIVACY_TRACE,
+    )
+    return [
+        (
+            r["agent"],
+            r["user_id"],
+            r["session_id"],
+            r["memory_key"],
+            r["written_at"],
+            r["memory_id"],
+        )
+        for r in rows
+    ]
+
+
 async def delete_pg_memory_keys(
     org: str, pairs: Sequence[tuple[str, str]], *, rows: Sequence[Mapping[str, Any]]
 ) -> int:
     """Heads, the deliveries and unconfirmed markers of every revision, followers, usage
-    counters and content keys of these (namespace, memory_id) pairs, and their content in
-    the jobs that carry it, in one transaction, each id kept as evidence
-    (`loom.erased_memories`); then the wait for the removed deliveries' publishers and the
-    scrubbed jobs' runs. The statements and lock order of an erasure page
-    (`steps_pg._erase_page`), whose content-key delete goes with a memory's last row.
-    `rows` are the keys' identities, for the scope's refusal locks: `refusals.RefusalLocked`
-    while an erasure holds the scope. Called inside `purge_decisions`' fence; takes none of
-    its own. Answers the rows removed."""
+    counters and content keys of these (namespace, memory_id) pairs, a shared head of a
+    pair's id with its sources, and their content in the jobs that carry it, in one
+    transaction, each memory id kept as evidence (`loom.erased_memories`); then the wait
+    for the removed deliveries' publishers and the scrubbed jobs' runs. The statements and
+    lock order of an erasure page (`steps_pg._erase_page`), whose content-key delete goes
+    with a memory's last row. `rows` are the keys' identities, for the scope's refusal
+    locks: `refusals.RefusalLocked` while an erasure holds the scope. Called inside the
+    decision purge's fence; takes none of its own. Answers the rows removed."""
     from server.memory.store import refusals
 
     wanted = [(ns, UUID(i)) for ns, i in sorted({(str(ns), str(i)) for ns, i in pairs})]
@@ -5288,6 +5322,13 @@ async def delete_pg_memory_keys(
             "count(*) FILTER (WHERE tombstoned_at IS NULL) AS live FROM gone",
             *args,
         )
+        # A promoted row's head, its sources with it (ON DELETE CASCADE), before the content
+        # keys, which a shared head keeps; as an erasure page takes it after the heads.
+        shared = await conn.fetchval(
+            f"WITH gone AS (DELETE FROM loom.shared_current WHERE {where_c} RETURNING 1) "
+            "SELECT count(*) FROM gone",
+            *args,
+        )
         deleted = await conn.execute(DELETE_CONTENT_KEYS_SQL, *args)
         # A transfer job's payload carrying a memory's content loses it, as at a redaction.
         job_leases = await jobs.scrub_memories(conn, org, wanted)
@@ -5296,4 +5337,4 @@ async def delete_pg_memory_keys(
             # Last, so the partition's row is held only to the commit.
             await key_rewrite.count_delete(conn, org)
     await pg.wait_out([*(float(x) for x in removed["left_s"]), *job_leases])
-    return int(heads["n"]) + int(follow or 0)
+    return int(heads["n"]) + int(shared or 0) + int(follow or 0)

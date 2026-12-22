@@ -1373,6 +1373,13 @@ _EXACT = (
     " OR lowerUTF8(card_key) IN {words:Array(String)})))"
 )
 _LEXICAL = "arrayCount(t -> positionCaseInsensitiveUTF8(line, t) > 0, {terms:Array(String)})"
+# A search narrowed to the lines of some sources: a source's own line and its items' carry
+# its id.
+_SOURCES = " AND source_id IN {sources:Array(String)}"
+
+
+def _source_params(sources: Sequence[str] | None) -> dict[str, Any]:
+    return {} if sources is None else {"sources": list(sources)}
 
 
 async def search_index(
@@ -1386,14 +1393,16 @@ async def search_index(
     model: str,
     floor: float,
     cap: int,
+    sources: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The candidates of a query whose vector is known, at most `cap`: each live line
     named exactly (by the `whole` query, or a source's card by one of its `words`,
     whatever model embedded it), or that `model` embedded with a cosine similarity of at
-    least `floor` to `query_vector`. Each with `similarity` (0 for a line of another model
-    or width), `lexical` (how many of `terms` it holds) and `exact`. FINAL and
-    `NOT removed` together, so a tombstone hides its card."""
+    least `floor` to `query_vector`; with `sources`, only the lines of those source ids.
+    Each with `similarity` (0 for a line of another model or width), `lexical` (how many
+    of `terms` it holds) and `exact`. FINAL and `NOT removed` together, so a tombstone
+    hides its card."""
     dim = len(query_vector)
     return await (ch or _default_client()).query_all(
         f"SELECT {_CANDIDATE},"
@@ -1402,6 +1411,7 @@ async def search_index(
         f" AS similarity, {_LEXICAL} AS lexical, {_EXACT} AS exact"
         f" FROM {TABLE_INDEX} FINAL"
         " WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND NOT removed"
+        f"{_SOURCES if sources is not None else ''}"
         " AND (exact OR similarity >= {floor:Float64})"
         " ORDER BY exact DESC, similarity DESC, lexical DESC, namespace, card_type, card_key"
         " LIMIT {cap:UInt32}",
@@ -1416,7 +1426,8 @@ async def search_index(
             "terms": list(terms),
             "floor": floor,
             "cap": cap,
-        },
+        }
+        | _source_params(sources),
     )
 
 
@@ -1428,14 +1439,16 @@ async def search_exact(
     words: Sequence[str],
     terms: Sequence[str],
     cap: int,
+    sources: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The live lines named exactly (as `search_index` names them), at most `cap`, for a
-    query whose vector could not be had: no vector is bound and none is compared."""
+    query whose vector could not be had: no vector is bound and none is compared. With
+    `sources`, only the lines of those source ids."""
     return await (ch or _default_client()).query_all(
         f"SELECT {_CANDIDATE}, {_LEXICAL} AS lexical FROM {TABLE_INDEX} FINAL"
         " WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND NOT removed"
-        f" AND {_EXACT}"
+        f"{_SOURCES if sources is not None else ''} AND {_EXACT}"
         " ORDER BY lexical DESC, namespace, card_type, card_key LIMIT {cap:UInt32}",
         params={
             "org": org,
@@ -1444,7 +1457,8 @@ async def search_exact(
             "words": list(words),
             "terms": list(terms),
             "cap": cap,
-        },
+        }
+        | _source_params(sources),
     )
 
 

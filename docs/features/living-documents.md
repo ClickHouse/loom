@@ -829,12 +829,12 @@ replaces: [docs/billing-v1.md, knowledge:support/billing-faq.md]
 
 Sending the field replaces the list the field declared; omitting it keeps it; `[]` ends
 every link it declared. A link declared in both places is kept while either declares it.
-An entry that names a missing document, one in a namespace you cannot write, a malformed
-address, the document itself or the same address twice is refused with one 422, reason
-`replaces_unknown`, whose text names only the entry (`replaces[1]`,
-`entries[2].replaces[0]`). A frontmatter entry never refuses the write: the document is
-stored and the answer's `link_warnings` says why the entry is not linked, each with its
-`message`:
+An entry that names a missing document, a live source's schema card, one in a namespace
+you cannot write, a malformed address, the document itself or the same address twice is
+refused with one 422, reason `replaces_unknown`, whose text names only the entry
+(`replaces[1]`, `entries[2].replaces[0]`). A frontmatter entry never refuses the write:
+the document is stored and the answer's `link_warnings` says why the entry is not linked,
+each with its `message`:
 
 ```text
 Stored; supersedes: docs/old.md is not linked: it names no document you can write.
@@ -1521,9 +1521,10 @@ protected document, and its **Protected only** filter sends this
 ### What protection does not stop
 
 Loom tells a person from an agent by the token alone: signing in, `loom login` and
-`--user-token` tokens are people; Standard and My coding agent tokens are agents. An
-agent that can run commands as you, in a shell holding your `loom login` session, acts
-as you, and neither protection nor Agent drafts stops it. Give agents their own tokens.
+`--user-token` tokens are people; Standard and My coding agent tokens are agents, and so
+is the token of a bot that reads as a person. An agent that can run commands as you, in a
+shell holding your `loom login` session, acts as you, and neither protection nor Agent
+drafts stops it. Give agents their own tokens.
 `namespace.get` says so in `document_rules_note` when the caller's token writes as a
 person in a namespace with a protected prefix or document, or with Agent drafts on.
 `loom call` sends a protection change, a change of Agent drafts, a draft decision, a

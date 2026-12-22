@@ -252,6 +252,7 @@ the operations reference.
 | `knowledge.ingest`               | writer | Extract an uploaded file and publish it as a document revision (a job).                                                                                                                                                                                                                             |
 | `knowledge.ingest_status`        | viewer | A job's state, stage, coverage, warnings, failure and published revision.                                                                                                                                                                                                                           |
 | `knowledge.ingest_cancel`        | writer | Stop a job before it publishes.                                                                                                                                                                                                                                                                     |
+| `knowledge.ingest_retry`         | admin  | Run a failed job again from its stored upload ([below](#retrying-a-failed-job)).                                                                                                                                                                                                                    |
 | `knowledge.formats`              | viewer | The formats an ingest reads, the names that select each, and the upload's limits.                                                                                                                                                                                                                   |
 | `knowledge.gaps.list`            | admin  | Questions several users asked that nothing answered ([below](#knowledge-gaps)).                                                                                                                                                                                                                     |
 | `knowledge.reports.submit`       | writer | Report a memory claim or document as wrong or outdated, or knowledge as missing ([below](#knowledge-reports)).                                                                                                                                                                                      |
@@ -305,6 +306,11 @@ operation.
   `loom docs cat`; `loom call knowledge.get`; over MCP, the `loom_fetch` tool. Each Slack
   turn says whether a person or a bot wrote it in `author_kind`; a meeting's turns, and
   the turns of a map written before author kinds were kept, answer an empty string.
+- `knowledge.ingest_retry` ([reference](../reference/operations/knowledge.md#knowledgeingest_retry)):
+  in the dashboard, a failed upload's **Retry** in Add document, for a namespace admin;
+  `loom call knowledge.ingest_retry --namespace <ns> ingestion_id=<id>`; over MCP, through
+  `loom_op`. A failed row of a batch upload, and a failed upload of anyone else, shows
+  the job's `ingestion_id` with **Copy** ([retrying a failed job](#retrying-a-failed-job)).
 - `knowledge.catalog` ([reference](../reference/operations/knowledge.md#knowledgecatalog)):
   `loom sources catalog`, with `--lint` for a card's findings; over MCP, through `loom_op`.
   Not in the dashboard yet.
@@ -330,11 +336,11 @@ operation.
   and its [attribution opt-out](namespaces-and-sharing.md#attribution-opt-out).
 - `person.alias_add` ([reference](../reference/operations/person.md#personalias_add)):
   in the dashboard, Users → a person → Aliases, where an org admin enters an alias;
-  `loom call person.alias_add`; over MCP, through `loom_op`
-  ([a person's email aliases](#a-persons-email-aliases)).
+  `loom call person.alias_add` ([a person's email aliases](#a-persons-email-aliases)).
+  Not served over MCP: an org admin decides who a person is, outside the chat.
 - `person.alias_remove` ([reference](../reference/operations/person.md#personalias_remove)):
-  in the dashboard, Users → a person → Aliases; `loom call person.alias_remove`; over
-  MCP, through `loom_op`.
+  in the dashboard, Users → a person → Aliases; `loom call person.alias_remove`. Not
+  served over MCP, as the add.
 - `person.alias_confirm` ([reference](../reference/operations/person.md#personalias_confirm)):
   in the dashboard, Settings → Connected accounts → Your email aliases, where the person
   presses **Confirm** and signs in with the alias. `loom call person.alias_confirm`
@@ -470,8 +476,12 @@ again after reconnecting. A connection that is stored but cannot be used now sho
 usable and offers Disconnect, and Reconnect where the provider is configured, since
 connecting again replaces it the same way. Connections belong to your signed-in account
 in the current organization, independently of the namespace selected in the dashboard.
-The deployment must have that provider's OAuth application configured; consent requires a
-personal primary sign-in session.
+The deployment must have that provider's OAuth application configured. Only a single
+sign-on sign-in can connect accounts: a connection holds a credential to another service, a
+password sign-in is a one-year token with no revocable sign-in session, and a minted token
+is no sign-in at all. With either, the page says to sign out and sign in with single
+sign-on, or, where the sign-in page offers none, to ask an admin to set it up as [single
+sign-on](../operations/sso.md) describes.
 
 [`connection.list`](../reference/operations/connection.md#connectionlist) returns a
 `connect_url` that opens this page on the named provider. Browser consent returns to the
@@ -517,6 +527,33 @@ form it would send is the one that passed. A refused check or add shows the serv
 error as it came back. A shared credential is typed into a password field, sent with the
 request and never shown again; changing the kind or the account clears it, so it only
 goes to the store it was typed for.
+
+A `gdrive` source's **File types to pull** field holds the `include` it sends as file
+patterns separated by commas, semicolons or spaces, `*.gdoc, *.gslides, *.pdf, *.pptx` by
+default. A pattern may be written `*.pdf`, `.pdf` or `pdf`, in any case, and the
+`include` keys `docs`, `slides` and `sheets` name Google's own types too. Those files have
+no extension, so they take the extensions the Drive desktop client shows for them:
+
+| Pattern                                                 | `include`                    |
+| ------------------------------------------------------- | ---------------------------- |
+| `*.gdoc`                                                | `docs` (Google Docs)         |
+| `*.gslides`                                             | `slides` (Google Slides)     |
+| `*.gsheet`                                              | `sheets` (Google Sheets)     |
+| `*.pdf`, `*.pptx`, `*.docx`, `*.xlsx`, `*.txt`, `*.csv` | the extension, such as `pdf` |
+| `*.md`, `*.markdown`                                    | `md`                         |
+| `*.html`, `*.htm`                                       | `html`                       |
+
+A pattern names the type Drive gives a file, not the file's name: `*.md` reads what
+Drive types as Markdown, and a `.md` upload Drive types `text/x-markdown` is skipped, as
+the `include` paragraph below says. The list is closed: the server lists Drive by MIME
+type, and each type has an extractor. The field names any other extension it holds
+("Loom can't read .zip files from Drive"), refuses a file name, a path or a wildcard
+(`report.pdf`, `**/*.pdf`, `*`) and an empty field, and lists the patterns it takes;
+Check and Add stay off until it names only these. Under the field, a chip per type adds
+its pattern and hands the focus to the field, and **Use the default file types** puts
+the four default patterns back. The form sends the same `include` keys in the server's
+order, whatever order the patterns were typed in. A source's details list its `include`
+under **File types**, and a filter item's `kinds`, as these patterns.
 
 A worker source's row menu holds up to six items, by the source's kind and the caller.
 The server authorizes each call, and a refusal is shown as it came back:
@@ -2155,12 +2192,13 @@ only a few copies carry is not missing. A mirrored source's fields are not read,
 they would come from its mirror.
 
 `knowledge.catalog` with the `probe` part answers the card's `examples`, the last run in
-`probe` (`ran_at`, `failing`, and each example's `outcome`, with the error's kind, or
-`partial`, as `reason` when it is `unknown`) and `missing_fields`. `probe` holds only a
+`probe` (`ran_at`, `failing`, `hit_at_1`, and each example's `outcome`, `card_rank` and
+`reason`: why it failed, or the error's kind, or `partial`, when it is `unknown`; see
+[example questions](#example-questions)) and `missing_fields`. `probe` holds only a
 run of the examples the card shows: after an update changes them, or the lint leaves one
 out, it is null until they run again. A flagged card is an `ops.incidents` incident of
 kind `source_contract` with reason `card_probe_failing`, its detail such as "1 of 3
-examples found nothing; fields missing: severity", until a probe passes. The gauge
+examples failed; fields missing: severity", until a probe passes. The gauge
 `loom.catalog.cards_probe_failing` counts such sources
 ([`LoomCatalogCardProbeFailing`](../operations/alerts.md#loomcatalogcardprobefailing)).
 
@@ -2168,6 +2206,64 @@ examples found nothing; fields missing: severity", until a probe passes. The gau
 loom knowledge source update --namespace support --name tickets \
   --example-json '{"query": "open incidents this week", "tags": ["state:open"], "fields": ["severity"]}'
 ```
+
+#### Example questions
+
+An example may also name the read that answers its question and what the answer must
+show. An agent reads that call on the card as data, and the probe checks it:
+
+- `expected_call`: `op`, one of `search.query`, `knowledge.search`, `knowledge.get` and
+  `knowledge.list`, and `arguments`, that op's own arguments (at most 16, 4,096 bytes as
+  JSON, and 4 levels of lists and objects in one argument). `query` defaults to the
+  example's question where the op takes one. The arguments may not set `org`,
+  `namespace`, `namespaces`, `namespace_scope`, `glossary_namespaces`, `agent`,
+  `user_id`, `session_id`, `session_ids`, `run_id`, `include_scoped` or
+  `include_hidden`: the probe reads the card's namespace alone, as a plain reader.
+  Arguments the op does not take, or values it refuses, answer 422 `BAD_CONFIG` with
+  `reason` `example_call_arguments` and `field`, naming the first problem and not the
+  value, and nothing is stored. Every string of the arguments, at most 300 characters,
+  takes the lint's refusing rules, as the question does.
+- `expected_property`: `min_hits` (1 to 50, default 1), the hits the answer must hold;
+  `from_source` (default true), to count only hits from this source; and `contains`, at
+  most 200 characters that one counted hit must hold, in any case. The hits of a
+  `search.query` answer are its `knowledge` section's, of `knowledge.get` the document
+  it found, and of `knowledge.list` its rows, read with their tags, title and preview
+  whatever `fields` the call names. `contains` reads a hit's title and content, and a
+  list row's title and preview, which holds only the start of its text. A hit of
+  `search.query` or `knowledge.search` counts only when it answers the question, as for
+  an example with no expected call, whatever similarity floor the arguments set. A
+  search by words alone (`search_mode: "lexical"`) or ordered by date holds only hits
+  that share the question's words, and each of them counts.
+
+An example with no `expected_call` runs the search described above, asking for
+`min_hits` hits when that is more than 5. A failing example's `reason` says why:
+`min_hits` (fewer hits than asked, none included), `from_source`, `contains`, or
+`call_refused:<CODE>` for a read refused with a 4xx other than 429, `<CODE>` being the
+error's code (`VALIDATION_FAILED` for a value the op refuses). A read refused with a 429
+or a 5xx, or one past 20 seconds, is `unknown` and flags nothing, as is an example whose
+call sets an argument the op does not take (`unknown_argument`), which a later
+release's op may take.
+
+Before each example's read, the probe searches the catalogue for the question
+(`search.query` with `sections: ["catalog"]`, the first 10 hits, as the same plain
+reader) and records the card's place in `card_rank`: 1 for first, 0 past the tenth, null
+when that search did not rank every card, because it failed or, with the embedder down,
+served only the cards the question names. The source's own hit and its items' hits both
+count as the card. `probe.hit_at_1` is the share of the ranked examples whose card ranked
+first; a rank never flags a card. The card's `catalog://` text lists each example's call
+and property under its question, then each example's outcome, reason and rank, and a
+line such as "Hit@1 on the examples: 3 of 5". The probe keeps outcomes, reasons and
+ranks, never what a read answered.
+
+```bash
+loom knowledge source update --namespace support --name tickets \
+  --example-json '{"query": "refunds for annual plans", "expected_call": {"op": "knowledge.search", "arguments": {"top_k": 3}}, "expected_property": {"contains": "annual"}}'
+```
+
+During a rolling upgrade, a replica of an earlier release that runs examples refuses an
+update whose example carries `expected_call` or `expected_property` with 422 and stores
+nothing, and runs such a stored example as a search for its question. Edit these
+examples once every replica runs this release.
 
 ### Catalogue
 
@@ -2335,7 +2431,7 @@ item and no count.
 
 `loom sources catalog --namespace eng` prints one line a card: its namespace and name, its
 kind and type, the mode it is read at, its state and the documents you may read, then the
-first sentence of its description. A card whose examples found nothing or whose fields
+first sentence of its description. A card whose examples failed or whose fields
 are no longer provided adds a `probe:` line, and a namespace admin's card its `cost 30d:`
 line (with `(mirrored spend left out)` when the mirror's rows are not counted) and its
 `rate:` line. The repository sets follow as cards, then one line a pushed set. It reads
@@ -2371,12 +2467,15 @@ source's and the item's names, the kind and the first sentence of the item's des
 A channel waiting for its notice has none, nor has a channel a source follows that no
 description names, which a `knowledge.catalog` listing of several sources counts in the
 source's summary line: such a channel is no hit, whatever other cards a search reads.
-A namespace indexes at most 2,000 lines, every card's own line before any item's. An item
-of a mirrored source has no line, since its name comes from the mirror, nor has a channel
-of a Slack source that reads private channels, which `knowledge.source.list` and
-`.inspect` show to the namespace's admins alone; no search finds one by name, and the
-source's card lists the items its reader is shown. A line holds no count, so a sync
-leaves it as it is.
+A namespace indexes at most 2,000 lines: every card's own line first, then the lines of
+the cards' items and operations, one line of each card in turn, so past the bound each
+card loses its last ones. An item of a mirrored source has no line, since its name comes
+from the mirror, nor has a channel of a Slack source that reads private channels, which
+`knowledge.source.list` and `.inspect` show to the namespace's admins alone; no search
+finds one by name, and the source's card lists the items its reader is shown. A line
+holds no count, so a sync leaves it as it is. A live source and each of its approved
+operations have a line too ([find an operation](live-queries.md#find-an-operation)), once
+every replica runs the release that adds them.
 
 - A card is a hit when the question names it exactly or when its line's cosine
   similarity to the question reaches `mcp_loom_search_catalog_min_similarity` (0.30 by
@@ -2386,14 +2485,25 @@ leaves it as it is.
   The words a line shares with the question only order the hits: exact names first, then
   the reciprocal rank fusion of the similarity and the shared words.
 - A hit holds `type`, `name`, `namespace`, `kind`, `description`, `mode`, `state`,
-  `evidence` and `next`. `type` is `source` or `item`. `description` is the first
+  `source_uri`, `ref`, `matched_by`, `evidence` and `next`. `type` is `source` or `item`,
+  `registration` for a live source and `operation` for one of its approved operations
+  ([find an operation](live-queries.md#find-an-operation)). `description` is the first
   sentence of the card's or the item's; an item a namespace admin sees by name alone
-  carries no description and no mode. A card or an item the reader is not shown is no
-  hit, and is counted nowhere. `evidence` is `discovery`: a hit says where to look, not
-  what is true.
-- `next` reads the whole card: `knowledge.get` (`loom call knowledge.get`; over MCP,
-  `loom_fetch`) with `source_uri` `catalog://<namespace>/<card>`, each part
-  percent-encoded, and `namespace`. An item's hit reads its source's card. The card comes
+  carries no description and no mode. An operation's hit also holds `probe_state`, what
+  its last golden-parameter probe found, and its `next` calls it through `live.query`. A
+  card, an item or an operation the reader is not shown is no hit, and is counted
+  nowhere. `ref` (`card:` and 24 hex digits) is the same for the card on every search,
+  and `exclude` takes it. `matched_by` is `key` for a card the question names exactly,
+  else `meaning`, with `words` when its line holds a word of the question. `evidence` is
+  `discovery`: a hit says where to look, not what is true.
+- `source_uri` is the card's address, which `next` reads whole: `knowledge.get`
+  (`loom call knowledge.get`; over MCP, `loom_fetch`, where a hit leaves out a `next`
+  that reads its own address) with `source_uri` `catalog://<namespace>/<card>`, each
+  part percent-encoded, and `namespace`. A card of another type than a source's is
+  addressed under its type, such as `catalog://<namespace>/registration/<live source>`,
+  so a source and a live source of one name each keep their own. An item's hit reads its
+  source's card, and an operation's `source_uri` is its live source's card's address. The
+  card comes
   back as Markdown: its description, kind, engine, mode with its ceilings, tier, clocks,
   facets, items, data sets, examples and last probe, as `knowledge.catalog` shows it to
   that reader, and a long card pages by `chars` as a document does. On the address of a
@@ -2410,11 +2520,13 @@ leaves it as it is.
   `namespace` that the reader is shown, as `next` spells it, which reads the card:
   `knowledge.list` with `uri_prefix` `catalog://` finds such documents, and once one is
   written again at another address, `knowledge.delete` removes the old one.
-- A hit carries no `ref`, so `exclude` names a card by the `catalog://` address its
-  `next` reads: a search whose `exclude` holds that address serves no hit that reads it,
-  so a source's address leaves out its items' hits too. Such an entry still counts toward
-  `search_exclude_max` and is compared with memory keys as any other ref is. `dedupe` and
-  `collapse_documents` fold nothing here, since each line is a distinct card.
+- `exclude` names a hit by its `ref`, which leaves out that hit alone, or a card by the
+  `catalog://` address its `next` reads: a search whose `exclude` holds that address
+  serves no hit that reads it, so a source's address leaves out its items' hits too. An
+  operation's hit reads no card, so only its `ref` leaves it out. An address still counts
+  toward `search_exclude_max` and is compared with memory keys as any other ref is.
+  `dedupe` and `collapse_documents` fold nothing here, since each line is a distinct
+  card.
 - The section reads the namespaces the knowledge section reads: under `namespace_scope`
   `all_mine`, the addressed namespace and the caller's namespaces of
   `knowledge_search_fanout_kinds` (memory, collection and personal namespaces by
@@ -2427,23 +2539,34 @@ leaves it as it is.
   fan-out itself left namespaces unread, the leg is `partial` (`fanout_limit`), as the
   knowledge leg is, and names those too.
 - The section runs on the first page of a search that names no `sections`, or names
-  `catalog` among them, and not on a later page or at another time (`known_as_of`,
-  `as_of`). It runs beside the other sections, so it adds time to an answer only when it
-  is the last to finish. `reviewed_only`, a literal filter (`contains`, `match: "all"`,
-  `uri_prefix`), `tags`, `exclude_tags`, `since`, `until`, `sources` and `kinds` skip it
-  (`filtered_out`), then a question with no words (`no_query`), then `order: "recent"`
-  (`order_recent`): a card holds no source's documents, and cards are ranked by
-  relevance alone. `mcp_loom_search_catalog_enabled` (on by default, changeable at
+  `catalog` among them, and not on a later page. At another time (`known_as_of`,
+  `as_of`) it is listed skipped (`not_at_record_time`): a card is read as it is now. It
+  runs beside the other sections, so it adds time to an answer only when it is the last
+  to finish. `reviewed_only`, a literal filter (`contains`, `match: "all"`,
+  `uri_prefix`), `tags`, `exclude_tags`, `since` and `until` skip it (`filtered_out`),
+  then a question with no words (`no_query`), then `order: "recent"` (`order_recent`):
+  cards are ranked by relevance alone. `sources` and `kinds` keep the selected sources'
+  cards and their items, read in the namespaces that hold a selected source.
+  `mcp_loom_search_catalog_enabled` (on by default, changeable at
   runtime) turns it off for the deployment: a search that names no `sections` then
   answers no `catalog` section, and one that names `catalog` gets it skipped
   (`not_configured`). When the question cannot be embedded, the section serves
   the cards it names exactly and its leg is `partial`, with the error's code and the
   namespaces its scope left unread.
+- A reply budget's cut parks a dropped hit by its card; the page reads the card again as
+  the reader is shown it then, and counts one gone or no longer shown in
+  `withheld.changed_since_page`. The caller's own reads of a card can lift it among the
+  first cards it is shown ([catalogue cards](./unified-search.md#catalogue-cards)): a
+  `knowledge.get` of a card's address from its start, by a request that reads as its
+  token's subject alone, leaves a `catalog_card` read receipt under the card's type and
+  name, and a later page of the read leaves none.
 - The lines and their vectors are refreshed at once, after any refresh of the namespace
   the governance worker is running, by `knowledge.source.add`, `knowledge.source.remove`
   and a `knowledge.source.update` of a field a line holds (`description`,
   `item_descriptions`) or of the card's contract (`modes`, `lag_bounds`, `terms`); an
-  update of `tags`, `item_tags` or `authority` changes no line. The governance
+  update of `tags`, `item_tags` or `authority` changes no line. A process runs one such
+  refresh per namespace: the changes that come while it waits or runs cost one more
+  refresh, when it ends. The governance
   worker's passes refresh the rest, the longest ago first (its
   [index lane](../architecture/source-governance.md#card-tags)): a namespace whose last
   refresh failed or ran out of time, one with a source written since that refresh
@@ -2986,6 +3109,30 @@ source: design-docs
 sync enabled on the server: yes
 starts: after 2026-01-01T00:02:00+00:00
 ```
+
+**Retrying failed items.** A source gives an item up after three passes in which it
+failed. Each failure has a class: `dependency` when the embedder, an extractor, the store
+or the upstream did not answer, `item` for the item's own fault
+([a dependency that is down](../architecture/failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)).
+`sync.failed_counts` counts the items given up in each class and, as `queued`, the ones
+waiting for another try. `sync_now` with `retry: ["dependency"]`, `["item"]` or both
+records a request whose next turns list the source in full and give exactly the items of
+those classes one more try, keeping every other failure; the answer's `requeued` counts
+them per class. A class asked for while a retry request for another waits joins it, and
+a plain full request already waiting tries them too; `full` or `loom knowledge sync
+--full` over a waiting retry request resets every wait. On a large source the full
+listing can take several turns, and an item counts as `queued`, never as 0, until a turn
+fetches it. `retry` is a namespace administrator's, refused (`VALIDATION_FAILED`, `field`
+`retry`) with `full` or `accept_absent` and for a source a worker syncs, whose failed
+items the server does not keep. When a dependency recovers, the next clean turn of a
+source holding items given up because that dependency failed records the same request
+with `["dependency"]` itself. From the command line,
+`loom call knowledge.source.sync_now --namespace <ns> name=<source> retry:='["dependency"]'`
+sends it; on the dashboard, Health → Sources shows **Retry failed** on a source with
+failed items to a namespace admin, one entry per class. A mirrored source keeps its
+failed items under its mirror, and its `sync` shows no counts (`failed_counts` is null),
+so its row has no **Retry failed**: `sync_now` with `retry` re-queues its items, and the
+answer's `requeued` is null, as its counts would describe what the mirror holds.
 
 For a worker source the command adds what becomes of its stored copies ("Stored copies
 are kept."), from the answer's `copies`; with `--accept-absent` it prints "An assigned
@@ -4572,20 +4719,23 @@ The leg is one statement over `loom.chunks` that keeps the chunks holding any of
 nearest the query first, under the request's other filters. It fuses with the other legs
 by reciprocal rank, and its matches rank first, in their fused order, through the
 reranker and the noise section; each carries `literal` in `matched_by`. A query that
-names no identifier runs no such statement. The default, `off`, runs none either, and the
-MCP tool schemas do not list the field.
+names no identifier runs no such statement. `off`, the default of `knowledge.search`, runs
+none either; `search.query` defaults to `auto`
+([unified search](./unified-search.md#literal-filters)). The MCP tool schemas do not list
+the field.
 
 The text index takes from each identifier its whole inner tokens, or the runs of ASCII
 letters and digits at its ends when it has none, so the leg can miss a chunk where a `~` or
 a letter outside ASCII touches the identifier; the other legs still rank that chunk. In
 one mode, ordered by date, or at a record time no literal leg runs, and `applied` names
-`literal` served `off`. Under `namespace_scope: "all_mine"` a search whose literal leg
-runs reads every namespace in one pass rather than private first, so a close private hit
-that holds no identifier never leaves a public document that holds one unread. A literal
-leg that fails, over the documents or over their mirrored copies, leaves the search to the
-other legs, names `knowledge: literal_dropped` in `degraded`, and sets the documents leg's
-`literal` to `dropped` ([read envelope](../reference/read-envelope.md#legs)). A cursor
-carries the field: a page read with it is not continued by the same search without it.
+`literal` served `off` when the request sent `auto`. Under `namespace_scope: "all_mine"` a
+search whose literal leg runs reads every namespace in one pass rather than private first,
+so a close private hit that holds no identifier never leaves a public document that holds
+one unread. A literal leg that fails, over the documents or over their mirrored copies,
+leaves the search to the other legs, names `knowledge: literal_dropped` in `degraded`, and
+sets the documents leg's `literal` to `dropped`
+([read envelope](../reference/read-envelope.md#legs)). A cursor carries the field: a page
+read with it is not continued by the same search without it.
 
 ### Filtering by date
 
@@ -5129,13 +5279,52 @@ sections collapse and the page is cut. `builtin:local` orders at most the first 
 scores fewer when the time left is short, which it names
 `rerank:local: partly_reranked (first K of N scored)` in `degraded`
 ([a short head](../operations/deployment.md#providers)). The rest follow in fused order.
-`reranked_by` on the response names the reranker that produced the order; it is empty
-when no reranker ran, it failed (fail-open), it took longer than
-`LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` (8 s), as a `builtin:local` batch slower than
-expected can, or it kept the fused order. A model call the gateway holds or refuses
-fails the search instead. An LLM-free read (`LOOM_READS_LLM_FREE`) reranks only as its
-request names, never with `builtin:openai`. A rerank is one more model call per search:
-`builtin:openai` adds about two seconds, so it is off unless asked for.
+A hit the request's literal matched
+([identifiers in the query](#identifiers-in-the-query)) leads the page and is not sent;
+the head is the next hits, or the first hits when every hit is one (a `contains`
+search). `reranked_by` on the response names the reranker that produced the order, an
+order that agrees with the fused one included, and each hit it ordered carries
+`ranked_by: "rerank:<name>"` and its `rerank_score`. A rerank that does not run keeps the
+fused order, `reranked_by` is empty, and the coverage's `knowledge` leg names it in
+`rerank` (`endpoint`, `state: "skipped"`, `reason`, `words`):
+
+| `reason`         | When                                                                                                                                                                                                                                          |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `timeout`        | The call outlasted the endpoint's `timeout_s`, else `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` (8 s), as a `builtin:local` batch slower than expected can, or a `search.query` section had 50 ms or less left, before the call or while it ran. |
+| `error`          | The reranker failed, or answered no order it could read.                                                                                                                                                                                      |
+| `unavailable`    | The reranker took no call: a `builtin:local` model still loading, failed to load, busy or left too little time to start, or a call refused before it was sent (its endpoint's posture, the outbound hosts or the gateway).                    |
+| `too_few`        | Fewer than two hits to order.                                                                                                                                                                                                                 |
+| `not_configured` | No such reranker runs here: Cohere without its key, a `builtin:local` alias this server does not serve, or an endpoint removed from the URL map after the request was checked.                                                                |
+| `order_recent`   | The search is [ordered by date](#ordering-by-date).                                                                                                                                                                                           |
+
+`words` is the one sentence a client prints for the skip, as sent ("Rerank skipped:
+timed out."). A model call the gateway holds or refuses fails the search instead. An
+LLM-free read (`LOOM_READS_LLM_FREE`) reranks only as its request names, never with
+`builtin:openai`. A rerank is one more model call per search: `builtin:openai` adds
+about two seconds, so it is off unless asked for.
+
+**Rerank endpoints.** `LOOM_RERANK_ENDPOINTS_JSON` maps a name to an endpoint's URL
+(http or https, with no credential, query string or fragment). An admin also adds or
+changes it with `loom settings set rerank_endpoints_json`, which the next request
+reads, as each search does `LOOM_RERANK_ENDPOINT_OPTIONS_JSON`: per name, `shape` and
+`timeout_s` (0.05 to 60 seconds). Shape `loom`, the default, posts Loom's own request
+and reads a `ranked` list of keys; shape `common` posts `{"query", "documents",
+"top_n"}` and reads `{"results": [{"index", "relevance_score"}]}`, each index a place in
+the documents sent. The documents go out shortest first, so a model server pads each
+batch less. An endpoint with no `timeout_s` waits the calling op's rerank timeout.
+`LOOM_RERANK_ENDPOINT_TOKENS_JSON` maps an endpoint's URL to its bearer token, sent as
+`Authorization: Bearer <token>`; it is a secret, read at startup, and keyed by URL, a
+trailing `/` aside, so that a live change of the URL map sends no token to another host.
+A live write is refused when it would leave a token's URL, an options name or a
+default's endpoint name (`LOOM_CODE_SEARCH_RERANK_DEFAULT`,
+`LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT`) naming no endpoint, so the map keeps the endpoint
+a default names. An entry or a default the environment sets with no matching endpoint is
+not used and is reported as the health finding `rerank_endpoint_unmatched`.
+`loom.rerank.calls`, `loom.rerank.skips` and `loom.rerank.duration` count each endpoint's
+calls, skips by reason and call time ([monitoring](../operations/monitoring.md)). A call
+that a `search.query` section's cut stopped, or that its section had no time left to
+make, counts neither a call nor a skip, and `degraded` names it:
+`rerank: input_order_kept (section cut)`.
 
 **Fan-out and private-first.** Under `all_mine` the namespaces are the caller's
 namespaces of the kinds in `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS` (default
@@ -7393,6 +7582,50 @@ document and longer for [audio or video](#audio-and-video-uploads):
 status = await agent.knowledge.ingest_file("specs/q3.pdf", tags=["rfc"], allow_partial=True)
 print(status["state"], status["revision"], status["coverage"])
 ```
+
+### Retrying a failed job
+
+A failed job records whose fault the failure was in its `failure_class`: `item` for the
+file's own (a refusal, a broken artifact, a text no extractor reads), `dependency` when
+the embedder, an extractor or a store did not answer. A dependency failure is checked
+before it is charged: the worker asks the dependency once (the embedder with a probe,
+the extractor service that failed for its capabilities, ClickHouse, Postgres and the
+document bucket for a trivial answer, each but the embedder within 5 seconds), and while
+it does not answer, the job goes back to `pending` with its attempt refunded,
+`error_code` `dependency_hold`, and its next try at the hold's end. The hold starts at
+30 seconds and doubles to at most 5 minutes while the dependency stays down. An embedder
+or store hold stops the ingest worker until it ends, and the transcribe worker goes on.
+An extractor service that does not answer, a document extractor or a transcriber, holds
+only the jobs and sync files routed to it: every other job and sync goes on. The job
+whose call found it down waits with `dependency_hold`. The other jobs routed to it stay
+`pending` as they were queued, with no call and nothing written: the queue leaves them
+out by the format and media type each job was queued with, so however many jobs wait for
+the service, in one namespace or many, a due job routed elsewhere runs at the next pass.
+Once the hold ends, one job asks the service again, and the others wait for any answer
+from it, a refusal or a busy answer included; a service still down, at that job's call
+or at the capabilities read a transcription makes first, is held again for twice as
+long. A job held after its call reached the service keeps its attempt, since that call
+may be what knocked the service out, and a transcription's may be paid for whatever
+became of it, so `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` bounds such jobs; one whose
+service could not be reached sent nothing and gets its attempt back. A dependency that
+answers the check charges the attempt as any failure does, so a job that only fails on a
+working dependency still reaches `retries_exhausted`. An extractor that refuses the
+server's credential is the deployment's configuration, not an outage: the job is
+charged, as for a format no extractor takes.
+
+`knowledge.ingest_retry ingestion_id=<id>` runs a failed job again from its stored
+upload: nothing is uploaded again, the job keeps its id and its writer, and its attempts
+start over. A namespace administrator's call, audited. A job in any other state is
+answered as it stands (`retried: false`), so a second call queues nothing. It is refused
+with 409 `PRECONDITION_FAILED` and a `reason`: `cancel_requested` for a cancelled job,
+`original_gone` once the upload is no longer stored, and `superseded` when the document
+was written or deleted after the job was submitted, which the older file would overwrite
+or bring back; ingest the file again then. An id that names no job of the namespace
+answers `found: false`. The dashboard's failed upload, in Add document and in a batch
+upload's rows, shows the job's `ingestion_id` with **Copy**; for a namespace admin it adds
+the `loom call` line to retry it later, and Add document a **Retry** button, and for
+anyone else it says an admin of the namespace can retry it. A batch upload's
+**Retry failed** sends its failed files again.
 
 ### Transcript uploads
 

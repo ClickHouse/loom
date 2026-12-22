@@ -132,8 +132,15 @@ import {
   leavable,
   maintainsOutOfScope,
   retireAllMessage,
+  accessChangeSummary,
   documentsPlaced,
   DOCUMENTS_PLACED_STEPS,
+  inheritancePreviewMessage,
+  keepsOwnReaders,
+  previewChanged,
+  trunkOf,
+  wideningCutShort,
+  WIDENING_CUT_SHORT,
   retireAllSummary,
   retireAllTargets,
   retiredBy,
@@ -706,39 +713,81 @@ function RepositoriesHome({
   /** The links a repository holds now, primary first. */
   const linksOf = (g: RepoGroup): string[] => g.primary.bound_trackers ?? [];
 
-  // Every branch the person maintains takes the new access. Opening asks for one typed name,
-  // the primary's, and that confirms opening every branch the person maintains.
+  // One call on the branch: a trunk's access reaches every branch that takes its readers.
+  // Opening asks for that branch's own namespace, typed, never filled in from another's.
   const setAccess = async (
     g: RepoGroup,
+    b: CodeRepoSummary,
     classification: "standard" | "restricted",
     join_policy: "open" | "approval" | "closed",
     opening: boolean,
   ) => {
-    const mine = g.branches.filter((b) => b.my_role === "admin");
+    const trunk = trunkOf(g)?.namespace === b.namespace;
     if (opening) {
+      const apart = trunk ? keepsOwnReaders(g.branches, b.namespace).map((x) => x.branch) : [];
+      const keeps = apart.length
+        ? ` These branches keep their own readers and stay as they are: ${apart.join(", ")}.`
+        : "";
+      const what = trunk ? b.repo : `${b.repo} @ ${b.branch}`;
       const typed =
         window.prompt(
-          `Opening ${g.primary.repo} to every reader of the org. Type the namespace (${g.primary.namespace}) to confirm.`,
+          `Opening ${what} to every reader of the org.${keeps} Type the namespace (${b.namespace}) to confirm.`,
         ) ?? "";
-      if (typed.trim() !== g.primary.namespace) {
+      if (typed.trim() !== b.namespace) {
         toast("Not opened — the namespace did not match", "error");
         return;
       }
     }
-    let done = 0;
-    for (const b of mine) {
+    try {
+      const out = await setCodeRepoAccess(b.org, b.namespace, {
+        classification,
+        join_policy,
+        confirm: opening ? b.namespace : "",
+      });
+      toast(accessChangeSummary(b, out, trunk), "ok");
+    } catch (e) {
+      toastError(`Couldn't change access on ${b.namespace}`, e);
+      if (trunk && wideningCutShort(b, classification, join_policy, e)) toast(WIDENING_CUT_SHORT, "info");
+    }
+    onChanged();
+  };
+  // A restricted branch takes its trunk's readers only after the person sees who would read
+  // it: a dry run, then a confirm of its hash, previewed again when the trunk's grants moved.
+  const takeTrunkReaders = async (b: CodeRepoSummary) => {
+    let changed = false;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const { preview } = await setCodeRepoAccess(b.org, b.namespace, { inherits_trunk_access: true, dry_run: true });
+      if (!preview) return;
+      const ok = await confirmAction({
+        title: `Give ${b.branch} its trunk's readers?`,
+        message: inheritancePreviewMessage(b.branch, preview, changed),
+        confirmLabel: "Inherit trunk access",
+      });
+      if (!ok) return;
       try {
-        await setCodeRepoAccess(b.org, b.namespace, classification, join_policy, opening ? b.namespace : "");
-        done += 1;
+        await setCodeRepoAccess(b.org, b.namespace, {
+          inherits_trunk_access: true,
+          preview_sha256: preview.preview_sha256,
+        });
+        toast(`${b.branch} takes its trunk's readers; every process follows within a minute`, "ok");
+        return;
       } catch (e) {
-        toastError(`Couldn't change access on ${b.namespace}`, e);
+        if (!previewChanged(e)) throw e;
+        changed = true;
       }
     }
-    if (done)
-      toast(
-        `${g.primary.repo}: ${classification}, ${join_policy} — ${done} branch${done === 1 ? "" : "es"}; every process follows within a minute`,
-        "ok",
-      );
+    toast("The trunk's readers keep changing; try again later", "error");
+  };
+  const setInheritance = async (b: CodeRepoSummary, on: boolean) => {
+    try {
+      if (on && b.classification === "restricted") await takeTrunkReaders(b);
+      else {
+        await setCodeRepoAccess(b.org, b.namespace, { inherits_trunk_access: on });
+        toast(on ? `${b.branch} takes its trunk's readers` : `${b.branch} keeps its own readers`, "ok");
+      }
+    } catch (e) {
+      toastError(`Couldn't change the trunk readers of ${b.namespace}`, e);
+    }
     onChanged();
   };
   // The cards call the latest render's handlers through objects that keep their identity
@@ -753,6 +802,7 @@ function RepositoriesHome({
     removeBranch,
     removeRepository,
     setAccess,
+    setInheritance,
     bindSource,
   };
   const handlers = useRef(now);
@@ -774,8 +824,9 @@ function RepositoriesHome({
       onRemove: (b) => void handlers.current.removeBranch(b),
       onRemoveAll: (g) => void handlers.current.removeRepository(g),
       selfService,
-      onSetAccess: (g, classification, join_policy, opening) =>
-        void handlers.current.setAccess(g, classification, join_policy, opening),
+      onSetAccess: (g, b, classification, join_policy, opening) =>
+        void handlers.current.setAccess(g, b, classification, join_policy, opening),
+      onSetInheritance: (b, on) => void handlers.current.setInheritance(b, on),
       onSetSource: (g, namespaces) => void handlers.current.bindSource(g, namespaces),
       onDocumentsChanged: () => handlers.current.onChanged(),
       trackerSources: tracker.sources,

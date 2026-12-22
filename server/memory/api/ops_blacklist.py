@@ -20,13 +20,21 @@ from server.memory.app.blacklist import (
 )
 from server.operations.base import Operation, Role
 
+
+def _add_person_fields(input: BlacklistAddInput) -> tuple[str, ...]:
+    # A pattern for a whole org or deployment refuses writes, and its sweep tombstones
+    # rows, in namespaces the session does not work in: an administrator adds it.
+    return ("scope",) if input.scope != "namespace" else ()
+
+
 # WRITER, not ADMIN: blacklist.add is the in-band Refuse verb ("never
 # remember X") and ships in the MCP core toolset — a consent request
 # mid-conversation must be honorable by a writer-grade agent session
 # without a dashboard round-trip. The default scope is `namespace`,
 # which a writer already controls. A wider scope is gated in the handler
 # by the role whose reach matches it: scope="org" needs
-# ORG_ADMIN, scope="global" PLATFORM_ADMIN. A regex runs on every write its
+# ORG_ADMIN, scope="global" PLATFORM_ADMIN, and MCP serves neither
+# (`person_fields`). A regex runs on every write its
 # scope covers, so it runs on RE2, at most 256 characters and 300 RE2
 # instructions, a scope's regexes at most 3,000 together.
 blacklist_add = Operation(
@@ -38,6 +46,7 @@ blacklist_add = Operation(
     idempotent=True,
     required_role=Role.WRITER,
     audit=True,
+    person_fields=_add_person_fields,
 )
 
 blacklist_list = Operation(

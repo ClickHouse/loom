@@ -99,14 +99,16 @@ class ValidationError(LoomServerError):
     `return_url` and `reason` `link_too_long` for a `platform_user_hint`, return URL and
     client state that make a link longer than a sign-in carries.
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
-    answers it with `reason` `description_lint` for a description that instructs agents,
-    names an operation or a `loom_` word, links to another origin or holds a hidden or
-    control character, `reserved_prefix` for a tag of a prefix Loom sets itself and
-    `tag_syntax` for a tag not of the form `<prefix>:<value>` or with a hidden or control
-    character, these with `findings` naming every refusing finding, `item_not_taggable`
-    for item tags on an item whose copies carry no item key, and `too_many_items`;
-    nothing was written. A card field sent beside another change answers `BAD_CONFIG`
-    with `reason` `card_alone`, and one sent to a connected or crawl add `card_after_add`.
+    answers it with `reason` `description_lint` for a description or a text of an example
+    that instructs agents, names an operation or a `loom_` word, links to another origin
+    or holds a hidden or control character, `reserved_prefix` for a tag of a prefix Loom
+    sets itself and `tag_syntax` for a tag not of the form `<prefix>:<value>` or with a
+    hidden or control character, these with `findings` naming every refusing finding,
+    `item_not_taggable` for item tags on an item whose copies carry no item key, and
+    `too_many_items`; nothing was written. A card field sent beside another change
+    answers `BAD_CONFIG` with `reason` `card_alone`, and one sent to a connected or crawl
+    add `card_after_add`; an example's expected call whose arguments its op does not take
+    or refuses answers `BAD_CONFIG` with `reason` `example_call_arguments` and `field`.
     A source's declared rate sent beside another change answers `reason` `rate_alone`,
     and one the source does not take (a crawl source's, a method class its client never
     sends) `rate_budget`; `discover_org_wide` sent beside another change answers
@@ -128,6 +130,14 @@ class ValidationError(LoomServerError):
     use, `pin_repeated` for one that repeats an earlier pin of the case, `pin_not_found`
     for one that names no item of the namespace, and `pin_not_current` for one that asks
     for a revision that is not its item's current one.
+    `code.repo.set_access` answers it with `reason` `nothing_to_change` for a call that
+    sets no classification, join policy or `inherits_trunk_access`, `inherit_alone` for
+    `inherits_trunk_access` sent beside an access change, `nothing_to_preview` for a
+    `dry_run` that does not turn a restricted branch's `inherits_trunk_access` on,
+    `inherit_not_allowed` with `why` `trunk` (the namespace is a trunk, or its repository
+    has none), `classification` (the branch is classified otherwise than its trunk) or
+    `join_policy` (its join policy is stricter than the trunk's), and `preview_too_large`
+    for a trunk or branch with more live grants than a preview counts; nothing was written.
     `live.query` answers it with `reason` `limit_exceeded`, `setting`
     `live_query_max_calls` and `limit` for a request with more calls than that setting
     allows; nothing was run. A page read of a `live.query` handle answers it with `reason`
@@ -140,7 +150,9 @@ class ValidationError(LoomServerError):
     `credential_required` for a call that must send the credential. Nothing was stored, and
     a rotate keeps the stored credential. `live.source.set_spec` answers it with `reason`
     `spec_invalid` and `findings` (each finding's field, rule, detail, operation id and
-    sentence) for a spec that fails its checks, and `description_lint` with `findings` for
+    sentence) for a spec that fails its checks, `card_unknown` with `field` for card text
+    that names a table the source may not read or a column its table lacks, and
+    `description_lint` with `findings` for the source's description, a table's card text,
     an operation's title, description, tags or parameter description that instructs
     agents, names an operation or a `loom_` word, links anywhere or holds a hidden or
     control character; `live.source.approve` with `digest_mismatch` for a digest that is
@@ -171,7 +183,7 @@ class ValidationError(LoomServerError):
     read: the same answer whether the source does not exist or sits where the caller
     cannot read. `search.query` answers it with `reason` `sources_without_section` and
     `field` for `sources` or `kinds` sent with `sections` that hold no section they
-    filter (`knowledge`, or the live sources).
+    filter (`knowledge`, `catalog`, or the live sources).
     `insights.query` answers it with `reason` `limit_exceeded` (`field` `doc_sets`) for
     more document sets than `insights_doc_sets_max`, and with a search's refusals of a
     set's fields (its `limit_exceeded` and `unknown_source` for `sources` and `kinds`
@@ -291,9 +303,10 @@ class DateRangeEmptyError(ValidationError):
 
 
 class PastTimeUnsupportedError(ValidationError):
-    """422 — the request carries a time field (`known_as_of`, `as_of`, `as_of_basis`) the
-    op cannot honour, or combines one with an argument that only today's state answers.
-    The message names the field and the op. Nothing was read at another time."""
+    """422 — a time field (`known_as_of`, `as_of`, `as_of_basis`) the op cannot honour, or
+    one sent with an argument only today's state answers (`lines` or `chars` on a passages
+    answer of `knowledge.get`). The message names the field and the op. Nothing was read
+    at another time."""
 
     code = "PAST_TIME_UNSUPPORTED"
     status_code = 422
@@ -529,7 +542,15 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     and with `reason: delegation_not_registered` for a bot that is gone, disabled, not
     registered with `delegation: consented`, or that no longer registers the link's return
     URL. `delegation.grant` answers it with `reason: revoked` when the person is revoked
-    outright, or a cutoff of theirs is later than their sign-in.
+    outright, or a cutoff of theirs is later than their sign-in. The connected-account ops,
+    `knowledge.source_add` of a connected source and a non-admin owner's sync and retirement
+    controls on a connected or worker source answer it with `reason:
+    sign_in_session_required` to a caller with no sign-in session of its own (a password
+    sign-in to the dashboard, a minted or service token, a token acting for another
+    account): single sign-on in the dashboard or `loom login` gives one. The connect route
+    answers it to those and to an MCP client's sign-in, which is not first-party: connect
+    from the dashboard signed in with single sign-on. With sign-in off the message names
+    `LOOM_AUTH_REQUIRED=true` instead.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -824,11 +845,15 @@ class PreconditionFailedError(LoomServerError):
     (`outbound_hosts_mode=enforce`, `outbound_hosts_implicit=false`, a save or a reset of
     an outbound host setting that leaves `enforce` with no allowlist entry,
     `knowledge_source_max_documents` above 200,000, `erasure_keep_out_max_entries` above
-    10,000): set or reset it once the rollout ends.
+    10,000, `audit_reads_required` other than `off`): set or reset it once the rollout
+    ends.
     A confirmed widening (`knowledge.source.worker_assign` from `mirrored` to
     `namespace`) answers it with `reason: "preview_required"` when sent without the
     `preview_sha256` of its dry run, and with `reason: "preview_changed"` when that hash
     no longer matches what the change does now: show the new dry run and confirm its hash.
+    `code.repo.set_access` turning a restricted branch's `inherits_trunk_access` on, sent
+    without a `preview_sha256`, answers its dry run instead, and with one that no longer
+    matches the trunk's grants answers it with `reason: "preview_changed"`.
     `namespace.confirm_ontology` answers it, with nothing written, for a stale ref in a
     repository the caller cannot read (`reason: "ontology_ref_unreadable"`: an admin who
     reads it confirms), a Missing one (`reason: "ontology_ref_missing"`, with `ref`: remove
@@ -1457,6 +1482,7 @@ class HoldsUnreadableError(LoomServerError):
 
     code = "HOLDS_UNREADABLE"
     status_code = 503
+    failure_dependency = "store"  # a background pass holds on it, charging no item
 
     def __init__(self, message: str = "", *, retry_after_s: int = 5, **extra: Any) -> None:
         super().__init__(message, retry_after_s=retry_after_s, **extra)
@@ -1626,6 +1652,14 @@ class OverloadedError(LoomServerError):
     def __init__(self, message: str = "", *, retry_after_s: int = 1, **extra: Any) -> None:
         super().__init__(message, retry_after_s=retry_after_s, **extra)
 
+    @property
+    def failure_dependency(self) -> str | None:
+        """`store` for a busy pool, stream or memory, which a background pass holds on,
+        charging no item; None for a refusal with a `reason` (a contended claim, a rollout
+        not finished), which is the item's to retry: holding every job on it would stall
+        the pass for one item's contention."""
+        return None if self.extra.get("reason") else "store"
+
 
 class OverrideBusyError(OverloadedError):
     """OVERLOADED because another web process was updating the same runtime
@@ -1638,8 +1672,11 @@ class RateLimitedError(LoomServerError):
     Postgres authority, `reason: "group_reads_org_busy"`), or the assistant's share of the
     namespace's daily model cost cap is spent (`reason: "daily_cap"`, `retry_after_s`
     3600); `retry_after_s` is the hint the SDK's retry layer honours. A refusal by a token
-    bucket names the bucket in `tier`: `namespace`, `slot`, `org`, `actor`, `subject` or
-    `trust_domain`."""
+    bucket names the bucket in `tier`: `namespace`, `slot`, `org`, `actor`, `subject`,
+    `trust_domain`, or a bot's own `bot_rate` or `bot_daily_requests`. A bot over its own
+    quota answers with `reason` `bot_rate` (its rate), `bot_daily_requests` (its requests in
+    a rolling 24 hours) or `bot_daily_cost` (its spend in the last 24 hours, with
+    `limit_usd`, `spent_usd` and a 3600 s wait), each naming the `bot` and its bound."""
 
     code = "RATE_LIMITED"
     status_code = 429
@@ -1710,8 +1747,10 @@ class ModelEndpointInsecure(ModelCallRefused):
     whose host is neither loopback nor listed with a reason in
     `model_endpoint_insecure_allowed`; nothing was sent. The message names the endpoint's
     setting, and its host only to a platform admin. A setting to fix: never retried. A
-    background job leaves the scope's calls for `hold_s`, no attempt spent; a reranker or
-    a classifier keeps its input order or the caller's type."""
+    background job leaves the scope's calls for `hold_s`, no attempt spent; a call the
+    answer can do without, such as a reranker, a classifier, the duplicate check's judge,
+    or a tracker search's or the bisect fusion's vector leg, falls back as for any failure
+    of that call."""
 
     code = "MODEL_ENDPOINT_INSECURE"
     status_code = 503
@@ -1803,6 +1842,17 @@ class BackendUnavailableError(LoomServerError):
     could not be written first (`GovernanceOutboxUnavailable`): nothing was removed, and the
     refusal is `retryable`.
 
+    A call whose rate limiter failed answers it with `reason: "rate_limiter_unavailable"`
+    and a 5 s wait while `ratelimit_on_error` refuses such calls (its default): nothing ran.
+    A call of a bot with a daily cost quota answers it with `reason: "bot_spend_unread"` and
+    a 5 s wait when the bot's spend could not be read: nothing ran.
+
+    A read that `audit_reads_required` covers answers it with `reason:
+    "read_receipts_unavailable"` and a 5 s wait when its read receipts could not be
+    committed before the reply (the receipt store, or a majority of the receipt table's
+    replicas, did not confirm them, or not every live replica is known to be able to erase
+    them yet): nothing was served, so resend the read.
+
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.
 
@@ -1812,6 +1862,7 @@ class BackendUnavailableError(LoomServerError):
 
     code = "BACKEND_UNAVAILABLE"
     status_code = 503
+    failure_dependency = "store"  # a background pass holds on it, charging no item
 
     def __init__(
         self,
@@ -1857,6 +1908,7 @@ class BackendTimeoutError(LoomServerError):
 
     code = "BACKEND_TIMEOUT"
     status_code = 504
+    failure_dependency = "store"  # a background pass holds on it, charging no item
 
     def __init__(
         self, message: str = "", *, statement_class: str = "", timeout_s: float = 0.0
@@ -1890,6 +1942,7 @@ class EmbedTimeoutError(LoomServerError):
 
     code = "EMBED_TIMEOUT"
     status_code = 503
+    failure_dependency = "embedder"  # a background pass holds on it, charging no item
 
 
 class ProviderUnavailableError(LoomServerError):
@@ -1906,6 +1959,7 @@ class ProviderUnavailableError(LoomServerError):
 
     code = "PROVIDER_UNAVAILABLE"
     status_code = 503
+    failure_dependency = "embedder"  # a background pass holds on it, charging no item
 
 
 class ProviderRefusedError(LoomServerError):
@@ -2117,6 +2171,8 @@ UpstreamReason = Literal[
     # A tool call or the model failed.
     "tool_failed",
     "model_failed",
+    # The model asked for a call outside the answer's plan, and nothing was sent for it.
+    "tool_outside_plan",
     # The model provider refused the request itself: only a configuration change ends it.
     "provider_refused",
 ]
@@ -2139,9 +2195,11 @@ class AssistantUpstreamError(LoomServerError):
     `context_bound`, `output_bound`, `output_token_cap`, `result_bound`), the answer ran
     past its deadline (`deadline`), its sources or names could not be checked
     (`unverified_citation`, `unknown_name`), a tool call or the model failed
-    (`tool_failed`, `model_failed`), or the model provider refused the request itself
-    (`provider_refused`). `retryable` follows the reason: false for a bound and for a
-    provider's refusal (category `configuration`), true otherwise, with `retry_after_s` 5.
+    (`tool_failed`, `model_failed`), the model asked for a call outside the answer's plan,
+    which nothing was sent for (`tool_outside_plan`), or the model provider refused the
+    request itself (`provider_refused`). `retryable` follows the reason: false for a bound
+    and for a provider's refusal (category `configuration`), true otherwise, with
+    `retry_after_s` 5.
     Each answer spends model budget, so clients ask again explicitly rather than retrying
     it."""
 
@@ -2155,6 +2213,25 @@ class AssistantUpstreamError(LoomServerError):
             super().__init__(message, reason=reason)  # no wait ends a bound
         else:
             super().__init__(message, reason=reason, retry_after_s=5)
+
+
+class AnswerAlreadyStartedError(LoomServerError):
+    """An answer with this request's turn key is running (`detail.reason` `running`) or
+    completed within the turn-key window (`completed`), on any replica; `detail.run_id`
+    names that answer ('' when the server cannot tell). Nothing ran and nothing was spent:
+    use that answer rather than asking again (docs/architecture/assistant.md, "Turn
+    keys")."""
+
+    code = "ANSWER_ALREADY_STARTED"
+    status_code = 409
+
+    def __init__(self, *, reason: Literal["running", "completed"], run_id: str) -> None:
+        message = (
+            "an answer with this turn key is running"
+            if reason == "running"
+            else "an answer with this turn key completed"
+        )
+        super().__init__(message, reason=reason, run_id=run_id)
 
 
 # How a caller acts on an error without knowing its code: `category` says whose move it
@@ -2210,6 +2287,8 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "IMPORT_IN_PROGRESS": ("capacity", False),
     "ASSISTANT_UNAVAILABLE": ("configuration", False),
     "ASSISTANT_UPSTREAM_FAILED": ("dependency", True),
+    # The same key answers the same way until its window ends: use the run id.
+    "ANSWER_ALREADY_STARTED": ("input", False),
     "GATEWAY_REQUIRED": ("configuration", False),
     "MODEL_ENDPOINT_INSECURE": ("configuration", False),
     "EGRESS_REFUSED": ("configuration", False),

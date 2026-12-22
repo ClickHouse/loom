@@ -3305,7 +3305,9 @@ def test_list_and_inspect_show_an_assigned_sources_held_puts(
             "drifted": 0,
             "content_sha256": by_address[addresses[0]]["content_sha256"],
         }
-        assert "listed" not in sync.model_dump_json()
+        # The record's mark as a key, in any object of the answer: `days_listed` is a
+        # field of the sync state of its own.
+        assert f'"{holds.LISTED}":' not in sync.model_dump_json()
     for sync in shown(narrowed=True):
         assert [held.source_uri for held in sync.checks_held] == addresses[:CHECKS_HELD_SHOWN]
         assert sync.checks_held_total == CHECKS_HELD_SHOWN + 5 + 3

@@ -159,12 +159,46 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "org.get",
         "org.list",
         "org.update",
-        # An org admin's org admins, from the dashboard, the API or an SDK, never an agent's.
+        # An org's administration is an administrator's act, never an agent's: each op
+        # below says what it changes or shows (tests/unit/test_mcp_org_admin_ops_hidden.py
+        # holds every such op hidden or reviewed).
+        # Who administers the org.
         "org.admin.add",
         "org.admin.remove",
-        # An org admin's SCIM token, from the API or an SDK: the issue answers a credential.
+        # Its SCIM token: the issue answers a credential.
         "org.scim.issue",
         "org.scim.revoke",
+        # Its sign-in connection, whose admin group makes org admins; org.sso.set is in
+        # CREDENTIAL_INPUT_OPS.
+        "org.sso.get",
+        "org.sso.delete",
+        # The issuers whose end-user tokens it accepts.
+        "org.issuers.get",
+        "org.issuers.set",
+        "org.issuers.delete",
+        # The mail domains whose people join it at their first sign-in.
+        "org.domain.add",
+        "org.domain.verify",
+        "org.domain.list",
+        "org.domain.remove",
+        # The email aliases an org admin enters for a person and removes: an access list
+        # that names a proved alias admits the person. Their proof is person.alias_confirm.
+        "person.alias_add",
+        "person.alias_remove",
+        # Its default retention: a lower value deletes the older rows of every namespace
+        # that follows it. The read, org.retention, stays callable.
+        "org.set_retention",
+        # Its extraction rules: every extraction model call of the org runs under them as
+        # the operator's text. extraction_policy.get stays callable.
+        "extraction_policy.set",
+        "extraction_policy.clear",
+        # Its model-call switch: on sends the org's data to a model, and off drops queued
+        # extraction work past the deployment's bound. The read, org.model_calls, stays
+        # callable.
+        "org.set_model_calls",
+        # Its accounts: every person's contact email, admin flags and aliases. An agent
+        # reads who reaches one namespace with grants.list.
+        "admin.users",
         # A platform admin's billing read of every org's meters, from the API or an SDK.
         "usage.month",
         # History policy: rules are an operator surface; the dry run
@@ -185,6 +219,11 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "audit.list",
         "cost.summary",
         "ops.health",
+        # The repair queue of failed projections: an org-wide operator view that carries
+        # other namespaces' keys and payloads, and an operator's retry or dismissal.
+        "ops.projection_failures.list",
+        "ops.projection_failures.resolve",
+        "ops.projection_failures.retry",
         # An org-wide operator view; an agent reads one namespace's sources.
         "knowledge.source.list_org",
         # The memory search is collapsed behind loom_search, one parallel

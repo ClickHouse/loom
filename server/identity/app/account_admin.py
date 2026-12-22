@@ -29,7 +29,6 @@ from server.core.naming import SSO_NAMESPACE_PREFIX
 from server.core.principals import account_address_refusal
 from server.core.shielded import drain_waits_for, to_its_end
 from server.observability import audit
-from server.operations.base import Role
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -531,9 +530,9 @@ def bot_from(
     platform_admin: bool = False,
     read_only: bool = False,
     grants_only: bool = False,
-    grants_only_max_role: str = "viewer",
-    acting_for: str = "attribution",
-    delegation: str = "",
+    grants_only_max_role: bot_flags.MaxRole = "viewer",
+    acting_for: bot_flags.ActingFor = "attribution",
+    delegation: bot_flags.Delegation = "",
     redirect_uris: list[str] | None = None,
 ) -> machines.Machine:
     """A bot from what an operator gave; ValueError says what is wrong. With
@@ -643,11 +642,9 @@ def bot_from(
             bot_flags.BotFlags(
                 read_only=read_only,
                 grants_only=grants_only,
-                grants_only_max_role=(
-                    Role.WRITER if grants_only_max_role == "writer" else Role.VIEWER
-                ),
-                acting_for="strict" if acting_for == "strict" else "attribution",
-                delegation="consented" if delegation == "consented" else "",
+                grants_only_max_role=bot_flags.max_role_of(grants_only_max_role),
+                acting_for=acting_for,
+                delegation=delegation,
                 redirect_uris=tuple(uris),
             )
         ),

@@ -1301,6 +1301,23 @@ class DelegationOps:
             await self._agent.call("delegation.grant", body, **options),
         )
 
+    async def list(
+        self, body: _ops.DelegationListBody | None = None, /, **options: Any
+    ) -> _ops.DelegationListOutput:
+        """`delegation.list`."""
+        return cast(
+            "_ops.DelegationListOutput", await self._agent.call("delegation.list", body, **options)
+        )
+
+    async def revoke(
+        self, body: _ops.DelegationRevokeBody | None = None, /, **options: Any
+    ) -> _ops.DelegationRevokeOutput:
+        """`delegation.revoke`."""
+        return cast(
+            "_ops.DelegationRevokeOutput",
+            await self._agent.call("delegation.revoke", body, **options),
+        )
+
 
 class EntityOps:
     """The `entity.*` operations."""
@@ -2040,6 +2057,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeIngestCancelOutput",
             await self._agent.call("knowledge.ingest_cancel", body, **options),
+        )
+
+    async def ingest_retry(
+        self, body: _ops.KnowledgeIngestRetryBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeIngestRetryOutput:
+        """`knowledge.ingest_retry`."""
+        return cast(
+            "_ops.KnowledgeIngestRetryOutput",
+            await self._agent.call("knowledge.ingest_retry", body, **options),
         )
 
     async def ingest_status(

@@ -11,14 +11,14 @@ from pydantic import BaseModel, Field
 from server.code.api.models_common import _CodeIdentity, _PrPostImage
 from server.core.content_tag import CONTENT
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 # ============================================================
 # code.verify (claim -> verdict with evidence)
 # ============================================================
 
 
-class CodeVerifyInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeVerifyInput(_CodeIdentity, ReplyResume, PerItemInput):
     """Verify one closed-form claim against the index and return a
     three-valued verdict. The epistemic rule: the call graph and chunk store
     are FLOORS (name-matched edges, incomplete chunking, no dynamic
@@ -98,7 +98,7 @@ class CodeVerifyOutput(BaseModel):
 # ============================================================
 
 
-class CodeVerifyCitationsInput(_CodeIdentity, _PrPostImage, ReplyChars, PerItemInput):
+class CodeVerifyCitationsInput(_CodeIdentity, _PrPostImage, ReplyResume, PerItemInput):
     """Every citation a draft carries, resolved against the index before
     the draft is posted somewhere public and irreversible. Citations are
     extracted by shape, never by a model: `path:line`, `path:start-end`,
@@ -198,7 +198,7 @@ class CodeVerifyCitationsOutput(BaseModel):
 # ============================================================
 
 
-class CodePathGuardsInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodePathGuardsInput(_CodeIdentity, ReplyResume, PerItemInput):
     """The conditions that stand on the call path from `from_symbol` to
     `to_symbol`: the verify(reaches) chain, and for each hop the guards the
     call site sits under inside its caller — `if`/`else`/`switch`-case/

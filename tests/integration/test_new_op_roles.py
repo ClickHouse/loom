@@ -70,6 +70,8 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
         "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
     },
     "knowledge.bulk_add": {"entries": [{"content": "canary", "source_uri": "doc://canary"}]},
+    # A fresh id: the role gate refuses a writer before any job is read.
+    "knowledge.ingest_retry": {"ingestion_id": str(uuid.uuid4())},
     "knowledge.query": {"datasets": [{"source_uri": "doc://canary.csv", "dataset_id": "canary"}]},
     "knowledge.query_history.add": {"databases": ["canary"]},
     "knowledge.reports.request_removal": {

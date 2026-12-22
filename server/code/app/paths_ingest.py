@@ -57,7 +57,12 @@ from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.path_snapshot import PathsHeader
 from server.code.domain.index.repos import RepoConfig, externally_indexed, repo_for_namespace
 from server.code.domain.index.scip_jobs import BATCH_STATUS
-from server.code.domain.index.state import recorded_settings, shipped_stamps, stamps_shipped
+from server.code.domain.index.state import (
+    SHIPMENT_KEY,
+    recorded_settings,
+    shipped_stamps,
+    stamps_shipped,
+)
 from server.code.store.index import CodeRepo, pg_paths_jobs, scip_objects, upload_jobs
 from server.code.store.index.paths_staging import PathsBatch
 from server.core import errors, leases, pg, pg_lease, rmt_carry
@@ -736,6 +741,7 @@ async def handle_code_paths_status(input: CodePathsStatusInput) -> CodePathsStat
         format_version=path_snapshot.FORMAT_VERSION,
         shape=path_snapshot.shape_of(cfg) if cfg is not None and externally_indexed(cfg) else {},
         git_head=state_value(state, "git_head"),
+        index_shipment=state_value(state, SHIPMENT_KEY),
         extractor_stamp=state_value(state, "extractor_stamp"),
         stage_stamps=stages,
         language_stamps=families,

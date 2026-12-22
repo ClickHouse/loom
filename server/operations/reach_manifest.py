@@ -195,6 +195,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "code.repo.set_access": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "code.repo.set_documents": (
@@ -448,6 +449,16 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "delegation.consent_link": ("sdk_method",),
     "delegation.grant": ("sdk_method",),
+    "delegation.list": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
+    "delegation.revoke": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "entity.decide": (
         "sdk_method",
         "dashboard",
@@ -722,6 +733,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.ingest_retry": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.ingest_status": (
         "sdk_method",
         "sdk_example",
@@ -761,6 +776,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.outline": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.query": ("sdk_method",),

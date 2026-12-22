@@ -70,6 +70,7 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("ignore_file", "Nullable(String)"),
     ("indexer", "LowCardinality(String)"),
     ("name_stem", "LowCardinality(String)"),
+    ("inherits_trunk_access", "UInt8"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
@@ -167,7 +168,7 @@ SELECT org, namespace,
        CASE WHEN active THEN scip_ts_projects ELSE '{}' END AS scip_ts_projects,
        include_contrib,
        CASE WHEN active THEN include_contrib_paths ELSE '{}' END AS include_contrib_paths,
-       ignore_file, indexer, row_kind, active
+       ignore_file, indexer, row_kind, active, inherits_trunk_access, created_at
 FROM loom.code_repos
 WHERE (active OR row_kind = 'page')"""
 
@@ -196,12 +197,18 @@ async def mark(conn: Any, org: str) -> None:
     process re-reads the org at its next read (`changes_after`). Call it after the
     transaction's row locks on loom.code_repos, so no two writers take the change lock and
     a row lock in opposite orders."""
+    await mark_orgs(conn, [org])
+
+
+async def mark_orgs(conn: Any, orgs: Sequence[str]) -> None:
+    """`mark` for every org of `orgs`, each given its own seq, in one statement: a write
+    over many orgs holds the change lock for two statements, not two per org."""
     await conn.execute(_CHANGE_LOCK)
     await conn.execute(
         "INSERT INTO loom.code_repos_changes (org, change_seq) "
-        "VALUES ($1, nextval('loom.code_repos_change_seq')) "
+        "SELECT org, nextval('loom.code_repos_change_seq') FROM unnest($1::text[]) AS org "
         "ON CONFLICT (org) DO UPDATE SET change_seq = EXCLUDED.change_seq",
-        org,
+        sorted(set(orgs)),
     )
 
 
@@ -381,10 +388,17 @@ async def put(row: Mapping[str, Any]) -> None:
 
 
 async def change_access(
-    org: str, namespace: str, *, classification: str, join_policy: str, created_by: str
+    org: str,
+    namespace: str,
+    *,
+    classification: str,
+    join_policy: str,
+    created_by: str,
+    inherits_trunk_access: int | None = None,
 ) -> bool:
-    """Set the active row's access fields in place, so every other column (a token a reseal
-    rewrote since it was read included) stays as stored; False when the key has no row."""
+    """Set the active row's access fields in place, `inherits_trunk_access` where given
+    (None keeps the row's), so every other column (a token a reseal rewrote since it was
+    read included) stays as stored; False when the key has no row."""
     await _copied()
     refuse_access(
         org,
@@ -396,13 +410,43 @@ async def change_access(
     async with pg.transaction() as conn:
         changed = await conn.fetchval(
             "UPDATE loom.code_repos AS c SET classification = $3, join_policy = $4, "
-            f"created_by = $5, active = true, updated_at = now(), version = {_NEXT_VERSION} "
+            "created_by = $5, inherits_trunk_access = coalesce($6, c.inherits_trunk_access), "
+            f"active = true, updated_at = now(), version = {_NEXT_VERSION} "
             "WHERE org = $1 AND namespace = $2 RETURNING true",
             org,
             namespace,
             classification,
             join_policy,
             created_by,
+            inherits_trunk_access,
+        )
+        if not changed:
+            return False
+        await pg_mirrors.owe(conn, org, TABLE, [namespace])
+        await mark(conn, org)
+    return True
+
+
+# A branch's inheritance before the code-repos refresher decides it
+# (server/code/domain/inheritance.py, which core does not import).
+_UNDECIDED = 2
+
+
+async def decide_inheritance(org: str, namespace: str, value: int) -> bool:
+    """The undecided row's `inherits_trunk_access` set to `value` in place, every other
+    column kept; False when the key holds no undecided row."""
+    await _copied()
+    if pg.unstorable((org, namespace)):
+        return False
+    async with pg.transaction() as conn:
+        changed = await conn.fetchval(
+            "UPDATE loom.code_repos AS c SET inherits_trunk_access = $3, updated_at = now(), "
+            f"version = {_NEXT_VERSION} "
+            "WHERE org = $1 AND namespace = $2 AND inherits_trunk_access = $4 RETURNING true",
+            org,
+            namespace,
+            value,
+            _UNDECIDED,
         )
         if not changed:
             return False

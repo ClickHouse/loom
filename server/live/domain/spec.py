@@ -59,6 +59,11 @@ _Scalar = StrictStr | StrictInt | StrictFloat | StrictBool
 # The most operations one spec holds.
 # not a setting: the spec's stored rows and its diff are sized for it
 OPERATIONS_MAX: Final = 64
+# A card description's characters, a catalogue card's (`catalog_card.DESCRIPTION_MAX`), and
+# one column's card text in a schema card's column table.
+# not a setting: the card wire contract
+CARD_DESCRIPTION_MAX: Final = 500
+CARD_COLUMN_TEXT_MAX: Final = 300
 
 
 class LiveParamIn(ClosedModel):
@@ -98,8 +103,7 @@ class LiveOperationIn(ClosedModel):
     id: _Ident
     kind: OpKind = "query"
     title: str = Field(min_length=1, max_length=120)
-    # As long as a source card's description.
-    description: str = Field(min_length=1, max_length=500)
+    description: str = Field(min_length=1, max_length=CARD_DESCRIPTION_MAX)
     tags: list[str] = Field(default_factory=list, max_length=8)
     sql: str | None = Field(default=None, max_length=65_536)
     view: _Qualified | None = None
@@ -119,15 +123,15 @@ class LiveOperationIn(ClosedModel):
 class CardOverrideIn(ClosedModel):
     """One allowed table's card text."""
 
-    description: str | None = Field(default=None, max_length=500)
-    columns: dict[_ColumnName, Annotated[str, Field(max_length=300)]] = Field(
+    description: str | None = Field(default=None, max_length=CARD_DESCRIPTION_MAX)
+    columns: dict[_ColumnName, Annotated[str, Field(max_length=CARD_COLUMN_TEXT_MAX)]] = Field(
         default_factory=dict, max_length=1000, fail_fast=True
     )
 
 
 class LiveSpecIn(ClosedModel):
     # The live source card's text.
-    description: str | None = Field(default=None, max_length=500)
+    description: str | None = Field(default=None, max_length=CARD_DESCRIPTION_MAX)
     # Card text for allowed tables, one entry for each at most.
     cards: dict[_Qualified, CardOverrideIn] = Field(
         default_factory=dict, max_length=OBJECTS_MAX, fail_fast=True

@@ -31,18 +31,15 @@ search = Operation(
         narrow=("top_k", "sections", "bodies"),
         # The memory section's reader block repeats its hits' excerpts, and the knowledge
         # section's fold count counts the copies of every hit it held: a page of the cut
-        # counts those of the hits it serves. A cut of any list parks the next documents
-        # of a listing by date with its dropped hits, so the knowledge section's own
-        # continuation goes: the reply names one.
+        # counts those of the hits it serves.
         derived=(
-            (
-                "memory.results",
-                ("memory.reader_block", "memory.reader_instructions", "knowledge.cut"),
-            ),
-            ("knowledge.results", ("knowledge.cut", "knowledge.dedupe_collapsed")),
-            ("conversations.results", ("knowledge.cut",)),
-            ("tracker.results", ("knowledge.cut",)),
+            ("memory.results", ("memory.reader_block", "memory.reader_instructions")),
+            ("knowledge.results", ("knowledge.dedupe_collapsed",)),
         ),
+        # A cut of any list parks the next documents of a listing by date with its dropped
+        # hits, so the knowledge section's own continuation goes while the cut names a
+        # `next`: the reply names one.
+        replaced_by_next=("knowledge.cut",),
     ),
 )
 

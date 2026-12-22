@@ -36,8 +36,9 @@ SourceKind = Annotated[str, Field(min_length=1, max_length=256)]
 # The most `sources` or `kinds` entries a request may name: the maximum of
 # `search_sources_max`, which bounds each call at run time.
 SOURCE_FILTER_WIRE_MAX = 1000  # not a setting: the wire bound of the setting
-# A ref a search does not serve again, as `exclude` names it: a document hit's or a
-# conversation turn's `ref`, or a memory key.
+# A ref a search does not serve again, as `exclude` names it: a document hit's, a
+# catalogue card hit's or a conversation turn's `ref`, a memory key, or the `catalog://`
+# address a catalogue hit's `next` reads.
 SeenRef = Annotated[str, Field(min_length=1, max_length=512)]
 # The most `exclude` entries a request may name: the maximum of `search_exclude_max`,
 # which bounds each call at run time.
@@ -108,3 +109,14 @@ class DocSetSpec(ClosedModel):
     @classmethod
     def _clean_prefixes(cls, v: list[str]) -> list[str]:
         return clean_uri_prefixes(v)
+
+
+def known_source_classes(classes: list[str]) -> list[str]:
+    """`source_classes` as a search reads it: each named once, in order. A name outside
+    the provenance classes is refused."""
+    from server.memory.domain.provenance import SOURCE_CLASSES
+
+    unknown = sorted(set(classes) - set(SOURCE_CLASSES))
+    if unknown:
+        raise ValueError(f"source_classes {unknown} are not among {sorted(SOURCE_CLASSES)}")
+    return list(dict.fromkeys(classes))

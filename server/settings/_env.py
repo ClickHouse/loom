@@ -103,6 +103,7 @@ NON_SETTINGS_ENV = frozenset(
         "LOOM_RUN_ID",
         "LOOM_SESSION_PROTECTION",
         "LOOM_SETTINGS_FILE",
+        "LOOM_SHIP_TOKEN",
         "LOOM_SHUNT_READ_CAP",
         "LOOM_TRACKER_FEED_APP_ID",
         "LOOM_TRACKER_FEED_APP_KEY_FILE",
@@ -148,8 +149,8 @@ _SECRET_FIELD = re.compile(
             r"(?:^|_)credentials_json$",
             r"^router_identity_lookup_keys$",
             r"^code_repos_json$",
-            # Its URLs can carry a credential (`_check_rerank_endpoints`).
-            r"^rerank_endpoints_json$",
+            # Each rerank endpoint's bearer token.
+            r"^rerank_endpoint_tokens_json$",
             r"^document_extractor_url$",
             r"^document_extractors_json$",
             r"^document_extractor_tokens_json$",

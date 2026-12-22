@@ -6,7 +6,7 @@
 
 import { PROVIDER_LABELS } from "./connections";
 import { NotAppliedError, notApplied } from "./notApplied";
-import { fmtInt, listTimeTitle, momentAhead, relativeTime, sentenceCase, utcDate } from "./format";
+import { andList, fmtInt, listTimeTitle, momentAhead, relativeTime, sentenceCase, utcDate } from "./format";
 import { parseChTime } from "./chTime";
 import { ApiError } from "./errors";
 import { wieldedRoles } from "./role";
@@ -38,7 +38,7 @@ export interface KnowledgeSourceSync {
   /** When the worker last finished a turn on the source; "" = never. */
   last_synced_at: string;
   /** ok · failed · rate_limited · credential_invalid · credential_revoked · provider_removed ·
-   *  upstream_budget_unavailable; "" = never run. A source assigned to a worker subject also
+   *  upstream_budget_unavailable · dependency_hold; "" = never run. A source assigned to a worker subject also
    *  answers importing · needs_reconnect · blocked · revoked. */
   status: string;
   /** Only on an assigned source: why it is `blocked` or `failed`; "" on any other status. */
@@ -152,6 +152,12 @@ export interface KnowledgeSourceSync {
   /** Documents the last turn did not write because the source's secret policy refuses
    *  a document that holds a credential-shaped value. */
   documents_refused?: number;
+  /** The dependency the source's sync waits for while it does not answer; null or absent
+   *  when none is held. */
+  dependency_hold?: DependencyHold | null;
+  /** The source's failed items by class; null before a turn that read its waits, absent
+   *  from an older server. */
+  failed_counts?: FailedCounts | null;
   /** Links the last turn stored, tombstoned, refused for an attribute, address or validity
    *  not of its type, and cut at the per-item cap. Absent from an older server; 0 for a
    *  source the server shows no counts of (one that does not take controls). */
@@ -184,6 +190,26 @@ export function linkCounts(
       .sort(([a], [b]) => a.localeCompare(b)),
   };
 }
+
+/** A dependency outage holding a source's sync: the next try is at `until`. */
+export interface DependencyHold {
+  /** embedder · extractor · store · upstream; a later server may send another. */
+  dependency: string;
+  since: string;
+  until: string;
+  backoff_s: number;
+}
+
+/** A source's failed items: given up for their own failure (`item`), given up while a
+ *  dependency did not answer (`dependency`), and waiting for another try (`queued`). */
+export interface FailedCounts {
+  item: number;
+  dependency: number;
+  queued: number;
+}
+
+/** The failure classes `knowledge.source.sync_now` re-queues with `retry`. */
+export type FailureClass = "dependency" | "item";
 
 /** Who reads the copies a source stores, as the server states it in codes. A later server
  *  may send a code this dashboard does not know; `accessRuleWords` words each. */
@@ -1067,8 +1093,11 @@ export interface KnowledgeSourceSyncNowResult extends Pick<SourceCopies, "copies
    *  when the request waits for the sync worker's next pass. Absent from an older server. */
   starts_after?: string;
   /** The request fields the server that answered did not read: one a release behind
-   *  names `accept_absent` here and records a plain full request. */
+   *  names `accept_absent` here and records a plain full request, and `retry`, recording
+   *  a plain request. */
   ignored_args?: string[];
+  /** With `retry`: the items of each class asked for that get one more try. */
+  requeued?: Partial<Record<FailureClass, number>> | null;
 }
 
 /** What `knowledge.source.update` answers a pause or a resume of a worker source. */
@@ -1360,6 +1389,7 @@ export const ITEM_LABELS: Record<string, string> = {
   project: "Project",
   channel: "Channel",
   name_contains: "name contains",
+  kinds: "file types",
   modified_after: "changed after",
   in: "in folder",
 };
@@ -1369,12 +1399,15 @@ export function sourceConfigText(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
-/** A stored item as a label, retaining its id and filter values. */
+/** A stored item as a label, retaining its id and filter values; a Drive filter's `kinds`
+ *  as the add form's file type patterns. */
 export function sourceItemText(item: Record<string, unknown>): string {
   const { type, recursive, ...rest } = item;
   const label = (key: string) => ITEM_LABELS[key] ?? key;
+  const text = (key: string, value: unknown) =>
+    key === "kinds" && Array.isArray(value) ? fileTypePatterns(value.map(String)) : sourceConfigText(value);
   const fields = Object.entries(rest).map(([key, value]) =>
-    key === "id" ? sourceConfigText(value) : `${label(key)}: ${sourceConfigText(value)}`,
+    key === "id" ? sourceConfigText(value) : `${label(key)}: ${text(key, value)}`,
   );
   return [label(String(type)), ...fields, ...(recursive ? ["(with subfolders)"] : [])].join(" ");
 }
@@ -2131,6 +2164,14 @@ export function outsideBound(sync: Pick<KnowledgeSourceSync, "outside_bound" | "
   return `${turns} than the bound: its copies will be ${then} between turns.`;
 }
 
+/** The dependencies a held sync waits for, as the badge names them. */
+export const DEPENDENCY_WORDS: Record<string, string> = {
+  embedder: "the embedding model",
+  extractor: "file reading",
+  store: "Loom's database",
+  upstream: "the upstream service",
+};
+
 /** The last sync as one badge. A turn that ended `ok` with a `cut_reason` reads
  *  "Incomplete", with what stopped it and when it goes on (`cutLine`); one with an
  *  `error` and no reason left a note and reads "Synced with a note", whatever the text
@@ -2200,6 +2241,15 @@ export function syncBadge(
           paused_until: ahead(sync.paused_until),
           next_due_at: ahead(sync.next_due_at),
         }),
+      };
+    }
+    case "dependency_hold": {
+      const hold = sync.dependency_hold;
+      const next = listTimeTitle(hold?.until);
+      return {
+        text: `Waiting for ${DEPENDENCY_WORDS[hold?.dependency ?? ""] ?? "a dependency"}`,
+        tone: "warn",
+        tip: `Nothing is charged to the items; the next try is ${next ? `at ${next}` : "at the next pass"}.`,
       };
     }
     case "upstream_budget_unavailable":
@@ -2366,25 +2416,115 @@ export const KIND_OPTIONS = SOURCE_KINDS.map((k) => ({
   label: k === "recording" ? "Zoom transcripts" : k === "slack" ? KIND_LABEL.slack : PROVIDER_LABELS[k],
 }));
 
-/** The file kinds a shared folder's `include` takes, with the words the form shows. */
-export const INCLUDE_OPTIONS = [
-  { value: "docs", label: "Documents" },
-  { value: "slides", label: "Presentations" },
-  { value: "pdf", label: "PDF files" },
-  { value: "pptx", label: ".pptx decks" },
-  { value: "docx", label: ".docx documents" },
-  { value: "sheets", label: "Spreadsheets" },
-  { value: "xlsx", label: ".xlsx workbooks" },
-  { value: "md", label: "Markdown files" },
-  { value: "txt", label: "Text files" },
-  { value: "csv", label: "CSV files" },
-  { value: "html", label: "HTML files" },
-] as const;
+/** A file type a Drive source's `include` takes: its key, the pattern the form shows for
+ *  it, and any other extension the form takes for it. */
+export interface FileType {
+  value: string;
+  pattern: string;
+  also?: readonly string[];
+}
+
+/** The file types a Drive source's `include` takes, in the server's order
+ *  (GDRIVE_MIME_TYPES). Google's own files have no extension: they take the ones the Drive
+ *  desktop client shows for them. The list is closed: the server lists Drive by MIME type,
+ *  and each type has an extractor. */
+export const FILE_TYPES: readonly FileType[] = [
+  { value: "docs", pattern: "*.gdoc" },
+  { value: "slides", pattern: "*.gslides" },
+  { value: "pdf", pattern: "*.pdf" },
+  { value: "pptx", pattern: "*.pptx" },
+  { value: "docx", pattern: "*.docx" },
+  { value: "sheets", pattern: "*.gsheet" },
+  { value: "xlsx", pattern: "*.xlsx" },
+  { value: "md", pattern: "*.md", also: ["markdown"] },
+  { value: "txt", pattern: "*.txt" },
+  { value: "csv", pattern: "*.csv" },
+  { value: "html", pattern: "*.html", also: ["htm"] },
+];
 
 /** The kinds a folder takes unless its form says otherwise: the server's default
  *  `include` (GDRIVE_DEFAULT_INCLUDE), which leaves .docx, the spreadsheets and the text
  *  files out. */
 export const DEFAULT_INCLUDE = ["docs", "slides", "pdf", "pptx"] as const;
+
+/** The patterns of `include`, in FILE_TYPES order, comma-separated; a key this dashboard
+ *  does not know is kept as it came, last. */
+export function fileTypePatterns(include: readonly string[]): string {
+  const known = FILE_TYPES.filter((t) => include.includes(t.value)).map((t) => t.pattern);
+  const other = include.filter((k) => !FILE_TYPES.some((t) => t.value === k));
+  return [...known, ...other].join(", ");
+}
+
+/** What the File types field holds for a new source: DEFAULT_INCLUDE's patterns. */
+export const DEFAULT_FILE_TYPES = fileTypePatterns(DEFAULT_INCLUDE);
+
+/** Every extension the form takes, to the key it names. */
+const FILE_TYPE_BY_EXTENSION: ReadonlyMap<string, string> = new Map(
+  FILE_TYPES.flatMap((t) => [t.pattern.slice(2), ...(t.also ?? [])].map((ext) => [ext, t.value] as const)),
+);
+
+/** The File types field read: the keys it names in FILE_TYPES order, each once; the
+ *  extensions Loom does not read (".zip"); and the tokens that name no type, each as
+ *  typed: a file's name ("report.pdf"), a path ("docs/*.pdf") or a wildcard ("*"). */
+export interface ParsedFileTypes {
+  include: string[];
+  unknown: string[];
+  notTypes: string[];
+}
+
+/** Reads the patterns typed into the File types field, separated by commas, semicolons
+ *  (a file dialog's `*.pdf;*.docx`) or spaces. Each may be written `*.ext`, `.ext` or
+ *  `ext`, in any case, or as its `include` key (`docs`, `slides`, `sheets`), the name the
+ *  API and the CLI give it. */
+export function parseFileTypes(text: string): ParsedFileTypes {
+  const named = new Set<string>();
+  const unknown = new Set<string>();
+  const notTypes = new Set<string>();
+  for (const token of text.split(/[\s,;]+/).filter(Boolean)) {
+    const ext = token.toLowerCase().replace(/^\*?\./, "");
+    const value = FILE_TYPE_BY_EXTENSION.get(ext) ?? FILE_TYPES.find((t) => t.value === token.toLowerCase())?.value;
+    if (value) named.add(value);
+    // A dot left after the leading one is a file's name, not its type.
+    else if (!ext || /[.*?\/\\[\]{}]/.test(ext)) notTypes.add(token);
+    else unknown.add(`.${ext}`);
+  }
+  return {
+    include: FILE_TYPES.filter((t) => named.has(t.value)).map((t) => t.value),
+    unknown: [...unknown],
+    notTypes: [...notTypes],
+  };
+}
+
+/** The File types field's refusal when it names no type. */
+export const NO_FILE_TYPE = "Name at least one file type.";
+
+/** The types Loom reads, as the field's refusal ends with them. */
+export const FILE_TYPES_SUPPORTED = `Use ${FILE_TYPES.slice(0, -1)
+  .map((t) => t.pattern)
+  .join(", ")} or ${FILE_TYPES.at(-1)?.pattern}.`;
+
+/** What keeps the File types field from being sent; "" when every pattern names a type
+ *  and at least one does. */
+export function fileTypesProblem(text: string): string {
+  const { include, unknown, notTypes } = parseFileTypes(text);
+  const problems: string[] = [];
+  if (notTypes.length)
+    problems.push(
+      `${andList(notTypes)} ${notTypes.length > 1 ? "are not file types" : "is not a file type"}: name each file type, such as *.pdf, not a file name, a path or a wildcard.`,
+    );
+  if (unknown.length) problems.push(`Loom can't read ${andList(unknown)} files from Drive.`);
+  if (problems.length) return problems.join(" ");
+  return include.length ? "" : NO_FILE_TYPE;
+}
+
+/** The File types field with `value`'s pattern added at its end; unchanged when it names
+ *  that type already. */
+export function addFileType(text: string, value: string): string {
+  const type = FILE_TYPES.find((t) => t.value === value);
+  if (!type || parseFileTypes(text).include.includes(value)) return text;
+  const typed = text.trim().replace(/[,;]$/, "").trimEnd();
+  return typed ? `${typed}, ${type.pattern}` : type.pattern;
+}
 
 /** Each kind's id fields live side by side, so switching the kind keeps them; only the
  *  chosen kind's are sent, and the credential is cleared. `credentialMode` is the account:
@@ -2398,7 +2538,9 @@ export interface SourceForm {
   links: string;
   /** gdrive: folder ids or folder links, one per line or comma-separated. */
   folders: string;
-  include: string[];
+  /** gdrive: the file types to pull as typed, patterns separated by commas, semicolons or
+   *  spaces (`parseFileTypes`). */
+  fileTypes: string;
   /** linear: project ids (UUIDs). */
   projects: string;
   /** notion: page ids and database ids, or their links. */
@@ -2444,13 +2586,6 @@ export interface SourceForm {
   followStore: boolean;
 }
 
-/** `include` with `kind` ticked or unticked, always in INCLUDE_OPTIONS order, so a box
- *  unticked and ticked again gives the form the check passed. */
-export function toggleInclude(include: readonly string[], kind: string): string[] {
-  const next = include.includes(kind) ? include.filter((k) => k !== kind) : [...include, kind];
-  return INCLUDE_OPTIONS.map((o) => o.value).filter((v) => next.includes(v));
-}
-
 export function emptySourceForm(): SourceForm {
   return {
     name: "",
@@ -2459,7 +2594,7 @@ export function emptySourceForm(): SourceForm {
     inputMode: "ids",
     links: "",
     folders: "",
-    include: [...DEFAULT_INCLUDE],
+    fileTypes: DEFAULT_FILE_TYPES,
     projects: "",
     pages: "",
     databases: "",
@@ -2785,13 +2920,15 @@ function configProblems(f: SourceForm): string[] {
     const links = sourceLinks(f.links);
     const problems = links.length ? [] : ["Paste at least one content link."];
     problems.push(...sourceLinkProblems(f.kind, links));
-    if (f.kind === "gdrive" && !f.include.length) problems.push("Pick at least one file kind.");
+    const fileTypes = f.kind === "gdrive" ? fileTypesProblem(f.fileTypes) : "";
+    if (fileTypes) problems.push(fileTypes);
     return problems;
   }
   switch (f.kind) {
     case "gdrive": {
       const problems = idProblems(folderIds(f.folders), FOLDER_ID_RE, "folder", "a folder id");
-      if (f.include.length === 0) problems.push("Pick at least one file kind.");
+      const fileTypes = fileTypesProblem(f.fileTypes);
+      if (fileTypes) problems.push(fileTypes);
       return problems;
     }
     case "linear":
@@ -2868,7 +3005,7 @@ function addRetention(
 function sourceConfig(f: SourceForm): Record<string, unknown> {
   switch (f.kind) {
     case "gdrive":
-      return { folder_ids: folderIds(f.folders), include: [...f.include] };
+      return { folder_ids: folderIds(f.folders), include: parseFileTypes(f.fileTypes).include };
     case "linear":
       return { project_ids: projectIds(f.projects) };
     case "notion":
@@ -2953,7 +3090,10 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
     name: normalisedName(f.name),
     kind: f.kind,
     ...(f.inputMode === "links" && f.kind !== "recording"
-      ? { links: sourceLinks(f.links), ...(f.kind === "gdrive" ? { include: [...f.include] } : {}) }
+      ? {
+          links: sourceLinks(f.links),
+          ...(f.kind === "gdrive" ? { include: parseFileTypes(f.fileTypes).include } : {}),
+        }
       : { config: sourceConfig(f) }),
     ...(f.credentialMode === "connected"
       ? { credential_mode: "connected" as const }
@@ -3303,7 +3443,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   remove_items: "the items to remove",
   mine_decisions: MINE_DECISIONS_LABEL,
   backfill_days: "the days of earlier threads to read",
-  include: "the file kinds to pull",
+  include: "the file types to pull",
   kind_options: "the source's options",
   secret_policy: "the secret policy",
   secret_allow_patterns: "the allow patterns",
@@ -3350,7 +3490,7 @@ export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {
 /** The next step after an add stored without the field: the source exists, so adding it
  *  again answers 409. A field no dashboard control sets on every source that exists (the
  *  repository, the members' statement, the mining switch, the days of earlier threads, the
- *  file kinds) has none: its line ends at what the source lacks. */
+ *  file types) has none: its line ends at what the source lacks. */
 export const SOURCE_FIELD_THEN: Readonly<Partial<Record<string, string>>> = {
   recording_links: "Turn recording links on once every replica runs this build.",
   retention: "Open Privacy and retention… after the upgrade.",

@@ -162,6 +162,25 @@ describe("SourceCardDialog", () => {
     await waitFor(() => expect(sentChanges()).toEqual([{ examples: two }]));
   });
 
+  // Fails when the editor drops or reshapes an example's expected call or property, which
+  // the server checks against the op it names, or the field stops naming both keys.
+  it("sends an example's expected call and property as typed", async () => {
+    const { dialog } = await open();
+    const field = within(dialog).getByLabelText("Examples");
+    expect(field).toHaveAttribute("placeholder", expect.stringContaining('"expected_call"'));
+    expect(within(dialog).getByText("expected_property")).toBeInTheDocument();
+    const typed = [
+      {
+        query: "Where is the refund policy?",
+        expected_call: { op: "knowledge.get", arguments: { source_uri: "https://docs.example.com/refunds" } },
+        expected_property: { min_hits: 1, from_source: true, contains: "refund" },
+      },
+    ];
+    fireEvent.change(field, { target: { value: JSON.stringify(typed, null, 2) } });
+    await save();
+    await waitFor(() => expect(sentChanges()).toEqual([{ examples: typed }]));
+  });
+
   // Fails when the archive does not save with the card's other fields in one request, or
   // its date's label is not the words the CLI and the search tooltip use.
   it("saves the archive with a description change in one request", async () => {

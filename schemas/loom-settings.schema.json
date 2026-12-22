@@ -214,6 +214,13 @@
           "type": "string",
           "description": "Native streaming provider. Vertex uses Google Application Default Credentials. Empty disables native model admission."
         },
+        "assistant_turn_key_window_s": {
+          "default": 3600,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds a completed answer's turn key keeps refusing a repeat of its question, at most the idempotency store's 24 h row lifetime, so its marker expires with the row."
+        },
         "audit_checkpoint_grace_seconds": {
           "default": 600,
           "type": "integer",
@@ -234,6 +241,23 @@
           "default": 3600,
           "type": "integer",
           "description": "Length, seconds, of one audit window. Each closed window is sealed as a chained checkpoint once `audit_checkpoint_grace_seconds` old, and the last `audit_checkpoint_verify_windows` are recounted at most once per `audit_verifier_interval_seconds`: a short recount is a deletion, which per-row hashes cannot see."
+        },
+        "audit_reads_required": {
+          "default": "off",
+          "enum": [
+            "off",
+            "bots",
+            "all"
+          ],
+          "type": "string",
+          "description": "Which reads commit their receipts before the reply, and are refused when they cannot: \"off\" (none), \"bots\" (a read a bot makes or is behind) or \"all\" (every read with a token)."
+        },
+        "audit_receipt_commit_ms": {
+          "default": 50,
+          "maximum": 500,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Milliseconds a covered read's receipts wait in ClickHouse's shared async-insert buffer: lower adds less latency and writes more parts (at most 1000 / this value a second)."
         },
         "audit_verifier_behind_interval_seconds": {
           "default": 60,
@@ -278,7 +302,7 @@
         "auth_delegation_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "Lets bots registered with delegation consented ask people for consent to read as them, and records each approval. No endpoint exchanges an approval's code for a token, so a bot reads with its own roles. Off: no consent link is issued and no approval is recorded."
+          "description": "Lets bots registered with delegation consented ask people for consent to read as them, records each approval and issues the tokens it allows. Off: no consent link is issued, no approval is recorded, no delegation token is issued and every one already issued is refused. Turn it on once every replica runs a build that serves the authorization page."
         },
         "auth_delegation_link_ttl_s": {
           "default": 600,
@@ -293,6 +317,20 @@
           "minimum": 1,
           "type": "integer",
           "description": "Days a consent lasts from its approval."
+        },
+        "auth_delegation_renew_notice_days": {
+          "default": 7,
+          "maximum": 30,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Days before a consent expires that the token exchange and whoami carry a renewal link, which the bot shows the person, at most half of auth_delegation_max_days; 0 sends none."
+        },
+        "auth_delegation_token_ttl_s": {
+          "default": 300,
+          "maximum": 900,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds a delegation access token lives; the bot exchanges again for the next one."
         },
         "auth_machine_discovery_ttl_s": {
           "default": 3600,
@@ -310,6 +348,20 @@
           "default": true,
           "type": "boolean",
           "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, and the dashboard acts as the single user. Under the single-user identity provider, which auth off infers, an op call without one takes the install's org and acts as the single user where only this machine reaches the server (`server.auth.single_user`); under another, it names its org. Under either, a code call that names no org takes code_org, or over MCP, when it names no namespace either, its connection's code scope (X-Loom-Code-Scope); never the install's org. identity_provider=single-user forces auth off regardless."
+        },
+        "auth_security_event_transmitters_json": {
+          "default": "",
+          "type": "string",
+          "description": "Transmitters whose session-revoked events end a person's earlier tokens: JSON or base64 {issuer: {\"jwks_url\", \"audience\", \"orgs\"}}. Empty: /v1/auth/security-events answers 404."
+        },
+        "auth_sender_constrained_tokens": {
+          "default": "off",
+          "enum": [
+            "off",
+            "on"
+          ],
+          "type": "string",
+          "description": "`on`: a bot that sends a DPoP proof to /oauth/token gets a token bound to its key (RFC 9449); `off` binds no new token (a bound one still needs its proof)."
         },
         "background_workers": {
           "default": "auto",
@@ -374,7 +426,7 @@
           "maximum": 3600,
           "minimum": 0,
           "type": "number",
-          "description": "Seconds the last read still answers a check that goes ahead uncapped when its read fails (a request's paid call) while the next reads fail; at least budget_spend_cache_seconds."
+          "description": "Seconds the last read still answers a check that goes ahead uncapped when its read fails (a request's paid call), and a bot's daily cost quota, while the next reads run or fail; at least budget_spend_cache_seconds."
         },
         "budget_violation_audit_burst": {
           "default": 5,
@@ -2692,7 +2744,7 @@
         "code_search_rerank_default": {
           "default": "",
           "type": "string",
-          "description": "Reranker code.search and code.ask use when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; with no fastembed the server refuses to start."
+          "description": "Reranker code.search and code.ask use when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; with no fastembed the server refuses to start. A name no endpoint of the URL map holds reranks nothing, and the health finding rerank_endpoint_unmatched says so."
         },
         "code_search_rerank_excerpt_chars": {
           "default": 300,
@@ -4444,7 +4496,7 @@
         "knowledge_search_rerank_default": {
           "default": "",
           "type": "string",
-          "description": "Reranker knowledge.search uses when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off for a call). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; a live change naming one is refused, and a stored override a replica cannot run is ignored there. With no fastembed the server refuses to start, and a live change to builtin:local is logged once as not used."
+          "description": "Reranker knowledge.search uses when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off for a call). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; a live change naming one is refused, and a stored override a replica cannot run is ignored there. With no fastembed the server refuses to start, and a live change to builtin:local is logged once as not used. A live change naming no endpoint of the URL map is refused; such a name from the environment reranks nothing, and the health finding rerank_endpoint_unmatched says so."
         },
         "knowledge_search_rerank_excerpt_chars": {
           "default": 800,
@@ -4453,11 +4505,18 @@
           "type": "integer",
           "description": "Characters of each hit a reranker reads: its context (title, description, breadcrumb; at most half), then the chunk text. builtin:cohere reads at most 1024."
         },
+        "knowledge_search_rerank_skip_incident_share": {
+          "default": 0.2,
+          "maximum": 1.0,
+          "minimum": 0.01,
+          "type": "number",
+          "description": "Share of a rerank endpoint's calls over 15 minutes that end in a timeout or an error, above which the LoomRerankSkipping alert fires for the endpoint. Exported as the gauge loom.rerank.skip_incident_share, so the alert reads the value in force."
+        },
         "knowledge_search_rerank_timeout_s": {
           "default": 8.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds a knowledge.search waits on its reranker before it keeps the fused order."
+          "description": "Seconds a document search waits on its reranker before it keeps the fused order, for an endpoint with no timeout_s of its own (rerank_endpoint_options_json)."
         },
         "knowledge_search_rerank_top": {
           "default": 30,
@@ -4655,6 +4714,13 @@
           "minimum": 900,
           "type": "integer",
           "description": "Seconds after which a source's next pass lists every file, not only those changed since the last one: what finds a file trashed or moved out of a folder."
+        },
+        "knowledge_source_sync_held_interval_seconds": {
+          "default": 60,
+          "maximum": 300,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Seconds between passes while an embedder or store outage holds the sync: the next pass asks again soon after the hold's backoff (at most 300 s) ends."
         },
         "knowledge_source_sync_idle_interval_seconds": {
           "default": 1800,
@@ -5045,7 +5111,7 @@
         "live_registration_check_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Run the live_registration_check worker, which runs each live source's checklist again. Off, no source is checked again, so each stops serving at its check's maximum age."
+          "description": "Run the live_registration_check worker, which runs each live source's checklist again and probes its approved operations. Off, no source is checked again, so each stops serving at its check's maximum age, and no operation is probed."
         },
         "live_registration_check_max_age_s": {
           "default": 7200,
@@ -5084,6 +5150,13 @@
           "default": false,
           "type": "boolean",
           "description": "Whether a live source may run ad hoc SQL at all; it also needs its own switch. Off, every ad hoc call reads refused: sql_disabled."
+        },
+        "live_value_index_max_values": {
+          "default": 1000,
+          "maximum": 100000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Distinct values of one admin-selected column that join its table's schema card. A column with more is left out of the index. Zero turns the value index off."
         },
         "llm_anthropic_effort": {
           "default": "",
@@ -6855,7 +6928,7 @@
           "default": 8.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json, builtin:cohere, builtin:openai or builtin:local) may take to answer, connect included; past it the search keeps its input order and says so in `degraded`. It also bounds builtin:local for code.search."
+          "description": "Seconds memory.search's reranker (builtin:cohere, builtin:openai, builtin:local, or a named endpoint of rerank_endpoints_json with no timeout_s of its own in rerank_endpoint_options_json) may take to answer, connect included; past it the search keeps its input order and says so in `degraded`. It also bounds builtin:local for code.search."
         },
         "memory_search_scan_max_threads": {
           "default": 0,
@@ -7930,7 +8003,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "Heads and revisions one transaction of an erasure's Postgres step removes. Each page holds the scope's refusal locks, and a user page those of the namespaces it removes rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a commit queued behind a migration's ALTER waits. A memory with more revisions is a page of its own, and a user page also scans the consolidated heads of those namespaces."
+          "description": "Heads and revisions one transaction of an erasure's Postgres step removes. Each page holds the scope's refusal locks, and a user page those of the namespaces it removes rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a commit queued behind a migration's ALTER waits. A memory with more revisions is a page of its own, and a user page also scans the consolidated heads of those namespaces. It also bounds a page of a user erasure's verifier rewrite (`pg_verified_by.scrub`): the heads of any writer, and as many commits, that one transaction rewrites while holding those heads' locks, so a commit of one of them waits for that page, and each page is followed by a wait for the publishers that may still send a row it rewrote."
         },
         "pg_lease_margin_seconds": {
           "default": 1.0,
@@ -8158,6 +8231,16 @@
           "type": "string",
           "description": "JSON {class: fraction}: a traffic class carved into its own bucket of the base cap × fraction, so a bench sweep never spends production's budget. Class = token `traffic_class` claim, else namespace row (for a call with a token), else request hint, else interactive. Absent class = 1.0 (base bucket)."
         },
+        "ratelimit_on_error": {
+          "default": "refuse",
+          "enum": [
+            "refuse",
+            "admit_interactive",
+            "admit"
+          ],
+          "type": "string",
+          "description": "On a rate limiter error: refuse (503 rate_limiter_unavailable), admit_interactive (a person's own interactive reads) or admit (every call)."
+        },
         "ratelimit_shared": {
           "default": "auto",
           "enum": [
@@ -8189,7 +8272,7 @@
         "read_receipts_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Read receipts in loom.read_receipts: one row per memory row, document chunk or namespace's skill a read's answer carried, with the revision the read held (version and hash, never content or query text). Off stops new rows; stored ones expire by the table's TTL."
+          "description": "Read receipts in loom.read_receipts: one row per memory row, document chunk or namespace's skill a read's answer carried, with the revision the read held (version and hash, never content or query text). Off stops new rows, except those of a read `audit_reads_required` covers; stored ones expire by the table's TTL."
         },
         "readiness_check_timeout_s": {
           "default": 2.0,
@@ -8291,6 +8374,16 @@
           "default": false,
           "type": "boolean",
           "description": "A fake or key-less provider is a `warn` in /v1/health `problems`; true (production) makes it an `error` and `status: degraded`, which preflight and monitors catch. Never changes the HTTP code (503 is ClickHouse-only)."
+        },
+        "rerank_endpoint_options_json": {
+          "default": "{}",
+          "type": "string",
+          "description": "JSON {name: {\"shape\": \"loom\" or \"common\", \"timeout_s\": 0.05-60}}: each rerank endpoint's options. `loom` (the default) posts Loom's candidate contract; `common` posts {query, documents, top_n} and reads results[{index, relevance_score}]. An endpoint with no timeout_s waits as long as the calling search's rerank timeout. A live write may not name an endpoint the URL map lacks; such a name from the environment is not used, and the health finding rerank_endpoint_unmatched says so."
+        },
+        "rerank_endpoints_json": {
+          "default": "{}",
+          "type": "string",
+          "description": "JSON {name: url}: the rerank endpoints a request's `rerank`, a namespace's `rerank_endpoint`, LOOM_CODE_SEARCH_RERANK_DEFAULT and LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT may name. Names are short identifiers, URLs http(s) with a host and no userinfo, query string or fragment: a credential goes in LOOM_RERANK_ENDPOINT_TOKENS_JSON. Loom posts candidate text only to these."
         },
         "restricted_audit_inline": {
           "default": true,
@@ -8516,6 +8609,13 @@
           "type": "number",
           "description": "The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived source's or namespace's hit score by; a namespace's archived_down_rank_factor overrides it for its hits."
         },
+        "search_catalog_usage_prior_weight": {
+          "default": 0.0,
+          "maximum": 0.06,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "The most a caller's own catalogue card reads of the last 30 days lift a card, as a share of the best score, among the 20 after the exact names, which stay first. 0 = off."
+        },
         "search_exclude_max": {
           "default": 200,
           "maximum": 2000,
@@ -8695,6 +8795,13 @@
           "maximum": 30,
           "type": "number",
           "description": "Seconds one email's whole send may take, from when it is queued, at most 30; past it the email is reported not sent (an invitation's link is shown to pass on, a join request waits in the dashboard), inside the dashboard's 60 s request."
+        },
+        "source_probe_interval_seconds": {
+          "default": 300,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between two golden-parameter probes of one approved operation of a ready live source; the live_registration_check worker passes every 60 s and probes the operations this spacing makes due."
         },
         "sql_surface_pg_ca_pem": {
           "default": "",
@@ -9859,7 +9966,7 @@
           "default": 50000,
           "minimum": 1,
           "type": "integer",
-          "description": "Workload-token exchanges (RFC 8693) one trust may make in 10 minutes, deployment-wide; past it /oauth/token answers 429 until older ones age out."
+          "description": "Token exchanges (RFC 8693) one trust may make in 10 minutes, deployment-wide: a workload's, and a delegating bot's for every person it reads as; past it /oauth/token answers 429 until older ones age out."
         }
       }
     }
