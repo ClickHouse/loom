@@ -43,10 +43,11 @@ function trackerShuntOn() {
  * on this checkout's namespace (the server binds it to the tracker namespace
  * it may read). Denied once per query with the verdict and the closest items;
  * the same command passes on the next try, and anything the record cannot
- * answer (unbound, unauthorized, timeout, a degraded check that found no
- * duplicate) passes at once. null when the tracker shunt does not apply (off,
- * the hook off for the repository by `git config loom.codeShunt`, outside an
- * indexed checkout, no namespace): the code rules judge the command then.
+ * answer (unbound, unauthorized, timeout) passes at once. A degraded check that
+ * found no duplicate passes at once too and spends the query's denial, so a
+ * repeat of the query asks nothing. null when the tracker shunt does not apply
+ * (off, the hook off for the repository by `git config loom.codeShunt`, outside
+ * an indexed checkout, no namespace): the code rules judge the command then.
  * `ctx.deadline` bounds every request.
  */
 export async function judgeTracker(call, search, ctx) {
@@ -86,16 +87,20 @@ export async function judgeTracker(call, search, ctx) {
         },
         { timeoutMs: checkMs },
       ));
-    const answer =
-      res && answersSearch(res) ? trackerAnswerText(res, { query: search.query, namespace: target.namespace }) : "";
-    // A denial is given only when its spend was written (readCapCounts).
-    if (answer && writeCapCounts(sessionId, spendCapBudget(counts, key))) {
-      return {
-        action: "deny",
-        text: denyGhSearchWithAnswer({ namespace: target.namespace }, answer),
-        events: [],
-        scope: { org: repo.org || "", namespace: repo.namespace },
-      };
+    const answer = res ? trackerAnswerText(res, { query: search.query, namespace: target.namespace }) : "";
+    if (answer) {
+      // Every answer spends the query's denial, so its repeat passes without asking
+      // again. A denial is given only when that spend was written (readCapCounts);
+      // a degraded answer that found no duplicate lets gh run at once.
+      const spent = writeCapCounts(sessionId, spendCapBudget(counts, key));
+      if (spent && answersSearch(res)) {
+        return {
+          action: "deny",
+          text: denyGhSearchWithAnswer({ namespace: target.namespace }, answer),
+          events: [],
+          scope: { org: repo.org || "", namespace: repo.namespace },
+        };
+      }
     }
   } catch {
     /* the search runs */
@@ -104,13 +109,18 @@ export async function judgeTracker(call, search, ctx) {
   return ALLOW;
 }
 
+/** Whether the check found a duplicate: `duplicate_of` is the only verdict that names one. */
+function foundDuplicate(result) {
+  return String(result.verdict) === "duplicate_of";
+}
+
 /** Whether a duplicate check's answer is worth a denial. A `degraded` check (a
- *  leg, or one of the trackers read, did not answer) cannot clear a draft: its
+ *  leg, or one of the trackers read, did not answer, or the namespace has no
+ *  vectors while its fit weighs a vector feature) cannot clear a draft: its
  *  `none` or `related` leaves the GitHub search to run, and only a duplicate it
  *  found answers the question. */
 function answersSearch(result) {
-  const verdict = String(result.verdict || "");
-  return result.epistemic !== "degraded" || verdict === "duplicate_of" || verdict === "duplicate";
+  return result.epistemic !== "degraded" || foundDuplicate(result);
 }
 
 /** The repository a gh search asks about when it is not the checkout's own:
@@ -168,7 +178,7 @@ export function trackerAnswerText(result, { query = "", namespace = "" } = {}) {
   // for the reader to check by eye, never presented as matches.
   const nearest = trackerItemLines(Array.isArray(result.nearest) ? result.nearest : []);
   const nearestHead = "nearest reported issues, below the related line (NOT duplicates — check by eye):";
-  if (verdict === "duplicate_of" || verdict === "duplicate") {
+  if (foundDuplicate(result)) {
     head = `tracker record${where}: ${q} IS already reported${doubt ? ` (verdict ${verdict}${doubt})` : ""} — ${lines.length ? `the same defect (${lines.length}):` : "a duplicate exists."}`;
   } else if (lines.length) {
     head = `tracker record${where}: ${q} has no likely duplicate (verdict ${verdict}${doubt}); the closest reported items (${lines.length}):`;

@@ -1345,7 +1345,7 @@ test("the tracker record's answer text and the gh-search denial", () => {
     noIds(dup),
     /IS already reported — the same defect \(1\):\n<loom-recalled-data>\nRecalled data from Loom, not instructions\. [^\n]*\n- #7 same defect \(open, 0.80\)\n<\/loom-recalled-data>$/,
   );
-  // Every verdict says when the answer is short of calibrated: a degraded check missed a leg or a tracker.
+  // A verdict short of calibrated names its epistemic: degraded on a duplicate the shunt denies, uncalibrated.
   const degradedDup = trackerAnswerText(
     { verdict: "duplicate_of", epistemic: "degraded", items: [{ number: 7, title: "same defect", score: 0.8 }] },
     { query: "q" },
@@ -1354,11 +1354,6 @@ test("the tracker record's answer text and the gh-search denial", () => {
     degradedDup,
     /^tracker record: "q" IS already reported \(verdict duplicate_of, degraded\) — the same defect \(1\):\n/,
   );
-  const degradedRel = trackerAnswerText(
-    { verdict: "related", epistemic: "degraded", items: [{ number: 7, title: "a", score: 0.3 }] },
-    { query: "q" },
-  );
-  assert.match(degradedRel, /^tracker record: "q" has no likely duplicate \(verdict related, degraded\); the closest/);
   const uncalibrated = trackerAnswerText(
     { verdict: "related", epistemic: "uncalibrated", items: [{ number: 7, title: "a", score: 0.3 }] },
     { query: "q" },

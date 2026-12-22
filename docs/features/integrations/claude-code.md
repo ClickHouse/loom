@@ -3428,15 +3428,17 @@ parts, which is never refused.
 
 Everything else passes: targeted reads, greps over a directory, single-file greps, files
 the checkout changed, unindexed repositories, and any call the index does not answer in
-full within 2.5 s. A `degraded` duplicate check, which a leg or a tracker did not
-answer, cannot clear a draft: its `none` or `related` lets the issue search run, and a
-verdict short of `calibrated` names its `epistemic` in the denial. A Bash command of
-several parts (`;`, `&&`, `||`, a newline or a pipe) is never denied, because a denial
-withholds every part; its reads and greps are still counted. A shell command the shunt is started for with no read, no search of files and
-no issue search in it is not judged: under Claude Code it exits before any git call or
-request, and under Codex it costs no git call while the checkout's repository lookup is
-current and renews one ten minutes old. The same command passes on the next try after a
-symbol or tracker-shunt denial.
+full within 2.5 s. A `degraded` duplicate check (a leg or a tracker did not answer, or
+the namespace has no vectors while its fit weighs a vector feature) cannot clear a draft:
+its `none` or `related` lets the issue search run and spends the query's denial, so a
+repeat of the query sends no check. A denial names an `epistemic` short of `calibrated`:
+`degraded` on a duplicate, `uncalibrated` on any verdict. A Bash command of several parts
+(`;`, `&&`, `||`, a newline or a pipe) is never denied, because a denial withholds every
+part; its reads and greps are still counted. A shell command the shunt is started for
+with no read, no search of files and no issue search in it is not judged: under Claude
+Code it exits before any git call or request, and under Codex it costs no git call while
+the checkout's repository lookup is current and renews one ten minutes old. The same
+command passes on the next try after a symbol or tracker-shunt denial.
 
 ### Only files unchanged since the indexed commit
 
