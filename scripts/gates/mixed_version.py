@@ -94,6 +94,10 @@ Then it writes from each build and reads from the other, and checks:
   started again beside that entry, lists it with its upstream id, and the runbook's
   rollback check counts it (all of it skipped where N-1 carries the person sources gate
   migration; the listing noted, not judged, where N-1 runs no keep-out of upstream ids);
+- while N-1 serves, N answers a bot's delegation code redemption and token exchange at
+  `/oauth/token` with a 503 `temporarily_unavailable` and a 30-second retry before it
+  reads the bot's key proof, and once N-1 stops answers both `unauthorized_client`, as
+  delegation is off by default (skipped where N-1 carries the delegation gate migration);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -137,6 +141,8 @@ Then it writes from each build and reads from the other, and checks:
 - a `knowledge.search` with `glossary` is answered with a `glossary` block by a
   build that knows the field and named in `ignored_args` by one that does not, and
   neither refuses the request;
+- a `search.query` with `rerank` is served by every build: N takes the field, and a
+  base build that does not know it names it in `ignored_args`;
 - a lexical `knowledge.search` with `order: "recent"` over one document is
   answered with that document as one unscored hit by a build that knows the
   field and named in `ignored_args` by one that does not, and neither refuses
@@ -164,6 +170,10 @@ Then it writes from each build and reads from the other, and checks:
   mode in `applied`, which such a base build refuses; such a base build answers N's page
   of a search by date `page_expired` with no hits, and refuses N's page of a listing with
   no word on `query` (a base build that knows the fields answers as N does);
+- a `knowledge.outline` reply N cuts to its reply budget names the position it reads on
+  from, which N serves from there; a base build whose outline takes no such fields serves
+  the call from the start and names `reply_offset` and `reply_set` in `ignored_args`, so
+  makes the Python SDK raise `NotAppliedError` (a base build that takes them answers as N);
 - N lists `knowledge.get` over MCP as `loom_fetch` and not as
   `loom_knowledge_get`, and answers a call to `loom_knowledge_get` as it answers
   `loom_fetch`; a base build serves `loom_knowledge_get`, and answers
@@ -250,6 +260,11 @@ Then it writes from each build and reads from the other, and checks:
   names them in `ignored_args`, so makes the Python SDK raise `NotAppliedError`, and
   still reads `phrase` where it declares it, naming it in `ignored_args` where it does
   not (a base build that knows them answers as N);
+- `search.query` over a named set of namespaces with the document filters is served by
+  N, which counts the name the caller cannot read in `namespaces_unread_count`; a base
+  build that does not know them searches its default scope without the filters, names
+  them in `ignored_args`, so makes the Python SDK raise `NotAppliedError`, and answers
+  no count (a base build that knows them answers as N);
 - a client turn posted to N-1 with a prompt id is recorded and reads on N under the
   undeclared prompt `''`; N groups the turns by `prompt_id` and N-1 refuses the value
   with a 422 (where N-1 groups by it, the turn keeps its id);
@@ -729,6 +744,15 @@ def _answers_past_time(answer: dict[str, Any]) -> bool:
     return isinstance((answer.get("coverage") or {}).get("clock"), str)
 
 
+def outline_resumes(tree: Path) -> bool:
+    """Whether the build at `tree` serves `knowledge.outline` from a position: its outline
+    input takes the resume fields, whatever other bases it has."""
+    models = tree / "server" / "knowledge" / "api" / "models_knowledge.py"
+    return models.is_file() and bool(
+        re.search(r"class KnowledgeOutlineInput\([^)]*\bReplyResume\b", models.read_text())
+    )
+
+
 class Scenario:
     """The checks, each run in both directions between the two builds."""
 
@@ -785,6 +809,7 @@ class Scenario:
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
         self.person_sources_wait_for_the_fleet()
+        self.delegation_waits_for_the_fleet()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -797,10 +822,12 @@ class Scenario:
         self.unknown_column_survives(ids)
         self.live_selection_across()
         self.glossary_across()
+        self.search_rerank_across()
         self.search_by_date_across()
         self.search_cursor_across()
         self.parked_pages_across()
         self.catalog_cursor_across()
+        self.continuation_across()
         self.fetch_tool_rename_across()
         self.catalog_section_across()
         self.guarded_writes_across()
@@ -823,6 +850,7 @@ class Scenario:
         self.cost_measures_across()
         self.literal_filters_across()
         self.search_filters_across()
+        self.named_namespaces_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -2203,6 +2231,65 @@ class Scenario:
             f"{answers}",
         )
 
+    def delegation_waits_for_the_fleet(self) -> None:
+        """While N-1 serves, N answers a bot's delegation code redemption and token
+        exchange 503 `temporarily_unavailable` with a 30-second retry, before it reads the
+        bot's key proof: N-1 would serve a delegation token as the person's own token,
+        without its bot and the checks of every request. Once N-1 stops, both reach
+        delegation, which is off here, and answer `unauthorized_client`. A base build that
+        carries the gate migration is no such replica."""
+        from server.auth import machines
+
+        base = self.builds["N-1"]
+        if any((base.tree / "schemas" / "migrations").glob("*_delegation_gate.sql")):
+            print("  skip  delegation: N-1 carries the delegation gate")
+            return
+        grants = {
+            "code redemption": {
+                "grant_type": "authorization_code",
+                "client_id": "gate-bot",
+                "client_assertion_type": machines.ASSERTION_TYPE,
+                "client_assertion": "gate",
+                "code": "gate",
+            },
+            "token exchange": {
+                "grant_type": machines.TOKEN_EXCHANGE,
+                "client_id": "gate-bot",
+                "actor_token": "gate",
+                "actor_token_type": machines.JWT_TOKEN_TYPE,
+                "subject_token": "gate",
+                "subject_token_type": machines.REFRESH_TOKEN_TYPE,
+            },
+        }
+
+        def answer(form: dict[str, str]) -> tuple[int, str, str | None]:
+            r = httpx.post(f"{self.new.url}/oauth/token", data=form, timeout=CALL_TIMEOUT_S)
+            error = ""
+            with contextlib.suppress(ValueError, AttributeError):
+                error = str(r.json().get("error", ""))
+            return r.status_code, error, r.headers.get("Retry-After")
+
+        for kind, form in grants.items():
+            got = answer(form)
+            self.check(
+                got == (503, "temporarily_unavailable", "30"),
+                f"N refuses a delegation {kind} while N-1 serves {got}",
+            )
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            got = answer(grants["code redemption"])
+            while got[0] == 503 and time.monotonic() < deadline:
+                time.sleep(2)  # until N-1's stop row lands and N reads the fleet again
+                got = answer(grants["code redemption"])
+            answers = [got, answer(grants["token exchange"])]
+            self.check(
+                all(a[:2] == (400, "unauthorized_client") for a in answers),
+                f"N reaches delegation, off here, once N-1 stops {answers}",
+            )
+        finally:
+            base.start()
+
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its
         preview included, 503 `rollout_incomplete` with a 30-second retry, while N-1
@@ -2770,6 +2857,31 @@ class Scenario:
                 f"{label} answers a glossary block or names both glossary fields in ignored_args",
             )
 
+    def search_rerank_across(self) -> None:
+        """A `search.query` with `rerank`: every build serves it, N names it in no
+        `ignored_args`, and a base build that does not know it names it there. A base
+        build that knows it answers as N does."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_loom_search.py"
+        base_knows = "    rerank:" in models.read_text()
+        body = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "query": "mixed-version rerank",
+            "rerank": "none",
+        }
+        for label in self.builds:
+            try:
+                out: dict[str, Any] | None = self.call(label, "search.query", body)
+            except AssertionError as e:
+                print(f"  {e}")
+                out = None
+            self.check(out is not None, f"{label} serves a search.query that names rerank")
+            ignored = "rerank" in ((out or {}).get("ignored_args") or [])
+            if label == "N" or base_knows:
+                self.check(not ignored, f"{label} takes search.query's rerank")
+            else:
+                self.check(ignored, "N-1 names search.query's rerank in ignored_args")
+
     def search_by_date_across(self) -> None:
         """A lexical `knowledge.search` with `order: "recent"` over one document N wrote:
         a build that knows the field answers the document as one unscored hit, a build
@@ -2906,6 +3018,75 @@ class Scenario:
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "N-1 and N answer search.query and its memory page")
+
+    def continuation_across(self) -> None:
+        """A `knowledge.outline` reply N cuts to its budget names the call that reads on
+        from a position (`reply_offset`, `reply_set`), which N serves from there. A base
+        build whose outline takes no such fields serves the call from the start and names
+        them in `ignored_args`, which the Python SDK raises as `NotAppliedError`; one that
+        takes them serves it as N does."""
+        base_knows = outline_resumes(self.builds["N-1"].tree)
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        uri = "gate://continued-outline"
+        text = "# Guide\n\n" + "".join(
+            f"## Shift {n:02d}\n\nThe crew of shift {n:02d} opens the north gate.\n\n"
+            for n in range(30)
+        )
+        try:
+            self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text})
+            outline = {**scope, "source_uri": uri}
+            full = self.call("N", "knowledge.outline", outline)
+            budget = len(json.dumps(full, separators=(",", ":"), ensure_ascii=False)) * 2 // 3
+            cut = self.call("N", "knowledge.outline", {**outline, "reply_chars": budget})
+            arguments = ((cut.get("cut") or {}).get("next") or {}).get("arguments") or {}
+            offset = arguments.get("reply_offset")
+            self.check(
+                bool(offset) and bool(arguments.get("reply_set")),
+                "N names the position its cut knowledge.outline reply reads on from",
+            )
+            if not offset:
+                return
+            # A base build may answer other fields of an entry: its path names it.
+            paths = [entry["path"] for entry in full["sections"]]
+            for label in self.builds:
+                page = self.call(label, "knowledge.outline", arguments)
+                ignored = {"reply_offset", "reply_set"} & set(page.get("ignored_args") or [])
+                first = next((entry["path"] for entry in page.get("sections") or []), None)
+                if label == "N" or base_knows:
+                    self.check(
+                        first == paths[offset] and not ignored,
+                        f"{label} serves the outline from the position N named",
+                    )
+                else:
+                    self.check(
+                        first == paths[0] and ignored == {"reply_offset", "reply_set"},
+                        "N-1 serves the outline from the start and names the position in "
+                        "ignored_args",
+                    )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N and N-1 answer knowledge.outline and its continuation")
+            return
+        if not base_knows:
+            self.check(
+                asyncio.run(self.continuation_not_applied(uri, arguments)),
+                "the Python SDK raises NotAppliedError for the position N-1 did not apply",
+            )
+
+    async def continuation_not_applied(self, uri: str, arguments: dict[str, Any]) -> bool:
+        """Whether the Python SDK raises `NotAppliedError` for the `reply_offset` of a
+        continuation sent to N-1."""
+        sys.path.insert(0, str(ROOT / "sdk" / "python"))
+        from loom import Agent, NotAppliedError
+
+        position = {k: arguments[k] for k in ("reply_offset", "reply_set")}
+        base = self.builds["N-1"].url
+        async with Agent(**self.ident, base_url=base, api_key=self.token) as agent:
+            try:
+                await agent.client.knowledge.outline({"source_uri": uri, **position})
+            except NotAppliedError as e:
+                return "reply_offset" in e.fields
+        return False
 
     def parked_page(
         self, op: str, body: dict[str, Any], path: str, token: str
@@ -4955,6 +5136,45 @@ class Scenario:
         """The detail of `build`'s 422 to `op` `body`; None for any other answer."""
         status, detail = self.answer(build, op, body)
         return detail if status == 422 else None
+
+    def named_namespaces_across(self) -> None:
+        """`search.query` over a named set of namespaces, one the caller reads and one
+        that does not exist, with the document filters. N reads the set, counts the other
+        name in `namespaces_unread_count` and names none of the fields in `ignored_args`.
+        A base build that does not know them searches its default scope without the
+        filters, answers no count and names them in `ignored_args`, which the Python SDK
+        raises as `NotAppliedError`. A base build that knows them answers as N does."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_loom_search.py"
+        base_knows = " namespaces: " in models.read_text()
+        fields = {
+            "namespaces": [self.ident["namespace"], f"no-such-{uuid.uuid4().hex[:8]}"],
+            "session_ids": ["gate-session"],
+            "source_classes": ["asserted"],
+            "formats": ["markdown"],
+            "block_types": ["paragraph"],
+        }
+        search = {**self.ident, "query": "rollout notes"}
+        for label in self.builds:
+            out = self.call(label, "search.query", {**search, **fields})
+            ignored = set(out.get("ignored_args") or []) & set(fields)
+            unread = out.get("namespaces_unread_count")
+            if label == "N" or base_knows:
+                self.check(
+                    not ignored and unread == 1,
+                    f"{label} reads search.query's named set and counts the name it cannot read",
+                )
+            else:
+                self.check(
+                    ignored == set(fields) and unread is None,
+                    "N-1 serves search.query without the named set and the document filters "
+                    "and names them in ignored_args",
+                )
+        if not base_knows:
+            named = {"query": "rollout notes", "namespaces": [self.ident["namespace"]]}
+            self.check(
+                asyncio.run(self.not_applied(named, "namespaces")),
+                "the Python SDK raises NotAppliedError for the named set N-1 did not apply",
+            )
 
     def agent_turn_prompts_across(self) -> None:
         """A client turn's prompt id is N's: N-1 records a turn that names one without the

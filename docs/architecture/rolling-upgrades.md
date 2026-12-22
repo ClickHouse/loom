@@ -323,6 +323,20 @@ in ClickHouse as before.
     way `loom docs cat --reply-chars` prints the pages it read, names the character it
     stopped at and exits 2. N-1 still refuses a `lines` range of more than 2,000 lines,
     so `loom docs cat -n` asks for 2,000 lines a call. Nothing is stored.
+    A cut reply's `cut.next` that replays the call carries `reply_offset`,
+    `reply_item_offset` and `reply_set`. N-1 never names such a continuation, so nothing
+    it sends depends on N, but one N built that lands on N-1 is answered from the start,
+    with the fields named in `ignored_args`: the SDKs raise `NotAppliedError` rather than
+    read the first page again, and an MCP agent reads `ignored_args`. A past-time
+    `knowledge.get` `next` also names its unit in `reply_unit`, which N-1 names in
+    `ignored_args` as it serves the read from the start, and N-1 refuses a past-time
+    `chars` continuation with `PAST_TIME_UNSUPPORTED`, as it refuses `chars` at a past
+    time. `conversation.search`'s `page` is named in `ignored_args` there, so N-1 runs
+    the search again and answers its first hits; the SDKs raise `NotAppliedError`. A
+    `memory.search` page parked by a cut is in the stored page format N-1 serves, but
+    N-1 does not read its `reply_cut` key: it writes a `memory_served_daily` row for each
+    hit it serves from that page, which the first call already recorded. Nothing stored
+    needs undoing: the parked pages expire with their TTL.
     `memory.set_from_messages`'s `proposed` and `expire_offered_before` do not hold on an
     N-1 replica, which names them in `ignored_args`, serves the capture's facts as before
     and expires nothing; an N-1 worker that replays a request N queued with them ignores
@@ -13874,6 +13888,178 @@ in ClickHouse as before.
      gate checks the add's refusal while N-1 serves, and that the add reaches the probe
      once N-1 stops.
 
+621. **A person's consent to a bot reading as them** (`335_delegation_consents.sql`;
+     `consent.DELEGATION_CONSENTS_MIGRATION`): the migration adds
+     `loom.delegation_consents`, which no earlier build reads or writes. N answers
+     `delegation.consent_link` and `delegation.grant` with 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) until `machines.fleet_at` says
+     every live process runs migration 335, and the authorization page (`/oauth/delegate`)
+     says so too, so no link exists and no consent is recorded while N-1 serves. N-1
+     answers 404 to the page and to both `delegation.*` ops, and fails the identity
+     provider's callback of a `delegation` sign-in; the gate keeps every such round trip
+     away from it. N sets a bot's `delegation` and `redirect_uris` columns
+     (`321_bot_flags.sql`). N-1 cannot set them, so it never turns delegation on. It
+     refuses to replace a bot whose row carries either unless the replace sends
+     `clear_flags` (rule 600), and that replace writes them empty; it moves a bot to
+     another org and disables a bot without reading the consents, so each of the three can
+     leave a person's consent in force, unrevoked, under a row that no longer delegates in
+     the consent's org. N keeps such a consent from applying to a delegation turned on
+     later: N's disable revokes every consent in the bot's org whatever its row says, N
+     refuses a save that turns delegation on in an org where a consent to the bot is not
+     ended until a disable there revokes it, and N's approval reads the bot again under its
+     claim (`grant_claims.bot_change`), which N-1's saves and disables also hold, so no
+     consent is recorded for a row N-1 changed since the page was shown. While it stays in
+     force the consent answers nothing: N exchanges no code for a token, and whatever reads
+     a consent to act on it reads the bot first (`consent.consented_bot`). Operators turn
+     `auth_delegation_enabled` on once the rollout ends. A rollback leaves consent rows
+     nothing reads. N-1's erasure neither counts nor deletes them, so a user or namespace
+     erasure N-1 completes reports no residue and leaves the consents it names, unrevoked:
+     request it again once N serves, and N revokes and deletes them. Otherwise they stay
+     until the table's TTL, up to 365 days past their expiry. `tests/unit/test_consent.py`,
+     `tests/unit/test_account_admin.py` and `tests/unit/test_delegation_page.py` check N's
+     side; the mixed-version gate does not check this rule.
+
+622. **Named namespaces, the knowledge options and documents at a record time on
+     `search.query`** (no migration; wire change). N's `search.query` takes
+     `namespaces`, answers `namespaces_unread_count` beside it, and takes
+     `knowledge.search`'s `search_mode`, `lexical_weight`, `narrow_spans`,
+     `collapse_sections`, `session_ids`, `source_classes`, `formats`, `block_types` and
+     `brute_force`. N-1 names them in `ignored_args`, searches its default scope without
+     the document filters and answers no count; the SDKs raise their not-applied error
+     for `namespaces` and the four document filters (`APPLIED_FIELDS`), and none checks
+     the ranking options, which change the order, not what is read. N-1 answers
+     `known_as_of` from memory alone, its coverage naming documents as not read then,
+     where N also searches the addressed namespace's documents; the coverage block says
+     which. A memory page's `cut.next` that names `namespaces`, read by N-1, continues
+     over its default scope, and so does the next page of a listing by date that N
+     parked over a named set, without the document filters; that page's `set_changed`
+     is true when the scope it reads is not the set. Nothing is stored. The
+     mixed-version gate checks the named set and the document filters across both
+     builds (`named_namespaces_across`).
+
+623. **MCP serves none of an org's administration** (no migration, no stored form; wire
+     change): N answers `OP_NOT_ON_MCP`, to `loom_op` and to the tool name, for
+     `org.sso.get`, `org.sso.delete`, `org.issuers.get`, `org.issuers.set`,
+     `org.issuers.delete`, `org.domain.add`, `org.domain.verify`, `org.domain.list`,
+     `org.domain.remove`, `org.set_retention`, `person.alias_add`, `person.alias_remove`,
+     `extraction_policy.set`, `extraction_policy.clear`, `org.set_model_calls`,
+     `admin.users`, `ops.projection_failures.list`, `ops.projection_failures.resolve` and
+     `ops.projection_failures.retry`, and for a `blacklist.add` whose `scope` is `org` or
+     `global`. N-1 serves each over MCP by the op's role until it is replaced, so a call N
+     refused is admitted when its retry lands on N-1. HTTP, the SDKs and the CLI serve
+     every one on both builds. Nothing is stored, so a rollback leaves nothing behind.
+     `tests/unit/test_mcp_org_admin_ops_hidden.py` and
+     `tests/unit/test_mcp_person_fields.py` check N's refusals; the mixed-version gate
+     does not check this rule.
+
+624. **The knowledge section's reranker, and an endpoint's shape, timeout and token** (no
+     migration; wire and configuration change). N's `search.query` takes `rerank`; N-1
+     names it in `ignored_args` and reranks the knowledge section with the deployment's
+     default. Both builds read `LOOM_RERANK_ENDPOINTS_JSON` in its `{name: url}` form. N-1
+     does not read `LOOM_RERANK_ENDPOINT_OPTIONS_JSON` or
+     `LOOM_RERANK_ENDPOINT_TOKENS_JSON` and logs them as unknown, so they may be set
+     before or during the rollout; an N-1 replica posts Loom's own request with no bearer
+     token under its op's timeout, so an endpoint that takes only the common shape, or
+     only with its token, serves N replicas alone until the rollout ends. N refuses at
+     startup a URL in the map that carries userinfo, a query string or a fragment: move
+     the credential into `LOOM_RERANK_ENDPOINT_TOKENS_JSON`, keyed by the endpoint's URL,
+     and strip it from the URL in the rollout that deploys N (an endpoint that reads its
+     key only from the query string sits behind a proxy that takes a bearer token). An N-1
+     replica keeps its environment until it is replaced. N stores live overrides of the
+     URL map and the options, which N-1 reads only at startup and does not adopt: an
+     endpoint added live is a name N-1 refuses with a 422, so add one live only once every
+     replica runs N, and set it in the environment before then. The coverage leg's
+     `rerank.words` and the ledger keys `out_rerank_endpoint`, `out_rerank_state` and
+     `out_rerank_reason` are N's alone, keys of the row's existing map with no DDL.
+     Nothing is stored for a rerank, so erasure is unchanged. The mixed-version gate
+     checks that every build serves a `search.query` naming `rerank`, that N takes it and
+     that a base build that does not know it names it in `ignored_args`
+     (`search_rerank_across`).
+
+625. **A term preview's relation fields** (no migration; wire change: `inverse`,
+     `direction`, `authority_class`, `from_types`, `to_types` and `attributes` on
+     `namespace.try_ontology`'s `entry`): N builds from them the relation verb a register
+     would store and checks the aliases it would serve, the seed relation's for one left
+     with every relation field at its default. N-1 refuses an `entry` that holds one of
+     them with 422 `VALIDATION_FAILED`, as an unknown key, and renders nothing. N's term
+     dialog sends them only for a relation whose graph rules the person changed, so while
+     N-1 serves, such an edit can show the preview's failure in place of the line; the
+     save is not affected, and a refusal of it still shows on its field. Nothing is
+     stored, so a rollback leaves nothing behind. `tests/unit/test_namespace_try_ontology.py`
+     and `frontend/src/flows/TermDialog.test.tsx` check N's side; the mixed-version gate
+     does not check this rule.
+
+626. **`search.query` runs the literal passes by default** (no migration; nothing
+     stored; a default change on `search.query`). N serves a `search.query` that sends
+     no `literal` as `literal: "auto"`: the query's identifiers run as whole-identifier
+     passes over the documents, their hits rank first, and the similarity floor keeps a
+     knowledge hit that its words or a key matched. N-1 serves the same call as `off`, so
+     while both builds serve, one call can rank and floor its knowledge section otherwise
+     on each replica; a call that sends `literal` is served as it asks by every build
+     that knows the field. `knowledge.search` keeps `off` on both builds. A
+     `search.query` ordered by date runs no literal passes, and N asks its knowledge
+     search for `off` there unless the request sent `literal`, so a listing that sends
+     none cuts the cursor N-1 cuts for it and its pages continue on either build (rule
+     560). N's knowledge-gap rule for `search.query` counts as an answer the three kinds
+     of knowledge hit `knowledge.search` counts, a close hit, a literal match or an
+     exact-key match, and holds a close hit to the request's `min_similarity` by its own
+     similarity, not by the copies folded into it, so a match by words alone under the
+     floor answers nothing. N-1 counts every served knowledge hit as an answer. So for a
+     call that sends no `literal`, N records no miss where a literal or exact-key match
+     under the floor answers and N-1, which runs no passes and floors those hits, records
+     one; for a call that sends `literal: "auto"`, N records a miss where N-1 counted a
+     match by words under the floor as an answer; and for a call with `dedupe` on, the
+     default of `search.query`, whatever its `literal`, N records a miss where the only
+     knowledge hit is under the floor and served because a copy folded into it clears
+     the floor, which N-1 counted as an answer. While both builds serve, the miss counts
+     follow the replica that served each call; a miss is stored in the same shape by
+     both. A rollback needs no step. `tests/unit/test_loom_search_literal.py` checks
+     N's default and the listing's cursor, `tests/unit/test_knowledge_gaps.py` the gap
+     rule, and the mixed-version gate does not check this rule.
+
+627. **A bot exchanges a person's consent for tokens that read as them once every process
+     checks them** (`336_delegation_gate.sql`, no statement; `consent.DELEGATION_MIGRATION`).
+     N mints delegation tokens: `sub` and `creator` the person, `act` the bot,
+     `delegation_id` and the token's parent the consent, and `ceiling_bound`. N-1 knows no
+     `act`: it would serve such a token as the person's own child token, without the bot's
+     and the person's checks on every request. So N answers a bot's code redemption and
+     token exchange at `/oauth/token` with 503 `temporarily_unavailable` and
+     `Retry-After: 30`, before it reads the bot's key proof, until `machines.fleet_at` says
+     every live process runs migration 336; then, with `auth_delegation_enabled` off, with
+     `unauthorized_client`. N-1 answers both as its own grants and refuses them: the code is
+     in none of its stores and a refresh grant is no workload token. A refresh grant is a
+     signed artifact with no row, and the consent row decides each exchange, so a rollback
+     strands nothing: it first turns `auth_delegation_enabled` off and waits 15 minutes,
+     the longest a delegation token lives whatever `auth_delegation_token_ttl_s` says
+     (`consent.TOKEN_TTL_MAX_S`), as `docs/operations/upgrades.md` says, since N refuses
+     every delegation token while the setting is off. `tests/unit/test_consent_exchange.py`
+     checks the gate; the mixed-version gate checks the 503 while N-1 serves and the answer
+     once it stops.
+
+628. **Catalogue card reads and card hit addresses** (no migration; wire change on
+     `search.query`). N's `knowledge.get` of a card's `catalog://` address from its
+     start leaves a `catalog_card` read receipt, which N-1 does not write, and N's
+     `catalog` section counts the caller's own such receipts when
+     `search_catalog_usage_prior_weight` is above 0. The setting starts at 0, so nothing
+     reads them until an operator sets it, which waits until every replica runs N:
+     before then only N's reads are counted, which lifts fewer cards and admits none.
+     N's card hits carry `source_uri`, `ref` and `matched_by`, which a client of N-1
+     does not find. N filters the `catalog` section by `sources` and `kinds`, where N-1
+     skips it (`filtered_out`), and takes either with `catalog` as the one section that
+     honours them, which N-1 refuses with 422 `sources_without_section`; `catalog` in
+     `sections` is rule 612's change. N takes a card hit's ref in `exclude`, which N-1
+     reads as a memory key and so serves the card. A cut N parks lists a dropped card hit
+     by its card in the version 3 list, beside the call's arguments, which N-1 validates;
+     N-1 counts such a ref in `withheld.changed_since_page` and serves the other refs. A
+     rollback leaves three things behind: N's `catalog_card` receipts in
+     `loom.read_receipts`, which N-1 does not read and which retention and the erasure of
+     a namespace or a user remove; the `out_catalog_hits` key on N's `loom.agent_events`
+     rows, which N-1 does not read; and N's parked card refs, which N-1 counts as above
+     until their lists expire after `search_page_ttl_s`.
+     `tests/unit/test_catalog_section.py`, `tests/unit/test_loom_search_plan.py` and
+     `tests/unit/test_parked_refs.py` check N's side; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -13990,6 +14176,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   base build stops, this build stores its writer's kind and the class, and the base
   build, started again, reads that text (`provenance_waits_for_the_fleet`, rule 613;
   skipped where the base build has the migration);
+- while a base build without the delegation gate serves, this build answers a bot's
+  delegation code redemption and token exchange with a 503 `temporarily_unavailable` and
+  a 30-second retry, and once the base build stops answers both `unauthorized_client`, as
+  delegation is off (`delegation_waits_for_the_fleet`, rule 627; skipped where the base
+  build has the gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and
@@ -14043,6 +14234,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `page_expired` with no hits, and refuses its page of a listing with no word on `query`
   (`search_filters_across`, rule 604; a base build that knows the fields answers as this
   build does);
+- `search.query` over a named set with the document filters is served by this build,
+  which counts the name the caller cannot read in `namespaces_unread_count`; a base
+  build that does not know them names them in `ignored_args`, on which the Python SDK
+  raises `NotAppliedError`, and answers no count (`named_namespaces_across`, rule 622);
 - `cost.summary` grouped by `model` on this build books the ledger row of an op each
   build served, which called no model, under `''`, and splits a row stored with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op,

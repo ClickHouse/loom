@@ -579,9 +579,9 @@ export async function tryOntology(
   return post("/v1/namespace.try_ontology", { ...scope(id), prompt, file_path: filePath, repo }, opts.signal);
 }
 
-/** The fields of a term that make its line, as an edit leaves them; a field left out keeps
- *  the stored value. */
-export interface TryTerm {
+/** The fields of a term that make its line, and a relation's other fields, which decide the
+ *  aliases it serves, as an edit leaves them; a field left out keeps the stored value. */
+export interface TryTerm extends Partial<RelationFields> {
   kind: OntologyKind;
   name: string;
   status: OntologyStatus;
@@ -590,11 +590,11 @@ export interface TryTerm {
   /** The whole list, as a save sends it: a kept ref in its id form, a new one as typed. */
   code_refs?: string[];
   transitive?: boolean;
-  aliases?: string[];
 }
 
 /** POST /v1/namespace.try_ontology with `entry`: the line agents would read for a term as
- *  an edit leaves it, its refs checked as a save checks them, and nothing saved. */
+ *  an edit leaves it, its refs, name and aliases checked as a save checks them, and nothing
+ *  saved. */
 export async function previewOntologyEntry(
   id: Scope,
   entry: TryTerm,

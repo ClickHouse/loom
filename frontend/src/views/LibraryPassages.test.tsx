@@ -1185,6 +1185,60 @@ describe("LibraryPassages", () => {
     expect(await engineTip()).toHaveTextContent(label);
   });
 
+  // Fails when the page hides which endpoint ordered the hits, or rewrites the server's
+  // sentence for a skipped rerank instead of showing it as sent.
+  it.each([
+    [{ reranked_by: "ranker" }, "Reranked by ranker."],
+    [
+      {
+        coverage: {
+          complete: true,
+          summary: "",
+          legs: [
+            {
+              leg: "knowledge",
+              rerank: {
+                endpoint: "ranker",
+                state: "skipped" as const,
+                reason: "timeout",
+                words: "Rerank skipped: timed out.",
+              },
+            },
+          ],
+        },
+      },
+      "Rerank skipped: timed out.",
+    ],
+  ])("shows the reranker of the answer: %j", async (ranked, label) => {
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT], ...ranked });
+    await openAndFind("events");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("The best passage"));
+    expect(await engineTip()).toHaveTextContent(label);
+  });
+
+  // Fails when an answer no reranker touched is labelled with one.
+  it("shows no rerank label when the answer names none", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [HIT],
+      reranked_by: "",
+      coverage: { complete: true, summary: "", legs: [{ leg: "knowledge", rerank: null }] },
+    });
+    await openAndFind("events");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("The best passage"));
+    expect(within(screen.getByRole("status")).queryByRole("note")).toBeNull();
+    expect(screen.queryByText(/Rerank score/)).toBeNull();
+  });
+
+  // Fails when a reranked passage hides the score that placed it.
+  it("shows the score the reranker gave a passage", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [{ ...HIT, rerank_score: 0.91234 }],
+      reranked_by: "ranker",
+    });
+    await openAndFind("events");
+    expect(await screen.findByText("Rerank score 0.912")).toBeInTheDocument();
+  });
+
   it("shows no label when nothing was found", async () => {
     vi.mocked(searchKnowledge).mockResolvedValue({ results: [], vector_methods: ["hnsw"] });
     await openAndFind("events");

@@ -233,6 +233,9 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_search, result_lessons.search_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        # Cut where the reply is largest, with no continuation: a call may expand its query
+        # and pick among its hits with a model, which a replay would pay for and rank again.
+        reply_shape=ReplyShape(kind="items", narrow=("top_k", "token_budget", "bodies")),
     ),
     Operation(
         name="code.ask",
@@ -241,6 +244,9 @@ OPERATIONS: list[Operation] = [
         handler=handle_code_ask,
         idempotent=True,
         required_role=Role.VIEWER,
+        # Cut where the reply is largest, with no continuation: each call may synthesize
+        # its answer with a model and writes a search trace, which a replay would repeat.
+        reply_shape=ReplyShape(kind="items", narrow=("token_budget",)),
     ),
     Operation(
         name="code.symbol",
@@ -314,6 +320,9 @@ OPERATIONS: list[Operation] = [
         handler=handle_code_bisect_candidates,
         idempotent=True,
         required_role=Role.VIEWER,
+        # Cut where the reply is largest, with no continuation: a call may rerank its
+        # candidates with a model, which a replay would pay for and rank again.
+        reply_shape=ReplyShape(kind="items", narrow=("limit",)),
     ),
     Operation(
         name="code.backport_gap",
@@ -530,6 +539,9 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_context_pack, result_lessons.pack_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        # Cut where the reply is largest, with no continuation: a task's pack is built
+        # around a `code.search`, which may ask a model, as a replay would again.
+        reply_shape=ReplyShape(kind="items", narrow=("token_budget", "sections")),
     ),
     Operation(
         name="code.examples",
@@ -637,6 +649,9 @@ OPERATIONS: list[Operation] = [
         idempotent=True,
         required_role=Role.VIEWER,
         skip_namespace_authz=True,
+        # Cut where the reply is largest, with no continuation: a `next` repeats the call's
+        # arguments, and this call's can carry the remote's access token.
+        reply_shape=ReplyShape(kind="items", narrow=("query", "limit")),
     ),
     Operation(
         name="code.repo.add_branch",

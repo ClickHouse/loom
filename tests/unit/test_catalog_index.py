@@ -20,17 +20,24 @@ import pytest
 from server.core import background, governance_journal, leases
 from server.core.ch import sequential_reads_active
 from server.core.datetimes import utc_now
+from server.core.hashing import sha256_text
+from server.core.token_counter import TRUNCATION_MARK
 from server.embedding import embedder as embedder_mod
 from server.knowledge.app import catalog, catalog_leg, catalog_section
 from server.knowledge.app.catalog import IndexLine
 from server.knowledge.app.source_governance import PassReads
-from server.knowledge.domain.catalog_card import INDEX_INCOMPLETE, INDEX_MARKER_TYPE
+from server.knowledge.domain.catalog_card import (
+    INDEX_INCOMPLETE,
+    INDEX_LINE_MAX,
+    INDEX_MARKER_TYPE,
+)
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.catalog import IndexMarker
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.embedder_tokens import TokenEmbedder, count_embed_inputs, unit_vector
 from tests.unit.schema_ddl import column_names
 
 ORG, NS = "acme", "support"
@@ -293,6 +300,35 @@ async def test_past_the_namespace_bound_only_the_first_lines_are_indexed(
     world.lines = [_line("chat"), _line("handbook"), _line("chat/a", card_type="item")]
     await _refresh()
     assert sorted(r["card_key"] for r in world.ch.rows()) == ["chat", "handbook"]
+
+
+async def test_a_line_past_the_embedders_limit_is_embedded_cut_and_stored_whole(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a line is sent whole to an embedder whose limit it passes: the embedder
+    refuses the batch, and every refresh fails on it again, leaving that batch's lines and
+    every later one unindexed. A line within INDEX_LINE_MAX characters passes the 64 tokens
+    a compatible endpoint may state."""
+    counted = count_embed_inputs(monkeypatch)
+    embedder = TokenEmbedder(limit=64, dim=3)
+    monkeypatch.setattr(catalog_section, "get_embedder", lambda: embedder)
+    monkeypatch.setattr(embedder_mod, "_probed_dim", 3)
+    long = _line("handbook", " ".join(f"w{i}" for i in range(60)))
+    world.lines = [long, _line("chat")]
+    assert len(long.line) <= INDEX_LINE_MAX and embedder.count_tokens(long.line) > 64
+    assert await _refresh()
+    [(sent_long, sent_short)] = embedder.calls
+    assert sent_long.endswith(TRUNCATION_MARK) and embedder.count_tokens(sent_long) <= 64
+    assert sent_short == world.lines[1].line
+    rows = {r["card_key"]: r for r in world.ch.rows()}
+    assert sorted(rows) == ["chat", "handbook"]
+    # Only what is embedded is cut: the stored line and its hash are the whole line's.
+    assert rows["handbook"]["line"] == long.line
+    assert rows["handbook"]["line_sha256"] == sha256_text(long.line)
+    assert rows["handbook"]["embedding"] == unit_vector(sent_long, 3)
+    assert counted == {"cut": [{"path": "catalog"}], "refused": []}
+    [marker] = world.ch.markers()
+    assert marker["name"] == ""
 
 
 async def test_a_failed_embed_writes_no_line_and_the_marker(world: _World) -> None:

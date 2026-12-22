@@ -385,7 +385,9 @@ the cited text covers: the first and last, or every one up to 20 with `include_t
 (or the sentence window's with `narrow_spans`), `turn_count`, every speaker among them
 in the order they first speak (`speakers`) and where the first starts (`offset_text`).
 `tests/unit/test_discussion_reach.py` walks the op registry and fails when an op serves
-a chunk without the field.
+a chunk without the field. A hit's `alternates` carry none: each names, by its address,
+a passage folded into the hit and serves no text, and the hit's own `discussion` places
+the text it serves.
 
 A cited text is placed by where it stands in its document's text:
 

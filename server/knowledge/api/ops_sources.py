@@ -97,13 +97,6 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
     return tuple(named)
 
 
-def _add_person_fields(input: KnowledgeSourceAddInput) -> tuple[str, ...]:
-    # A person's statement (an audience attestation) is theirs to give; a dry run stores none.
-    if input.dry_run:
-        return ()
-    return tuple(sorted(k for k in sent_options(input.kind_options) if k in kinds.PERSON_ONLY))
-
-
 def _remove_person_fields(input: KnowledgeSourceRemoveInput) -> tuple[str, ...]:
     # Removing every copy for good cannot be undone; a removal that keeps them can be.
     return ("delete_documents",) if input.delete_documents else ()
@@ -142,7 +135,6 @@ knowledge_source_add = Operation(
     required_role=Role.WRITER,
     audit=True,
     audit_subject=source_add_audit_subject,
-    person_fields=_add_person_fields,
 )
 knowledge_source_update = Operation(
     name="knowledge.source.update",

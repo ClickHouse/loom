@@ -805,6 +805,24 @@ def _register_scan_pool_gauges(meter: Any) -> None:
     )
 
 
+def _register_rerank_gauges(meter: Any) -> None:
+    """The skip share of a rerank endpoint's calls above which the LoomRerankSkipping
+    alert fires: the setting in force, so the alert follows a live change."""
+
+    def _share_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        return [Observation(float(_settings.knowledge_search_rerank_skip_incident_share))]
+
+    meter.create_observable_gauge(
+        name="loom.rerank.skip_incident_share",
+        callbacks=[_share_cb],
+        description="Share of a rerank endpoint's calls over 15 minutes that may time out or "
+        "fail before LoomRerankSkipping fires (LOOM_KNOWLEDGE_SEARCH_RERANK_SKIP_INCIDENT_SHARE)",
+        unit="1",
+    )
+
+
 def _register_read_batch_gauges(meter: Any) -> None:
     """The rows waiting in the process's read batch and the wait of the oldest, by table:
     process memory only, read from each `add_queue_reader` reader."""
@@ -1788,6 +1806,7 @@ def register_state_gauges(
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
         _register_read_batch_gauges(meter)
+        _register_rerank_gauges(meter)
         _register_store_gauges(meter, reading)
         meter.create_observable_gauge(
             name="loom.audit.verify_lag_seconds",

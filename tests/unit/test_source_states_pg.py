@@ -332,8 +332,12 @@ _HANDED = {
     ("app.sources", "_update_state"),
     # A slack source's own state, which each caller reads through `state_of`.
     ("app.slack_sources", "write_own"),
+    # A revision turn's commit, on the state `_commit` read through `current`.
+    ("app.source_worker_turns", "_revision_commit"),
 }
 _READ_MODIFY_WRITE = {
+    ("app.assigned_sources", "_approve"),
+    ("app.rolling_sweep", "_write_state"),
     ("app.source_sync", "_write_state"),
     ("app.source_sync", "_write_mined"),
     ("app.sources", "request_full_turn"),

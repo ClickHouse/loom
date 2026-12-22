@@ -64,6 +64,7 @@ from server.core import admission, pg, shielded, write_deadline
 from server.core.errors import (
     BackendUnavailableError,
     GrantBusyError,
+    LoomServerError,
     OrgNotFoundError,
     OrgSuspendedError,
 )
@@ -188,20 +189,19 @@ async def form_body(request: Request) -> dict[str, str]:
 
 def authorization_server_metadata(issuer: str) -> dict[str, Any]:
     """Authorization-server metadata — what the client needs to drive the flow.
-    The authorize and registration endpoints exist only with MCP connect on."""
+    The authorize and registration endpoints exist only with MCP connect on; the
+    `authorization_code` grant also with delegation on, whose bots redeem a code."""
     from server.auth.device import DEVICE_GRANT
 
+    grants = [DEVICE_GRANT, "refresh_token", "client_credentials", machines.TOKEN_EXCHANGE]
+    if settings.oauth_enabled or settings.auth_delegation_enabled:
+        grants.insert(0, "authorization_code")
     meta: dict[str, Any] = {
         "issuer": issuer,
         "token_endpoint": f"{issuer}/oauth/token",
         "device_authorization_endpoint": f"{issuer}/oauth/device_authorization",
         "revocation_endpoint": f"{issuer}/oauth/revoke",
-        "grant_types_supported": [
-            DEVICE_GRANT,
-            "refresh_token",
-            "client_credentials",
-            machines.TOKEN_EXCHANGE,
-        ],
+        "grant_types_supported": grants,
         "response_types_supported": [],  # required by RFC 8414; "code" with MCP connect
         "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
         "token_endpoint_auth_signing_alg_values_supported": sorted(machines.KEY_ALGORITHMS),
@@ -213,7 +213,6 @@ def authorization_server_metadata(issuer: str) -> dict[str, Any]:
             "authorization_endpoint": f"{issuer}/oauth/authorize",
             "registration_endpoint": f"{issuer}/oauth/register",
             "response_types_supported": ["code"],
-            "grant_types_supported": ["authorization_code", *meta["grant_types_supported"]],
             "code_challenge_methods_supported": ["S256"],
             "authorization_response_iss_parameter_supported": True,
         }
@@ -309,7 +308,7 @@ async def prm_metadata(request: Request) -> JSONResponse:
     return JSONResponse(protected_resource_metadata(issuer(request), resource))
 
 
-_MAX_REDIRECT_URIS = 10
+MAX_REDIRECT_URIS = 10
 _MAX_URI_CHARS = 2048
 # Schemes a browser would execute or read locally instead of handing a code
 # to a client.
@@ -317,10 +316,19 @@ _BAD_SCHEMES = frozenset({"javascript", "data", "file", "vbscript", "blob", "abo
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
-def _destination(redirect_uri: str) -> str:
+def destination(redirect_uri: str) -> str:
     """Where an authorization goes, as a consent page names it: the host, or
     the app scheme of a native client."""
     return urlsplit(redirect_uri).netloc or redirect_uri.split(":", 1)[0]
+
+
+def with_query(redirect_uri: str, params: dict[str, str], state: str) -> str:
+    """`redirect_uri` with `params` and the client's `state`, when it sent one, added to
+    its query."""
+    if state:
+        params = {**params, "state": state}
+    sep = "&" if "?" in redirect_uri else "?"
+    return f"{redirect_uri}{sep}{urlencode(params)}"
 
 
 def back_to_client(
@@ -329,11 +337,8 @@ def back_to_client(
     """Send the browser back to the MCP client with `params`, its state and `iss`: the
     issuer this host's discovery names, on a code and on an error alike (RFC 9207), so a
     client talking to several servers can tell which one answered."""
-    if state:
-        params = {**params, "state": state}
-    query = urlencode({**params, "iss": iss})
-    sep = "&" if "?" in redirect_uri else "?"
-    return RedirectResponse(url=f"{redirect_uri}{sep}{query}", status_code=302)
+    url = with_query(redirect_uri, {**params, "iss": iss}, state)
+    return RedirectResponse(url=url, status_code=302)
 
 
 def valid_redirect_uri(uri: str) -> bool:
@@ -389,7 +394,7 @@ async def register(request: Request) -> JSONResponse:
     redirect_uris = body.get("redirect_uris") if isinstance(body, dict) else None
     if (
         not isinstance(redirect_uris, list)
-        or not 0 < len(redirect_uris) <= _MAX_REDIRECT_URIS
+        or not 0 < len(redirect_uris) <= MAX_REDIRECT_URIS
         or not all(isinstance(u, str) and valid_redirect_uri(u) for u in redirect_uris)
     ):
         raise OAuthError(
@@ -470,7 +475,7 @@ async def authorize_form(
     client_name = html.escape(client["client_name"])
     # Dynamic registration lets anyone name a client anything, so the page
     # also says where the authorization goes — the part a phisher cannot fake.
-    destination = html.escape(_destination(redirect_uri))
+    sent_to = html.escape(destination(redirect_uri))
     # Carry the OAuth params through the consent POST as hidden fields.
     hidden = "".join(
         f'<input type="hidden" name="{html.escape(k)}" value="{html.escape(v)}">'
@@ -488,7 +493,7 @@ async def authorize_form(
         "Connect Loom",
         f"""<h2>Connect <b>{client_name}</b> to Loom</h2>
 <p>Sign in to authorize this client to access your memories.
-After you sign in, Loom sends the authorization to <b>{destination}</b>.</p>
+After you sign in, Loom sends the authorization to <b>{sent_to}</b>.</p>
 <form method="post" action="/oauth/authorize">{hidden}{org_field()}
 <input name="identifier" placeholder="email or namespace"
        autocomplete="username" required>
@@ -719,11 +724,11 @@ async def start_oidc_login(
 
 def refreshes(kind: str, data: dict[str, str]) -> bool:
     """Whether a sign-in of `kind` keeps an IdP refresh token: a dashboard's, an owner
-    claim's and an alias proof's never refresh; a hand-off's round trip asks as its org
-    host's sign-in does."""
+    claim's, an alias proof's and a delegation approval's never refresh; a hand-off's round
+    trip asks as its org host's sign-in does."""
     if kind == "org_host":
         return data.get("offline") == "1"
-    return kind not in ("dashboard", "org_claim", "alias_confirm")
+    return kind not in ("dashboard", "org_claim", "alias_confirm", "delegation")
 
 
 _refused_logged_at: dict[str, float] = {}
@@ -855,6 +860,10 @@ def restart_url(pending: dict[str, Any]) -> str:
         from server.auth import alias_proof
 
         return alias_proof.PLACE  # where the person presses Confirm again
+    if pending["kind"] == "delegation":  # the bot's link, opened again
+        from server.auth import consent
+
+        return f"{consent.PAGE_PATH}?" + urlencode({"state": pending["link"]})
     if pending["kind"] == "org_host":  # the org host's cookie still holds its binder
         keys = ("org", "b", "offline", *(("p",) if pending.get("p") else ()))
         return "/oauth/platform?" + urlencode({k: pending[k] for k in keys})
@@ -1023,7 +1032,7 @@ async def _finish_oidc_login(request: Request) -> Response:
     connection = None
     if org_connections.Via.from_pending(pending).connection_id:
         # Changed, disabled or gone since the start: its code is exchanged nowhere.
-        connection = await _pending_connection(pending)
+        connection = await pending_connection(pending)
         if connection is None:
             return expired_sign_in()
     provider = connection.provider() if connection else oidc.env()
@@ -1146,7 +1155,7 @@ async def no_account(
     return denied_page(f"{reason}; ask your Loom operator for access")
 
 
-async def _pending_connection(pending: dict[str, Any]) -> org_connections.Connection | None:
+async def pending_connection(pending: dict[str, Any]) -> org_connections.Connection | None:
     """The org connection a sign-in in flight started at, while it serves at the version
     it had then; None once it changed, was disabled or is gone."""
     via = org_connections.Via.from_pending(pending)
@@ -1298,6 +1307,11 @@ async def _signed_in_as(
         return await _dashboard_signed_in(
             identity, pending, verified_email=email, upstream=upstream
         )
+    if pending["kind"] == "delegation":
+        from server.auth import delegation_page
+
+        await revoke_at(pending, upstream)  # the approval keeps no IdP token
+        return await delegation_page.consent_page(pending, identity, email)
     return await _connect_consent(pending, identity, upstream, verified_email=email)
 
 
@@ -1470,7 +1484,7 @@ async def _link_proven(
 
     subject, org, namespaces, _ = proven
     via = org_connections.Via.from_pending(sign_in)
-    if via.connection_id and await _pending_connection(sign_in) is None:
+    if via.connection_id and await pending_connection(sign_in) is None:
         # Changed since the callback: nothing is linked through it.
         await revoke_at(sign_in, upstream)
         return expired_sign_in()
@@ -1518,7 +1532,7 @@ async def _declined_password_account(
 
     connection = None
     if org_connections.Via.from_pending(sign_in).connection_id:
-        connection = await _pending_connection(sign_in)
+        connection = await pending_connection(sign_in)
         if connection is None:  # changed since the callback: nothing is made through it
             await revoke_at(sign_in, upstream)
             return expired_sign_in()
@@ -1591,13 +1605,13 @@ async def _connect_consent(
         await revoke_at(pending, upstream_refresh)
         return sign_in_unavailable(restart_url(pending))
     subject, org = identity[0], identity[1]
-    destination = _destination(pending["redirect_uri"])
+    sent_to = destination(pending["redirect_uri"])
     return html_page(
         "Connect Loom",
         f"""<h2>Connect <b>{html.escape(client["client_name"])}</b> to Loom?</h2>
 <p>Signed in as <b>{html.escape(subject)}</b> ({html.escape(org)}).</p>
 <p>Approving lets this client read and write your memories. Loom sends the
-authorization to <b>{html.escape(destination)}</b>.</p>
+authorization to <b>{html.escape(sent_to)}</b>.</p>
 <form method="post" action="/oauth/authorize/approve">
 <input type="hidden" name="ticket" value="{ticket}">
 <button type="submit" name="decision" value="approve">Approve</button>
@@ -1639,7 +1653,7 @@ async def _decide_connect(f: dict[str, str], *, iss: str) -> Response:
     approved = f.get("decision") == "approve"
     sign_in = pending.get("sign_in", {})
     via = org_connections.Via.from_pending(sign_in)
-    if approved and via.connection_id and await _pending_connection(sign_in) is None:
+    if approved and via.connection_id and await pending_connection(sign_in) is None:
         # Changed since the callback: nothing is minted through it.
         if await store.take_pending(ticket) is not None:
             await revoke_at(sign_in, unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]))
@@ -1856,7 +1870,7 @@ async def issue_tokens(
     return body
 
 
-def _setting_cap(field: str) -> int:
+def setting_cap(field: str) -> int:
     """A setting's upper bound (its `le=`), whatever a deployment sets it to."""
     metadata = Settings.model_fields[field].metadata
     return int(next(m.le for m in metadata if hasattr(m, "le")))
@@ -1876,8 +1890,8 @@ def _session_row_s() -> int:
     minted, at the setting caps so no setting changed during a roll shortens it."""
     from server.auth.revocation import CLOCK_SKEW_S
 
-    access_ttl = _setting_cap("oauth_access_token_ttl_seconds")
-    leeway = _setting_cap("jwt_leeway_seconds")
+    access_ttl = setting_cap("oauth_access_token_ttl_seconds")
+    leeway = setting_cap("jwt_leeway_seconds")
     # CLOCK_SKEW_S: between the replicas that mint and verify.
     return access_ttl + leeway + CLOCK_SKEW_S + _late_issue_s()
 
@@ -2426,17 +2440,23 @@ def _refused(e: machines.Refused) -> OAuthError:
     return OAuthError(e.error, status, description=e.description)
 
 
-async def _client_credentials_grant(f: dict[str, str], audiences: list[str]) -> dict[str, Any]:
-    """Exchange a bot's key proof for a token within its lifetime limit."""
+def _client_assertion(f: dict[str, str]) -> str:
+    """The form's `private_key_jwt` client assertion; invalid_client without one."""
     assertion = f.get("client_assertion", "")
     if f.get("client_assertion_type") != machines.ASSERTION_TYPE or not assertion:
         raise OAuthError(
             "invalid_client", 401, description="send a private_key_jwt client assertion"
         )
-    since = int(time.time())  # before the bot is read: see _machine_tokens
+    return assertion
+
+
+async def _verified_assertion(
+    assertion: str, client_id: str, audiences: list[str]
+) -> machines.Machine:
+    """The bot a key's client assertion proves, made for one of `audiences`, its `jti`
+    spent once; invalid_client otherwise."""
     try:
-        asked = machines.asked_lifetime(f.get("expires_in"))  # before its assertion is spent
-        m, proof = await machines.verify_assertion(assertion, f.get("client_id", ""), audiences)
+        m, proof = await machines.verify_assertion(assertion, client_id, audiences)
     except machines.Refused as e:
         raise _refused(e) from None
     if not await store.use_once(
@@ -2445,8 +2465,92 @@ async def _client_credentials_grant(f: dict[str, str], audiences: list[str]) -> 
         raise OAuthError(
             "invalid_client", 401, description="this client assertion was used already"
         )
+    return m
+
+
+async def _client_credentials_grant(f: dict[str, str], audiences: list[str]) -> dict[str, Any]:
+    """Exchange a bot's key proof for a token within its lifetime limit."""
+    assertion = _client_assertion(f)
+    since = int(time.time())  # before the bot is read: see _machine_tokens
+    try:
+        asked = machines.asked_lifetime(f.get("expires_in"))  # before its assertion is spent
+    except machines.Refused as e:
+        raise _refused(e) from None
+    m = await _verified_assertion(assertion, f.get("client_id", ""), audiences)
     ttl = machines.token_lifetime(m, asked)
     return await _machine_tokens(m, since, since + ttl, {"by": "key"})
+
+
+async def _delegation_admitted() -> None:
+    """Refuse a delegation grant before anything is read or spent: 503 with a 30-second
+    retry until every live process checks delegation tokens, and `unauthorized_client`
+    while delegation is turned off. Neither is counted in `loom.auth.delegation`: no key
+    is proved yet, so any caller could raise the count."""
+    from server.auth import consent
+
+    if not await machines.fleet_at_cached(consent.DELEGATION_MIGRATION):
+        raise OAuthError(
+            "temporarily_unavailable",
+            503,
+            description="delegation tokens wait until every replica can check them",
+            headers={"Retry-After": "30"},
+        )
+    if not settings.auth_delegation_enabled:
+        raise OAuthError(
+            "unauthorized_client", description="delegation is turned off in this deployment"
+        )
+
+
+async def _delegation_code_grant(f: dict[str, str], audiences: list[str]) -> dict[str, Any]:
+    """A consented bot redeems the code a person's approval sent it, proving its key, for
+    an access token that reads as the person and a refresh grant (`consent.redeem_code`)."""
+    from server.auth import consent
+
+    assertion = _client_assertion(f)
+    since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
+    await _delegation_admitted()
+    m = await _verified_assertion(assertion, f.get("client_id", ""), audiences)
+    try:
+        return await consent.redeem_code(
+            m,
+            code=f.get("code", ""),
+            redirect_uri=f.get("redirect_uri", ""),
+            code_verifier=f.get("code_verifier", ""),
+            since=since,
+        )
+    except machines.Refused as e:
+        raise _refused(e) from None
+    except LoomServerError:  # any failed read, a 504 too: an OAuth client reads `error` only
+        raise _unavailable() from None
+
+
+async def _delegation_exchange_grant(f: dict[str, str], audiences: list[str]) -> dict[str, Any]:
+    """A consented bot exchanges its refresh grant (`subject_token`), with a proof of its
+    key as `actor_token`, for an access token that reads as the person
+    (`consent.exchange`)."""
+    from server.auth import consent
+
+    if (
+        f.get("actor_token_type") != machines.JWT_TOKEN_TYPE
+        or f.get("subject_token_type") != machines.REFRESH_TOKEN_TYPE
+        or not f.get("subject_token")
+    ):
+        raise OAuthError(
+            "invalid_request",
+            description="send the bot's client assertion as actor_token (a jwt) and its "
+            "refresh grant as subject_token (a refresh_token)",
+        )
+    since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
+    await _delegation_admitted()
+    m = await _verified_assertion(f["actor_token"], f.get("client_id", ""), audiences)
+    # Counted against the bot's exchange limit once its key is proved, as a workload's is.
+    await _admit_exchange(m["name"], "")
+    try:
+        return await consent.exchange(m, f["subject_token"], since=since)
+    except machines.Refused as e:
+        raise _refused(e) from None
+    except LoomServerError:  # any failed read, a 504 too: an OAuth client reads `error` only
+        raise _unavailable() from None
 
 
 async def _token_exchange_grant(f: dict[str, str]) -> dict[str, Any]:
@@ -2480,7 +2584,7 @@ async def _token_exchange_grant(f: dict[str, str]) -> dict[str, Any]:
     issued = await _machine_tokens(
         m, since, ends, {"by": "workload", "workload_sub": str(proof["sub"])}, agent, own
     )
-    return {**issued, "issued_token_type": "urn:ietf:params:oauth:token-type:access_token"}
+    return {**issued, "issued_token_type": machines.ACCESS_TOKEN_TYPE}
 
 
 # Seconds both exchange limits count over (LOOM_WORKLOAD_EXCHANGES_PER_*).
@@ -2611,12 +2715,24 @@ async def token(request: Request) -> JSONResponse:
     f = await form_body(request)
     grant_type = f.get("grant_type", "")
     iss = issuer(request)
-    grants = {
-        "authorization_code": _authorization_code_grant,
+    # What a bot's key assertion is made for, so one made for another endpoint is refused.
+    audiences = [f"{iss}/oauth/token", iss]
+    grants: dict[str, Callable[[dict[str, str]], Coroutine[Any, Any, dict[str, Any]]]] = {
+        # A bot proving its key redeems a person's delegation code.
+        "authorization_code": lambda f: (
+            _delegation_code_grant(f, audiences)
+            if f.get("client_assertion") or f.get("client_assertion_type")
+            else _authorization_code_grant(f)
+        ),
         "refresh_token": _refresh_token_grant,
         device.DEVICE_GRANT: device.device_code_grant,
-        "client_credentials": lambda f: _client_credentials_grant(f, [f"{iss}/oauth/token", iss]),
-        machines.TOKEN_EXCHANGE: _token_exchange_grant,
+        "client_credentials": lambda f: _client_credentials_grant(f, audiences),
+        # With an actor token, a consented bot exchanges its refresh grant.
+        machines.TOKEN_EXCHANGE: lambda f: (
+            _delegation_exchange_grant(f, audiences)
+            if f.get("actor_token")
+            else _token_exchange_grant(f)
+        ),
     }
     if grant_type not in grants:
         raise OAuthError("unsupported_grant_type")
@@ -2755,7 +2871,7 @@ def _busy_response(request: Request, exc: Exception) -> JSONResponse:
 def attach(app: Any) -> None:
     """Mount sign-in wherever there is something to sign in to, and MCP
     connect (dynamic client registration, an opt-in surface) only when enabled."""
-    from server.auth import alias_proof, device, oidc, platform_signin
+    from server.auth import alias_proof, delegation_page, device, oidc, platform_signin
 
     if settings.auth_actually_required() or settings.oauth_enabled:
         oidc.validate_config()  # fail fast if provider=oidc but IdP config missing
@@ -2764,6 +2880,7 @@ def attach(app: Any) -> None:
         app.include_router(router)
         app.include_router(platform_signin.router)
         app.include_router(alias_proof.router)
+        app.include_router(delegation_page.router)
         app.include_router(device.router)
     if settings.oauth_enabled:
         app.include_router(connect_router)
