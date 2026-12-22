@@ -13714,9 +13714,11 @@ in ClickHouse as before.
      that serves a call. After an answer that names a field in `ignored_args`, it reads
      the row again and sends a fresh update under a new key, with `char_limit` again where
      the row has a cap to keep, and repeats that until a replica of N serves it. Each
-     update a build serves writes a version, on either op. After a rollback N-1 ignores
-     the fields again; versions N wrote keep their span and read as any version with that
-     span. `tests/unit/test_update_validity.py`,
+     update a build serves writes a version, on either op. N's search document takes the
+     version row's expiry, so `revive` clears both; N-1's keeps the row's earlier expiry,
+     so a memory N-1 revives stays out of search until a later update N serves. After a
+     rollback N-1 ignores the fields again; versions N wrote keep their span and read as
+     any version with that span. `tests/unit/test_update_validity.py`,
      `tests/unit/test_memory_update_by_key.py`,
      `tests/unit/test_memory_update_conflict.py` and
      `tests/integration/test_substitution_valid_time.py` check N's side; the mixed-version
