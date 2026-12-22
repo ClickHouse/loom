@@ -401,6 +401,21 @@ def pg_namespaces(
     return f"({condition})"
 
 
+def pg_key(
+    scope: LabelScope, args: list[Any], *, column: str = "namespace", alias: str = ""
+) -> str:
+    """`key_sql` for Postgres, each value appended to `args` and named by its `$n`: the
+    namespace names alone, for a read that judges each head it fetched by its label fields
+    (`admits`)."""
+    col, _ = _column(column, alias)
+    if scope.targets is None:
+        args.append(naming.RESERVED_NAME_PATTERN)
+        return f"{col} !~ ${len(args)}::text"
+    shadows = [shadow for shadow, _ in _readable_shadows(scope, scope.targets)]
+    args.append([*scope.targets, *shadows])
+    return f"{col} = ANY(${len(args)}::text[])"
+
+
 def admits(row: Mapping[str, Any] | Any, scope: LabelScope) -> bool:
     """Whether `scope`'s condition keeps `row`, one row already fetched (a mapping, or an
     object with the columns as attributes): its namespace is a target (for an org-wide

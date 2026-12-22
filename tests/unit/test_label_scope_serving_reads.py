@@ -34,6 +34,7 @@ from server.memory.store import (
     pg_working_memory,
     record_query,
     session_briefs,
+    upstream_reads,
 )
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -273,23 +274,31 @@ async def test_a_postgres_record_head_whose_writer_row_is_hidden_is_left_out(
     assert not any("NOT EXISTS" in sql or "reach_removed" in sql for sql, _ in sent)
 
 
-async def test_the_postgres_heads_the_upstream_ladder_is_checked_against_take_the_condition(
+async def test_the_postgres_heads_the_upstream_ladder_is_checked_against_judge_each_head(
     hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The ladder lists no version of an identity whose head the scope hides. Fails when the
-    Postgres heads it is checked against keep that head, which reads the identity as
-    lagging for good, or keep a namespace term of their own."""
+    """The heads are read by the names alone, with their label fields. Fails when a head the
+    scope hides is dropped rather than named as hidden, which lets an older version of its
+    identity the history holds stand for the key, or when the read keeps a namespace term
+    of its own."""
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         sent.append((sql, args))
-        return []
+        return [
+            {"namespace": NS, "agent": agent, "user_id": "-", "session_id": "-"}
+            | {"memory_key": "k", "memory_id": agent, "version": 2, "reach_removed": removed}
+            for agent, removed in (("hidden", [ENTRY]), ("shown", None))
+        ]
 
+    monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
-    await pg_memory.head_versions_at_keys(ORG, NS, ["k"], scope=WHOLE_NAMESPACE)
+    heads, hidden = await upstream_reads.pg_head_versions(ORG, NS, ["k"], scope=WHOLE_NAMESPACE)
+    assert heads == {("shown", "-", "-", "k"): ("shown", 2)}
+    assert hidden == {("hidden", "-", "-", "k")}
     ((sql, args),) = sent
-    assert "(row->'reach_removed') ?|" in sql and [ENTRY] in args
-    assert "namespace = $2" not in sql and hiding == [(ORG, (NS,))]
+    assert "namespace = ANY($3::text[])" in sql and args[2] == [NS]
+    assert "reach_removed" in sql and "?|" not in sql and hiding == [(ORG, (NS,))]
 
 
 async def test_a_record_whose_writer_row_is_hidden_reads_as_headless(

@@ -241,13 +241,25 @@ async def read_keys(
     """The versions the rule reads for `keys`: one statement, the Postgres heads beside it,
     and the keys of moved rows."""
     keys = sorted(set(keys))
-    (versions, cut), heads = await asyncio.gather(
-        upstream_reads.ladder_versions(org, namespace, keys, scope=scope),
-        upstream_reads.pg_head_versions(org, namespace, keys, scope=scope),
-    )
-    read = KeysRead(versions, cut, heads)
+    read = await _read_ladder(org, namespace, keys, keys, scope)
     await _read_moves(org, namespace, read, scope)
     return read
+
+
+async def _read_ladder(
+    org: str, namespace: str, keys: list[str], head_keys: list[str], scope: ReadFilters
+) -> KeysRead:
+    """The ladder of `keys` and the Postgres heads of `head_keys`. An identity whose head
+    the label scope hides reads as cut with no version, as the ladder reads one whose
+    hidden head the history holds: a version the history holds below it would otherwise
+    stand for the key."""
+    (versions, cut), (heads, hidden) = await asyncio.gather(
+        upstream_reads.ladder_versions(org, namespace, keys, scope=scope),
+        upstream_reads.pg_head_versions(org, namespace, head_keys, scope=scope),
+    )
+    for key in {key_id[3] for key_id in hidden} & versions.keys():
+        versions[key] = [v for v in versions[key] if v.identity not in hidden]
+    return KeysRead(versions, cut | hidden, heads)
 
 
 async def _namespace_notes(
@@ -404,13 +416,10 @@ async def _read_moves(org: str, namespace: str, read: KeysRead, scope: ReadFilte
         came -= versions.keys()
         if not went and not came:
             return
-        (more, cut), heads = await asyncio.gather(
-            upstream_reads.ladder_versions(org, namespace, sorted(came | went), scope=scope),
-            upstream_reads.pg_head_versions(org, namespace, sorted(went), scope=scope),
-        )
-        versions.update(more)
-        read.cut.update(cut)
-        read.heads.update(heads)
+        more = await _read_ladder(org, namespace, sorted(came | went), sorted(went), scope)
+        versions.update(more.versions)
+        read.cut.update(more.cut)
+        read.heads.update(more.heads)
 
 
 def _rows(versions: Mapping[str, list[Version]]) -> list[list[Version]]:
