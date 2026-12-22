@@ -13481,6 +13481,13 @@ pub struct AssistantCitation {
     pub doc_sets: Vec<CitationDocSet>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantNotChecked {
+    pub op: String,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum AssistantCompletionCostStatus {
@@ -13558,6 +13565,10 @@ pub struct AssistantAskOutput {
     pub searched: Vec<String>,
     #[serde(default = "default_assistant_ask_output_coverage")]
     pub coverage: Option<Coverage>,
+    #[serde(default = "default_assistant_ask_output_wrapped_up")]
+    pub wrapped_up: bool,
+    #[serde(default = "default_assistant_ask_output_not_checked")]
+    pub not_checked: Vec<AssistantNotChecked>,
     #[serde(default = "default_assistant_ask_output_completion")]
     pub completion: Option<AssistantCompletion>,
 }
@@ -63668,6 +63679,24 @@ pub struct KnowledgeSourceExclusion {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct KnowledgeSourceTeam {
+    pub id: String,
+    #[serde(default = "default_knowledge_source_team_key")]
+    pub key: String,
+    #[serde(default = "default_knowledge_source_team_name")]
+    pub name: String,
+    #[serde(default = "default_knowledge_source_team_status")]
+    pub status: String,
+    #[serde(default = "default_knowledge_source_team_private")]
+    pub private: bool,
+    #[serde(default = "default_knowledge_source_team_withheld")]
+    pub withheld: Option<Integer>,
+    #[serde(default = "default_knowledge_source_team_documents")]
+    pub documents: Option<Integer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceFollow {
     #[serde(default = "default_knowledge_source_follow_include")]
     pub include: Vec<String>,
@@ -63939,6 +63968,10 @@ pub struct KnowledgeSourceInspectOutput {
     pub exclusions: Vec<KnowledgeSourceExclusion>,
     #[serde(default = "default_knowledge_source_inspect_output_channels")]
     pub channels: Vec<KnowledgeSourceChannel>,
+    #[serde(default = "default_knowledge_source_inspect_output_teams")]
+    pub teams: Vec<KnowledgeSourceTeam>,
+    #[serde(default = "default_knowledge_source_inspect_output_teams_total")]
+    pub teams_total: Integer,
     #[serde(default = "default_knowledge_source_inspect_output_backfill_days")]
     pub backfill_days: Option<Integer>,
     #[serde(default = "default_knowledge_source_inspect_output_read_floor_days")]
@@ -64208,6 +64241,10 @@ pub struct KnowledgeSourceEntry {
     pub excluded: Integer,
     #[serde(default = "default_knowledge_source_entry_channels")]
     pub channels: Vec<KnowledgeSourceChannel>,
+    #[serde(default = "default_knowledge_source_entry_teams")]
+    pub teams: Vec<KnowledgeSourceTeam>,
+    #[serde(default = "default_knowledge_source_entry_teams_total")]
+    pub teams_total: Integer,
     #[serde(default = "default_knowledge_source_entry_backfill_days")]
     pub backfill_days: Option<Integer>,
     #[serde(default = "default_knowledge_source_entry_read_floor_days")]
@@ -136006,6 +136043,12 @@ fn default_assistant_ask_output_searched() -> Vec<String> {
 fn default_assistant_ask_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_assistant_ask_output_wrapped_up() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_assistant_ask_output_not_checked() -> Vec<AssistantNotChecked> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_assistant_usage_reasoning() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -144182,6 +144225,30 @@ fn default_knowledge_source_inspect_output_exclusions() -> Vec<KnowledgeSourceEx
 fn default_knowledge_source_inspect_output_channels() -> Vec<KnowledgeSourceChannel> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_source_team_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_team_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_team_status() -> String {
+    serde_json::from_str("\"ok\"").expect("schema default")
+}
+fn default_knowledge_source_team_private() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_team_withheld() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_team_documents() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_teams() -> Vec<KnowledgeSourceTeam> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_teams_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_backfill_days() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -144502,6 +144569,12 @@ fn default_knowledge_source_entry_excluded() -> Integer {
 }
 fn default_knowledge_source_entry_channels() -> Vec<KnowledgeSourceChannel> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_entry_teams() -> Vec<KnowledgeSourceTeam> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_entry_teams_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_source_entry_backfill_days() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")

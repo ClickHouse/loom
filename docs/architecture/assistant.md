@@ -84,10 +84,10 @@ in both stores, and the org, namespace and user erasure steps delete it with eve
 idempotency row of the org; an erased marker lets a retry run.
 
 A stream may open with `{"mirrored": true}`, then interleaves `loom.step` (live answers
-only), `loom.context`, `loom.tool`, `loom.model` and the text's chunks, then sends
-`loom.text_done`, `loom.citations`, `loom.done` ([how an answer ran](#how-an-answer-ran))
-and `[DONE]`; an `error` event can end it at any point. The Python, TypeScript, Rust and
-Go SDKs skip a `loom.*` event they do not know.
+only), `loom.context`, `loom.tool`, `loom.wrap_up` ([wrap-up](#wrap-up)), `loom.model` and
+the text's chunks, then sends `loom.text_done`, `loom.citations`, `loom.done`
+([how an answer ran](#how-an-answer-ran)) and `[DONE]`; an `error` event can end it at any
+point. The Python, TypeScript, Rust and Go SDKs skip a `loom.*` event they do not know.
 `tests/unit/test_assistant_contract.py` pins the wire shape of the op and the chat
 route in [`tests/unit/snapshots/assistant_contract.json`](../../tests/unit/snapshots/assistant_contract.json):
 the op's input and output schemas, the request fields and headers the route reads, the
@@ -306,7 +306,8 @@ server accepted, never from the answer's text:
   `date` without a window compares nothing and is not named. A list's values are named
   once each, in sorted order. An answer that searched source `a` and then every source
   reports `["a", "all sources"]`. A search's source filter matches the caller's readable
-  sources by name and refuses any other as `unknown_source`, which ends the answer, so a
+  sources by name and refuses any other as `unknown_source`, a refusal the model reads
+  with the readable sources nearest the name. A refused search leaves no receipt, so a
   source the caller cannot read is never named. A page of a search's hits (a `page` that
   is not blank) runs no search and resolves no source, so it adds no entry, whatever
   filters it carries.
@@ -376,30 +377,30 @@ An answer whose checks passed sends `loom.done` after `loom.citations` and befor
 `[DONE]`, and `assistant.ask` and the whole chat response carry the same object as
 `completion` (`server/assistant/app/completion.py`):
 
-| Field                           | Meaning                                                                                                                                                                               |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cost_usd`, `cost_status`       | what the answer cost, and how sure that is: `reported`, `estimated` or `unknown`; `cost_usd` is null when unknown                                                                     |
-| `duration_ms`                   | from the answer's start, once its slot was taken, to its end                                                                                                                          |
-| `queue_ms`                      | from the request's arrival to the answer's start                                                                                                                                      |
-| `usage`                         | over its model turns: `input` read uncached, `output`, `cache_read`, `cache_write`, and `reasoning`, null unless every turn reported a count                                          |
-| `steps`, `tool_calls`           | its model turns, and its tool calls, host context included                                                                                                                            |
-| `run_id`, `model`, `request_id` | the answer's run, the model it answered with, and the request's id                                                                                                                    |
-| `turn_key_checked`              | with a [turn key](#turn-keys), whether its claim ran: false when the claim store could not answer and the answer ran unchecked; null without a key                                    |
-| `outcome`                       | `ok`, `ok_unsupported` when what it read does not back it, or `no_answer` when it claims nothing; the type also names `ok_partial` and `needs_choice`, which this build does not send |
+| Field                           | Meaning                                                                                                                                                                                                                                |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cost_usd`, `cost_status`       | what the answer cost, and how sure that is: `reported`, `estimated` or `unknown`; `cost_usd` is null when unknown                                                                                                                      |
+| `duration_ms`                   | from the answer's start, once its slot was taken, to its end                                                                                                                                                                           |
+| `queue_ms`                      | from the request's arrival to the answer's start                                                                                                                                                                                       |
+| `usage`                         | over its model turns: `input` read uncached, `output`, `cache_read`, `cache_write`, and `reasoning`, null unless every turn reported a count                                                                                           |
+| `steps`, `tool_calls`           | its model turns, and the tool calls its tool budget counted, host context and calls refused as the model can correct included; a repeat and a call refused after the wrap-up are not counted                                           |
+| `run_id`, `model`, `request_id` | the answer's run, the model it answered with, and the request's id                                                                                                                                                                     |
+| `turn_key_checked`              | with a [turn key](#turn-keys), whether its claim ran: false when the claim store could not answer and the answer ran unchecked; null without a key                                                                                     |
+| `outcome`                       | `ok`, `ok_partial` when it [wrapped up](#wrap-up) before a hard budget, `ok_unsupported` when what it read does not back it, or `no_answer` when it claims nothing; the type also names `needs_choice`, which this build does not send |
 
-The cost is the answer's model turns priced from their reported usage, plus its tool
-calls' costs as their receipts observed them, plus every estimate: the reservation of a
-tool send that reported no usage. A model turn that reports no usage fails its answer, so
-no completion holds one. Its status is `estimated` when an estimate is in it and
-`reported` when none is. It is `unknown`, with `cost_usd` null, when the sum is not
-finite: an unknown cost is never 0. A route with no verified price completes no answer:
-each model turn checks the price first, so its first turn fails with `model_failed`. The
-route and its model are fixed when the answer starts, so a live change of
-`assistant_model` applies from the next answer and the completion names the model that
-answered. The price reference is read at each model turn: a live change that leaves the
-running route without a verified price refuses that answer's next model turn. The cost is
-not the ceiling's figure, which counts a reported send at its reservation when that is
-larger.
+The cost is the answer's model turns priced from their reported usage, plus the cost
+each tool call it sent observed, a call refused as the model can correct included, plus
+every estimate: the reservation of a tool send that reported no usage. A model turn that
+reports no usage fails its answer, so no completion holds one. Its status is `estimated`
+when an estimate is in it and `reported` when none is. It is `unknown`, with `cost_usd`
+null, when the sum is not finite: an unknown cost is never 0. A route with no verified
+price completes no answer: each model turn checks the price first, so its first turn fails
+with `model_failed`. The route and its model are fixed when the answer starts, so a live
+change of `assistant_model` applies from the next answer and the completion names the
+model that answered. The price reference is read at each model turn: a live change that
+leaves the running route without a verified price refuses that answer's next model turn.
+The cost is not the ceiling's figure, which counts a reported send at its reservation when
+that is larger.
 `usage.cache_read` and `usage.cache_write` are the figures of the answer's ledger row's
 `out_cache_read_tokens` and `out_cache_write_tokens`. `cost.summary` by `run_id` with
 `operation: assistant.ask` reads that row alone, so its `cache_read_tokens` and
@@ -423,17 +424,18 @@ A streamed answer says what it is doing as steps: one per tool call, in call ord
 one the host takes itself when the text starts. Each step carries `op` (`""` for a host
 step), `ok`, `origin` (`host_context` for a read the host planned, `model_tool` for a call
 the model chose, `host` for the host's own step), `duration_ms`, `phase` and `label`
-(`server/assistant/domain/steps.py`). `loom.step` sends every step so far just before each
-`loom.context` and `loom.tool` event, listing that call's step, and once more just before
-the first text chunk that is not blank, with the `answering` step ("Writing the answer")
-last: a model turn that goes on to call tools may stream blank text first. `loom.citations`
-carries the same list as the last `loom.step`. A whole answer carries no steps. An
-`insights.query` step also carries `statement`, the statement the call ran as its result
-returned it (the SQL itself for a call with no document set, and none for a failed call,
-such as one the tool refused), so a person can read what a count counted; it never carries
-the result's rows, and no other step carries the field. A statement is at most the SQL's
-20,000 characters and one comment line per set, and like the rest of a step it is neither
-logged nor stored by the server.
+(`server/assistant/domain/steps.py`). `loom.step` sends every step so far just before the
+`loom.context` or `loom.tool` event of each call that was sent or refused as the model can
+correct, listing that call's step, and once more just before the first text chunk that is
+not blank, with the `answering` step ("Writing the answer") last: a model turn that goes
+on to call tools may stream blank text first. `loom.citations` carries the same list as
+the last `loom.step`. A whole answer carries no steps. An `insights.query` step also
+carries `statement`, the statement the call ran as its result returned it (the SQL itself
+for a call with no document set, and none for a failed call, such as one the tool
+refused), so a person can read what a count counted; it never carries the result's rows,
+and no other step carries the field. A statement is at most the SQL's 20,000 characters
+and one comment line per set, and like the rest of a step it is neither logged nor stored
+by the server.
 
 The phase is `searching`, `reading`, `counting`, `querying`, `charting`, `answering` or
 `wrapping_up`, and each op of the assistant's toolset has one, with fixed words for its
@@ -447,8 +449,12 @@ label. The label is one line of at most 80 characters, built only from:
 - the fixed words of each corpus a `search.query` whose `sections` leave the documents
   out searched ("Searching memories, trackers"): it reads no source, so it names none;
 - the op's fixed words ("Searching memories") for any other call, and the phase's for a
-  failed one ("A read failed"), such as a call the tool refused and answered with what to
-  do instead (a reply past its budget, an expired page).
+  failed one ("A read failed"), such as a call refused as the model can correct (a reply
+  past its budget, an expired page, an argument the op refused).
+
+A repeat and a call refused after the wrap-up were not sent, so they take no step. The
+wrap-up adds the host's own `wrapping_up` step ("Wrapping up") when the model is asked
+to finish.
 
 Names past the line end with " and N more", and a first name too long to fit alone is cut
 with "…". A label never holds the question, the model's text, a call's other arguments
@@ -464,8 +470,9 @@ button that copies it whole; the chat keeps it with the step in the browser.
 Each tool has a run id and an existing request-ledger row. Model progress records the
 logical turn, physical attempts, duration and usage status. Generations use existing
 trace spans and customer attribution. Streaming text is provisional until `[DONE]`.
-EOF, a failed tool, a malformed model frame, a provider refusal or an exhausted budget
-cannot publish a completed answer. Required private cost delivery precedes `[DONE]`.
+EOF, a tool refusal the model cannot correct, a malformed model frame, a provider refusal
+or an exhausted budget cannot publish a completed answer. Required private cost delivery
+precedes `[DONE]`.
 Source proofs retained from tools are renewed after final accounting and before the terminal
 event, including tools whose nested transport runs in another task.
 Disconnects close and join the model and tool work before final accounting.
@@ -567,8 +574,9 @@ alone. Named code
 questions use a symbol lookup;
 conceptual code questions use code search; Loom usage questions use help search;
 counts use the analysis catalog; other questions use memory and document search.
-Additional calls are adaptive, with a shared total bound and normalized query
-deduplication. The model need not select its initial context.
+Additional calls are adaptive, with a shared total bound, a [wrap-up](#wrap-up) near
+it, and [repeats](#repeats) answered with the call that already ran. The model need not
+select its initial context.
 
 The host's symbol lookup is sent with `lead: false`, `include_history: false` and
 `include_examples: false`, so the first model request does not wait for the reads of
@@ -580,21 +588,24 @@ The document search offers the model `query`, `top_k` and its filters: `sources`
 `kinds`, `tags`, `uri_prefix`, `since`, `until` and `date`. An op's row in
 `ASSISTANT_OP_INPUTS` (`server/operations/toolsets.py`) lists the inputs the model is
 offered and may send, hidden ones included; an op without a row offers the common
-inputs its schema shows. An input outside them is refused as outside the tool's schema.
+inputs its schema shows. An input outside them is outside the answer's plan: the
+answer ends with `tool_outside_plan` before the call is sent.
 The search's description tells the model to name only a source a hit's
-`synced_from.name` gave: the search refuses any other as `unknown_source`, which ends the
-answer. A repository's file names no source and no kind: its hit's `synced_from` is
+`synced_from.name` gave: the search refuses any other as `unknown_source`, a refusal the
+model reads with the readable names nearest to it, and never the name it sent. A
+repository's file names no source and no kind: its hit's `synced_from` is
 `repo:<id>` of kind `repo_file`, a name and a kind no registered source has, so a
 `sources` filter naming it is refused and a `kinds` filter naming it selects nothing.
 The description sends the model to `uri_prefix` `repo-doc:<id>:`, the start of each of
-that repository's file addresses. A search repeats an earlier one, and is refused as a
-repeat, only with the same normalized query and the same filters, a list's values in
-any order and a window's bounds in any spelling of their instants: another `top_k`, a
-filter sent empty or a `date` without a window searches the same again. A page of its
-hits serves the search whose reply named it, whatever else the call carries, so a page
-call is a repeat only of the same page, by its handle, and the page a reply's `cut.next`
-names is kept under the search that reply answered: when the page has expired, that
-search, filters and all, may run again. A blank `page` runs the search.
+that repository's file addresses. A search [repeats](#repeats) an earlier one only with
+the same normalized query, the same other arguments and the same filters, a list's
+values in any order and a window's bounds in any spelling of their instants: a filter
+sent empty or a `date` without a window searches the same again, and a larger `top_k`
+is a wider search. A page of its hits serves the search whose reply named it, whatever
+else the call carries, so a page call is a repeat only of the same page, by its handle,
+and the page a reply's `cut.next` names is kept under the search that reply answered:
+when the page has expired, that search, filters and all, may run again. A blank `page`
+runs the search.
 
 An assistant call of `namespace.tune` is sent with `max_ontology_proposals: 0` and
 `draft_entity_types: false`: five ontology drafts citing five rows each nearly fill the
@@ -612,7 +623,8 @@ array of at most one name. A call that names no kind is sent with an empty list 
 answers the totals alone, which is what the host's first call of a "what waits" question
 reads; the model lists a kind with a second call that names it. A call that names two
 kinds is refused before the handler: over MCP with `VALIDATION_FAILED`, ledgered under
-the assistant's consumer, and in the built-in chat as an input outside the tool's schema.
+the assistant's consumer, and in the built-in chat as outside the answer's plan, which
+ends it with `tool_outside_plan` before the call is sent.
 The worklist tool is offered on every question, so one the rule misses can still read it.
 The op has no citation form: a row carries a key and a version and no value, so the
 instructions have the model name it by key and version in plain words, and a memory
@@ -625,6 +637,83 @@ wait, not the curator's findings, so for an admin the instructions end the answe
 two fixed sentences: "Reports that a fact is missing, incorrect or outdated are on the
 Review queue's Reports tab. Facts reported as harmful or out of date are on the Review
 queue's Curator tab." The answer reads nothing for them.
+
+### Wrap-up
+
+Before each model turn the host projects each hard budget one step ahead
+(`server/assistant/domain/budgets.py`): the steps after this turn, the tool calls after
+one more, the tokens after this request and a whole output, the request's size against
+the context bound, the cost after the turn's reservation, and the time after a step as
+long as the longest so far. The first that crosses `assistant_wrap_up_share` of its limit
+(0.8 by default, from 0.5 to 0.95, live) asks the model once to finish: the host appends
+the user message "Answer now from the evidence you hold and say what you did not check."
+and sends `loom.wrap_up` with its `trigger`: `steps`, `tool_calls`, `tokens` (the context
+bound included), `cost` or `time`. A call that would take the tool calls past the share
+asks for it too: that call and the rest of its turn are refused unsent, and the wrap-up
+follows the turn's results.
+
+Once the answer is wrapping up, each call the model asks for is answered with
+`{"error": {"code": "WRAPPED_UP", "message": "This answer is wrapping up: answer from the
+evidence you hold."}}`, unsent and uncounted, unless it is outside the answer's plan,
+which still ends it with `tool_outside_plan`. After two turns of such calls the next turn
+is sent with tools switched off where the route has a switch (`tool_choice` `none` on the
+Anthropic and OpenAI routes, function calling mode `NONE` on Vertex); the tool list is the
+same on every turn, so the provider's cached prefix stays warm. The hard budgets still end
+an answer that does not fit, with the reasons under
+[failures and next steps](#failures-and-next-steps).
+
+An answer that wrapped up completes with `outcome` `ok_partial` unless it claims nothing,
+and carries `wrapped_up: true` and `not_checked`, the calls refused after the wrap-up in
+call order, at most 64, each as its `op` and the label its step would have had, on
+`loom.citations`, `assistant.ask` and the whole chat response. A label names only the
+catalogue sources a refused search listed, since no op checked the names the model sent.
+Ask AI shows "I stopped early; not checked: …" under the answer.
+`loom.assistant.wrap_ups` counts wrap-ups by trigger
+([telemetry](../features/observability/telemetry.md)).
+
+### Recoverable results
+
+A tool call refused for its own arguments comes back to the model as the call's result,
+so it can correct them and call again, or answer without it:
+`{"error": {"code": …, "message": …}}`, Loom's code and the refusal's message cut to 500
+characters, never the body's other fields (`server/assistant/domain/recoverable.py`). A
+refusal is recoverable when its category is `input`: a field the op refused, a statement
+the database refused, an empty date range, a cursor that is not the search's, a missing
+row, a reply past its budget, and an expired page of a search's hits, which carries no
+error code, so the assistant names it `PAGE_EXPIRED`, and which also frees that search
+and its pages to run again. A call naming an input the tool does not offer, or a list
+over its cap, is outside the answer's plan instead, and ends it with `tool_outside_plan`
+before it is sent. A recoverable call counts against the tool budget and its step is
+failed; it leaves no receipt, so its text verifies no citation and backs no claim.
+`loom.assistant.recoverable` counts them by code. A tool result over `assistant_max_tool_result_chars` still ends the answer
+with `result_bound`, so an oversized or truncated result never enters the model's
+context.
+
+Every other refusal ends the answer under fixed text: a rate limit (its code or a 429) as
+`RATE_LIMITED`, model calls switched off as `MODEL_CALLS_DISABLED`, an access refusal (an
+`auth` category, the body's own or the class of its code) as `AUTH_INSUFFICIENT` with
+`subject_refused`, and anything else as `tool_failed`. A credential the transport refuses
+ends it as `tool_failed` too.
+
+### Repeats
+
+Each call the host sends holds a key (`server/assistant/domain/repeat.py`): its op and its
+arguments as sent, after the dropped, forced and capped ones, with `query` and `question`
+compared as casefolded words, null values left out and a search's filters as the search
+applies them; a page of a search's hits is keyed by its handle alone. A call whose key an
+earlier call of the answer holds, in an earlier turn or the same one, is not sent and not
+counted: the model reads `{"repeat_of": "<call id>"}`, naming the call that ran, whose
+result it holds. A call the op refused as the model can correct holds instead the key of
+its arguments exactly as sent, nothing folded or left out: the key above leaves out values
+the search refuses, a blank `since` or a `date` it does not take, so sending the refused
+call again repeats the refusal, and its correction runs.
+
+A `search.query`, `memory.search` or `knowledge.search` call that names no `top_k`
+searches at the op's default and is keyed at it, so it repeats one that names the
+default. One that differs from earlier ones only by a larger `top_k` runs, and its
+result holds only the hits no earlier one returned, with `widens`, the id of the widest
+earlier call, and `already_returned`, how many hits it left out. A hit is known by its
+`ref`, else its memory key and version, else its document address, section and chunk.
 
 ### Corpus mode
 
@@ -697,7 +786,12 @@ another op's result, verifies nothing. A route that sends search results sends t
 `knowledge` hits as a document search's. The answer's ledger row carries
 `out_catalogue_read` (`ok` or `failed`), `out_corpus_mode` (`true` or `false`) and
 `out_planned_ops`, the ops of the host plan, comma-joined, so an answer whose catalogue
-read failed is told apart from one whose namespace holds no corpus.
+read failed is told apart from one whose namespace holds no corpus. Every answer's row
+also carries `out_wrapped_up` (`true` or `false`), `out_wrap_up_trigger`, the budget that
+asked for the wrap-up (empty for none), `out_recoverable_codes`, each code its calls were
+refused with as the model could correct and how often
+(`VALIDATION_FAILED:2,PAGE_EXPIRED:1`), and `out_repeats`, how many of its calls repeated
+an earlier one.
 
 ### Corpus context
 
@@ -1470,6 +1564,13 @@ A build before turn keys names `turn_key` in `ignored_args` on `assistant.ask`, 
 keeps its own dedupe. It neither reads nor writes a marker, and no schema changes: the
 marker is a row of the existing idempotency table, and the running answer's lease a key of
 the existing lease store. During the roll a repeat that reaches that build runs.
+
+The wrap-up, recoverable results and repeats change no stored shape. A replica of the
+build before them ends an answer at its hard budgets and on any refused tool call other
+than a reply past its budget or an expired page, which its model reads, refuses a repeat
+as `model_failed`, sends no `loom.wrap_up`, `wrapped_up` or `not_checked`, which the SDKs
+and Ask AI read as false and empty, and ignores an override of `assistant_wrap_up_share`;
+its ledger rows carry none of the wrap-up facts.
 
 The analyst's main profile is at version 11, whose statements start with the operator's
 profile. A build at version 10 never writes over it, so during the roll the inherited

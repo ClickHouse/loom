@@ -3024,15 +3024,18 @@ def test_every_request_stamp_has_microseconds(
     assert _asked(fake) == "2026-01-01T12:00:00.000000+00:00"
 
 
-@pytest.mark.parametrize(("kind", "most"), [("linear", 20), ("notion", 20), ("gdrive", 300)])
-def test_a_source_holds_as_many_items_as_its_kind_reads(kind: str, most: int) -> None:
+@pytest.mark.parametrize(
+    ("kind", "most", "items"),
+    [("linear", 20, "project items"), ("notion", 20, "items"), ("gdrive", 300, "items")],
+)
+def test_a_source_holds_as_many_items_as_its_kind_reads(kind: str, most: int, items: str) -> None:
     item = {
         "linear": lambda n: {"type": "project", "id": f"{n:08d}-0000-4000-8000-000000000000"},
         "notion": lambda n: {"type": "page", "id": f"{n:032x}"},
         "gdrive": lambda n: {"type": "file", "id": f"{FILE}{n:03d}"},
     }[kind]
     app._require_count(kind, [item(n) for n in range(most)], ["items"])
-    with pytest.raises(BadConfigError, match=f"^items: at most {most} items"):
+    with pytest.raises(BadConfigError, match=f"^items: at most {most} {items}"):
         app._require_count(kind, [item(n) for n in range(most + 1)], ["items"])
 
 
@@ -3095,7 +3098,7 @@ def test_update_refuses_a_tracker_source_grown_past_its_twenty(fake: _Store, fle
     more = [
         {"type": "project", "id": f"{n:08d}-0000-4000-8000-000000000000"} for n in range(15, 21)
     ]
-    with pytest.raises(BadConfigError, match="at most 20 items"):
+    with pytest.raises(BadConfigError, match="at most 20 project items"):
         asyncio.run(app.handle_knowledge_source_update(_update(add_items=more)))
 
 

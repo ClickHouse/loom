@@ -235,6 +235,13 @@
           "type": "integer",
           "description": "Seconds a completed answer's turn key keeps refusing a repeat of its question, at most the idempotency store's 24 h row lifetime, so its marker expires with the row."
         },
+        "assistant_wrap_up_share": {
+          "default": 0.8,
+          "maximum": 0.95,
+          "minimum": 0.5,
+          "type": "number",
+          "description": "Share of each hard answer budget (model steps, tool calls, tokens, context, cost, time) past which the answer is asked to finish from the evidence it holds; the budgets themselves still end it."
+        },
         "audit_checkpoint_grace_seconds": {
           "default": 600,
           "type": "integer",

@@ -1432,6 +1432,11 @@ settings:
   # to hold the heading and the fence, leaves the guide out. [live]
   # assistant_guide_chars: 8000
 
+  # Share of each hard answer budget (model steps, tool calls, tokens, context, cost,
+  # time) past which the answer is asked to finish from the evidence it holds; the
+  # budgets themselves still end it. [live]
+  # assistant_wrap_up_share: 0.8
+
   # The online answer judge's input token budget, which its fingerprint names
   # (`answer_judge.fingerprint_in_force`). [live]
   # answer_judge_max_input_tokens: 32000

@@ -18,6 +18,7 @@ export type {
   AssistantCitationDocSet,
   AssistantCompletion,
   AssistantEvent,
+  AssistantNotChecked,
   AssistantStep,
   AssistantSupport,
   AssistantTurn,

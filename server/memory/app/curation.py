@@ -13,6 +13,7 @@ import logging
 import re
 import time
 from collections.abc import Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -834,6 +835,25 @@ async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
     )
 
 
+def redaction_removal(
+    org: str, target: HistoryTarget, memory_id: str, version: int
+) -> AbstractAsyncContextManager[list[str]]:
+    """The removal path `memory.redact` for the scrub of `version` of the memory
+    `memory_id` at `target`: one record, written before the block's first write, that
+    names the target's namespace, agent, user and session and the writing principal,
+    then the block's writes as quorum writes."""
+    return governance_journal.removal(
+        "memory.redact",
+        org=org,
+        namespace=target.namespace,
+        body={"ids": [memory_id], "version": version},
+        actor=writer_actor(),
+        agent=target.agent,
+        user_id=target.user_id,
+        session_id=target.session_id,
+    )
+
+
 async def redact_version(
     org: str,
     target: HistoryTarget,
@@ -889,16 +909,7 @@ async def redact_version(
 
     require_registry_read()
 
-    async with governance_journal.removal(
-        "memory.redact",
-        org=org,
-        namespace=target.namespace,
-        body={"ids": [memory_id], "version": version},
-        actor=writer_actor(),
-        agent=target.agent,
-        user_id=target.user_id,
-        session_id=target.session_id,
-    ):
+    async with redaction_removal(org, target, memory_id, version):
         return await _scrub_version(
             org,
             target,
