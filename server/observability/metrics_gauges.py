@@ -9,11 +9,13 @@ is cached and never produces inline (`_TTLCache`); the probes behind them are
 
 from __future__ import annotations
 
+import bisect
 import logging
 import os
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
@@ -99,6 +101,30 @@ _erasure_sagas_at = 0.0
 # pass read beside these is reported too.
 ERASURE_SCOPE_TYPES = ("user_id", "namespace", "namespace_list", "session", "speaker")
 ERASURE_SAGA_STATES = ("failed", "in_progress")
+
+# Per supervised worker: when its last pass that ended ok or idle finished (Unix
+# seconds) and its objective, the longest it may go without one (`status_store.
+# stall_bound_s`), set by the supervisor at start and after each clean pass and cleared
+# when it stops the worker. The age is computed at scrape, so a worker that stops passing
+# still crosses its objective.
+_worker_success: dict[str, tuple[float, float]] = {}
+
+
+@dataclass(frozen=True, slots=True)
+class SourceFreshness:
+    """The sources' freshness by kind, as the sync pass last published it."""
+
+    # The oldest last success among the counted sources of each kind (Unix seconds).
+    oldest_by_kind: Mapping[str, float]
+    # Each counted source's deadline, its last success plus its bound (Unix seconds),
+    # sorted: how many have passed is read at scrape.
+    deadlines_by_kind: Mapping[str, tuple[float, ...]]
+
+
+# Set by the sync pass (`source_freshness.publish`) and cleared when this process stops
+# running it; None exports no series. Replaced whole and never changed in place, so the
+# callbacks read it without a lock.
+_source_freshness: SourceFreshness | None = None
 
 # When the next compaction pass is due, an interval after the start of the last one with
 # no failed mask (Unix seconds), from the pass's last look
@@ -1389,6 +1415,58 @@ def _register_worker_gauges(meter: Any) -> None:
     )
 
 
+def _register_success_gauges(meter: Any) -> None:
+    """The age of each supervised worker's last clean pass beside its objective, and
+    the sources' freshness by kind, each computed at scrape."""
+
+    def _success_ages(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        now = time.time()
+        with _worker_failure_lock:
+            items = list(_worker_success.items())
+        return [Observation(max(now - at, 0.0), {"worker": w}) for w, (at, _) in items]
+
+    def _success_objectives(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        with _worker_failure_lock:
+            items = list(_worker_success.items())
+        return [Observation(objective, {"worker": w}) for w, (_, objective) in items]
+
+    meter.create_observable_gauge(
+        name="loom.worker.success_age_seconds",
+        callbacks=[_success_ages],
+        description="Seconds since the supervised worker's last pass that ended ok or "
+        "idle finished, in the process that runs it; the process start when none is "
+        "recorded.",
+        unit="s",
+    )
+    meter.create_observable_gauge(
+        name="loom.worker.success_objective_seconds",
+        callbacks=[_success_objectives],
+        description="The longest the supervised worker may go without a pass that ends ok "
+        "or idle: three waits, or one wait and one whole pass when that is longer.",
+        unit="s",
+    )
+    meter.create_observable_gauge(
+        name="loom.knowledge.source.success_age_seconds",
+        callbacks=[_source_success_age],
+        description="Seconds since the oldest last successful sync turn among the unpaused "
+        "sources of a kind, or since registration for one that never succeeded, as the "
+        "sync pass last published them, aged since.",
+        unit="s",
+    )
+    meter.create_observable_gauge(
+        name="loom.knowledge.source.behind",
+        callbacks=[_sources_behind],
+        description="Unpaused sources of a kind whose last successful sync turn is older "
+        "than their freshness bound, the sync interval times "
+        "knowledge_source_age_objective_factor.",
+        unit="{source}",
+    )
+
+
 def health_problem_series(problems: list[dict[str, Any]]) -> list[tuple[int, dict[str, str]]]:
     """One point per open `/v1/health` problem. `provider_failing:<name>`
     splits into its code and a `provider` label, so every label stays bounded."""
@@ -1862,6 +1940,7 @@ def register_state_gauges(
         _register_integrity_gauges(meter, reading)
         _register_code_plane_gauges(meter, _series)
         _register_worker_gauges(meter)
+        _register_success_gauges(meter)
         _register_health_gauges(meter)
         _register_code_tier_gauges(meter)
         log.info("loom state gauges registered")
@@ -1915,6 +1994,63 @@ def set_worker_consecutive_failures(name: str, count: int) -> None:
             _worker_failure_streaks[_short_label(name)] = max(0, int(count))
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
+
+
+def set_worker_success(name: str, finished: float | None, objective_s: float) -> None:
+    """Publish when a worker's last pass that ended ok or idle finished (Unix seconds;
+    None: none is recorded, so the process start) and its objective. Never raises."""
+    at = _PROCESS_STARTED if finished is None else float(finished)
+    try:
+        with _worker_failure_lock:
+            _worker_success[_short_label(name)] = (at, float(objective_s))
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def clear_worker_success(name: str) -> None:
+    """Stop exporting a worker's success age: this process runs it no more."""
+    with _worker_failure_lock:
+        _worker_success.pop(_short_label(name), None)
+
+
+def set_source_freshness(
+    oldest_by_kind: Mapping[str, float], deadlines_by_kind: Mapping[str, tuple[float, ...]]
+) -> None:
+    """Publish the sources' freshness by kind: the oldest last success, and each counted
+    source's deadline, sorted (Unix seconds)."""
+    global _source_freshness
+    _source_freshness = SourceFreshness(dict(oldest_by_kind), dict(deadlines_by_kind))
+
+
+def clear_source_freshness() -> None:
+    """Stop exporting the sources' freshness: this process runs no more sync passes."""
+    global _source_freshness
+    _source_freshness = None
+
+
+def _source_success_age(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    snapshot, now = _source_freshness, time.time()
+    if snapshot is None:
+        return []
+    return [
+        Observation(max(now - at, 0.0), {"kind": kind})
+        for kind, at in snapshot.oldest_by_kind.items()
+    ]
+
+
+def _sources_behind(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    snapshot, now = _source_freshness, time.time()
+    if snapshot is None:
+        return []
+    # The deadlines are sorted: those before now have passed.
+    return [
+        Observation(bisect.bisect_left(deadlines, now), {"kind": kind})
+        for kind, deadlines in snapshot.deadlines_by_kind.items()
+    ]
 
 
 def worker_consecutive_failures() -> dict[str, int]:

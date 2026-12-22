@@ -15,6 +15,7 @@ from server.core import keyed_hash, leases, sealed_keys
 from server.core.sealed_keys import SealedKey
 
 KEY: Final = SealedKey("entity.hash_key", "loom.entity_hash_key")
+# not a setting: how long a load waits for another replica's draw before it answers a retry
 _DRAW_WAIT_S: Final = 10
 _lock = asyncio.Lock()
 

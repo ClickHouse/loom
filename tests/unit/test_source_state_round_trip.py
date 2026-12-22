@@ -41,9 +41,8 @@ CARRIES: dict[tuple[str, str, int], str] = {
     "commit, its keys set on a copy of the detail read under the sources lease",
     ("knowledge/app/assigned_sources.py", "_approve", 0): "an approval of a revision, "
     "through `conformance.approved`, which copies the detail read again under the lease",
-    ("knowledge/app/sources.py", "request_full_turn", 0): "a full-sync request, set on the "
-    "detail read under the lease",
-    ("knowledge/app/sources.py", "_update_state", 0): "merges its changes into the detail read",
+    ("knowledge/app/sources.py", "_write_detail", 0): "writes back the detail its caller "
+    "read under the lease and changed: a full-sync request, a merge of changes or an edit",
     ("knowledge/app/source_sync.py", "_write_state", 0): "a native turn, recorded on the "
     "detail read under the lease",
     ("knowledge/app/source_sync.py", "_write_mirrored_state", 0): "a mirrored native "
@@ -69,8 +68,8 @@ RESETS: dict[tuple[str, str, int], str] = {
     ("knowledge/app/sources.py", "retire_owner_inactive", 0): "a retired source keeps only "
     "why it was retired",
     ("knowledge/app/source_sync.py", "_write_mirrored_state", 1): "a mirrored native "
-    "source's namespace row keeps only its request, status, times and upstream hold; it "
-    "holds no report",
+    "source's namespace row keeps only its request, status, times, upstream hold and a "
+    "disabled upstream's record; it holds no report",
 }
 
 
