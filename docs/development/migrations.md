@@ -369,8 +369,9 @@ make schema-check                      # exit 1 with the head of the diff; write
 ```
 
 The width set on the command line overrides the checkout's `.env`: one made from
-`.env.example` sets the local embedder's 384, and the dump refuses a database migrated at
-a width other than the default. A dump that fails leaves the file as it was. Another ClickHouse version, a server where the
+`.env.example` sets the local embedder's 384, and the dump refuses a database migrated
+at a width other than the default.
+A dump that fails leaves the file as it was. Another ClickHouse version, a server where the
 `Quantized` codec or its `LZ4` chain cannot be on, or a database holding rebuild twins dumps
 differently, which is why the pinned container matters. Internal tables (`_migrations`, names with a leading `_` or `.`)
 are left out. CI's `schema-check` job replays every migration on a fresh server, runs the

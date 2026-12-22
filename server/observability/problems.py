@@ -257,7 +257,8 @@ class HealthState:
     saved_embedder: SavedEmbedder | None = None
     # Why the server refuses to start on a search rerank default, read from the values the
     # process started with (`settings_overrides.as_started`), as the boot reads them
-    # before any runtime override applies; None reads `settings`.
+    # before any runtime override applies. Both graders pass it; None, a state built
+    # without it, grades from the `settings` passed in rather than as no refusal.
     rerank_refusal_at_boot: str | None = None
 
 
