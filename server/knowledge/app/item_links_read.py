@@ -24,7 +24,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
 from itertools import batched
@@ -276,8 +276,9 @@ def stored_pairs(
 @dataclass(frozen=True, slots=True)
 class EndRef:
     """A link's other end as stored, by its address key, with the items whose rows assert
-    that link, in row order: its item is looked for by its own address in the namespace
-    of each of them the reader may read, then in the seed's."""
+    that link, by namespace and address: its item is looked for by its own address in
+    the namespace of each of them the reader may read, in that order, then in the
+    seed's."""
 
     key: int
     address: str
@@ -296,8 +297,8 @@ class Resolved:
     """What a link's other end names now. `namespace` and `source_uri` are where it is
     stored, a mirror's name and a copy's suffix kept; `address` and `shown_namespace` are
     what its node shows. `copies` are the plan's admissions of the mirrored copies it
-    rests on, the proof an answer that serves it retains: the copy found, and the copy
-    whose alias named it."""
+    rests on, the proof an answer that serves it retains: the copy found, the copy whose
+    alias named it, and those of the end it stands in for (`_one_item_per_address`)."""
 
     address: str
     namespace: str
@@ -582,15 +583,16 @@ async def node_links(
     after: LinkPosition | None = None,
 ) -> NodeLinks:
     """The seed's visible logical links: pages of `max(want, hub_degree) + 1` rows per
-    key, each past the last row the key's page before returned, until the seed holds
+    key, each past the furthest row the key's page before returned, until the seed holds
     more than `want` whole links, of which it keeps the first `want + 1` in key order, or
     its keys end. A link is whole once every key not yet ended has read past it; a link a
     page leaves partial carries into the next, and its rows are checked once it is whole,
     every row of it at hand, its other end resolved from the items asserting it alone,
-    so no link is served or dropped by the size of a page. From the start, or after a
-    position in the sorted block (rank 0 or 1), the links come in `hub_order` with each
-    position up to `after` dropped; after a rank-2 position they come in key order past
-    it."""
+    so no link is served or dropped by the size of a page. An address names one item: the
+    one the first link toward it in key order finds (`_one_item_per_address`). From the
+    start, or after a position in the sorted block (rank 0 or 1), the links come in
+    `hub_order` with each position up to `after` dropped; after a rank-2 position they
+    come in key order past it."""
     per_end = max(want, settings.knowledge_links_hub_degree) + 1
     owner_namespaces = scope.owner_namespaces()
     pos: dict[int, LinkPosition | RowPosition] = {}
@@ -601,6 +603,7 @@ async def node_links(
     readable: dict[Address, Admitted | None] = {(seed.namespace, seed.source_uri): None}
     checked = set(readable)
     resolved: dict[LinkKey, Resolved] = {}
+    items: dict[str, Resolved] = {}  # what each node address names in this read
     carried: list[EndRow] = []
     links: list[LogicalLink] = []
 
@@ -618,14 +621,16 @@ async def node_links(
             after={k: pos[k] for k in unended if k in pos},
             per_end=per_end,
         )
-        last: dict[int, EndRow] = {}
         read = Counter(r.end_key for r in rows)
-        for r in rows:
-            last[r.end_key] = r
         unended = [k for k in unended if read[k] >= per_end]
-        for k in unended:
-            r = last[k]
-            pos[k] = RowPosition(*r.link, r.namespace, r.owner_uri, r.asserter)
+        # A key's next page starts past the furthest row of this one, whatever order the
+        # statements' arms sent their rows in.
+        furthest: dict[int, RowPosition] = {}
+        for r in rows:
+            if read[r.end_key] >= per_end:
+                at = RowPosition(*r.link, r.namespace, r.owner_uri, r.asserter)
+                furthest[r.end_key] = max(at, furthest.get(r.end_key, at))
+        pos |= furthest
         # Whole: before the least position a key not yet ended has read to.
         bound = min((pos[k].link for k in unended), default=None)
         rows = carried + rows
@@ -635,27 +640,44 @@ async def node_links(
         found, seen = await resolve(scope, _ends(whole, seed), owners, readable=readable)
         checked |= owners
         readable |= seen
-        resolved |= found
-        kept = [r for r in whole if (r.namespace, r.owner_uri) in readable and r.link in resolved]
+        kept = [r for r in whole if (r.namespace, r.owner_uri) in readable and r.link in found]
+        resolved |= _one_item_per_address(items, found, {r.link for r in kept})
         links = merge_forms([*links, *collapse(kept)], nodes)
     return _served(links, bool(unended), want, after, resolved, readable)
 
 
 def _ends(rows: Iterable[EndRow], seed: SeedRef) -> dict[LinkKey, EndRef]:
     """The other end of each link of `rows` that does not name the seed, with the items
-    whose rows assert that link, in row order. A link's rows are all at hand once it is
-    whole, so its end is looked for in the same namespaces whatever shares its page."""
+    whose rows assert that link by namespace and address, as one key's rows hold them. A
+    link's rows are all at hand once it is whole, so its end is looked for in the same
+    namespaces in the same order whatever shares its page, and whichever key or
+    statement its rows came from first."""
     own = frozenset(seed.keys)
-    owners: dict[LinkKey, dict[Address, None]] = {}
+    owners: dict[LinkKey, set[Address]] = {}
     addresses: dict[LinkKey, str] = {}
     for r in rows:
         if r.other_key not in own:
-            owners.setdefault(r.link, {})[(r.namespace, r.owner_uri)] = None
+            owners.setdefault(r.link, set()).add((r.namespace, r.owner_uri))
             addresses.setdefault(r.link, r.other_address)
     return {
-        link: EndRef(link[2], addresses[link], tuple(o), seed.namespace)
+        link: EndRef(link[2], addresses[link], tuple(sorted(o)), seed.namespace)
         for link, o in owners.items()
     }
+
+
+def _one_item_per_address(
+    items: dict[str, Resolved], found: Mapping[LinkKey, Resolved], links: Iterable[LinkKey]
+) -> dict[LinkKey, Resolved]:
+    """What each of `links` names, taken in key order. An edge names its ends by address
+    alone, so an address names one item in a read: a link whose end found something else
+    at an address an earlier link's end found (`items`, which this fills) names what the
+    earlier one found, its own proofs kept beside that item's."""
+    out: dict[LinkKey, Resolved] = {}
+    for link in sorted(links):
+        end = found[link]
+        first = items.setdefault(end.address, end)
+        out[link] = end if end == first else replace(first, copies=first.copies + end.copies)
+    return out
 
 
 def _served(

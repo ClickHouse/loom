@@ -3,8 +3,10 @@ written into the tables through the store's builders, as the link writer stores 
 each item owns a lookup alias of its own address. A link is served only to a reader of
 the item that asserts it and of both its ends; a link toward an item the reader cannot
 read is absent and uncounted, the graph the same as with no such row, its cut and
-remainder included; each read prunes by its primary key on the server's tables; and a
-read of an item's links at depth 1 stays within its latency budget.
+remainder included; an item stored after its link, in a namespace neither the link's
+asserter nor the seed is in, resolves on the next read; each read prunes by its
+primary key on the server's tables; and a read of an item's links at depth 1 stays
+within its latency budget.
 
 A defect these fail on: an owner namespace the statement does not filter, an end
 resolved in a namespace the reader does not read, a count taken before the ends are
@@ -216,6 +218,31 @@ def test_a_link_toward_an_unreadable_item_is_absent_and_uncounted(
     assert rest.status_code == 200, rest.text[:400]
     served = [e["to"] for e in first["edges"] + rest.json()["graph"]["edges"]]
     assert sorted(served) == targets
+
+
+def test_a_document_pushed_into_a_third_namespace_resolves_on_the_next_read(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """B links T's address before T exists; T is then pushed into `restricted`, neither
+    the namespace of B, which asserts the link, nor the seed's. A reader of both sees T
+    live on the first read after the push, with no job between, through the lookup alias
+    of its own address T owns; a reader of `pub` alone gets the graph it got before T
+    existed."""
+    w = _World(control_plane_url, mint_test_token, ch_client, "linkthird")
+    b, t = w.doc(w.pub, "kb://docs/b.md"), "kb://docs/t.md"
+    w.link(w.pub, b, b, t)
+    pub, both = w.reader(w.pub), w.reader(w.pub, w.restricted)
+    alone = w.get(pub, w.pub, b)
+    assert _edges(w.get(both, w.pub, b)) == []
+
+    w.doc(w.restricted, t)
+
+    graph = w.get(both, w.pub, b)
+    assert _edges(graph) == [(b, t)]
+    assert [(n["address"], n["namespace"], n["state"]) for n in graph["nodes"][1:]] == [
+        (t, w.restricted, "live"),
+    ]
+    assert w.get(pub, w.pub, b) == alone
 
 
 def test_each_read_prunes_by_its_primary_key(

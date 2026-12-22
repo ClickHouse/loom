@@ -742,9 +742,10 @@ enum value. FINAL keeps the newest version of each assertion, and a removed row 
 out.
 
 A page is `max(want, knowledge_links_hub_degree) + 1` rows per key, `want` being the
-links the caller needs. Inside one read, a key's next page starts past the last row of
-its page before (a `RowPosition` over the six key columns), so a link asserted by more
-owners than a page holds still advances. A link is whole once every key that has not
+links the caller needs. Inside one read, a key's next page starts past the furthest
+row of its page before (a `RowPosition` over the six key columns), whatever order the
+statement sent them in, so a link asserted by more owners than a page holds still
+advances. A link is whole once every key that has not
 ended has read past its `(relation, direction, other_key)`; a page carries a link that
 is not whole into the next, and a link's rows are checked only once it is whole, every
 row of it at hand. A read stops when it holds more than `want` whole links, and keeps
@@ -765,14 +766,17 @@ it resolves on the next read, with no job:
   access list could be checked, only a copy's own alias counts;
 - the candidates are where the alias names the item, then each stored form of the
   address in the namespace of each item asserting that link that the reader may read,
-  in row order, then in the seed's; in a mirror each form is read as the copy of each
-  admitted source. Two links to one address asserted in different namespaces may so
-  find different items. An item the reader cannot read never decides where an end is
-  found, so it never makes a readable link appear;
+  by namespace and address, then in the seed's; in a mirror each form is read as the
+  copy of each admitted source. An item the reader cannot read never decides where an
+  end is found, so it never makes a readable link appear;
 - one head read per namespace answers the candidates, the aliases' owners and the new
   link owners together; the first live head the reader may read wins, else a deleted one
   (`gone`), else the row is dropped, as one that names nothing. A move names the end's
-  own address in `moved_from` only when the item it names is the one found.
+  own address in `moved_from` only when the item it names is the one found;
+- two links to one address asserted in different namespaces may so find different
+  items, but an edge names its ends by address alone: in one read an address names the
+  item the first readable link toward it in key order finds, and every later link
+  toward that address names that item too, keeping the proofs its own end rests on.
 
 Each end key is bound as one parameter of its arm, 128 arms to a statement. The alias
 keys and a namespace's head addresses are cut to what one form field carries

@@ -5,15 +5,14 @@ from __future__ import annotations
 
 import json
 import shlex
-from pathlib import Path
 from typing import Any
 
 import pytest
 from loom.cli_fields import FieldError, build_body
 
+from server.core.paths import REPO_ROOT
 from server.operations.registry import OPERATIONS_BY_NAME
 
-ROOT = Path(__file__).resolve().parents[2]
 PAGES = ("docs/features/knowledge.md", "docs/features/unified-search.md")
 # The `loom call` options that take a value, and those that take none.
 VALUED = frozenset(
@@ -27,7 +26,7 @@ def examples(page: str) -> list[str]:
     that is missing fails the collection, never passes with no example."""
     found: list[str] = []
     fenced, held = False, ""
-    for line in (ROOT / page).read_text().splitlines():
+    for line in (REPO_ROOT / page).read_text().splitlines():
         text = line.strip()
         if text.startswith("```"):
             fenced, held = not fenced, ""

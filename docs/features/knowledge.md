@@ -6126,7 +6126,9 @@ authority, the link's `attributes` and its `validity`. Each node names its `addr
 that wrote it, `document`, or an entity's kind), `namespace` and `state`: `live`;
 `revised` when a link names an older revision of it; `gone` when it is deleted; or
 `unresolved` for an entity no item stands for. A node whose item moved names the address
-the link holds in `moved_from`.
+the link holds in `moved_from`. An address is one node: when the links to one address
+find items in different namespaces, all of them name the item that the first link in
+key order (below) finds.
 
 A link is served only when you read the item that asserts it and the item at its other
 end. A link you cannot read is left out before anything is counted: the document's

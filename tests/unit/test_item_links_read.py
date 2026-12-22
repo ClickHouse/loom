@@ -242,13 +242,17 @@ def seed_ref() -> item_links_read.SeedRef:
     return item_links_read.SeedRef("pub", SEED, SEED, "pub", (key(ORG, SEED),))
 
 
+@pytest.mark.parametrize("last_first", [False, True])
 async def test_invisible_rows_never_fill_a_page(
-    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, last_first: bool
 ) -> None:
     """Fails when a page counts its rows before they are checked: 30 rows toward items
     the reader cannot read, ahead of 3 readable links in key order, would end a read that
-    wants 2 links at its first page of 11 rows."""
+    wants 2 links at its first page of 11 rows. Fails too when a key's next page starts
+    past the row that arrived last rather than the furthest: a page sent last first
+    would be read again from its second row."""
     monkeypatch.setattr(settings, "knowledge_links_hub_degree", 10)
+    world.last_first = last_first
     names = sorted((f"t/{i:02d}.md" for i in range(33)), key=lambda t: key(ORG, t))
     for i, t in enumerate(names):
         world.doc(t, ns="restricted" if i < 30 else "pub")
@@ -380,6 +384,55 @@ async def test_an_end_is_looked_for_by_the_asserters_of_its_own_link(
     assert len(world.pages) == 2  # the narrow read holds the two links on two pages
 
 
+@pytest.mark.parametrize("last_first", [False, True])
+async def test_an_end_is_looked_for_in_its_asserters_namespaces_in_one_order(
+    world: LinkWorld, last_first: bool
+) -> None:
+    """Fails when an end is looked for in its asserters' namespaces in the order their
+    rows arrived: X, stored in `alpha` and in `zeta`, would be found in `zeta` when the
+    row at the seed's own key comes before the one at its alias's key, and in `alpha`
+    when the rows come the other way, so the order of a statement's rows would decide
+    which item a link names."""
+    world.last_first = last_first
+    world.reach |= {"alpha", "zeta"}
+    world.alias("kb/seed", SEED, reason="lookup_form")
+    for ns in ("alpha", "zeta"):
+        world.doc("docs/x.md", ns=ns, title=f"X of {ns}")
+        world.doc(f"docs/{ns}.md", ns=ns)
+    world.link("docs/zeta.md", SEED, "docs/x.md", ns="zeta", asserter="person:z")
+    world.link("docs/alpha.md", "kb/seed", "docs/x.md", ns="alpha", asserter="person:a")
+
+    graph = await world.get(SEED)
+
+    assert [(e["to"], e["asserters"]) for e in graph["edges"]] == [
+        ("docs/x.md", ["person:a", "person:z"]),
+    ]
+    assert (graph["nodes"][1]["namespace"], graph["nodes"][1]["title"]) == ("alpha", "X of alpha")
+
+
+async def test_a_document_pushed_into_a_third_namespace_resolves_on_the_next_read(
+    world: LinkWorld,
+) -> None:
+    """T is pushed into `team` after the link `pub` asserts toward its address: `team` is
+    neither the asserter's namespace nor the seed's, so T is found there only through
+    the lookup alias of its own address that it owns. A reader of `pub` alone gets the
+    graph of a world without T."""
+    world.link(SEED, SEED, "docs/t.md")
+    alone = await world.get(SEED)
+    world.reach.add("team")
+    assert (await world.get(SEED))["edges"] == []
+
+    world.doc("docs/t.md", ns="team", title="T")
+    world.alias("docs/t.md", "docs/t.md", ns="team", reason="lookup_form")
+
+    graph = await world.get(SEED)
+    assert targets(graph) == ["docs/t.md"]
+    node = graph["nodes"][1]
+    assert (node["namespace"], node["title"], node["state"]) == ("team", "T", "live")
+    world.reach.discard("team")
+    assert await world.get(SEED) == alone
+
+
 async def test_a_link_across_pages_is_checked_with_every_row(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -488,6 +541,31 @@ async def test_two_forms_of_one_item_are_one_node(
         "fixes",
         "references",
     ]
+
+
+async def test_an_address_names_one_item_in_a_read(world: LinkWorld) -> None:
+    """Fails when each link names the item its own end found: X, stored in `alpha` and in
+    `beta`, is found in `beta` for the link `beta` asserts and in `alpha` for the newer
+    one `alpha` asserts, so the one node X would show `alpha`'s item beside an edge that
+    found `beta`'s, and each page of a cursor walk a different item."""
+    world.reach |= {"alpha", "beta"}
+    for ns in ("alpha", "beta"):
+        world.doc("docs/x.md", ns=ns, title=f"X of {ns}")
+        world.doc(f"docs/{ns}.md", ns=ns)
+    world.link("docs/beta.md", SEED, "docs/x.md", ns="beta", relation="fixes")
+    # newer, so served first, but after `fixes` in key order
+    world.link("docs/alpha.md", SEED, "docs/x.md", ns="alpha", at=AT + timedelta(minutes=1))
+
+    whole = await world.get(SEED)
+    pages = await world.follow(SEED, limit=1)
+
+    assert [(e["relation"], e["to"]) for e in whole["edges"]] == [
+        ("references", "docs/x.md"),
+        ("fixes", "docs/x.md"),
+    ]
+    assert [len(p["edges"]) for p in pages] == [1, 1]
+    shown = [(n["namespace"], n["title"]) for g in (whole, *pages) for n in g["nodes"][1:]]
+    assert shown == [("beta", "X of beta")] * 3
 
 
 async def test_resolve_binds_keys_and_addresses_a_form_field_at_a_time(

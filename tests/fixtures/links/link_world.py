@@ -4,10 +4,11 @@
 (one per end of each link, as its view writes them, the newest version of each key
 alone, as FINAL reads), the aliases, the document heads, the reader's reach, the
 mirrored sources it is admitted to and the source kinds. `install` patches them in.
-`end_rows` keeps each key's order and its position as the statement does, and records
-every page it answers; `head_columns` records the addresses of each read, and
-`source_kinds` the names and ids of each. The plan admits a copy for as long as it is
-in `admitted`, so a proof checked after it leaves fails.
+`end_rows` keeps each key's order and its position as the statement does (with
+`last_first`, it sends each page's rows last first, an order a `UNION ALL` may send
+them in), and records every page it answers; `head_columns` records the addresses of
+each read, and `source_kinds` the names and ids of each. The plan admits a copy for as
+long as it is in `admitted`, so a proof checked after it leaves fails.
 """
 
 from __future__ import annotations
@@ -95,6 +96,7 @@ class LinkWorld:
     mirror_sources: dict[tuple[str, str], str] = field(default_factory=dict)
     admitted: set[tuple[str, str]] = field(default_factory=set)
     marked: bool = False
+    last_first: bool = False
     kinds: list[tuple[str, str, str, str]] = field(default_factory=list)
     pages: list[Page] = field(default_factory=list)
     head_reads: list[tuple[str, list[str]]] = field(default_factory=list)
@@ -216,7 +218,7 @@ class LinkWorld:
                 rows = [r for r in rows if _row_key(r) > _row_key(at)]
             out += rows[:per_end]
         self.pages.append(Page(list(keys), dict(after), per_end, len(out)))
-        return out
+        return out[::-1] if self.last_first else out
 
     async def alias_rows(
         self, org: str, keys: Sequence[int], owners: Sequence[str], **_: Any
