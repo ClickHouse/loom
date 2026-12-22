@@ -403,7 +403,7 @@ def _calls(text: str, names: Collection[str]) -> bool:
 
 
 class Helper(NamedTuple):
-    """A function that deletes from the table one of its parameters names (`position`
+    """One table parameter of a function that deletes from the table it names (`position`
     among the positional ones, None for a keyword-only one): each call deletes from the
     table its argument there names, after the `prefix` the statement writes before it
     (`loom.{table}`)."""
@@ -534,10 +534,9 @@ class _Scan:
         return self.codes[id(fn)]
 
     def helpers(self, modules: Iterable[Module]) -> dict[str, set[Helper]]:
-        """Each function whose delete statement takes its table from a parameter, by name,
-        with every way a function of that name takes one: a call is resolved by the name
-        it calls alone, so two functions of one name, and one with two table parameters,
-        are each followed."""
+        """name -> each `Helper` of the functions of that name. A call is resolved by name
+        alone, so two functions of one name, and one with two table parameters, each add
+        one."""
         found: dict[str, set[Helper]] = {}
         for _module, fn in self.functions(modules):
             for statement in self.code(fn).strings:
@@ -837,10 +836,16 @@ def test_the_scan_follows_constants_loops_and_helpers():
 def test_the_scan_follows_each_helper_of_one_name_and_each_table_parameter():
     """A call is resolved by the name it calls, so two helpers of one name in two modules,
     whose table sits at another position and after another prefix, and a helper with two
-    table parameters, called itself or through a function that passes both on, are each
-    followed: none hides a table the other deletes from."""
+    table parameters, called itself or through one of two functions of one name that pass
+    both on, are each followed: none hides a table the other deletes from."""
     first = (
-        "async def drop(table, ch):\n    await ch.execute(f'DELETE FROM {table} WHERE org = 1')\n"
+        "from server.memory.store import seeded_second\n"
+        "\n"
+        "async def drop(table, ch):\n"
+        "    await ch.execute(f'DELETE FROM {table} WHERE org = 1')\n"
+        "\n"
+        "async def both_of(ch, old, new):\n"
+        "    await seeded_second.both(old, new, ch)\n"
     )
     second = (
         "async def drop(ch, table):\n"
@@ -867,6 +872,9 @@ def test_the_scan_follows_each_helper_of_one_name_and_each_table_parameter():
         "\n"
         "async def pair_of(ch):\n"
         "    await seeded_second.both_of('loom.memory_chunks', 'loom.memory_embeddings', ch)\n"
+        "\n"
+        "async def pair_first(ch):\n"
+        "    await seeded_first.both_of(ch, 'loom.memory_records', 'loom.llm_response_cache')\n"
     )
     found = delete_sites(
         [
@@ -881,6 +889,7 @@ def test_the_scan_follows_each_helper_of_one_name_and_each_table_parameter():
         "server.memory.app.seeded:vectors": ["loom.memory_embeddings"],
         "server.memory.app.seeded:pair": ["loom.llm_response_cache", "loom.memory_records"],
         "server.memory.app.seeded:pair_of": ["loom.memory_chunks", "loom.memory_embeddings"],
+        "server.memory.app.seeded:pair_first": ["loom.llm_response_cache", "loom.memory_records"],
     }
 
 
@@ -896,7 +905,8 @@ def test_the_scan_follows_a_forwarder_named_as_the_helper_it_calls():
         "async def drop(ch, table):\n"
         "    await seeded_first.drop(table, ch)\n"
     )
-    # The caller passes no parameter of its own, so it is no forwarder under a new name.
+    # The caller passes no parameter of its own: as a forwarder under a new name it would
+    # keep a loop that stops on names running, and this case would pass.
     callers = (
         "from server.memory.store import seeded_second\n"
         "\n"
