@@ -265,6 +265,8 @@ def test_auth_sets_the_suites_auth_env_and_reaches_run(monkeypatch: pytest.Monke
     assert _lite_server.suite_base(exported)["LOOM_AUTH_REQUIRED"] == "false"
     base = _lite_server.suite_base(exported, auth=True)
     assert base["LOOM_AUTH_REQUIRED"] == "true"
+    # A server with auth on needs a sealing root to be ready.
+    assert len(base["LOOM_SEALING_SECRET"]) == 64
     assert base["LOOM_JWT_END_USER_ISSUERS_JSON"] == "{}"
     assert base["LOOM_TEST_END_USER_KEY"] == "/k.pem"
 

@@ -2312,7 +2312,13 @@ async def _kept(
 
 
 async def _delete_user_rows(
-    org: str, user_id: str, pairs: list[_Original], bucket: str, ch: _CHClient
+    org: str,
+    user_id: str,
+    pairs: list[_Original],
+    bucket: str,
+    ch: _CHClient,
+    *,
+    rows_only: bool = False,
 ) -> int:
     """Delete the catalog rows of `pairs` but those naming a write another user's
     upload record locates, so that user's row stays while their document is still to
@@ -2324,7 +2330,7 @@ async def _delete_user_rows(
     before its delete. One original's writes alone (about 1,800 of them) fail the step
     until they age. Under the Postgres authority the catalog rows are Postgres's, deleted
     after this table's (the bytes rows, and the rows the first boot copied) by the same
-    rule, which the delete itself reads there."""
+    rule, which the delete itself reads there. With `rows_only` Postgres's stay."""
     kept = await _kept(org, user_id, pairs, ch) if bucket else {}
 
     def widths(pair: _Original) -> tuple[int, int]:
@@ -2352,7 +2358,7 @@ async def _delete_user_rows(
             final=False,
             ch=ch,
         )
-    if pg.enabled():
+    if pg.enabled() and not rows_only:
         n += await pg_steps.delete_user_catalog_rows(org, user_id, pairs)
     return n
 
@@ -2402,11 +2408,18 @@ async def _delete_rows_naming(
     return n
 
 
-async def erase_blobs_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+async def erase_blobs_by_user(
+    org: str, user_id: str, *, rows_only: bool = False, ch: _CHClient | None = None
+) -> int:
     """Delete the user's uploaded originals no other writer shares (their
     objects first, then the rows naming them), stamp `blob_erased_at` on every
     document of the user's that had one, then delete the record of their
     uploads. Returns the catalog rows deleted.
+
+    With `rows_only`, for a replay after a ClickHouse restore, the originals are those
+    the restored ClickHouse rows name, and only this store's rows of them are deleted
+    (`_erase_user_originals_by_batch`); the stamp and the delete of loom.blob_uploads
+    are ClickHouse's and run as in the erasure's own run.
 
     The originals are the user's while no other writer's live document names
     the same bytes; each batch is read again right before its delete. Another
@@ -2422,7 +2435,7 @@ async def erase_blobs_by_user(org: str, user_id: str, *, ch: _CHClient | None = 
     leave its bytes with nothing left to find them by."""
     ch = ch or _default_client()
     with sequential_reads():
-        n = await _erase_user_originals_by_batch(org, user_id, ch)
+        n = await _erase_user_originals_by_batch(org, user_id, ch, rows_only=rows_only)
         await count_then_mutate(
             "loom.documents",
             count_where=_USERS_UNERASED,
@@ -2492,7 +2505,9 @@ async def _others_owed_originals(org: str, user_id: str, pairs: list[_Original])
     return {(str(r["namespace"]), str(r["sha"])) for r in rows}
 
 
-async def _erase_user_originals_by_batch(org: str, user_id: str, ch: _CHClient) -> int:
+async def _erase_user_originals_by_batch(
+    org: str, user_id: str, ch: _CHClient, *, rows_only: bool = False
+) -> int:
     """The user's originals, read, then a batch at a time, each batch read again right
     before it is deleted, so an original another writer's document named since stays.
     With a bucket, its objects go before and after its rows, but for the writes other
@@ -2500,8 +2515,15 @@ async def _erase_user_originals_by_batch(org: str, user_id: str, ch: _CHClient) 
     a deleted object goes last. Under the Postgres authority the originals of the user's
     upload records are read from Postgres, beside those of loom.blob_uploads, and filtered
     a batch at a time (`_still_own`); each batch's catalog rows are Postgres's, deleted
-    where this table's are."""
-    uploads = await pg_steps.uploaded_by(org, user_id) if pg.enabled() else []
+    where this table's are.
+    With `rows_only`, for a replay after a ClickHouse restore: the bucket and Postgres
+    were not restored and hold what the user uploaded after the erasure completed, the
+    same bytes among it. The originals are those the restored ClickHouse rows name
+    alone, with no read of the user's upload records in Postgres, and of each batch
+    still the user's alone (`_still_own`, which still reads what other writers' commits,
+    jobs and uploads in Postgres owe) only this table's rows are deleted, every one:
+    no object is listed or deleted, and no Postgres row."""
+    uploads = await pg_steps.uploaded_by(org, user_id) if pg.enabled() and not rows_only else []
     sql, held_params = _users_own_originals()
     rows = await ch.query_all(sql, params={"org": org, "uid": user_id, **held_params})
     pairs = sorted({(str(r["namespace"]), str(r["sha"])) for r in rows} | set(uploads))
@@ -2510,6 +2532,9 @@ async def _erase_user_originals_by_batch(org: str, user_id: str, ch: _CHClient) 
     for part in chunks(pairs):
         batch = await _still_own(org, user_id, part, ch)
         if not batch:
+            continue
+        if rows_only:
+            n += await _delete_user_rows(org, user_id, batch, "", ch, rows_only=True)
             continue
         bucket = await _erasure_bucket(org, ch, pairs=batch)
         gone: list[str] = []
@@ -2533,16 +2558,23 @@ _UNERASED_BLOBS = (
 
 
 async def delete_document_blobs_by_namespace(
-    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    rows_only: bool = False,
+    ch: _CHClient | None = None,
 ) -> int:
     """Every uploaded original stored for the scope: every object of the scope
-    under its prefixes, then the loom.document_blobs rows."""
+    under its prefixes, then the loom.document_blobs rows. With `rows_only`, for a
+    replay after a ClickHouse restore, the rows alone: the bucket was not restored and
+    holds what was uploaded into the scope after the erasure completed, so no object is
+    listed or deleted."""
     ch = ch or _default_client()
     names = namespaces_of(namespace)
     # Sequential: a replica behind a row naming an object outside the bucket
     # would let the step pass instead of failing closed.
     with sequential_reads():
-        bucket = await _erasure_bucket(org, ch, namespaces=names)
+        bucket = "" if rows_only else await _erasure_bucket(org, ch, namespaces=names)
     if bucket:
         own = set(names)
         f = current_doc_filter()

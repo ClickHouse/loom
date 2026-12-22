@@ -43,7 +43,7 @@ Run approved live operations and get current rows from a namespace's live source
 
 ## `live.source.add`
 
-Register a ClickHouse database for live reads, or re-add one to change it.
+Register a ClickHouse or Postgres database for live reads, or re-add one to change it.
 
 `POST /v1/live.source.add` · not served over MCP · role `admin` · write · audited · experimental
 
@@ -52,15 +52,15 @@ Register a ClickHouse database for live reads, or re-add one to change it.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The source's name in the namespace. |
-| `engine` | `Literal['clickhouse']` | `'clickhouse'` | The database engine. |
+| `engine` | `Literal['clickhouse', 'postgres']` | `'clickhouse'` | The database engine; default clickhouse. |
 | `credential_mode` | `Literal['service', 'connected', 'obo', 'none']` | `'service'` | Whose credential the source reads with; default service. |
 | `host` | `str \| None` | `None` | The database's host name or IP literal. |
-| `port` | `int \| None` | `None` | The HTTP interface port; default 8443. |
+| `port` | `int \| None` | `None` | The port: ClickHouse's HTTP interface, default 8443, or Postgres's, default 5432. |
 | `secure` | `bool` | `True` | Whether the connection uses TLS; default true. |
-| `database` | `str \| None` | `None` | The default database; default `default`. |
+| `database` | `str \| None` | `None` | The database: ClickHouse's default one, default `default`; required for Postgres. |
 | `login` | `str \| None` | `None` | The database user Loom logs in as. |
 | `credential` | `str \| None` | `None` | Sealed at rest and never returned; required on a first add, kept when a re-add leaves it out. |
-| `objects` | `list[str]` | *(computed)* | The `<db>.<table>` tables and views the source may read. |
+| `objects` | `list[str]` | *(computed)* | The `<db>.<table>` (ClickHouse) or `<schema>.<table>` (Postgres) tables and views the source may read. |
 | `replica_hosts` | `list[str]` | *(computed)* | Other hosts of the same database a cancel may reach, vetted like `host`. |
 | `cluster_reads` | `bool` | `False` | Whether an operation may read across the cluster; default false. |
 | `limits` | `LiveLimits` | *(computed)* |  |

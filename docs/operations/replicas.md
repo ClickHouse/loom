@@ -25,15 +25,17 @@ LOOM_CH_HOST=...                 # the one ClickHouse service
 LOOM_CH_PORT=8443
 LOOM_CH_USER=...
 LOOM_CH_PASSWORD=...
-LOOM_JWT_SECRET=...              # the same root secret on every replica
+LOOM_JWT_SECRET=...              # the same signing root on every replica
+LOOM_SEALING_SECRET=...          # the same sealing root on every replica
 LOOM_EMBEDDING_MODEL=...         # the same model and width on every replica
 LOOM_EMBEDDING_DIM=...
 OPENAI_API_KEY=...               # each replica makes its own provider calls
 LOOM_TRUSTED_PROXIES=...         # the load balancer, so per-client limits see the client
 ```
 
-`LOOM_JWT_SECRET` signs as kid `default` and seals every other signing key and
-every stored credential, so with one value every token works on every replica.
+`LOOM_JWT_SECRET` signs as kid `default`, so with one value every token works on every
+replica, and `LOOM_SEALING_SECRET` seals every other signing key and every stored
+credential, so with one value every replica opens them.
 Signing keys, revocations, grants and service accounts are rows in the shared
 service; a rotation or a revoke reaches every replica within
 `LOOM_JWT_KEYRING_REFRESH_SECONDS` and `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`.

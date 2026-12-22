@@ -71,6 +71,8 @@ ENTRY_LIFE_MAX_S = 30 * 86400.0
 # tests/unit/test_no_clear_on_full.py keeps it equal to the names in the code.
 CACHE_NAMES = frozenset(
     {
+        "assistant.catalogue",
+        "assistant.guide",
         "assistant.prompt_prefixes",
         "auth.account_active",
         "auth.aliases",

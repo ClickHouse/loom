@@ -2,15 +2,12 @@
 password, a signing key, the audit key), sealed with a Fernet key derived from a root
 secret and a per-purpose salt, so one purpose's ciphertext never opens another's.
 
-Two roots seal: the sealing root (`LOOM_SEALING_SECRET`, or the root an external key
-manager unwraps from `LOOM_SEALING_KMS_KEY`, `server.auth.sealing`) and the signing root
-(`LOOM_JWT_SECRET`). A value opens under either, or under the one each replaced while a
-reseal runs. A new value is sealed under the sealing root once one is configured and every
-replica opens it (`set_seal_target`, from `fleet_at(SEALING_MIGRATION)`), else under the
-signing root, so a leaked signing root opens no value sealed since.
-
-A handle a caller holds and hands back (a cookie, a cursor, a link) is no stored value: it is
-sealed and opened under the signing root alone (`seal_handle`, `open_sealed`)."""
+A stored value is sealed under the sealing root (`LOOM_SEALING_SECRET`, or the root an
+external key manager unwraps from `LOOM_SEALING_KMS_KEY`, `server.auth.sealing`) and opens
+under it or under `LOOM_SEALING_SECRET_PREVIOUS`, the root it replaced while a reseal runs.
+The signing root (`LOOM_JWT_SECRET`) opens none, so a leaked signing root opens no stored
+value. A handle a caller holds and hands back (a cookie, a cursor, a link) is no stored value:
+it is sealed and opened under the signing root alone (`seal_handle`, `open_sealed`)."""
 
 from __future__ import annotations
 
@@ -23,18 +20,13 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# The migration that adds loom.audit_keys; once every live replica runs it, every replica
-# opens the sealing root, and values are sealed under it.
-SEALING_MIGRATION: Final = 344  # schemas/migrations/344_audit_keys.sql
-
-# The root a stored value opens under: a sealing root, a signing root, or the one each
-# replaced.
-Root = Literal["sealing", "sealing_previous", "jwt", "jwt_previous", "none"]
+# The root a stored value opens under: the sealing root, the one it replaced, or none.
+Root = Literal["sealing", "sealing_previous", "none"]
 # Each root this process opens with and its key for one purpose (`root_keys`).
 RootKeys = tuple[tuple[Root, Any], ...]
 # Whether this process holds the sealing root: none configured, held, or configured and
@@ -48,24 +40,12 @@ _VERSION = 0x80
 _ENV: Final[dict[Root, str]] = {
     "sealing": "LOOM_SEALING_SECRET",
     "sealing_previous": "LOOM_SEALING_SECRET_PREVIOUS",
-    "jwt": "LOOM_JWT_SECRET",
-    "jwt_previous": "LOOM_JWT_SECRET_PREVIOUS",
 }
 # How messages name the sealing root a key manager unwraps.
 KMS_ROOT: Final = "the root LOOM_SEALING_KMS_KEY unwraps"
-# How the messages that ask for a first sealing root say to set it: every replica holds it,
-# sealing nothing, before any replica seals under it, since a replica without it opens a
-# value sealed under it as ''.
-FIRST_SET: Final = (
-    "roll it as LOOM_SEALING_SECRET_PREVIOUS alone, then move it to LOOM_SEALING_SECRET in "
-    "a second roll, then run `loom secrets reseal --to-sealing-root` and "
-    "`loom secrets reseal --check-open`"
-)
 
 # The root the key manager unwrapped in this process ('' until it answers).
 _unwrapped = ""
-# Whether every live replica opens the sealing root, as this process last read it.
-_seal_under_root = False
 _unseal_failed: Any = None
 
 
@@ -82,18 +62,32 @@ class SealingUnavailable(BackendUnavailableError):
         )
 
 
+# Why a value cannot be sealed while no sealing root is configured, naming what is stored
+# sealed.
+NO_ROOT_TEXT: Final = (
+    "no sealing root is set, so nothing sealed can be stored (credentials, model settings, "
+    "spans a document's screening holds, the insights analyst's secrets): set "
+    "LOOM_SEALING_SECRET (or LOOM_SEALING_KMS_KEY)"
+)
+
+
+class NoSealingRoot(ValidationError):
+    """422 — this deployment has no sealing root (`LOOM_SEALING_SECRET` or
+    `LOOM_SEALING_KMS_KEY`), so a write that seals a value, such as a credential, stored
+    nothing. Only an operator's setting ends it."""
+
+    code = "NO_ROOT_SECRET"
+    status_code = 422
+
+    def __init__(self) -> None:
+        super().__init__(NO_ROOT_TEXT)
+
+
 def set_sealing_root(root: str) -> None:
     """The root the key manager unwrapped ('' after a failed unwrap); `server.auth.sealing`
     only."""
     global _unwrapped
     _unwrapped = root
-
-
-def set_seal_target(fleet_at_sealing: bool) -> None:
-    """Whether every live replica runs SEALING_MIGRATION: from then on a configured sealing
-    root seals."""
-    global _seal_under_root
-    _seal_under_root = fleet_at_sealing
 
 
 def configured(cfg: Any = None) -> bool:
@@ -117,80 +111,62 @@ def sealing_root() -> str:
     return _sealing()[1]
 
 
-def sealing_state() -> tuple[RootState, bool]:
-    """Whether this process holds the sealing root, and whether it seals under it now."""
-    state, _ = _sealing()
-    return state, state == "ready" and _seal_under_root
+def sealing_state() -> RootState:
+    """Whether this process holds the sealing root."""
+    return _sealing()[0]
 
 
 def _roots() -> list[tuple[Root, str]]:
-    """Every root this process opens with, in the order a value's root is told."""
+    """Every root this process opens a stored value with, in the order a value's root is
+    told."""
     found: tuple[tuple[Root, str], ...] = (
         ("sealing", sealing_root()),
         ("sealing_previous", str(settings.sealing_secret_previous)),
-        ("jwt", str(settings.jwt_secret)),
-        ("jwt_previous", str(settings.jwt_secret_previous)),
     )
     return [(name, secret) for name, secret in found if secret]
 
 
-def target_root() -> Root:
-    """The root a value is sealed under now, by name: the sealing root once one is
-    configured and every replica opens it, else the signing root."""
-    return "sealing" if _seal_under_root and configured() else "jwt"
-
-
-def _target() -> tuple[Root, str]:
-    """The root a value is sealed under now. SealingUnavailable when that is the sealing
-    root and the key manager has not unwrapped it: a value is never sealed under the
-    signing root instead."""
-    if target_root() == "sealing":
-        state, root = _sealing()
-        if state != "ready":
-            raise SealingUnavailable()
-        return "sealing", root
-    return "jwt", str(settings.jwt_secret)
+def _seal_root() -> str:
+    """The root a stored value is sealed under. SealingUnavailable while the key manager
+    has not unwrapped it; NoSealingRoot with none configured."""
+    state, root = _sealing()
+    if state == "unavailable":
+        raise SealingUnavailable()
+    if state == "none":
+        raise NoSealingRoot()
+    return root
 
 
 def require_sealable() -> None:
-    """SealingUnavailable when a value cannot be sealed now. A caller that spends what it
-    then seals (an upstream refresh token, which its provider rotates) asks first, so the
-    spend never happens with nowhere to keep its successor."""
-    _target()
+    """SealingUnavailable or NoSealingRoot when a value cannot be sealed now. A caller that
+    spends what it then seals (an upstream refresh token, which its provider rotates) asks
+    first, so the spend never happens with nowhere to keep its successor."""
+    _seal_root()
 
 
 def root_name(root: Root) -> str:
     """A root as an operator sets it; 'no root' for 'none'."""
-    if root == "sealing" and not settings.sealing_secret:
+    if root == "sealing" and not settings.sealing_secret and settings.sealing_kms_key:
         return KMS_ROOT
     return _ENV.get(root, "no root")
 
 
-def target_name() -> str:
-    """The root a reseal moves values to, as an operator sets it."""
-    return root_name(target_root())
-
-
 def root_names() -> str:
     """The roots that may open a value none opens here, by their environment names."""
-    if not configured():
-        return f"{_ENV['jwt']} or {_ENV['jwt_previous']}"
-    first = _ENV["sealing"] if settings.sealing_secret else "LOOM_SEALING_KMS_KEY"
+    first = (
+        "LOOM_SEALING_KMS_KEY"
+        if settings.sealing_kms_key and not settings.sealing_secret
+        else _ENV["sealing"]
+    )
     return f"{first} or {_ENV['sealing_previous']}"
-
-
-def other_root_names() -> str:
-    """The configured roots other than the one values are sealed under now."""
-    current = target_root()
-    return " or ".join(_ENV[name] for name, _ in _roots() if name != current)
 
 
 @functools.lru_cache(maxsize=256)
 def _fernet(purpose: str, secret: str) -> Any:
     from cryptography.fernet import Fernet  # pyjwt[crypto] guarantees it
 
-    if not secret:
-        raise RuntimeError(f"this deployment has no JWT secret; a {purpose} cannot be stored")
+    if not secret:  # an empty root derives a key anyone can compute
+        raise RuntimeError(f"no root secret is set; a {purpose} cannot be sealed or opened")
     salt = f"loom.{purpose}:".encode()
     return Fernet(base64.urlsafe_b64encode(hashlib.sha256(salt + secret.encode()).digest()))
 
@@ -240,25 +216,24 @@ def _count_failed(purpose: str) -> None:
 
 
 def seal(purpose: str, plain: str) -> str:
-    """The ciphertext of `plain` for `purpose`, under the current seal root; '' for ''."""
+    """The ciphertext of stored `plain` for `purpose`, under the sealing root; '' for ''."""
     if not plain:
         return ""
-    _, secret = _target()
-    return str(_fernet(purpose, secret).encrypt(plain.encode()).decode())
+    return str(_fernet(purpose, _seal_root()).encrypt(plain.encode()).decode())
 
 
 def unseal(purpose: str, enc: str, *, warn: bool = True) -> str:
-    """The plaintext, or '' for '' and for a value no configured root opens (a rotated
-    root without its previous one makes the credential unusable, not fatal). While the
-    key manager has not unwrapped a configured sealing root, a value no other root opens
-    may be under it: SealingUnavailable. `warn=False` leaves the warning to a caller that
-    reports it once."""
+    """The plaintext of a stored value, or '' for '' and for a value no sealing root opens
+    (a rotated root without its previous one makes the credential unusable, not fatal).
+    While the key manager has not unwrapped a configured sealing root, a value the previous
+    root does not open may be under it: SealingUnavailable. `warn=False` leaves the warning
+    to a caller that reports it once."""
     if not enc:
         return ""
     try:
         return str(_opener(purpose, (s for _, s in _roots())).decrypt(enc.encode()).decode())
     except Exception:  # noqa: BLE001 — a value no root opens is unusable, not fatal
-        if _sealing()[0] == "unavailable":
+        if sealing_state() == "unavailable":
             raise SealingUnavailable() from None
         _count_failed(purpose)
         if warn:
@@ -297,20 +272,20 @@ def open_sealed(purpose: str, enc: str) -> str | None:
 
 
 def under_target(purpose: str, enc: str) -> bool:
-    """Whether `enc` is sealed under the current seal root, which a reseal leaves as it is:
-    a reseal that scanned such a value neither locks its row nor reads it again."""
-    return bool(enc) and _signed_by(purpose, _target()[1], enc)
+    """Whether `enc` is sealed under the sealing root, which a reseal leaves as it is: a
+    reseal that scanned such a value neither locks its row nor reads it again."""
+    return bool(enc) and _signed_by(purpose, _seal_root(), enc)
 
 
 def resealed(purpose: str, enc: str) -> str | None:
-    """`enc` sealed again under the current seal root when another root opens it; None
-    when it is under the current seal root already, or under none (nothing to rewrite).
-    The token's time is kept."""
+    """`enc` sealed again under the sealing root when the previous root opens it; None when
+    it is under the sealing root already, or under neither (nothing to rewrite). The
+    token's time is kept."""
     from cryptography.fernet import InvalidToken, MultiFernet
 
     if not enc:
         return None
-    _, target = _target()
+    target = _seal_root()
     if _signed_by(purpose, target, enc):
         return None
     keys = [_fernet(purpose, target)] + [_fernet(purpose, s) for _, s in _roots() if s != target]
@@ -348,4 +323,3 @@ def sealed_root(purpose: str, enc: str, keys: RootKeys | None = None) -> Root:
 
 def _reset_for_tests() -> None:
     set_sealing_root("")
-    set_seal_target(False)

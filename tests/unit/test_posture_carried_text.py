@@ -1316,7 +1316,9 @@ async def test_an_assistant_answer_after_a_code_search_of_tracker_records_is_hel
         state = agent.State()
         asked = [{"role": "user", "content": "Which code fixed issue 117585?"}]
         with customer.for_org(ORG, namespace="n"):
-            async for _ in agent.run(ORG, "n", token, "viewer", asked, state):
+            async for _ in agent.run(
+                ORG, "n", token, "viewer", asked, state, reader_digest="reader"
+            ):
                 pass
         return state
 
