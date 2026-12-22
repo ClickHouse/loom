@@ -16,8 +16,10 @@ It walks one namespace at a time, each read bounded by the namespace and a
 batch, so no statement scans every tenant's documents at once. A namespace with an
 active legal hold is skipped whole, as is every namespace of an org whose holds
 cannot be read: once an older row is merged away nothing tells whose an older
-original was, so a held document's could not be spared alone. A namespace whose
-sweep fails is recorded as the pass's failure, and the walk goes on to the next.
+original was, so a held document's could not be spared alone. The holds are read
+for each page of the walk and again next to each delete of a namespace's originals.
+A namespace whose sweep fails is recorded as the pass's failure, and the walk goes
+on to the next.
 
 With a bucket configured (`document_s3_bucket`) the objects of the rows it
 deletes go with them; a row naming an object it cannot reach (another bucket,
@@ -106,7 +108,9 @@ async def sweep_namespace(org: str, namespace: str, min_age_s: int, *, after: st
     the delete spared is not read again this pass. Under the Postgres authority the sha
     each page stopped after ('' once the walk reached the namespace's end) is written as
     the namespace's position when it moved, so a pass cut at its deadline keeps this
-    page's progress."""
+    page's progress. Each delete follows a read of the namespace's legal holds: with one
+    active, or holds that cannot be read, the page is not deleted, the walk of the
+    namespace stops and its position stays."""
     deleted = 0
     for _ in range(_MAX_BATCHES):
         # Before the candidates: a commit that publishes in between is read there.
@@ -117,6 +121,9 @@ async def sweep_namespace(org: str, namespace: str, min_age_s: int, *, after: st
         held = await blobs.uploads_holding(org, namespace, page.shas) if page.shas else set()
         doomed = [s for s in page.shas if s not in owed and s not in held]
         if doomed:
+            # Read next to the delete: a namespace with an active hold deletes nothing.
+            if (org, namespace) in await _held([(org, namespace)]):
+                break
             result = await blobs.delete(org, namespace, doomed, min_age_s=min_age_s)
             deleted += result.gone
             if result.kept:

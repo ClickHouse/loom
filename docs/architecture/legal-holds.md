@@ -193,7 +193,10 @@ today's statement where none is active:
 - The old-tombstone purge keeps the parses, anchors and open marks of a held deleted
   document. `loom.document_mark_events` still leaves by its partition TTL, which a hold
   can't stop; it holds no document text.
-- The original-blob GC skips a namespace with an active hold. Once older rows merge away,
+- The original-blob GC skips a namespace with an active hold. It reads the holds for each
+  page of namespaces it walks and again next to each delete of a namespace's originals,
+  one keyed read each: a namespace with a hold at that read deletes nothing more in the
+  pass, and one with nothing to delete costs no read of its own. Once older rows merge away,
   nothing says which document an older original belonged to, so the whole namespace
   waits; this costs storage only. A user's erasure does not wait with it: it erases the
   user's own originals of the namespace that no stored version of a held document names
