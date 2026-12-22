@@ -23,6 +23,7 @@ from server.knowledge.domain.sources import (
     CUT_ABSENCE_CHECK,
     CUT_RATE_LIMITED,
     CUT_READER_BOUND,
+    FIRST_FULL_KEY,
     UPSTREAM_DISABLED,
     disabled_record,
 )
@@ -485,7 +486,7 @@ def ended(
         after.setdefault("changes_from", claimed_at.replace(microsecond=0).isoformat())
         if complete:
             # Set once: the end of the first full listing that completed.
-            after.setdefault("first_full_at", stamp)
+            after.setdefault(FIRST_FULL_KEY, stamp)
             # The listing named every document: a held put it did not repeat is of a
             # document that left the source or whose text is the stored copy's again.
             after = holds.swept(after)

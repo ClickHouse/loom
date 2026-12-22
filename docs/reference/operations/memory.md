@@ -2572,7 +2572,7 @@ Search the namespace's memories.
 | `include_duplicates` | `bool` | `False` | A `status='duplicate'` row (set-time dedup at 0.97 cosine named its canonical in `duplicate_of`) is not served; its canonical takes the slot, disclosed on the hit as `resolved_from`. |
 | `include_superseded` | `bool` | `False` | A `status='superseded'` row (a later write replaced it) is not served unless asked. |
 | `include_proposed` | `bool` | `False` | `status='proposed'` rows (facts on trial; a human administrator accepts one, no policy does) are served only here, when asked. |
-| `explain` | `bool \| None` | `None` | Carry per-hit `explanation` and `score_components`; deprecated default: from the next minor release an unset `explain` is off at every `top_k`. |
+| `explain` | `bool \| None` | `None` | Carry per-hit `explanation` and `score_components`: only `true` does; unset and `false` send neither. |
 | `legs` | `list[Literal['memory', 'sessions']] \| None` | `None` | The legs the caller can show. |
 | `auto_touch` | `bool` | `True` | Record append-only recall usage for every returned row (powers recall_count / last_recalled_at via loom.memory_usage_*, no read-path mutation of loom.memory). |
 | `user_id` | `str \| None` | `None` | filter by user_id (for preference recall) |
@@ -2607,7 +2607,7 @@ Search the namespace's memories.
 | `role` | `str` | `''` | The calling agent's role in a multi-agent run — planner, executor, critic, or the team's own word. |
 | `top_k` | `int` | `5` | At most this many hits to return (capped at 500, and lower by a per-token ceiling reported in `top_k_ceiling`). |
 | `key_axis` | `bool \| None` | `None` | Key-embedding axis. |
-| `bodies` | `Literal['full', 'excerpt', 'none', 'unit', 'source']` | `'full'` | What each hit carries back; deprecated default: from the next minor release an unset `bodies` serves the write-time clip at every `top_k`. |
+| `bodies` | `Literal['full', 'excerpt', 'none', 'unit', 'source']` | `'full'` | What each hit carries back. |
 | `body_budget_tokens` | `int` | `4000` | Cap 32,000: a run trace is ~4,000 tokens whole, and a constraint that cites three earlier steps needs three whole traces plus the base; a 12,000 cap clips the third to 1,200 chars without its result. |
 | `short_summaries` | `bool` | `False` | True serves a `kind:summary` row by its first 200 characters (LOOM_MEMORY_SEARCH_EXCERPT_CHARS) under `full` and `excerpt`, with `next` naming the memory.get that reads that row; a decision or constraint stays whole. |
 | `source_span_chars` | `int` | `0` | bodies="source": 0 serves the whole linked passage; N serves an N-character window centred on the span the fact was extracted from (memory_belief_sources.char_start/char_end): an evidence capsule at a fraction of the trace-sized window. |
@@ -2721,7 +2721,7 @@ Same shape as memory.search, less `coverage`; returns the vector leg's per-candi
 | `include_duplicates` | `bool` | `False` | A `status='duplicate'` row (set-time dedup at 0.97 cosine named its canonical in `duplicate_of`) is not served; its canonical takes the slot, disclosed on the hit as `resolved_from`. |
 | `include_superseded` | `bool` | `False` | A `status='superseded'` row (a later write replaced it) is not served unless asked. |
 | `include_proposed` | `bool` | `False` | `status='proposed'` rows (facts on trial; a human administrator accepts one, no policy does) are served only here, when asked. |
-| `explain` | `bool \| None` | `None` | Carry per-hit `explanation` and `score_components`; deprecated default: from the next minor release an unset `explain` is off at every `top_k`. |
+| `explain` | `bool \| None` | `None` | Carry per-hit `explanation` and `score_components`: only `true` does; unset and `false` send neither. |
 | `legs` | `list[Literal['memory', 'sessions']] \| None` | `None` | The legs the caller can show. |
 | `auto_touch` | `bool` | `True` | Record append-only recall usage for every returned row (powers recall_count / last_recalled_at via loom.memory_usage_*, no read-path mutation of loom.memory). |
 | `user_id` | `str \| None` | `None` | filter by user_id (for preference recall) |
@@ -2756,7 +2756,7 @@ Same shape as memory.search, less `coverage`; returns the vector leg's per-candi
 | `role` | `str` | `''` | The calling agent's role in a multi-agent run — planner, executor, critic, or the team's own word. |
 | `top_k` | `int` | `5` | At most this many hits to return (capped at 500, and lower by a per-token ceiling reported in `top_k_ceiling`). |
 | `key_axis` | `bool \| None` | `None` | Key-embedding axis. |
-| `bodies` | `Literal['full', 'excerpt', 'none', 'unit', 'source']` | `'full'` | What each hit carries back; deprecated default: from the next minor release an unset `bodies` serves the write-time clip at every `top_k`. |
+| `bodies` | `Literal['full', 'excerpt', 'none', 'unit', 'source']` | `'full'` | What each hit carries back. |
 | `body_budget_tokens` | `int` | `4000` | Cap 32,000: a run trace is ~4,000 tokens whole, and a constraint that cites three earlier steps needs three whole traces plus the base; a 12,000 cap clips the third to 1,200 chars without its result. |
 | `short_summaries` | `bool` | `False` | True serves a `kind:summary` row by its first 200 characters (LOOM_MEMORY_SEARCH_EXCERPT_CHARS) under `full` and `excerpt`, with `next` naming the memory.get that reads that row; a decision or constraint stays whole. |
 | `source_span_chars` | `int` | `0` | bodies="source": 0 serves the whole linked passage; N serves an N-character window centred on the span the fact was extracted from (memory_belief_sources.char_start/char_end): an evidence capsule at a fraction of the trace-sized window. |

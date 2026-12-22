@@ -20037,6 +20037,7 @@ class CatalogCard(TypedDict, total=False):
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     cost_30d: NotRequired[Optional["CostView"]]
     live: NotRequired[Optional["LiveCardView"]]
+    mode_advice: NotRequired[Optional["ModeAdvice"]]
     continued: NotRequired[bool]
 
 
@@ -20228,6 +20229,21 @@ class LiveParamView(TypedDict, total=False):
     max_range_s: NotRequired[Optional[float]]
     pair: NotRequired[Optional[str]]
     description: NotRequired[str]
+
+
+class ModeAdvice(TypedDict, total=False):
+    computed_at: Required[str]  # date-time as ISO-8601 text
+    window_days: Required[int]
+    moves: NotRequired[list["ModeMove"]]
+
+
+class ModeMove(TypedDict, total=False):
+    data_set: Required[str]
+    current: Required["RungView"]
+    to: Required["RungView"]
+    reasons: NotRequired[list[str]]
+    signals: NotRequired[Optional[dict[str, float]]]
+    applicable: NotRequired[bool]
 
 
 class PushedSet(TypedDict, total=False):
@@ -39927,7 +39943,8 @@ class SearchQueryInput(TypedDict, total=False):
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]
     ]
-    bodies: NotRequired[Literal["full", "excerpt", "none", "unit"]]
+    bodies: NotRequired[Optional[Literal["full", "excerpt", "none", "unit"]]]
+    body_budget_tokens: NotRequired[Optional[int]]
     explain: NotRequired[bool]
     live: NotRequired[bool]
     live_deadline_ms: NotRequired[Optional[int]]
@@ -39995,7 +40012,8 @@ class SearchQueryBody(TypedDict, total=False):
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]
     ]
-    bodies: NotRequired[Literal["full", "excerpt", "none", "unit"]]
+    bodies: NotRequired[Optional[Literal["full", "excerpt", "none", "unit"]]]
+    body_budget_tokens: NotRequired[Optional[int]]
     explain: NotRequired[bool]
     live: NotRequired[bool]
     live_deadline_ms: NotRequired[Optional[int]]

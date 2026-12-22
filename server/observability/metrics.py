@@ -105,6 +105,7 @@ _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
 _source_qualification: Any = None
 _source_clock_lag: Any = None
+_mode_advice: Any = None
 _source_fields_dropped: Any = None
 _source_redactions: Any = None
 _source_profile_refused: Any = None
@@ -599,8 +600,10 @@ def _init_access_instruments(meter: Any) -> None:
 
 
 def _init_catalog_instruments(meter: Any) -> None:
-    """The instruments of the source card lint, the catalogue's reads and its clocks."""
+    """The instruments of the source card lint, the catalogue's reads, its clocks and its
+    mode advice."""
     global _catalog_lint_findings, _catalog_requests, _source_clock_lag, _source_qualification
+    global _mode_advice
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
@@ -624,6 +627,11 @@ def _init_catalog_instruments(meter: Any) -> None:
         "by clock (content, deletion)",
         unit="s",
         explicit_bucket_boundaries_advisory=_CLOCK_LAG_BOUNDS,
+    )
+    _mode_advice = meter.create_counter(
+        name="loom.mode_advice",
+        description="Moves of the catalogue's mode advice, by event (issued, applied or dismissed)",
+        unit="1",
     )
 
 
@@ -2520,6 +2528,19 @@ def record_source_qualification(stage: str, word: str, outcome: str) -> None:
             _source_qualification.add(
                 1, attributes={"stage": stage, "kind": word, "outcome": outcome}
             )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_mode_advice(event: str, n: int = 1) -> None:
+    """Add `n` moves of the catalogue's mode advice. `event`: issued (a daily run gave a
+    move the last one did not), applied (an admin set the move's rung) or dismissed (a
+    move left the advice otherwise). No org, source or rung; a move whose advice was
+    written inside a private scope is not counted. Never raises."""
+    try:
+        if _mode_advice is not None and n > 0:
+            _mode_advice.add(n, attributes={"event": event})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
