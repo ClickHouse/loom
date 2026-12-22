@@ -115,6 +115,10 @@ class AssistantSettings(BaseModel):
     # fence included, cut at a line break with a note when longer; 0, or a bound too small
     # to hold the heading and the fence, leaves the guide out.
     assistant_guide_chars: Annotated[int, LIVE] = Field(default=8000, ge=0, le=32000)
+    # Share of each hard answer budget (model steps, tool calls, tokens, context, cost,
+    # time) past which the answer is asked to finish from the evidence it holds; the
+    # budgets themselves still end it.
+    assistant_wrap_up_share: Annotated[float, LIVE] = Field(default=0.8, ge=0.5, le=0.95)
     # The online answer judge's input token budget, which its fingerprint names
     # (`answer_judge.fingerprint_in_force`).
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(

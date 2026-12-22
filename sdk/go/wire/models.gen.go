@@ -456,6 +456,8 @@ type AssistantAskOutput struct {
 	UnknownNames *[]string                     `json:"unknown_names,omitempty"`
 	Searched     *[]string                     `json:"searched,omitempty"`
 	Coverage     Optional[Coverage]            `json:"coverage,omitempty"`
+	WrappedUp    *bool                         `json:"wrapped_up,omitempty"`
+	NotChecked   *[]AssistantNotChecked        `json:"not_checked,omitempty"`
 	Completion   Optional[AssistantCompletion] `json:"completion,omitempty"`
 }
 
@@ -507,6 +509,12 @@ type AssistantCompletion struct {
 type AssistantMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+}
+
+// AssistantNotChecked is a model used by Loom operations.
+type AssistantNotChecked struct {
+	Op    string `json:"op"`
+	Label string `json:"label"`
 }
 
 // AssistantUsage is a model used by Loom operations.

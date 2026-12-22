@@ -2455,7 +2455,10 @@ in), a help citation found in the build's
 docs linking its section on the docs site, and any citation not found reading "not
 confirmed" with why, linking nowhere, and a label for the answer's
 [support](../architecture/assistant.md#support), none on an answer that makes no claim,
-such as a greeting or an abstention. An abstention lists, before any sources, what it
+such as a greeting or an abstention. An answer that wrapped up before a hard budget says
+so next, "I stopped early; not checked: Searching memories." or, when no call was refused,
+"I stopped early." ([wrap-up](../architecture/assistant.md#wrap-up)). An abstention lists,
+before any sources, what it
 searched ("Searched: Wiki; all sources") and each part it did not search, with its state and
 any reason ("Not searched: conversations (cut off: ran out of time)"), by
 [one rule](../architecture/assistant.md#what-an-abstention-lists). When the answer's reads
