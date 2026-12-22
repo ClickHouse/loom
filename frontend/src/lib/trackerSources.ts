@@ -679,6 +679,10 @@ export interface TrackerStatus {
   detail: string;
 }
 
+/** The contract summary of a source whose check has not answered yet: the server's word
+ *  (`CONTRACT_UNCHECKED` in server/tracker/app/sources.py). */
+export const CONTRACT_UNCHECKED = "unchecked";
+
 /** A tracker's state in the words the Trackers list and the card use. */
 export function trackerStatus(
   s: Pick<TrackerSource, "configured" | "contract" | "breaker" | "namespaces">,
@@ -705,8 +709,8 @@ export function trackerStatus(
     };
   }
   // No verdict, with the reason the server gives for reading nothing (a stored password
-  // that no longer opens); "unchecked" is a check that has not answered yet.
-  if (s.contract.ok === null && s.contract.summary && s.contract.summary !== "unchecked") {
+  // that no longer opens); `CONTRACT_UNCHECKED` is a check that has not answered yet.
+  if (s.contract.ok === null && s.contract.summary && s.contract.summary !== CONTRACT_UNCHECKED) {
     return { tone: "danger", label: "not read", detail: `Nothing is read from it: ${s.contract.summary}.` };
   }
   if (s.breaker.state === "OPEN") {

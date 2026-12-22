@@ -356,6 +356,12 @@ async def _forget_feed(org: str, name: str) -> None:
         logger.warning("tracker.source.remove: feed report of %s/%s not cleared: %s", org, name, e)
 
 
+# The summary of a source whose check has not answered yet. The dashboard reads any other
+# summary of a view with no verdict as the reason nothing is read from the source
+# (`CONTRACT_UNCHECKED` in frontend/src/lib/trackerSources.ts).
+CONTRACT_UNCHECKED = "unchecked"
+
+
 def _no_verdict(summary: str) -> dict[str, Any]:
     """The contract view of a source no check answered for, with why in `summary`."""
     return {
@@ -366,6 +372,20 @@ def _no_verdict(summary: str) -> dict[str, Any]:
         "features": {},
         "readiness": None,
     }
+
+
+async def _read_again_past_an_unopened(keys: Iterable[str]) -> bool:
+    """One forced read of the registry when this process's snapshot holds a source of
+    `keys` whose stored password does not open, and whether it was made: a rotate or a
+    reseal another process served may be newer than the snapshot, and the caller who has
+    just rotated must not be told to rotate."""
+    from server.tracker.app import registry_sources
+    from server.tracker.domain import sources
+
+    if not any(sources.credential_unopened(key) for key in keys):
+        return False
+    await registry_sources.refresh_db_sources(force=True)
+    return True
 
 
 async def _contract_view(
@@ -398,7 +418,7 @@ async def _contract_view(
             logger.info("tracker.source.list: contract check of %r did not answer: %s", key, e)
             rep = None
     if rep is None:
-        return _no_verdict("unchecked")
+        return _no_verdict(CONTRACT_UNCHECKED)
     d = rep.to_dict()
     rows = template_readiness(rep)
     view = {
@@ -568,6 +588,10 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
     # here without waiting for this process's next tracker read; `fresh` (the page right after
     # its own add) forces a consistent re-read
     await registry_sources.refresh_db_sources(force=bool(input.fresh))
+    if not input.fresh:
+        await _read_again_past_an_unopened(
+            ep.key for ep in sources.endpoints_for(input.org).values()
+        )
     subject = acting_subject()
     by_key = {ep.key: ep for ep in sources.endpoints_for(input.org).values()}
     entries = sources.namespace_entries_for(input.org)
@@ -1692,9 +1716,7 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
     await registry_sources.refresh_db_sources()
     name = str(input.name).strip().lower()
     key = sources.key_for(input.org, name)
-    if key is not None and sources.credential_unopened(key):
-        # A rotate or a reseal another process served may be newer than this snapshot.
-        await registry_sources.refresh_db_sources(force=True)
+    if key is not None and await _read_again_past_an_unopened([key]):
         key = sources.key_for(input.org, name)
     ep = sources.endpoint(key) if key is not None else None
     if key is None or ep is None or not sources.credential_configured(key):

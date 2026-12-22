@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -941,6 +943,38 @@ async def test_a_check_reads_the_registry_again_before_it_refuses_a_stored_passw
 
     assert not qs.credential_unopened(KEY) and qs.credentials_for(KEY) == ("loom_ro", "n3w")
     assert out.reachable is False  # no tracker service answers in a unit test
+
+
+async def test_a_listing_reads_the_registry_again_before_it_names_an_unopened_password(
+    _cfg, monkeypatch
+) -> None:
+    """Fails when a listing answers from a snapshot older than a rotate another process
+    served: the page, reloaded after the rotate, still says to rotate the credential."""
+    await handle_tracker_source_add(_add_input())
+    _root_secret_replaced(monkeypatch)
+    await rs.refresh_db_sources(force=True)
+    lagging = qs.registered()
+    await handle_tracker_source_rotate(
+        TrackerSourceRotateInput(org=ORG, name="clickstack", user="loom_ro", password="n3w")
+    )
+    qs.set_registered(lagging)  # this process has not read the rotate yet
+    assert qs.credential_unopened(KEY)
+
+    listed = await handle_tracker_source_list(TrackerSourceListInput(org=ORG))
+
+    (card,) = [s for s in listed.sources if s["name"] == "clickstack"]
+    assert not qs.credential_unopened(KEY) and qs.credentials_for(KEY) == ("loom_ro", "n3w")
+    assert "no longer opens" not in card["contract"]["summary"]
+
+
+def test_the_dashboard_s_word_for_a_check_not_answered_yet_is_the_server_s() -> None:
+    """Fails when the two differ: the dashboard reads any other summary of a view with no
+    verdict as the reason nothing is read, so every unchecked source would show as not
+    read."""
+    page = Path(__file__).resolve().parents[2] / "frontend/src/lib/trackerSources.ts"
+    found = re.search(r'^export const CONTRACT_UNCHECKED = "([^"]+)";$', page.read_text(), re.M)
+    assert found, "CONTRACT_UNCHECKED not found in frontend/src/lib/trackerSources.ts"
+    assert found.group(1) == sources_app.CONTRACT_UNCHECKED
 
 
 @pytest.mark.asyncio
