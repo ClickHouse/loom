@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-from server.core import pg
+from server.core import ch_params, pg
 from server.core.repo_base import _CHClient, _default_client
 from server.core.sealed_columns import STORED, STORED_PG, SealedColumn
 from server.core.secrets_at_rest import HEAD_CHARS
@@ -132,6 +132,13 @@ def _pg_statement(
         f"SELECT {', '.join(cols)} FROM {entry.table} WHERE {' AND '.join(where)} "
         f"ORDER BY {', '.join(keys)} LIMIT ${n + 1}"
     )
+
+
+def after_fits(source: Source, after: Sequence[str]) -> bool:
+    """Whether `entry_page` can bind `after`: on ClickHouse each element is a parameter of
+    its own, which one form field carries (`ch_params.fits_field`); a Postgres argument has
+    no such bound."""
+    return source.on_pg or all(ch_params.fits_field(k) for k in after)
 
 
 async def entry_page(

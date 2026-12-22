@@ -24,6 +24,7 @@ from typing import Any, Final
 
 from server.auth import authz, consent, machines, org_view
 from server.auth.context import caller_org, current_auth
+from server.core import admission
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.sealed_columns import (
@@ -578,19 +579,27 @@ def _entry(row: Row, view: View, max_age: int, now: datetime, root: Root | None)
 def _cursor(
     input: CredentialsListInput, org: str, sources: Sequence[_RowSource]
 ) -> tuple[int, rules.Cursor] | None:
-    """The cursor sent, with the position of its row source in `sources`; 422 for a cursor
-    of another list, of a row source this build does not read, or with a key of another
-    length than its row source's."""
+    """The cursor sent, with the position of its row source in `sources`; 422 for text no
+    cursor is, for a cursor of another list or of a row source this build does not read,
+    and for a key of another length than its row source's or one its statement cannot
+    bind. Its JSON's parsed size is reserved before it is parsed."""
     if input.cursor is None:
         return None
     try:
-        cursor = rules.decode_cursor(input.cursor)
+        body = rules.cursor_json(input.cursor)
+        admission.reserve_inner_json(body)
+        cursor = rules.decode_cursor(body)
     except ValueError:
         raise ValidationError(_NOT_A_CURSOR) from None
     at = next((i for i, s in enumerate(sources) if s.name == cursor.source), None)
     if cursor.scope != input.scope or cursor.org != org or at is None:
         raise ValidationError(_OTHER_LIST)
-    if len(cursor.key) != sources[at].key_len:
+    source = sources[at]
+    if len(cursor.key) != source.key_len:
+        raise ValidationError(_NOT_A_CURSOR)
+    # A key element one ClickHouse parameter cannot carry fails the statement that reads
+    # past it, so no page resumes there: 422, not that statement's error.
+    if source.registry is not None and not store.after_fits(source.registry, cursor.key):
         raise ValidationError(_NOT_A_CURSOR)
     return at, cursor
 
