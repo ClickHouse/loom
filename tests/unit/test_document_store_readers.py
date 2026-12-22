@@ -431,6 +431,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "knowledge.app.links_read.serve",
         "knowledge.app.resting_documents.resting_documents",
     ),
+    # whether a live document replaces each of a search's hits, the rule of their
+    # `replaced_by` mark: a flag per hit that names no replacer
+    "knowledge.app.links_read.superseded": "count",
     "knowledge.app.move._arrived_s": "writer",
     "knowledge.app.move._claimed": "writer",
     "knowledge.app.move._copy": "writer",

@@ -34,6 +34,7 @@ from server.memory.app import rerank as rerank_mod
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.fusion_fake import DEFAULT_FUSION
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -506,6 +507,7 @@ async def test_the_mirrored_pass_orders_the_same_way(monkeypatch: pytest.MonkeyP
         legs=("recent",),
         fallback=pool,
         top_k=3,
+        fusion=DEFAULT_FUSION,
     )
     # The copy of `wharf` is shadowed by the ordinary document at that address.
     assert [(r.chunk.namespace, r.chunk.source_uri, r.mirrored) for r in ranked] == [

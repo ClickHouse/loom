@@ -1667,6 +1667,9 @@ type DiscussionHit = wire.DiscussionHit
 // DiscussionParticipant is a model used by Loom operations.
 type DiscussionParticipant = wire.DiscussionParticipant
 
+// DocSetCut is a model used by Loom operations.
+type DocSetCut = wire.DocSetCut
+
 // DocSetReport is a model used by Loom operations.
 type DocSetReport = wire.DocSetReport
 
