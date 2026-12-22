@@ -13574,6 +13574,7 @@ in ClickHouse as before.
      checks that N stores no kind and no class while N-1 serves, that each build reads
      and writes over the other's text, and that N stores both once N-1 stops
      (`provenance_waits_for_the_fleet`).
+
 614. **Link patterns and revisions of a spec** (no migration; `link_patterns` in the
      `server_features` of every `knowledge.source.worker.claim` answer, `qualify_revision`
      in a claim's `features` and `revision` in a turn's `qualify`; `link_pattern`,
@@ -13631,7 +13632,198 @@ in ClickHouse as before.
      writes included, and both store rows of one form, so a rollback has nothing to
      undo. `tests/unit/test_read_receipts.py` checks N's side; the mixed-version gate
      does not check this rule.
-616. **MCP serves none of an org's administration** (no migration, no stored form; wire
+
+616. **Removal at a rolling window's end** (no migration; the gate of rule 610). N's
+     governance pass removes what a rolling source holds past its window
+     ([rolling sources](source-governance.md#rolling-sources)): a copy, a retired copy
+     or a version below a newer head not derived again by its expire age, privacy-removed
+     with cause `rolling_expired`, and, once a window, the stamp of that cause on the
+     extractor's edges citing the source. The leg, the stamp and a strict turn's skip of
+     a removed revision wait for `machines.fleet_at` on migration 328, read once a pass:
+     from then every live process is N or later and types the cause and the stamp,
+     which `set_edge_state` writes as the decision cascade's own phase 1 does, with no
+     new column or state value. The leg's sync-state keys are read only by it, and the
+     strict source's removed revisions (`rolling_expired`) are a sync-state map whose
+     entries under the Postgres authority are rows of `loom.cursor_entries`, which N-1
+     never reads once the gate has passed. **Named break:** past the gate, the copies of
+     existing Drive sources not derived again by their window's end are removed, the
+     copies a removed Drive source left are removed at their expire age, and every
+     decision mined from a Drive source before its window is purged early in the window
+     unless a person stood behind it (the frozen rule), which the cascade keeps with its
+     edges' quotes emptied. A rollback stops the removal; what N removed is not restored.
+     `tests/unit/test_rolling_sweep.py` checks the gate; the mixed-version gate does not
+     check this rule.
+
+617. **A custom name for a repository's namespace**
+     (`333_code_repo_name_stem.sql` for ClickHouse, `144_code_repo_name_stem.sql` for the
+     Postgres head; `CODE_REPO_NAME_STEM_MIGRATION`). Every add path of N holds an account
+     claim on the repository and branch before the namespace's own; N-1 takes the
+     namespace claim alone, so a plain add on N-1 and a named one on N could register one
+     branch under two namespaces. So N stores a name for the namespace (`name` on
+     `code.repo.add`) and a stem that `code.repo.add_branch` inherits only once every live
+     process runs the migration (`machines.fleet_at`). N checks at entry and again under
+     both claims before the first write for each named branch. A build that returns during
+     the remote probe causes a 503 `OVERLOADED` (`reason: rollout_incomplete`, retry after
+     30 s). An extra branch refused at that point goes in `skipped` and the primary stays
+     registered. An add without a stem works on either build. N-1 ignores the column,
+     copies a row whole and derives branch namespaces from the repository's own name.
+     Its upsert also leaves the stem of a retired row
+     on the entry that takes its place, so N inherits a stored stem only when it gives
+     that entry's own namespace (`inherited_stem`). A rollback keeps the column and the
+     stored stems. A writer can still start after the last check. Before bringing back
+     N-1, [pause and drain repository adds](../operations/upgrades.md#rollback) so its
+     duplicate check sees every completed registration.
+     `tests/integration/test_code_repo_name_stem.py` covers the gate and the drain.
+
+618. **Weighted fusion, ranking preferences and the rewrite leg** (no migration; wire
+     change). N's `search.query` and `knowledge.search` take `prefer` and `rewrite`.
+     N-1 names both in `ignored_args` and ranks by plain reciprocal-rank fusion. No
+     SDK checks either: both are ranking hints, and N-1's answer is the one
+     `prefer: []` and `rewrite: "off"` give, an order that drops no hit, which N also
+     gives while `search_rewrite_enabled` is off. N's settings `search_fusion_weights`
+     and `search_fusion_rrf_k` start at the fusion N-1 runs (every leg weight 1, k 60),
+     so both builds rank a request without `prefer` and `rewrite` alike; change them
+     only once every replica runs N, since N-1 ranks with its fixed fusion whatever
+     they hold. N accepts a weight for `live`, a leg N does not fuse, so an override
+     that names it, set while a later build rolls out, holds on N's replicas too. The
+     rewrite leg's hypothetical answer lives for one request: nothing stores it. A
+     cursor's digest gains `prefer` and `rewrite` only when they are set, so a cursor
+     either build issued without them reads on the other. The mixed-version gate does
+     not check this rule.
+
+619. **`code.repo.add` keeps the brackets of a host written in brackets** (no
+     migration; the stored form is a registry entry's name and remote): N stores the
+     name and the remote of a repository whose URL names its host, an IPv6 address,
+     in brackets with the brackets. `https://[2001:db8::1]:8443/owner/name.git` and
+     `ssh://git@[2001:db8::1]:2222/owner/name.git` are stored as written and named
+     `[2001:db8::1]/owner/name`. N-1, the build before this rule, registers no
+     repository it clones on such a host: its `code.repo.add` and its
+     `code.repo.remote_branches` refuse the URL before any remote job. Its
+     `code.repo.add` of an entry another Loom instance indexes
+     (`indexer: external`) reads no remote and stores such a URL without the
+     brackets, a remote neither build parses, under the name
+     `2001:db8::1/owner/name`. Both builds key that row by its name, so a shipment
+     built to the key N derives for the URL does not fit it: the entry is removed
+     and added again on N. No row is rewritten. While both builds serve, a replica
+     of N takes the add a replica of N-1 refuses or stores without the brackets,
+     and both read the row N stored: its remote is the URL as written,
+     which git reads; `code.repo.add_branch` on either build copies the name and the
+     remote as stored; and the entry's id is derived at each read from the remote by
+     the reduction both builds hold (the rule "A host in brackets, a login that holds
+     an `@` and a remote-helper prefix reduce to the host, owner and name git
+     reads"), so both derive the id a checkout of the remote names. The registry key
+     (`repo_key`) is derived at each read, and the code registry stores none: N writes
+     a host that holds a `:` in brackets, with a port after them
+     (`[2001:db8::1]:8443/owner/name`), for a registry row and for an operator's
+     entry whose remote is such a URL, and N-1 writes it without them. Each build
+     compares the keys it derives itself, in the duplicate check of an add and where
+     it groups the branches of one repository, so a replica agrees with itself. Two
+     texts that hold the key pass between processes. One is the name of the claim an
+     add holds on the repository and branch (the rule
+     "A custom name for a repository's namespace"): N-1 names it by the key it
+     derives, so while both builds serve, a `code.repo.add_branch` on N-1 and an add
+     on N of one branch of a repository on such a host do not wait on each other, and
+     where the two give the branch two namespaces both can register it. Add the
+     branches of such a repository one call at a time until every replica runs N, and
+     again during a rollback. The other is the shape `code.paths_status` answers, and
+     `code.paths_ingest` holds a header to (`shape.repo`): it is the key of the build
+     that serves the call. So for an `external` entry whose remote names
+     its host in brackets, an operator's or one a replica of N added with
+     `code.repo.add`, a header built to the other build's key is refused (422
+     `INDEXER_MISMATCH`) until the indexer instance and every replica run N. A
+     staged batch keeps the header it was started with, and the
+     `code_paths_apply` worker holds that header to the key of its own build at each
+     pass: a batch staged to the other build's key fails at its apply. One no worker
+     had begun writes nothing; one a worker of the build it was staged to had begun
+     keeps the rounds that worker applied, and the entry then takes no delta. So a
+     complete snapshot of such an entry is shipped once the indexer instance and
+     every replica and worker run N. The
+     mirror of a registry entry is named from its org and that key, so the mirror of
+     an entry whose remote is such a URL has another name on N than on N-1. N-1 can
+     hold one kind of such entry: a branch `code.repo.add_branch` added from an operator's
+     entry whose remote is such a URL. Each host of N clones the mirror of such an
+     entry again under N's name, and its sweep then removes the directory under
+     N-1's name; a row N stored for a repository it clones is cloned by each build
+     under its own name. The rule
+     "A registry entry's mirror and checkout are named for its org" says what
+     follows from two names for one mirror, and holds for these entries: the room
+     for a second copy until the sweep, the answer of a history read while the clone
+     runs, where a workers pod places the entry, a host that runs no sweep, two
+     builds on one `LOOM_CODE_REPOS_ROOT`, and a rollback, after which N-1 clones
+     under its own name again and its sweep removes N's. The compiler-tier checkout
+     of such an entry, named for its org and namespace, keeps its name.
+     `code.repos` answers a row's `repo_key` as the build that serves the call
+     derives it. The coding-agent plugins compare it with the host and path of the
+     checkout's origin: they take the entry as the checkout's own repository from an
+     answer of N, and from an answer of N-1 they find the entry by its name and do
+     not take it as the checkout's own, so `prompt_pack` `auto` searches a prompt
+     only where N answered the lookup, until every replica runs N. The plugins read
+     `git@[2001:db8::1]:owner/name.git` as that host and path, and the address of a
+     URL as the remote spells it, lower-cased, which is how N names and keys the entry
+     (`[2001:0db8::1]/owner/name`), from the plugin version that carries the rule. A
+     plugin without it reads the text before the first `:` of that form as its host,
+     and answers such a checkout as one this server does not index; it reads the
+     address of a URL in its shortest form, and finds the entry of a checkout whose
+     origin is a URL only where the entry's remote spells the address that way. An
+     operator's Forgejo entry on such a host, and a branch added from it, has its
+     pull requests read, and its pull request and issue links answered, by a replica
+     of N alone until every replica runs N: from an SSH remote N-1 writes the URL of
+     the Forgejo API and of those pages without the brackets, which is no URL, and
+     from an HTTPS remote it builds neither: it cannot read the port of the URL it
+     rebuilt without them, so the read fails and the link is empty. The host a
+     coverage sentence names, and the key a shown reference states, follow the build
+     that serves the call. A URL whose port is no number, or whose brackets hold
+     anything but an IPv6 address, is refused by N with the code `BAD_REPO`, in the
+     fixed words it answers a value that is no remote with, and an operator's entry
+     whose remote is such a URL takes no branch on N (`REMOTE_REFUSED`). N-1 refuses
+     the same URLs but one kind: brackets that hold `v`, hex digits, a `.` and more
+     text, which N-1 reads as a host name and stores without the brackets
+     (`https://[v1.made-up]/owner/name.git` as `https://v1.made-up/owner/name.git`),
+     a port written inside them as a part of the name. Such a row names a host with
+     no brackets, and both builds read it alike. An operator's entry whose brackets
+     hold a name and a port is keyed otherwise by the two builds
+     (`[v1.made-up:2222]/owner/name` by N, `v1.made-up:2222/owner/name` by N-1), so a
+     branch N-1 added from it has another mirror name on N: write the name without
+     brackets and the port after it; the entry then has the id a checkout of the
+     rewritten remote names. An operator's entry whose remote is a path on
+     the machine and whose name is written as a URL on a host in brackets takes the
+     id a checkout names on N and another on N-1: name an entry over a path
+     `[host]/owner/name`, which both builds read alike, and key by that name where
+     the address holds no `.`. A square bracket stands in a
+     remote only around the address in its host position: N refuses, with the same
+     code, and the same words where no other sentence of the parser refuses the
+     value first, a remote that holds one anywhere else, written or
+     percent-encoded, in a URL and in `login@host:path`, and an SSH URL whose login
+     holds a percent-encoded `/` or `:`. N-1 takes such a remote where its host
+     stands in no brackets and its parser, the URL split included, does not refuse
+     it. N reads a row N-1 stored with such a remote by the same key and id, adds
+     no branch from it (`REMOTE_REFUSED`), and builds no URL of the Forgejo API and
+     no pull request or issue link of a Forgejo entry for it; both builds hand git
+     the remote as stored.
+     On both builds the provider of an entry is the one its remote says where the
+     parser takes the remote, and the one its name says beside a remote the parser
+     refuses. One refusal differs: where N refuses a remote N-1 takes, the refusal
+     carries the provider of the host the parser read, which is the one N-1 answers,
+     so such an entry is not read by its name and the two builds answer the same
+     provider for every entry. The lookup of the coding-agent plugins reads no host
+     from a remote with a square bracket outside the brackets of its host, and takes
+     it as no candidate, from the plugin version that carries the rule. The user info
+     of a URL under `http://` or `https://`, written in lower case, is cut before
+     that test, so a bracket there changes no host, and a remote with a square
+     bracket and a character that renders as nothing is no candidate either. The
+     reduction that gives a capture its `repo:<id>` is unchanged, and reads such a
+     remote by the text after its last `@`. No fleet gate. After a rollback N-1 reads
+     the rows N stored as above, registers no further repository it clones on such a
+     host, and stores a further entry another Loom instance indexes without the
+     brackets.
+     `tests/unit/test_code_remote_spec.py`, `tests/unit/test_code_repo_self_service.py`,
+     `tests/unit/test_code_repo_add_external.py`,
+     `tests/unit/test_code_repo_remote_branches.py` and
+     `tests/unit/test_code_path_snapshot.py` check N's side, and
+     `integrations/claude-code-plugin/tests/fork-upstream.test.mjs` the plugins; the
+     mixed-version gate does not check this rule.
+
+620. **MCP serves none of an org's administration** (no migration, no stored form; wire
      change): N answers `OP_NOT_ON_MCP`, to `loom_op` and to the tool name, for
      `org.sso.get`, `org.sso.delete`, `org.issuers.get`, `org.issuers.set`,
      `org.issuers.delete`, `org.domain.add`, `org.domain.verify`, `org.domain.list`,

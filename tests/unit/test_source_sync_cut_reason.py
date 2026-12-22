@@ -44,6 +44,7 @@ from tests.unit.test_knowledge_source_sync import (
     _uri,
     _World,
 )
+from tests.unit.test_knowledge_source_sync import mined as mined  # the fixture
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 from tests.unit.test_knowledge_source_sync_mirror import _mirrored, _own
 from tests.unit.test_knowledge_source_sync_mirror import mirror as mirror  # the fixture
@@ -236,6 +237,7 @@ def test_the_pass_names_its_first_bound(world: _World, monkeypatch: pytest.Monke
     assert outcome(source_sync.PassResult())["cut_reason"] == ""
 
 
+@pytest.mark.usefixtures("mined")
 def test_a_mining_leg_with_too_little_read_time_names_the_time_bound(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

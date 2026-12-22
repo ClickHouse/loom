@@ -60,7 +60,19 @@ With `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` only a platform admin can
 the rules below).
 The remote can be `owner/name` (GitHub shorthand), an HTTPS URL, or an SSH/scp-style
 Git URL. GitHub, GitLab and Bitbucket are labelled explicitly; other servers use the
-generic adapter. Local paths and `file://` URLs are refused. The remote must answer
+generic adapter. Local paths and `file://` URLs are refused. A URL can name its host, an
+IPv6 address, in brackets: `https://[2001:db8::1]:8443/owner/name.git` and
+`ssh://git@[2001:db8::1]:2222/owner/name.git` are stored as written, and the repository
+is named `[2001:db8::1]/owner/name`, with the id a checkout of that remote names. Such
+a host is added by its URL: `git@[2001:db8::1]:owner/name.git` is refused. A URL whose
+port is no number, or whose brackets hold anything but an IPv6 address, is refused with
+`BAD_REPO` in words that hold no part of it. A square bracket stands in a remote only
+around the address in its host position: a remote that holds one anywhere else, written
+or percent-encoded, or an SSH URL whose login holds a percent-encoded `/` or `:`, is
+refused with the same code, and in the same words where no other sentence of the parser
+refuses the value first, so the host and the port git reads from a remote `code.repo.add`
+takes are the ones the repository is named and keyed by. An address with a zone
+(`[2001:db8::1%25eth0]`) is refused. The remote must answer
 `git ls-remote`, using the optional access token for HTTPS or the worker's SSH setup.
 When branch is blank, Loom follows the remote's symbolic `HEAD`; there is no `master`
 assumption. The namespace is `code-<name>` for the default branch,
@@ -148,17 +160,30 @@ Rules:
   `mirrors/widgets` and `mirrors/widgets/` are. For any other path the entry's `repo`
   is read as a remote is: `acme/widgets` and `acme.team/api` are GitHub names and
   answer `github`, an HTTPS or SSH remote answers the provider of its host, and a
-  `repo` that reading refuses answers `git`.
+  `repo` that reading refuses answers `git`. An operator's entry whose HTTPS or SSH
+  remote the parser refuses in its last check, with its scheme, host, path and port
+  taken, as for a square bracket in its path, for a percent-encoded square bracket,
+  `/` or `:` in the login of an SSH URL, or for brackets that hold `v`, hex digits, a
+  `.` and more text, answers the provider of that host, `git` for a host other than
+  GitHub, GitLab and Bitbucket, and its `repo` is not read for it. An entry whose
+  remote an earlier check refuses, as for brackets around a host name, a credential,
+  a dot segment in its path or a port that is no number, is read by its `repo`.
 - A branch's row copies the entry's remote, so an entry takes a branch only over a
   remote the registry holds: a path on the server, a `file:///<path>` URL, or a remote
   that `code.repo.add` takes and that holds no credential. Over any other the call
-  answers `REMOTE_REFUSED` before any job, in a sentence that names the entry, says to
-  ask the operator and shows nothing of the remote. User info that can be a credential
-  has a sentence of its own: a user name under `https`, a password under `https` or
-  `ssh`, an `@` in the authority of a `file` URL. Every other such remote is one
-  `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one with
-  a query or a fragment, one whose path holds a dot segment, and a `file` URL with a
-  host, `localhost` included: a repository job mounts the text after `file://` as the
+  answers `REMOTE_REFUSED` before any job, in a sentence that names the entry and shows
+  nothing of the remote: for an operator's entry it says to ask the operator, and for an
+  entry added with `code.repo.add` or `code.repo.add_branch` it names two routes. Where
+  the repository has a remote `code.repo.add` takes, remove the entry and add it by that
+  remote: `code.repo.remove` erases the entry's namespace, and the add builds the index
+  again. Where it has none, as a repository whose path holds a square bracket has none,
+  keep the entry, which stays indexed over its remote, and ask the operator to list the
+  repository over a path on the server: such an entry takes a branch. User info that can
+  be a credential has a sentence of its own: a user name under `https`, a password under
+  `https` or `ssh`, an `@` in the authority of a `file` URL. Every other such remote is
+  one `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one
+  with a query or a fragment, one whose path holds a dot segment, and a `file` URL with
+  a host, `localhost` included: a repository job mounts the text after `file://` as the
   path, so the operator writes the path.
 - Where the deployment's git goes through a forward proxy, `code.repo.add` and
   `code.repo.remote_branches` take a `git_proxy_identity`, the user name the
@@ -812,6 +837,9 @@ until `loom code backfill` runs. Every setting is in the
 A repository's id is derived from the host, owner and name of the entry's remote: its
 `git_remote`, or, when the entry names none, the scalar `LOOM_CODE_GIT_REMOTE` for an
 entry of the scalar repository and the remote derived from its `repo` for any other.
+A host written in brackets is that host with its brackets
+(`[2001:db8::1]/owner/name`): write the remote of an entry on such a host as a URL with
+the brackets, as `code.repo.add` stores one, so the entry has the id a checkout names.
 An entry whose remote is a path on the machine takes its id from its `repo`, read as
 the registry key reads a name: `host/owner/name` has the id a checkout of that
 repository names, and `owner/name` (letters, digits, `_` and `-`, and `.` in the name)

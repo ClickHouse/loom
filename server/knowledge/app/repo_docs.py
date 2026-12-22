@@ -16,7 +16,7 @@ import asyncio
 import dataclasses
 import logging
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from server.code.domain.index.repo_documents import KIND_TAG
 from server.core.background import gather_or_cancel
@@ -30,6 +30,7 @@ from server.knowledge.api.models_knowledge import (
     _SearchHit,
 )
 from server.knowledge.app import hit_copies, lexical_leg, source_publication
+from server.knowledge.domain.search_order import relevance_key
 from server.observability import degradations
 from server.settings import settings
 
@@ -37,6 +38,8 @@ log = logging.getLogger("loom.repo_docs")
 
 
 if TYPE_CHECKING:
+    from collections.abc import Coroutine
+
     from server.knowledge.app.knowledge_search import CheckedSearch, SearchRequest, SearchScope
     from server.knowledge.app.source_access import ReadPlan
     from server.knowledge.app.source_list_proofs import ListProofs
@@ -90,6 +93,14 @@ class RepoSearch:
     @property
     def lost(self) -> bool:
         return self._lost or any(child.lost for child in self.children)
+
+    def wider(self, top_k: int) -> RepoSearchRequest:
+        """The request of a wider page of this search, whose searches reuse the rewrite
+        leg this one resolved: no second model call, and the same leg for both pages."""
+        request = self.request.wider(top_k)
+        return dataclasses.replace(
+            request, base=dataclasses.replace(request.base, rewrite=self.base.rewrite)
+        )
 
     def fresh(self) -> bool:
         """Check retained permissions and additive timing without another await."""
@@ -254,6 +265,10 @@ def repo_input(input: KnowledgeSearchInput, repo_namespace: str) -> KnowledgeSea
         exclude=list(input.exclude),
         dedupe=input.dedupe,
         collapse_documents=input.collapse_documents,
+        # Its hits rank by the search's preferences and rewrite leg, which
+        # `run_repo_search` resolves once for both searches.
+        prefer=list(input.prefer),
+        rewrite=input.rewrite,
     )
 
 
@@ -316,11 +331,47 @@ async def run_repo_search(request: RepoSearchRequest, plan: ReadPlan) -> RepoSea
     with private_work() if plan.marked else nullcontext():
         # A search that fails lists nothing its legs noted: the caller names the failure.
         with degradations.scoped() as legs:
+            request = await _rewritten(request)
             base, extra = await gather_or_cancel(
                 run_checked_search(request.base, plan), search_repo_docs(request, plan)
             )
         assert base is not None
         return RepoSearch(request, base, extra, degradations.hold(legs))
+
+
+async def _rewritten(request: RepoSearchRequest) -> RepoSearchRequest:
+    """`request` with the rewrite leg of a search joined to a repository's documents
+    resolved once for both searches, in the scope of the plan they run under, as a search
+    that joins none resolves its own (`run_checked_search`): the merge orders their hits
+    by fused score (`merge_hits`), so a repository hit ranked without the leg would fall
+    below the hits it lifted. As there, the model call runs beside the query's embedding,
+    which both searches reuse, and an embedding that fails the search cancels it. Neither
+    counts against the repository's deadline, and a wider page, which carries the leg its
+    first page resolved, makes no model call."""
+    from server.embedding import get_embedder
+    from server.knowledge.app import rewrite_leg
+    from server.knowledge.app.knowledge_search import embed_query
+
+    if (
+        request.extra is None
+        or request.base.rewrite is not None
+        or request.base.input.rewrite != "on"
+    ):
+        return request
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (
+        embed_query(get_embedder(), request.base.input.query),
+        rewrite_leg.resolve(request.base.input),
+    )
+    query_vec, rewrite = await gather_or_cancel(*reads)
+    vec = tuple(query_vec)
+    return RepoSearchRequest(
+        dataclasses.replace(request.base, query_vec=vec, rewrite=rewrite),
+        dataclasses.replace(request.extra, query_vec=vec, rewrite=rewrite),
+        request.repo_namespace,
+        request.extra_deadline + loop.time() - started,
+    )
 
 
 def merge_hits(base: list[_SearchHit], extra: list[_SearchHit]) -> list[_SearchHit]:
@@ -331,11 +382,7 @@ def merge_hits(base: list[_SearchHit], extra: list[_SearchHit]) -> list[_SearchH
 
     seen: set[tuple[str, str, int]] = set()
     out: list[_SearchHit] = []
-    for h in sorted(
-        [*base, *extra],
-        key=lambda x: ("literal" in x.matched_by, x.score, x.similarity),
-        reverse=True,
-    ):
+    for h in sorted([*base, *extra], key=relevance_key, reverse=True):
         key = _key(h)
         if key in seen:
             continue
