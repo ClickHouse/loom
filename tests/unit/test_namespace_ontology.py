@@ -1496,7 +1496,9 @@ INVOICE_NOTED = "also matches: invoice (pending)\n"
 # alias give it up and what it prints on standard error, the refusal's message, and the
 # alias the same write is refused for once that command ran: another one the write serves
 # that another term holds, the same one when another word holds it too, or None when it
-# registers. The message names the command only when it lets the write register.
+# registers. The message names the command only when it frees every alias the write serves
+# that another term holds; in each case here whose message names it, the write then
+# registers.
 @pytest.mark.parametrize(
     ("before", "write", "command", "noted", "message", "then"),
     [
@@ -1551,7 +1553,7 @@ INVOICE_NOTED = "also matches: invoice (pending)\n"
         ),
     ],
 )
-def test_a_refusal_names_the_fix_on_another_term_only_when_it_lets_the_write_register(
+def test_a_refusal_names_the_fix_on_another_term_only_when_it_frees_every_held_alias(
     table: Ontology,
     fleet: list[int],
     clock: list[datetime],

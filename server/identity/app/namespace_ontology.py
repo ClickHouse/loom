@@ -494,10 +494,13 @@ def _unsent_alias(
     of `own`, the aliases the term serves after the write; the write did not send it, and
     another term holds it. `relation` is the relation verb the write stores, None for
     another kind. `held` and `holders` come from `_check_names`: for each folded word other
-    terms hold, its holder and the count of their words that fold to it. The first fix
-    changes no other term: the same write sending `rest`. The second has the holder give
-    `alias` up, and is named only when no other alias of `own` is held and `holders` counts
-    one word for `alias`, so that one command frees every alias of `own` other terms hold."""
+    terms hold, its holder, and how many of their words fold to it, a term's name and an
+    alias that folds as that name counted once. The first fix changes no other term: the
+    same write sending `rest`, with another relation field or alias set when that write
+    would follow the seed and serve an alias another term holds (`_still_held`). The second
+    has the holder give `alias` up, and is named only when no other alias of `own` is held
+    and `holders` counts one word for `alias`, so that one command frees every alias of
+    `own` other terms hold."""
     key = key_text(alias)
     # `rest` leaves out every alias another term holds, so the same write sending it is not
     # refused for the next one.
