@@ -37,10 +37,11 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, 
 from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
-from server.auth import authz
+from server.auth import authz, org_view
 from server.auth import context as auth_context
+from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
-from server.auth.org_view import OrgWideView, admits_org_wide, org_wide_view
+from server.auth.org_view import OrgWideView, admits_org_wide
 from server.code.app import person_rows
 from server.core.background import bounded_gather
 from server.core.datetimes import naive_utc_now
@@ -155,7 +156,10 @@ async def _authorized_namespaces(
     does not cover, or a collection it may not read, with the text of a missing grant;
     under `["*"]` such namespaces are left out, and are not counted: S0 reads the caller's
     org-wide view, one row past `erasure_preview_org_max_namespaces`, and more rows refuse
-    the preview 422 `preview_org_too_large`, naming and counting none of them."""
+    the preview 422 `preview_org_too_large`, naming and counting none of them. A view a
+    failed read cut (`org_view.org_wide_view_read`) refuses as a view that cannot be told
+    does, a named namespace it leaves out and `["*"]` alike, and marks the refusal the
+    server's: what it leaves out may be a namespace the caller reads."""
     org, named = input.org, sorted(set(input.namespaces))
     star = named == ["*"]
     if not star and any(is_reserved_name(ns) for ns in named):
@@ -170,13 +174,24 @@ async def _authorized_namespaces(
             if not authz.org_wide_admin(caller, org):
                 raise _needs_admin(named[0])
             view_needed = True
-    view = await org_wide_view(caller, org) if caller is not None and view_needed else None
+    view, cut = (
+        await org_view.org_wide_view_read(caller, org)
+        if caller is not None and view_needed
+        else (None, False)
+    )
     if view_needed and not star:
         for ns in named:
             if view is None or not admits_org_wide(ns, view):
+                if cut:
+                    note_answered_unverified()
                 raise _needs_admin(ns)
     if not star:
         return _Reach(named)
+    if cut:  # it would search fewer namespaces than the caller reads
+        note_answered_unverified()
+        raise AuthInsufficientError(
+            f"cannot preview {quoted_name(org)}: your view of its namespaces cannot be read yet"
+        )
     scope = await auth_context.every_namespace_scope(org)
     if (view_needed and view is None) or not scope.accessible:
         raise AuthInsufficientError(

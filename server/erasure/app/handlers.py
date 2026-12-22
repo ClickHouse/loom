@@ -21,7 +21,7 @@ import pydantic
 from server.auth import authz, machines, pg_service_accounts, sharing
 from server.auth import context as auth_context
 from server.auth.directory import ClassificationUnavailable, repositories_read_once
-from server.auth.fail_closed import note_answered_unverified
+from server.auth.fail_closed import note_answered_unverified, noting_failures
 from server.auth.jwt import AuthInfo
 from server.code.app.audit_names import listed_namespaces
 from server.core import ch, mode_steps, pg
@@ -1149,19 +1149,36 @@ async def _speaker_view(
     auth: AuthInfo, org: str, hidden: list[str], params: dict[str, object]
 ) -> str:
     """The set form of `speaker_authz.saga_visible`'s view test: no speaker saga naming a
-    namespace `hidden` from the caller, or a collection it may not read."""
+    namespace `hidden` from the caller, or a collection it may not read. No speaker saga
+    at all while the collections it may read cannot be told (`_collections_read`), as
+    `saga_visible` then serves none."""
     named, bound = has_one_of(_SCOPE_NS, hidden, "sp_hidden")
     where = f" AND NOT (scope_type = 'speaker' AND {named})"
     params.update(bound)
     if not authz.is_platform_admin(auth):
+        readable = await _collections_read(auth, org)
+        if readable is None:
+            return " AND scope_type != 'speaker'"
         where += (
             f" AND NOT (scope_type = 'speaker' AND arrayExists(n -> startsWith(n, "
             f"{{sp_col_prefix:String}}) AND NOT has({{sp_col_readable:Array(String)}}, n), "
             f"{_SCOPE_NS}))"
         )
         params["sp_col_prefix"] = COLLECTION_PREFIX
-        params["sp_col_readable"] = await sharing.readable(auth, org)
+        params["sp_col_readable"] = readable
     return where
+
+
+async def _collections_read(auth: AuthInfo, org: str) -> list[str] | None:
+    """The collections the caller may read, for `erasure.list`'s view; None, marking the
+    answer the server's, when a read they need failed without an outage, which leaves
+    only the caller's own collection (`sharing.readable`): what it leaves out may be a
+    collection the caller reads."""
+    readable, cut = await noting_failures(sharing.readable(auth, org))
+    if cut:
+        note_answered_unverified()
+        return None
+    return readable
 
 
 async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
@@ -1178,7 +1195,9 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     (`session_owner`), in namespaces it may see. Only a platform admin sees a saga
     whose scope names mirrors and code stores only. A speaker saga is listed exactly when
     `speaker_authz.saga_visible` serves it: to an org-wide admin or an admin of one of its
-    namespaces, whose view reaches all of them."""
+    namespaces, whose view reaches all of them. While the collections the caller reads
+    cannot be told (`_collections_read`), no speaker saga is listed, and a caller whose
+    namespace sagas they filter is listed none."""
     auth = auth_context.current_auth()
     if auth is None:
         return erasure_ledger.NOT_ONLY_RESERVED, {}
@@ -1208,9 +1227,12 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
                 " OR NOT startsWith(scope_value, {col_prefix:String})"
                 " OR scope_value IN {col_readable:Array(String)})"
             )
+            col_readable = await _collections_read(auth, org)
+            if col_readable is None:
+                return None
             params["me"] = me
             params["col_prefix"] = COLLECTION_PREFIX
-            params["col_readable"] = await sharing.readable(auth, org)
+            params["col_readable"] = col_readable
         if hidden:
             # The three terms read the one set of parameters.
             named, bound = one_of("scope_value", hidden, "hidden")

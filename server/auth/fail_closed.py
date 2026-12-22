@@ -48,6 +48,20 @@ def unreadable() -> bool:
     return _unreadable.get()
 
 
+async def noting_failures[T](read: Awaitable[T]) -> tuple[T, bool]:
+    """`read`'s answer, and whether a read it needs failed and was noted
+    (`note_unreadable`) while it ran, so that it answered with less than it would
+    have. A failure noted earlier in the request neither counts against `read` nor
+    is forgotten, whether `read` answers or raises."""
+    noted = unreadable()
+    reset()
+    try:
+        return await read, unreadable()
+    finally:
+        if noted:
+            note_unreadable()
+
+
 def marks_unverified[**P](check: Callable[P, Awaitable[None]]) -> Callable[P, Awaitable[None]]:
     """A PermissionError `check` raises after `note_unreadable` gets
     `unverified = True`. A failed read stays noted for the enclosing check,

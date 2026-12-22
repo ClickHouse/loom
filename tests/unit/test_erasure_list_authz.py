@@ -755,7 +755,7 @@ def _speaker_world(monkeypatch, who: str) -> None:
     from unittest.mock import AsyncMock
 
     import server.auth.context as ctx
-    from server.auth import authz, delegation, sharing
+    from server.auth import authz, delegation, service_accounts, sharing
 
     auth, admin_of, member = _SPEAKER_CALLERS[who]
 
@@ -778,6 +778,9 @@ def _speaker_world(monkeypatch, who: str) -> None:
     monkeypatch.setattr(sharing, "readable", _readable)
     monkeypatch.setattr(authz, "row_in_scope", _row_in_scope)
     monkeypatch.setattr(delegation, "creator_account_active", AsyncMock(return_value=True))
+    # The service-account registry answers, with no row: a read that failed would cut the
+    # caller's view, which shows no speaker saga.
+    monkeypatch.setattr(service_accounts, "_creator_row", AsyncMock(return_value=None))
 
 
 async def _served(namespaces: list[str] | None) -> bool:
@@ -862,6 +865,41 @@ async def test_a_speaker_saga_naming_a_hidden_namespace_or_unreadable_collection
     _speaker_world(monkeypatch, "platform_admin")
     where, params = await h._list_scope("dev")
     assert params["sp_hidden"] == ["R"] and "sp_col_readable" not in params
+
+
+@pytest.mark.asyncio
+async def test_a_failed_sharing_read_lists_no_saga_it_would_cut_and_says_so(
+    monkeypatch, classified
+) -> None:
+    """Fails when a sharing read that fails with no outage, which keeps only the caller's
+    own collection, is bound as the collections the caller reads: a speaker saga naming
+    one it reads, and for a `*` claim a collection's namespace saga, would drop out
+    unmarked. The speaker term lists no speaker saga, as erasure.status then serves none;
+    a caller whose namespace sagas the collections filter is listed nothing; each answer
+    is the server's."""
+    from contextvars import ContextVar
+
+    from server.auth import fail_closed, sharing
+    from server.erasure.app import handlers as h
+
+    marks: list[None] = []
+
+    async def own_only(auth, org):
+        fail_closed.note_unreadable()
+        return []
+
+    for who in ("org_admin", "admin_of_a"):
+        _speaker_world(monkeypatch, who)
+        monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+        monkeypatch.setattr(sharing, "readable", own_only)
+        monkeypatch.setattr(h, "note_answered_unverified", lambda: marks.append(None))
+        where, params = await h._list_scope("dev")
+        assert "AND scope_type != 'speaker'" in where and "sp_col_readable" not in params, who
+        assert len(marks) == 1, who
+        marks.clear()
+    _speaker_world(monkeypatch, "wildcard_admin")
+    monkeypatch.setattr(sharing, "readable", own_only)
+    assert await h._list_scope("dev") is None and len(marks) == 1
 
 
 @pytest.mark.asyncio

@@ -32,8 +32,8 @@ namespace it names (`skip_namespace_authz`), since `namespaces` is a list:
 | `["*"]`                      | An org admin. Loom searches the first 500 namespaces, by name, that hold a turn map or a discussion document, leaving out what the org-wide view does not reach. |
 | A mirror's or a store's name | Never: `acl-` and `crs-` names are refused by name, and the namespace list of `["*"]` leaves them out in SQL (`not_reserved_sql`).                               |
 
-The org-wide view (`server/erasure/app/speaker_authz.py`) is what an org admin reaches
-without a grant, on a token its principal uses itself (`authz.org_wide_admin`): every
+The org-wide view (`server/auth/org_view.py`) is what an org admin reaches without a grant,
+on a token its principal uses itself (`authz.org_wide_admin`): every
 namespace but the restricted ones hidden from them (`restricted_namespaces_hidden_from`),
 the repositories their reach does not cover (`repositories_hidden`) and the collections
 they may not read (`sharing.readable`; a platform admin reads every collection). The
@@ -42,9 +42,15 @@ that view is refused with the words of a missing grant, "Previewing an erasure n
 on '{namespace}'.", the same answer as for a namespace that does not exist, and `["*"]`
 leaves such namespaces out. When the restricted namespaces or the repositories cannot be
 told, the view admits nothing: a named namespace the caller is not admin of is refused,
-and `["*"]` answers "cannot preview '{org}': namespace classification unavailable". The
-erasure's own check (`erasure.request`) reads the view without the repositories left out:
-deleting what the person wrote in a repository reads none of it.
+and `["*"]` answers "cannot preview '{org}': namespace classification unavailable". When
+a read the view needs fails without an outage, the view is cut (a sharing read that fails
+leaves only the caller's own collection): a named namespace the cut view leaves out is
+refused with the same words, `["*"]` answers "cannot preview '{org}': your view of its
+namespaces cannot be read yet", and either refusal counts as the server's failure. A
+named namespace the cut view reaches is still previewed. The erasure's own check
+(`erasure.request`) reads the view without the repositories left out: deleting what the
+person wrote in a repository reads none of it. It refuses a namespace a cut view leaves
+out in the same way, as the server's failure.
 
 A decision found in another namespace (a decision copied there from this namespace's
 documents) is listed only when the caller administers that namespace. Otherwise it is
@@ -445,8 +451,11 @@ Who may erase is who may preview: admin on the one namespace named, or an org ad
 several. Status and list show a speaker saga by one rule (`speaker_authz.saga_visible`):
 to a caller who administers at least one of its namespaces, org admins included, and
 whose view reaches every one of them. A restricted namespace hidden from the caller, or
-a collection the caller may not read, hides the saga from an org admin too. A scope that
-does not parse is shown to org admins only. `erasure.list` with
+a collection the caller may not read, hides the saga from an org admin too. While the
+view cannot be told, or a read it needs failed and cut it, no speaker saga is shown:
+`erasure.status` answers as for an unknown id, `erasure.list` lists none, and a cut view's
+answer counts as the server's failure. A scope that does not parse is shown to org admins
+only. `erasure.list` with
 `person_email` finds the speaker sagas of one person by the email's hash; the ledger
 holds no email.
 

@@ -154,7 +154,8 @@ class _Views:
     async def seen(self, org: str) -> org_view.OrgWideView | None:
         """The caller's org-wide view of `org`; None when it cannot be told, or a read it
         needs failed and cut it. Either marks the answer the server's: a view of None where
-        its read failed (`context.restricted_hidden`), a cut one here."""
+        the read that made it None failed (`context.restricted_hidden`,
+        `context.repositories_hidden`), a cut one here."""
         if org not in self._seen:
             view, cut = await org_view.org_wide_view_read(self._auth, org)
             if cut:

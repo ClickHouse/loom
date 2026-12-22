@@ -98,8 +98,9 @@ async def test_no_caller_with_auth_on_is_refused(monkeypatch: pytest.MonkeyPatch
 async def test_a_view_that_cannot_be_told_refuses(
     monkeypatch: pytest.MonkeyPatch, cut: bool
 ) -> None:
-    """Fails when a view a failed read cut (`cut`: `sharing.readable` kept only the caller's
-    own collection) is answered as whole rather than as a view of None (`none`)."""
+    """Fails when a view a failed read cut (`cut`) is answered as whole rather than as a
+    view of None (`none`). The caller is a platform admin, whose view reads no share and
+    no repository gate: only a restricted namespace's grant read can cut it."""
 
     async def org_wide_view(auth: AuthInfo, org: str) -> OrgWideView | None:
         if not cut:

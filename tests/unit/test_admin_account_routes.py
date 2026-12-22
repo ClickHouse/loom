@@ -795,10 +795,12 @@ def test_the_use_is_counted_in_the_view_of_every_reader(listing) -> None:
 def test_a_view_a_failed_read_cut_answers_503_never_a_partial_list(
     listing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a view a failed read cut (`sharing.readable` keeps only the reader's own
-    collection) is listed as whole: a bot's roles, mappings and use on a collection the
-    reader reads would be left out with no mark. As for a view that cannot be told, the
-    listing answers 503, a platform admin's of every org too when one org's view is cut."""
+    """Fails when a view a failed read cut is listed as whole: a bot's roles, mappings and
+    use on a namespace the reader reads would be left out with no mark. As for a view that
+    cannot be told, the listing answers 503, a platform admin's of every org too when one
+    org's view is cut. An org admin's view is cut by a failed sharing read
+    (`sharing.readable` keeps only its own collection); a platform admin's reads no share
+    and no repository gate, so only a restricted namespace's grant read cuts it."""
     from contextvars import ContextVar
 
     from server.auth import fail_closed
@@ -806,7 +808,7 @@ def test_a_view_a_failed_read_cut_answers_503_never_a_partial_list(
 
     async def cut_in_o2(auth: Any, org: str) -> OrgWideView:
         if org == "o2":
-            fail_closed.note_unreadable()  # the sharing read failed
+            fail_closed.note_unreadable()  # a read the view needs failed
         return OrgWideView(hidden=frozenset({"r"}), readable=None)
 
     monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))

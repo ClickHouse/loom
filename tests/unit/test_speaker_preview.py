@@ -579,6 +579,40 @@ async def test_unknown_restricted_namespaces_refuse_the_org_wide_view(world: Wor
         await _preview(world, caller=ORG_ADMIN, namespaces=["*"])
 
 
+async def test_a_view_a_failed_read_cut_refuses_the_preview_as_the_servers(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a view a failed sharing read cut is answered as whole: a named collection
+    it leaves out is refused with no mark, and `["*"]` searches fewer namespaces than the
+    caller reads and answers. Both refuse as for a view that cannot be told, marked the
+    server's; a named namespace the cut view reaches is still previewed, unmarked."""
+    from contextvars import ContextVar
+
+    from server.auth import fail_closed
+
+    collection = f"{COLLECTION_PREFIX}team"
+    marks: list[None] = []
+
+    async def cut(auth: Any, org: str) -> list[str]:
+        fail_closed.note_unreadable()  # `sharing.readable` failed: the own collection alone
+        return []
+
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(sp, "note_answered_unverified", lambda: marks.append(None))
+    monkeypatch.setattr(sharing, "readable", cut)
+    world.admin_of = set()
+    world.docs = [_ana("eng")]
+    out = await _preview(world, caller=ORG_ADMIN, namespaces=["eng"])
+    assert [b.namespace for b in out.namespaces] == ["eng"] and marks == []
+    with pytest.raises(AuthInsufficientError, match=f"needs admin on '{collection}'"):
+        await _preview(world, caller=ORG_ADMIN, namespaces=["eng", collection])
+    assert len(marks) == 1
+    world.discussion = ["eng", collection]
+    with pytest.raises(AuthInsufficientError, match="your view of its namespaces cannot be read"):
+        await _preview(world, caller=ORG_ADMIN, namespaces=["*"])
+    assert len(marks) == 2
+
+
 async def test_a_namespace_admin_reads_no_org_wide_view(world: World) -> None:
     await _preview(world)
     assert world.hidden_asked == 0
