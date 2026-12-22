@@ -153,6 +153,10 @@ def test_an_argument_that_is_no_credential_stays_in_the_map(
     not declare whose name marks no credential."""
     rest = {"org": "acme", "namespace": "team", "name": "db"}
     assert stored("live.source.add", {**rest, "consumer": "sdk"})["consumer"] == "sdk"
+    # A switch and a number under a key the transports read stay in the digest too.
+    plain = stored("live.source.add", rest)["_sha256"]
+    for key, value in (("explain", True), ("traffic_class", 7)):
+        assert stored("live.source.add", {**rest, key: value})["_sha256"] != plain
     red, blue = (stored("knowledge.source.update", {**rest, "colour": c}) for c in ("red", "blue"))
     assert red["_sha256"] != blue["_sha256"]
 
@@ -622,23 +626,34 @@ class _HeldByNoModel(BaseModel):
     key: _Key | None = None
 
 
+class _MarkedInAUnion(BaseModel):
+    key: Annotated[str, Field(json_schema_extra=CREDENTIAL)] | None = None
+
+
+def _marked_in(schema: Any) -> int:
+    """How many places of a JSON schema carry the mark, at any depth."""
+    if isinstance(schema, dict):
+        own = schema.get("x-loom-credential") is True
+        return own + sum(_marked_in(value) for value in schema.values())
+    if isinstance(schema, list):
+        return sum(_marked_in(value) for value in schema)
+    return 0
+
+
 def _marks(model: type[BaseModel]) -> tuple[int, int]:
-    """How many fields the JSON schema of `model` marks as carrying a credential, in
-    every type it holds, and how many of them the census above walks."""
-    schema = model.model_json_schema()
-    declared = sum(
-        prop.get("x-loom-credential") is True
-        for holder in (schema, *schema.get("$defs", {}).values())
-        for prop in holder.get("properties", {}).values()
-    )
+    """How many places the JSON schema of `model` marks as carrying a credential, in
+    every type it holds, and how many fields the census above walks as marked."""
+    declared = _marked_in(model.model_json_schema())
     return declared, len({id(info) for _, info in input_fields(model) if marked(info)})
 
 
 def test_every_mark_of_an_input_sits_where_the_census_walks() -> None:
     """Fails when an op's input marks a field under a holder that is no model (a typed
-    dict, a dataclass, a named type alias): the census has no case for it, and neither
-    the map of a call nor the key of a stored answer's hash reads its mark."""
+    dict, a dataclass, a named type alias) or on one member of a field's union: the
+    census has no case for it, and neither the map of a call nor the key of a stored
+    answer's hash reads its mark."""
     unwalked = sorted(op.name for op in ALL_OPERATIONS if len(set(_marks(op.input_model))) != 1)
     assert unwalked == []
     assert _marks(_Nested) == (3, 3)
-    assert _marks(_HeldByNoModel) == (1, 0) and not carries_credential(_HeldByNoModel)
+    for unread in (_HeldByNoModel, _MarkedInAUnion):
+        assert _marks(unread) == (1, 0) and not carries_credential(unread)

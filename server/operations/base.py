@@ -75,8 +75,9 @@ MCP_HIDDEN: JsonDict = {"x-mcp-hidden": True}
 # the `args` of a call's ledger row are built without the field, and the hash of a body
 # stored with an idempotency key is taken under a key only the deployment holds
 # (`server.core.credential_fields`). The mark is read on a field of the input model or of
-# a model it holds, not under a holder that is no model (a typed dict, a dataclass). It
-# changes neither validation nor what the HTTP schema means.
+# a model it holds, not under a holder that is no model (a typed dict, a dataclass) and
+# not on one member of a field's union (`Annotated[str, Field(...)] | None`). It changes
+# neither validation nor what the HTTP schema means.
 CREDENTIAL: JsonDict = {"x-loom-credential": True}
 
 

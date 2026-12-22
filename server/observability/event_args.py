@@ -48,15 +48,12 @@ from server.core.credential_fields import without_credentials
 from server.core.fresh import outcome as fresh_outcome
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.observability.audit import marks_credential
-from server.operations.arguments import TRANSPORT_KEYS, known_fields
+from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
 from server.operations.toolsets import ASSISTANT_FOUND_FIELD
 from server.settings.catalog import DOC_SETS_CEILING
 
-# Fields that already live in dedicated columns on the row; never duplicated
-# into the map.
-IDENTITY_KEYS: frozenset[str] = frozenset(
-    {"org", "namespace", "agent", "user_id", "session_id", "run_id"}
-)
+# `IDENTITY_KEYS` already live in dedicated columns on the row; never duplicated into the
+# map.
 
 # Copied verbatim (bounded). Names, not values — `pattern` is an
 # operator-authored regex, `path` a repo-relative file path, `name` a

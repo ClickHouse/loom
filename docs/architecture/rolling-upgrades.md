@@ -14919,30 +14919,30 @@ in ClickHouse as before.
      builds the `args` map of a call without the input fields its op marks as carrying a
      credential, at any depth, without every argument that an op which takes a credential
      does not declare, and without an undeclared argument whose name marks a credential
-     (`event_args.read_args`). A key the server reads of any op (the identity keys, the
-     keys the transports read and the mark of a restricted namespace) stays where the op
-     does not declare it, with a value the server reads there: text, a number, a switch
-     or nothing, and the mark as the server writes it. An object or a list under such a
-     key is left out. The row of a `policy.check` call reads the arguments of the call it
-     judges the same way, without those keys where the judged op does not declare them,
-     and leaves the arguments out when `operation` names no op, an op whose row keeps no
-     argument or `policy.check` itself, and when they are no object. The map of that row
-     keeps no argument that `policy.check` does not declare, nor an `operation` that
-     names no op: a judged call sent under another name than `args`, or as the value of
-     `operation`, lands there. N-1 digests the whole body, so its digest of a call N
-     leaves something out of is another value; for every other call both builds store the
-     same digest. Each build writes its own rows and no build rewrites one, so a row N-1
-     wrote keeps its digest for as long as the ledger keeps the row: the days of its
-     namespace's `retention_days`, else of its org's default (`org.set_retention`), else
-     of `LOOM_RETENTION_AGENT_EVENTS_DAYS`, and forever with none of the three. One
-     reader compares these digests: a history rule whose leaf names `_sha256` in
-     `args_equal`, on the gate and in `policy.check`. On N two calls that differ only in
-     an argument the map leaves out are one call to such a leaf: a
-     `knowledge.source.rotate` sent again with a corrected credential inside the leaf's
-     window matches a rule that forbids an exact repeat. For a call N leaves something
-     out of, such a leaf matches only the rows of the build that judges the call, until
-     every replica runs N and the leaf's window has passed. Rolled back, N-1 reads the
-     rows N wrote for such a call as rows of another call.
+     (`event_args.read_args`). The identity keys are columns of the row and never part of
+     the map. A key the transports read or the mark of a restricted namespace stays where
+     the op does not declare it, with a value the server reads there: text, a number, a
+     switch or nothing, and the mark as the server writes it. An object or a list under
+     such a key is left out. The row of a `policy.check` call reads the arguments of the
+     call it judges the same way, without those keys and the identity keys where the
+     judged op does not declare them, and leaves the arguments out when `operation` names
+     no op, an op whose row keeps no argument or `policy.check` itself, and when they are
+     no object. The map of that row keeps no other argument that `policy.check` does not
+     declare, nor an `operation` that names no op: a judged call sent under another name
+     than `args`, or as the value of `operation`, lands there. N-1 digests the whole
+     body, so its digest of a call N leaves something out of is another value; for every
+     other call both builds store the same digest. Each build writes its own rows and no
+     build rewrites one, so a row N-1 wrote keeps its digest for as long as the ledger
+     keeps the row: the days of its namespace's `retention_days`, else of its org's
+     default (`org.set_retention`), else of `LOOM_RETENTION_AGENT_EVENTS_DAYS`, and
+     forever with none of the three. One reader compares these digests: a history rule
+     whose leaf names `_sha256` in `args_equal`, on the gate and in `policy.check`. On N
+     two calls that differ only in an argument the map leaves out are one call to such a
+     leaf: a `knowledge.source.rotate` sent again with a corrected credential inside the
+     leaf's window matches a rule that forbids an exact repeat. For a call N leaves
+     something out of, such a leaf matches only the rows of the build that judges the
+     call, until every replica runs N and the leaf's window has passed. Rolled back, N-1
+     reads the rows N wrote for such a call as rows of another call.
      `tests/unit/test_ledger_credential_args.py` checks N's side; the mixed-version gate
      does not check this rule.
 
