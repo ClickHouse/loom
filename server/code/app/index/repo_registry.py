@@ -562,13 +562,13 @@ async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:
     inactive, and for an operator entry whose namespace holds a page row: a member's
     branch, or the entry's own retirement. A decision statement: the answer refuses the
     access change or is the row its write replaces, and refuses a branch add or is the
-    row its token is opened from."""
+    row its entry and token are built from."""
     from server.code.store.index import CodeRepo
     from server.core.ch import decision_reads, sequential_reads
     from server.core.errors import ValidationError
 
     # Sequential: a lagging read must not replace a row with a new one, nor hand a
-    # branch a token the entry no longer stores.
+    # branch an access rule or a token the entry no longer stores.
     with sequential_reads(), decision_reads():
         current = await CodeRepo(ch).code_repo_row(cfg.org, cfg.namespace)
     if cfg.source == "config" and (current or {}).get("row_kind") == "page":
@@ -584,30 +584,20 @@ async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:
     return None
 
 
-async def branch_token(cfg: Any) -> str | None:
-    """The token a branch of `cfg` is asked for and registered with: an operator
-    entry's configured one, or the one a registry entry's row stores, opened now
-    (`live_row`, so a removed entry answers NOT_A_REPO and a snapshot that lags a token
-    sealed again decides nothing). None when that row stores a token no secret of this
-    process opens. NOT_A_REPO when the row is another repository's than `cfg`'s, its
-    name removed and added again since this process read it: a token goes only to the
-    remote its own row names."""
-    if cfg.source == "config":
-        return str(cfg.github_token)
-    from server.core.errors import ValidationError
-
-    row = await live_row(cfg) or {}
-    repo = str(row.get("repo") or "")
-    stored = (repo, _row_remote(row, repo), str(row.get("git_proxy_identity") or ""))
-    if stored != (cfg.repo, cfg.git_remote, cfg.git_proxy_identity):
-        raise ValidationError(
-            f"{quoted_name(cfg.namespace)} was removed and added again as another "
-            "repository; retry",
-            code="NOT_A_REPO",
-        )
-    sealed = str(row.get("github_token_enc") or "")
-    # The caller's refusal says it: no warning line of the opener for the same token.
-    return (unseal(_TOKEN_PURPOSE, sealed, warn=False) or None) if sealed else ""
+async def branch_base(cfg: Any) -> tuple[Any, str | None]:
+    """The entry a branch of `cfg` is added from, and the token the branch takes. An
+    operator entry is its configuration, with its configured token. A registry entry is
+    built from its row read now (`live_row`: sequential, NOT_A_REPO for a removed entry)
+    as a registry read builds it, so its remote, proxy identity, access rule, path rules
+    and token are one row's: a snapshot that lags a removal, a name added again or an
+    access change decides none of them. The token is None where the row stores one that
+    no secret of this process opens."""
+    row = None if cfg.source == "config" else await live_row(cfg)
+    if row is None:
+        return cfg, str(cfg.github_token)
+    entry = row_to_config(row)
+    unopened = bool(row.get("github_token_enc")) and not entry.github_token
+    return entry, None if unopened else entry.github_token
 
 
 async def upsert_access(

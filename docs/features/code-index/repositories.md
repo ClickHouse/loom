@@ -136,16 +136,20 @@ Rules:
   with `REPO_EXISTS`; join an index instead. A branch of an operator-configured entry
   with no first index yet is refused with `REPO_NOT_INDEXED` until `loom code backfill`
   has run for it.
-- A branch added from a self-service entry is registered with the access token that
-  entry's row stores, read when the branch is added; a branch of an operator-configured
-  entry takes the configured one. When the deployment's root secret no longer opens the
-  stored token, `code.repo.add_branch` answers `CREDENTIAL_REFUSED` before it asks the
-  remote: the branch would be registered without a token. Ask the operator to set
+- A branch added from a self-service entry takes what that entry's registry row holds
+  when the branch is added, read at that moment: its remote, access rule, path rules and
+  access token. A server whose copy of the registry is older decides none of them. A
+  branch of an operator-configured entry takes the configured token. When neither
+  `LOOM_JWT_SECRET` nor `LOOM_JWT_SECRET_PREVIOUS` opens the stored token,
+  `code.repo.add_branch` answers `CREDENTIAL_REFUSED` before it asks the remote: the
+  branch would be registered without a token. Ask the operator to set
   `LOOM_JWT_SECRET_PREVIOUS` to the secret that sealed it and run `loom secrets reseal`,
   or add the branch as an entry of its own with `code.repo.add`, giving the token and the
   entry's `classification`, `join_policy` and filters: that operation inherits none of
   them, so without them the branch is a standard, open index of the whole tree, and it
-  embeds its files itself instead of reusing the entry's vectors.
+  embeds its files itself instead of reusing the entry's vectors. `code.repo.add` takes
+  no `closed` policy: for a closed entry add the branch with `approval`, then close it
+  with `code.repo.set_access`.
 - An operator entry's remote can be a path on the server: a mirror or a checkout on its
   disk. `code.repo.add_branch` on such an entry reads the repository at that path and
   registers the branch over the same path, as the entry writes it; a branch of that

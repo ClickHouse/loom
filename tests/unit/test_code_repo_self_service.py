@@ -322,7 +322,8 @@ class _CH:
                 r
                 for t, rows in self.inserted
                 for r in rows
-                if t == "loom.code_repos" and r["namespace"] == params.get("ns")
+                if t == "loom.code_repos"
+                and (r.get("org"), r["namespace"]) == (params.get("org"), params.get("ns"))
             ]
             return {"active": True, **stored[-1]} if stored else None
         if "loom.code_repos" in sql:
@@ -999,9 +1000,12 @@ def _asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     """The remote answers every ask and records it: each repository with the token sent."""
     asked: list[tuple[str, str]] = []
 
-    async def _remote(repo: str, branch: str, token: str, **_: Any) -> str:
+    async def _remote(repo: str, branch: str, token: str, **where: Any) -> str:
         asked.append((repo, token))
+        _asked_where.append(where)
         return "abc123def456" + "0" * 28
+
+    _asked_where.clear()
 
     monkeypatch.setattr(reg, "remote_has_branch", _remote)
     return asked
@@ -1032,6 +1036,7 @@ async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refuse
     assert "ask the operator to set LOOM_JWT_SECRET_PREVIOUS" in refused["message"]
     # The other way on names what `code.repo.add` does not inherit from the entry.
     assert "code.repo.add, giving the token and this entry's classification" in refused["message"]
+    assert "for a closed entry: approval, then code.repo.set_access" in refused["message"]
     assert asked == []
     assert [r["namespace"] for r in _registered(plane)] == ["code-widgets"]
 
@@ -1083,6 +1088,10 @@ async def test_a_branch_takes_the_token_its_entry_s_row_stores_where_the_snapsho
     assert reg.decrypt_token(branch["github_token_enc"]) == "ghp_two"
 
 
+# The remote and proxy identity of each ask `_asked` recorded, in order.
+_asked_where: list[dict[str, Any]] = []
+
+
 def _lagging(monkeypatch: pytest.MonkeyPatch) -> None:
     """This process's next registry read is skipped: its snapshot is the one before."""
     refresh, lagging = reg.refresh_db_repos, [True]
@@ -1093,36 +1102,52 @@ def _lagging(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(reg, "refresh_db_repos", _lags_once)
 
 
+_GADGETS = "https://git.example.com/acme/gadgets.git"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("column", "value"),
-    [
-        ("repo", "acme/gadgets"),
-        ("git_remote", "https://git.example.com/acme/widgets.git"),
-        ("git_proxy_identity", "another-identity"),
-    ],
+    ("repo", "remote"),
+    [("acme/widgets", ""), ("acme/gadgets", _GADGETS)],
+    ids=["the-same-repository", "another-repository"],
 )
-async def test_a_branch_is_refused_where_the_row_is_another_repository_s_than_the_snapshot_s(
-    plane, monkeypatch, column: str, value: str
+async def test_a_branch_is_added_from_its_entry_s_row_where_the_snapshot_lags(
+    plane, monkeypatch, repo: str, remote: str
 ) -> None:
-    """Fails when the token a row stores is sent to, or sealed for, a remote that row does
-    not name: the name was removed and added again while this process's snapshot lags."""
-    await admin.handle_code_repo_add(
-        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
-    )
+    """Fails when a branch takes its token from the entry's row and anything else from this
+    process's snapshot. The name was removed and added again, restricted, by approval, over
+    other paths and with a token, for the same repository or another, while the snapshot
+    still holds the standard, open, tokenless entry: the branch of a private repository
+    would be registered open to the org, or the row's token would go to the snapshot's
+    remote."""
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
     asked = _asked(monkeypatch)
-    _registered(plane)[-1].update({column: value, "github_token_enc": reg.encrypt_token("ghp_b")})
+    added_again = {
+        "repo": repo,
+        "git_remote": remote,
+        "classification": "restricted",
+        "join_policy": "approval",
+        "path_prefixes": ["lib/"],
+    }
+    _registered(plane)[-1].update(
+        {**added_again, "github_token_enc": reg.encrypt_token("ghp_again")}
+    )
     _lagging(monkeypatch)
 
-    with pytest.raises(ValidationError) as ei:
-        await admin.handle_code_repo_add_branch(
-            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
-        )
+    out = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+    )
 
-    refused = ei.value.to_detail()
-    assert refused["code"] == "NOT_A_REPO"
-    assert "removed and added again as another repository" in refused["message"]
-    assert asked == [] and len(_registered(plane)) == 1
+    branch = _registered(plane)[-1]
+    assert asked == [(repo, "ghp_again")]
+    assert _asked_where[0]["git_remote"] == (remote or reg.remote_for(repo))
+    assert (out.classification, out.join_policy) == ("restricted", "approval")
+    assert {k: branch[k] for k in added_again} == {
+        **added_again,
+        "git_remote": remote or reg.remote_for(repo),
+    }
+    assert branch["git_branch"] == "release/1.2"
+    assert reg.decrypt_token(branch["github_token_enc"]) == "ghp_again"
 
 
 @pytest.mark.asyncio

@@ -1340,17 +1340,19 @@ def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
     }
 
 
-async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, str]:
-    """The entry a branch is added from, with the stem the branch inherits from it, once
-    the entry can be added from at all: a repository index, one this deployment fetches,
-    every build taking the branch claim when a stem is inherited, a sandbox, and the
-    platform admin a git proxy identity asks for."""
+async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, str, str | None]:
+    """The entry a branch is added from, the stem the branch inherits from it and the token
+    it takes (`reg.branch_base`: a registry entry as its row reads now, not as this
+    process's snapshot holds it), once the entry can be added from at all: a repository
+    index, one this deployment fetches, every build taking the branch claim when a stem is
+    inherited, a sandbox, and the platform admin a git proxy identity asks for."""
     from server.code.domain.index.repos import repo_for_namespace
 
     await reg.refresh_db_repos(force=True)
-    src: Any = repo_for_namespace(input.org, input.namespace)
-    if src is None:
+    listed: Any = repo_for_namespace(input.org, input.namespace)
+    if listed is None:
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
+    src, token = await reg.branch_base(listed)
     # Before the sandbox is asked for: with it or without, no branch of this entry is
     # fetched here.
     if code_repos.externally_indexed(src):
@@ -1367,7 +1369,7 @@ async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, str]:
         src.git_proxy_identity,
         f"{input.namespace} carries a git proxy identity: a platform admin adds its branches",
     )
-    return src, stem
+    return src, stem, token
 
 
 @pg_registry.landing()
@@ -1378,7 +1380,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     _require_same_org(input.org)
     from server.code.store.index import CodeRepo
 
-    src, stem = await _branch_source(input)
+    src, stem, token = await _branch_source(input)
     _require_reachable(remote := src.git_remote or reg.remote_for(src.repo))
     branch = input.branch.strip()
     if not reg.valid_branch(branch):
@@ -1391,15 +1393,15 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             "`loom code backfill`",
             code="REPO_NOT_INDEXED",
         )
-    token = await reg.branch_token(src)
     if token is None:
         raise ValidationError(
-            f"the access token stored for {quoted_name(input.namespace)} no longer opens "
-            "with this deployment's root secret, so its branch would be registered without "
-            "one; ask the operator to set LOOM_JWT_SECRET_PREVIOUS to the secret that sealed "
-            "it and run `loom secrets reseal`, or add the branch with code.repo.add, giving "
-            "the token and this entry's classification and join_policy, which that "
-            "operation does not inherit",
+            f"the access token stored for {quoted_name(input.namespace)} opens with neither "
+            "this deployment's root secret nor its previous one, so its branch would be "
+            "registered without one; ask the operator to set LOOM_JWT_SECRET_PREVIOUS to the "
+            "secret that sealed it and run `loom secrets reseal`, or add the branch with "
+            "code.repo.add, giving the token and this entry's classification and "
+            "join_policy, which that operation does not inherit (for a closed entry: "
+            "approval, then code.repo.set_access)",
             code="CREDENTIAL_REFUSED",
         )
     from server.auth.directory import ClassificationUnavailable
