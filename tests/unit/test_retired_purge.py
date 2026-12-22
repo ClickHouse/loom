@@ -786,6 +786,13 @@ class _Legs(_Table):
         super().__init__(_keys(1))
         self.maps = {("ns", "doc://0000", 1)}
         self.heads = {("ns", "doc://0000"): (2, False)}
+        # Each delete's table and the journal scope it was sent in.
+        self.scopes: list[tuple[str, frozenset[str]]] = []
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+        if sql.startswith("DELETE FROM"):
+            self.scopes.append((sql.split()[2], governance_journal.scope_tables()))
+        await super().execute(sql, params, **kw)
 
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None, **kw: Any
@@ -843,6 +850,10 @@ def test_a_pass_deletes_inside_its_journal_path(
     deleted = [sql.split()[2] for sql, _ in table.calls if sql.startswith("DELETE FROM")]
     turn_maps, chunks, postings, *rest = _CONTENT_DELETES
     assert deleted == [turn_maps, chunks, postings, postings, "loom.chunk_supersessions", *rest]
+    # Each one in the pass's own scope: the static scan maps the turn-map delete and the
+    # postings delete to the paths of their other callers.
+    path = governance_journal.REMOVAL_PATHS["knowledge.retired_purge"]
+    assert table.scopes == [(name, path.tables) for name in deleted]
     assert outcome == {
         "read": 1,
         "purged": 1,

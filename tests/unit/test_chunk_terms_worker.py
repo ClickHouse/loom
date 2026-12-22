@@ -1079,6 +1079,15 @@ async def test_a_pass_deletes_postings_inside_its_journal_path(
     )
     census_guard(ch)
     failures: list[str] = []
+    scopes: list[frozenset[str]] = []  # the journal scope each delete was sent in
+    send = ch.execute
+
+    async def execute(sql: str, *a: Any, **kw: Any) -> None:
+        if "DELETE FROM" in sql:
+            scopes.append(governance_journal.scope_tables())
+        await send(sql, *a, **kw)
+
+    monkeypatch.setattr(ch, "execute", execute)
 
     class _Embedder:
         model_name = MODEL
@@ -1122,6 +1131,9 @@ async def test_a_pass_deletes_postings_inside_its_journal_path(
     deletes = [" ".join(s.sql.split()) for s in ch.statements("DELETE FROM", kind="execute")]
     assert [sql.split()[2] for sql in deletes] == ["loom.chunk_terms", "loom.chunk_terms"]
     assert ["term != ''" in sql for sql in deletes] == [True, False]  # term rows first
+    # In the pass's own scope, which holds the postings table alone: the retired purge
+    # reaches the orphans' store delete inside its own.
+    assert scopes == [governance_journal.REMOVAL_PATHS["knowledge.chunk_terms"].tables] * 2
     assert held.written[-1] == ("n", terms.COMPLETE)
     # Outside the pass the guard refuses the same turn's delete.
     with pytest.raises(GovernanceBypass, match="loom.chunk_terms"):

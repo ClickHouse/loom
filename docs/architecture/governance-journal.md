@@ -171,10 +171,13 @@ path's tables leave out. A delete function two paths reach has one
 with the purge (`blobs.delete`, `pg_blobs.delete`, `pg_blobs.delete_uploads`) are mapped to
 the purge's path and held to `knowledge.blob_gc`'s tables by the strict-guard cases in
 `tests/unit/test_document_blob_gc.py`. The tombstone purge of the `knowledge_retired_purge`
-pass (`document_purge.purge_page`, whose table is a loop variable) and the turn-map delete
+pass (`document_purge.purge_page`, whose table is a loop variable), the turn-map delete
 the pass shares with a move's take-back (`discussion_turns.delete_revisions`, mapped to
-`knowledge.reingest`) are held to `knowledge.retired_purge`'s tables by the strict-guard
-cases in `tests/unit/test_retired_purge.py`. An erasure step function that a worker pass
+`knowledge.reingest`) and the postings delete it reaches through
+`chunk_terms.delete_versions` (`chunk_terms.delete_version_ids`, mapped to
+`knowledge.chunk_terms`, the path of the postings pass that calls it directly) are held to
+`knowledge.retired_purge`'s tables by the strict-guard cases in
+`tests/unit/test_retired_purge.py`. An erasure step function that a worker pass
 calls outside a saga, which the scan maps to `erasure.request`, is held to its pass's path
 the same way: a vector index build's partition drop (`steps_index_vectors._drop_partitions`)
 and its sweep's delete of a build row with no method row
