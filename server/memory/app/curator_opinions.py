@@ -441,8 +441,8 @@ async def run_step(
         except (customer.ModelCallsDisabled, customer.SwitchUnread, LLMDisabledError) as e:
             # Switched off, or no longer read, since the gate read the switch; or
             # LOOM_LLM_PROVIDER=none applied since: no provider, not a failure.
-            none = isinstance(e, LLMDisabledError)
-            work.code = codes.MODEL_NO_PROVIDER if none else codes.MODEL_OFF
+            refused = isinstance(e, LLMDisabledError)
+            work.code = codes.MODEL_NO_PROVIDER if refused else codes.MODEL_OFF
             break
         except TimeoutError as e:
             failures += 1

@@ -28,6 +28,7 @@ from server.memory.domain import code_change
 from server.memory.domain.code_change import REVISE
 from server.memory.store import code_links as store
 from server.memory.store.code_links import LinkRow
+from server.settings import settings
 
 
 async def revised_namespaces(links: list[LinkRow]) -> set[tuple[str, str]]:
@@ -215,8 +216,9 @@ async def _revise(
     version = fingerprint_version()
     for a in changed:
         key = (a["path"], a["qualified_name"])
-        if budget.judgements <= 0 or a["fingerprint_version"] != version:
-            # past the budget, or hashed under other rules: due until it is re-hashed
+        if budget.judgements <= 0 or a["fingerprint_version"] != version or settings.llm_disabled():
+            # past the budget, hashed under other rules, or under a `none` applied
+            # mid-pass: due, with no backoff stamp
             out.due.add(key)
             continue
         texts = await _texts(files, claim, a, head)
@@ -228,11 +230,8 @@ async def _revise(
             return _Revised()
         try:
             link = await _judge(claim, a, texts, head, budget, writer=str(row.get("actor") or ""))
-        except customer.HOLDS:
-            out.due.add(key)  # held, not failed: due with no backoff stamp
-            continue
-        except LLMDisabledError:
-            out.due.add(key)  # refused under a `none` applied mid-pass: due, as held
+        except customer.HOLDS + (LLMDisabledError,):
+            out.due.add(key)  # held, or refused under `none`, not failed: no backoff stamp
             continue
         except Exception as e:  # noqa: BLE001 — a failed judgement leaves its link due
             result.errors.append(f"judge {org}/{row['mid']}: {e}")

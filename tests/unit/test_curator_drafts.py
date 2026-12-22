@@ -953,6 +953,29 @@ async def test_each_gate_is_read_again_before_every_call(world: _World) -> None:
         assert (work.code, work.mode_changed) == (model, mode_changed)
 
 
+async def test_none_applied_after_the_gate_leaves_the_question_draftable(
+    world: _World,
+) -> None:
+    """LOOM_LLM_PROVIDER=none applied after the gate read a provider, so the client is
+    refused at the second question: it and the one after stay `draftable`, the model
+    work ends `no_provider`, and no failure is noted. Fails when the refusal is a model
+    error, which ends the question for the pass and notes a failure."""
+    from server.core.errors import LLMDisabledError
+
+    answering = world.model
+
+    def model() -> Any:
+        if world.prompts:
+            raise LLMDisabledError("LOOM_LLM_PROVIDER=none")
+        return answering()
+
+    world.model = model
+    walked = world.walk(*[(_gap(n), [_hit()]) for n in range(3)])
+    work = await world.step(walked)
+    assert _codes(walked) == ["drafted", "draftable", "draftable"]
+    assert (work.code, len(world.prompts), world.failures) == ("no_provider", 1, [])
+
+
 async def test_a_busy_fence_does_not_suppress_the_question(world: _World) -> None:
     """Fails when a writer fence an erasure holds ends the question for good: the code
     is `store_busy`, no hash is kept, and the next pass drafts it. An erasure that may

@@ -51,7 +51,7 @@ from fastapi import HTTPException
 
 from server.core import lease_writes, leases, pg
 from server.core.datetimes import UNIX_EPOCH, to_naive_utc
-from server.core.errors import LoomServerError
+from server.core.errors import LLMDisabledError, LoomServerError
 from server.core.naming import is_reserved_name
 from server.knowledge.api.models_citations import Citation, CitationRef
 from server.knowledge.app import hit_documents, report_questions
@@ -398,11 +398,11 @@ async def _drafted(
 ) -> str:
     """Steps 6 to 10 for one question whose material is no rolling copy (`_no_rolling`):
     the code it ends with. A failed call, a call out of time and a store that does not
-    answer end the question for this pass only. A hold on the org's model calls and an
-    erasure are raised to the step."""
+    answer end the question for this pass only. A hold on the org's model calls, a
+    refusal under LOOM_LLM_PROVIDER=none and an erasure are raised to the step."""
     try:
         text = await _ask(at.org, at.namespace, question.text, material, at.capture, work)
-    except customer.HOLDS:
+    except customer.HOLDS + (LLMDisabledError,):
         raise
     except TimeoutError as e:
         pass_context.note_failure(e, "timeout")
@@ -535,6 +535,10 @@ async def run_step(
         except customer.HOLDS:
             # Switched off, or no longer read, since the gate read the switch.
             work.code = codes.MODEL_OFF
+            break
+        except LLMDisabledError:
+            # LOOM_LLM_PROVIDER=none applied since the gate: the question stays draftable.
+            work.code = codes.MODEL_NO_PROVIDER
             break
         except definition_queue.EvidenceErased:
             # An erasure reached the namespace during the pass: no more is drafted in it.

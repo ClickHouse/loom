@@ -396,3 +396,43 @@ def test_a_reader_waits_for_a_flush_in_flight(monkeypatch: pytest.MonkeyPatch) -
 
     asyncio.run(run())
     assert order == ["insert:start", "insert:done", "read:a.h"]
+
+
+@pytest.mark.parametrize("applied", [True, False], ids=["none mid-commit", "no change"])
+def test_a_commit_none_reaches_notes_its_skipped_descriptions(
+    monkeypatch: pytest.MonkeyPatch, applied: bool
+) -> None:
+    """A describing pass's commit that LOOM_LLM_PROVIDER=none reaches notes `describe
+    skipped`, as a pass begun under `none` does; one it does not reach notes nothing.
+    Fails without the commit's check."""
+    import contextlib
+    from types import SimpleNamespace
+
+    from server.code.app.index import pass_stream as ps
+
+    @contextlib.contextmanager
+    def no_source(*a: Any) -> Any:
+        yield
+
+    async def zero(*a: Any) -> int:
+        return 0
+
+    async def ingested(*a: Any, **k: Any) -> None:
+        if applied:
+            monkeypatch.setattr(settings, "llm_provider", "none")
+
+    class _Repo:
+        async def set_state(self, *a: Any, **k: Any) -> None:
+            pass
+
+    monkeypatch.setattr(settings, "llm_provider", "openai")
+    monkeypatch.setattr(ps, "_slice_done", zero)
+    monkeypatch.setattr(ps, "git_text_source", no_source)
+    monkeypatch.setattr(ps, "_ingest_commit", ingested)
+    monkeypatch.setattr("server.workers.cost_event.emit_worker_cost_event_for", lambda **k: None)
+    result = ps.CodeIngestResult()
+    cfg = SimpleNamespace(org="acme", namespace="code-a", git_dir="/x", label="a")
+    stream = ps.CommitStream(cfg, _Repo(), "h", "w", ["c1"], result)
+    stream._ctx = {"describe": True}
+    assert asyncio.run(stream.step(clock=None)) is True
+    assert result.note == ("describe skipped: LOOM_LLM_PROVIDER=none" if applied else "")
