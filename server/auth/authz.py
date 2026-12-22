@@ -551,11 +551,9 @@ def note_admitted(
     """Keep that a check admitted the calling principal on (org, namespace) at `role`
     while the call's handler runs (`request_work.note_handler_check`): the stored answer
     of the call records it, and a repeat of the call's key is served that answer while
-    its caller holds the role there (`gates.idempotency_check`). A handler that admits a
-    caller by a rule no role expresses notes the role it asks of anyone else
-    (`namespace.require_admin_of_existing`): a repeat by a caller who holds none runs the
-    handler. Nothing for a principal other than the request's, for a check that names no
-    org or no namespace, or with auth off."""
+    its caller holds the role there (`gates.idempotency_check`). Nothing for a principal
+    other than the request's, for a check that names no org or no namespace, or with auth
+    off."""
     from server.auth.context import current_auth
 
     if auth is None or not org or not namespace or auth != current_auth():

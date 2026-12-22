@@ -14425,33 +14425,23 @@ in ClickHouse as before.
      `tests/integration/test_knowledge_job_leases_pg.py` check N's side; the
      mixed-version gate does not check this rule.
 
-643. **An accepted invitation keeps no stored answer, and an owner's completion records
-     admin** (no migration; wire change: `replays` of `grants.accept_invite` in
-     `GET /v1/operations` and `ops.capabilities`). N declares `grants.accept_invite`
-     `replays=False`: it neither stores the answer of a keyed call nor reads one, so a
-     repeat of the key runs the handler, which answers the accepter the role they hold
-     now while it is at least the link's, and 404 otherwise. N-1 stores the answer for
-     24 hours and serves it to the same caller with `X-Idempotent-Replay: true`. A call
-     is answered by the build of the replica it reaches: while both serve, a repeat that
-     reaches an N-1 replica is served the answer N-1 stored for the key, and one that
-     reaches N runs. N takes no in-progress claim for the op, so a duplicate that
-     reaches N while the first call runs is answered by the handler, as used until the
-     first call's grant has landed, where N-1 answers 503 `IDEMPOTENT_IN_PROGRESS`; a
-     key reused with another body runs on N and is 409 `IDEMPOTENT_CONFLICT` on N-1. By
-     default no SDK resends the op after a timeout, as it is not idempotent. Under a
-     policy that resends after every timeout, the Python SDK's resend carries the call's
-     key: N-1 answers it 503 `IDEMPOTENT_IN_PROGRESS` or the stored answer, and N runs
-     the handler. An answer N-1 stored expires unread once every replica runs N, and a
-     rollback needs no step.
-
-     N stores admin on the namespace with the answer of a `namespace.register` by which
-     the owner a first write named completes the registration, and serves that answer
-     only to a caller who holds admin there: that owner holds none, so a repeat of their
-     key runs the handler, which admits them again while their right holds and answers
-     403 once it has ended. N-1 stores no check with such an answer, and N serves an
-     answer that records none as the role gate admits the call, for the 24 hours it is
-     kept. An N-1 replica serves an answer N stored as rule 441 says of the checks an
-     answer records. A rollback needs no step.
+643. **An accepted invitation keeps no stored answer** (no migration; wire change:
+     `replays` of `grants.accept_invite` in `GET /v1/operations` and
+     `ops.capabilities`). N declares `grants.accept_invite` `replays=False`: it neither
+     stores the answer of a keyed call nor reads one, so a repeat of the key runs the
+     handler, which answers the accepter the role they hold now while it is at least the
+     link's, and 404 otherwise. N-1 stores the answer for 24 hours and serves it to the
+     same caller with `X-Idempotent-Replay: true`. A call is answered by the build of
+     the replica it reaches: while both serve, a repeat that reaches an N-1 replica is
+     served the answer N-1 stored for the key, and one that reaches N runs. N takes no
+     in-progress claim for the op, so a duplicate that reaches N while the first call
+     runs is answered by the handler, as used until the first call's grant has landed,
+     where N-1 answers 503 `IDEMPOTENT_IN_PROGRESS`; a key reused with another body runs
+     on N and is 409 `IDEMPOTENT_CONFLICT` on N-1. By default no SDK resends the op
+     after a timeout, as it is not idempotent. Under a policy that resends after every
+     timeout, the Python SDK's resend carries the call's key: N-1 answers it 503
+     `IDEMPOTENT_IN_PROGRESS` or the stored answer, and N runs the handler. An answer
+     N-1 stored expires unread once every replica runs N, and a rollback needs no step.
      `tests/unit/test_replay_handler_checks.py` and
      `tests/unit/test_idempotency_no_replay_ops.py` check N's side, and the
      mixed-version gate does not check this rule.

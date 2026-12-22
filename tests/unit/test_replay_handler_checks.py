@@ -4,10 +4,10 @@ as one sent with no key: its handler answers, and the stored answer stays as it 
 
 The cases run on the transports of `tests.unit.test_restricted_access_row_by_id`: probe
 ops behind the real router and MCP dispatch, the real role gate, `gates.admitted` and
-`authz.row_in_scope`; `blacklist.sweep`, `skill.fork`, `grants.accept_invite` and
-`namespace.register` run there with their own handlers over stand-in stores. The grant
-read, the classification and the idempotency store are stand-ins. The token names `n`,
-`sealed` and `home` of org `o`; `n`, `sealed` and `vault` are restricted."""
+`authz.row_in_scope`; `blacklist.sweep`, `skill.fork` and `grants.accept_invite` run
+there with their own handlers over stand-in stores. The grant read, the classification
+and the idempotency store are stand-ins. The token names `n`, `sealed` and `home` of
+org `o`; `n`, `sealed` and `vault` are restricted."""
 
 from __future__ import annotations
 
@@ -66,11 +66,6 @@ _SERVER = Path(__file__).resolve().parents[2] / "server"
 # Without the op's own audit row, which is written to a store.
 _FORK = dataclasses.replace(OPERATIONS_BY_NAME["skill.fork"], audit=False)
 _ACCEPT = dataclasses.replace(OPERATIONS_BY_NAME["grants.accept_invite"], audit=False)
-# `namespace.register` with its own handler under a name of its own; `writes` keeps it an
-# op that stores its answer, as its audit row does in service.
-_REGISTER = dataclasses.replace(
-    OPERATIONS_BY_NAME["namespace.register"], name="test.register", audit=False, writes=True
-)
 
 
 class _Asks(BaseModel):
@@ -123,8 +118,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     registers = dataclasses.replace(
         probe("test.registers", _Asks, _Out, _registers), skip_namespace_authz=True
     )
-    served_too = [asks, writes, registers, _FORK, _ACCEPT, _REGISTER]
-    env = _serve(monkeypatch, rows=rows, also=served_too)
+    env = _serve(monkeypatch, rows=rows, also=[asks, writes, registers, _FORK, _ACCEPT])
 
     async def _grant(_org: str, namespace: str, _subject: str) -> Role | None:
         return grants.get(namespace, Role.ADMIN)
@@ -139,7 +133,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
 
     monkeypatch.setattr(authz, "grant_role_for", _grant)
     monkeypatch.setattr(authz, "row_in_scope", _row_in_scope)
-    for op in (asks, writes, registers, _REGISTER):
+    for op in (asks, writes, registers):
         monkeypatch.setitem(registry.OPERATIONS_BY_NAME, op.name, op)
     return _Served(env, rows, reach, grants, handled, asks, writes, registers, registered)
 
@@ -315,11 +309,10 @@ def test_a_register_repeat_is_answered_by_its_handler(
 
 def _a_first_write_named_the_caller_owner(
     served: _Served, monkeypatch: pytest.MonkeyPatch, namespace: str
-) -> set[str]:
+) -> None:
     """The registry row of `namespace` as a first write left it, naming the caller its
-    owner, where nobody holds a grant: the row `registers` and `namespace.register` find.
-    The caller is a person on a token that does not name `namespace`. Answers the
-    namespaces someone else holds a grant on, empty until a case adds one."""
+    owner, where nobody holds a grant: the row `registers` finds. The caller is a person
+    on a token that does not name `namespace`."""
     row = {
         "namespace": namespace,
         "classification": "standard",
@@ -327,66 +320,46 @@ def _a_first_write_named_the_caller_owner(
         "owner_email": "alice",
         "active": True,
     }
-    others: set[str] = set()
-
-    async def _row(_org: str, name: str, **_: Any) -> dict[str, Any] | None:
-        return row if name == namespace else None
 
     async def _own_spelling(_org: str, subject: str) -> list[str]:
         return [subject]
 
-    async def _held_by_others(_org: str, asked: list[str], *_a: Any, **_k: Any) -> set[str]:
-        return others & set(asked)
+    async def _held_by_others(_org: str, _asked: list[str], *_a: Any, **_k: Any) -> set[str]:
+        return set()
 
     served.registered.update(row)
     served.grants[namespace] = None
-    monkeypatch.setattr(namespace_app.namespaces_repo, "fetch_row", _row)
     monkeypatch.setattr(namespace_app, "subject_aliases", _own_spelling)
     monkeypatch.setattr(namespace_app.grants_repo, "held_by_others", _held_by_others)
     _sign_in(served.env, monkeypatch, _token(person=True, role=Role.WRITER))
-    return others
 
 
 @_TRANSPORTS
-def test_an_owners_completion_repeat_is_answered_by_its_handler(
+def test_an_owners_completion_repeat_is_served_the_stored_answer(
     served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
 ) -> None:
-    """Fails when the completion of a registration by the owner a first write named, or
-    its dry run by `namespace.register` itself, repeated with its key, is answered the
-    stored body or the replay marker. The owner holds no role on the name (the gate
-    refuses the same caller there at viewer and at writer) and the answer records admin,
-    so the handler answers each repeat: as the first call while the row names the owner
-    and nobody else holds a grant there, and with 403 AUTH_INSUFFICIENT once someone
-    does, as the same call with no key. Fails also when the stored answer is not served
-    to the owner once they hold admin there, or is served by running a handler."""
-    others = _a_first_write_named_the_caller_owner(served, monkeypatch, "owned")
+    """Fails when a keyed completion of a registration by the owner a first write named
+    is not served its stored answer on a repeat. The owner holds no role on the name (the
+    gate refuses the same caller there at viewer and at writer), and what admits them
+    is the row and the grants of others, which the answer does not record: a retry after
+    a lost reply is answered as the call that landed and runs no handler, also when the
+    completion handed the namespace to another owner, where the same call with no key
+    is refused."""
+    _a_first_write_named_the_caller_owner(served, monkeypatch, "owned")
     for role in ("VIEWER", "WRITER"):
         asked = {"org": "o", "namespace": "home", "other": "owned", "role": role}
         assert _answer(served, served.asks, asked, transport) == (_MISSING, False)
     key = f"key-{transport}"
     body = {"org": "o", "namespace": "owned", "other": "owned"}
     assert _status(served, served.registers, body, transport, key) == (_FOUND, False)
-    assert list(served.env.wired.checks.values()) == [{"owned": "ADMIN"}]
-    runs = len(served.handled)
-    assert _status(served, served.registers, body, transport, key) == (_FOUND, False)
-    assert served.handled[runs:] == ["owned"]
-    dry = {"org": "o", "namespace": "owned", "owner_email": "alice", "dry_run": True}
-    for _call in range(2):
-        previewed, replayed = _status(served, _REGISTER, dry, transport, f"dry-{key}")
-        assert (previewed["registered"], previewed["namespace"]) == (False, "owned")
-        assert not replayed
-    assert list(served.env.wired.checks.values()) == [{"owned": "ADMIN"}] * 2
-    stored = dict(served.env.wired.stored)
-    others.add("owned")
-    refused = (403, "AUTH_INSUFFICIENT") if transport == "http" else "AUTH_INSUFFICIENT"
-    for op, sent, sent_key in ((served.registers, body, key), (_REGISTER, dry, f"dry-{key}")):
-        assert _status(served, op, sent, transport, sent_key) == refused
-        assert _status(served, op, sent, transport, "") == refused
-    assert served.env.wired.stored == stored
-    served.grants["owned"] = Role.ADMIN
+    assert list(served.env.wired.checks.values()) == [{}]
     runs = len(served.handled)
     assert _status(served, served.registers, body, transport, key) == (_FOUND, True)
+    served.registered.update(tags=[], owner_email="bob")  # the completion named another owner
+    assert _status(served, served.registers, body, transport, key) == (_FOUND, True)
     assert served.handled[runs:] == []
+    refused = (403, "AUTH_INSUFFICIENT") if transport == "http" else "AUTH_INSUFFICIENT"
+    assert _status(served, served.registers, body, transport, "") == refused
 
 
 @_TRANSPORTS
@@ -956,9 +929,9 @@ _UNNOTED_CALLERS = {
     ),
     ("server/identity/app/namespace.py", "admit_restrict"): "notes its verdict itself",
     ("server/identity/app/namespace.py", "require_admin_of_existing"): (
-        "asks `row_in_scope` at admin after the restricted gate, and notes admin itself "
-        "for the owner a first write named, whom `owners_complete` admits by the row and "
-        "the grants of others: an owner who holds no admin has their repeat run the handler"
+        "asks `row_in_scope` at admin after the restricted gate; the owner a first write "
+        "named, whom `owner_completes` admits by the row and the grants of others, records "
+        "nothing, so a retry of their completion is served the answer of the call that landed"
     ),
     ("server/identity/app/org_admin.py", "own_authority"): (
         "admits by the token's own flat role, which a stored answer does not record"

@@ -833,7 +833,7 @@ classification cannot be read, access is denied.
   stored result writes the row as a call by a row's id does. A stored result of any
   other op, `blacklist.sweep` with a pattern of another namespace included, runs no
   handler and writes none from a handler's check. It is served while the caller holds
-  each role its handler recorded on a namespace, the pattern's namespace of that
+  each role its handler was admitted at on a namespace, the pattern's namespace of that
   sweep included; a caller who lost one has the call run, and its handler answers.
   Code search traces keep only the query digest.
 - A restricted namespace cannot be made public; its directory row changes only for a caller

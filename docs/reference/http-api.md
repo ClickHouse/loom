@@ -372,7 +372,7 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   the call, so a stored answer never reaches another principal; its key also holds the
   end user the token is pinned to, so it never reaches another end user of the same
   subject. A stored answer is served once the caller holds each role the first call's
-  handler recorded on a namespace, and that of a call addressed by a row's id
+  handler was admitted at on a namespace, and that of a call addressed by a row's id
   once the caller also holds the op's role on the namespace that held the row;
   otherwise the call runs as one sent with no key ([Idempotency](#idempotency)). A
   replayed call judged in its handler is served from the stored answer and asks no rule.
@@ -739,27 +739,22 @@ however often it is sent with its key:
 - A stored answer records each namespace the call's handler was admitted on by the
   gate's check, with the role, beside the namespace the role gate checks: the pattern's
   namespace of `blacklist.sweep`, `from_namespace` of `skill.fork`, the name
-  `namespace.register` updates or registers under a namespace-scoped token. A retry
-  gets the stored answer while its caller holds each recorded role there. Otherwise the
-  call runs as one sent with no key: the handler answers, with no
-  `X-Idempotent-Replay`, and the stored answer stays for a caller who holds them. A
-  retry of `tracker.source.remove` that runs this way answers
+  `namespace.register` registers. A retry gets the stored answer while its caller holds
+  each recorded role there. Otherwise the call runs as one sent with no key: the handler
+  answers, with no `X-Idempotent-Replay`, and the stored answer stays for a caller who
+  holds them. A retry of `tracker.source.remove` that runs this way answers
   `NOT_A_SOURCE` once the removal landed, and a client reads that as done; one of
   `tracker.source.set_mapping` that its handler still admits (a token that does not name
   a restricted namespace of the source) writes the same mapping again. A call whose
   handler was admitted on more than 32 such namespaces stores no answer, so its retry
   runs: a retry of `code.repo.remove_all` past the bound answers `NOT_A_REPO` once the
   named branch is retired, and a client reads that as done.
-- `namespace.register` records admin on a registered name, also for the owner a first
-  write named, whom it lets complete the registration, holding no admin, while nobody
-  else holds a grant there. A retry of such a completion, or of its dry run, runs the
-  call again. It answers `403 AUTH_INSUFFICIENT` once someone else holds a grant there,
-  the namespace names another owner or it is restricted, so a retry of a completion
-  that named another owner answers 403 once the first call landed.
 - An admission that is not the gate's check of a role on a namespace records nothing,
   and a retry is served the stored answer without it: an org-wide or platform role a
   handler reads from the token, a role map or a write claim the handler reads from the
-  token itself, and the join rule of `namespace.join`
+  token itself, the join rule of `namespace.join`, and the right of the owner a first
+  write named to complete that namespace's registration. A retry of a completion that
+  handed the namespace to another owner is therefore served the first call's answer
   ([row-scoped operations](../architecture/security.md#row-scoped-operations)).
 - The stored answer of a call addressed by a row's id (`memory.update_by_id`,
   `memory.apply_everywhere`, `memory.verify`, `memory.redact`, `blacklist.remove`,
