@@ -15151,9 +15151,10 @@ in ClickHouse as before.
      module it would run from a commit: unless a run of the pass builds the module in
      full, the pass marks each file of the module with compiler rows
      (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-     a mark that stands there, ends none of the module's marks after the move, and leaves
-     the module owed in full past it. N-1 writes the key from the map it read, holding
-     no such lease, just before its move, so where no `code_tier:go` lease keeps the two
+     a mark that stands there other than a revision mark (rule 664), which the move can
+     end, ends none of the module's marks after the move, and leaves the module owed in
+     full past it. N-1 writes the key from the map it read, holding no such lease, just
+     before its move, so where no `code_tier:go` lease keeps the two
      builds' passes apart (the ClickHouse authority), an N-1 pass that overlaps one of N's
      can drop a module N owes in full, or bring back one N built and dropped: the module
      then runs from its old base, and the rows of a later build can read as current after

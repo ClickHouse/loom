@@ -724,8 +724,6 @@ async def _keep_owed_whole(
     cfg: RepoConfig,
     checkout: Path,
     dirs: list[str],
-    answers: dict[str, set[str]],
-    target: str,
     built: list[tuple[str, set[str]]],
     owed_whole_by_others: set[str],
 ) -> set[str]:
@@ -736,14 +734,18 @@ async def _keep_owed_whole(
     this pass's move would vouch for those rows: each stays owed in full past the move
     (`_owe_after_move`), its files with rows are marked before it as a full run marks a
     module it did not build (`_mark_unbuilt`), and the move ends none of its marks
-    (`_run_repo`), so a mark that stands is kept: that pass can have stopped in its apply
-    after it wrote the rows and before it ended their marks (`apply_delta`). A full run of
-    the module applies each of those files or ends its mark (`_end_unbuilt`)."""
+    (`_run_repo`), so a mark that stands, but a revision mark, is kept: that pass can have
+    stopped in its apply after it wrote the rows and before it ended their marks
+    (`apply_delta`). The files are read under the pass's claim, after the other pass's
+    rows landed, not from a read of the pass's runs before it (`_answers_of`): those rows
+    can be the first of a file. A full run of the module applies each of those files or
+    ends its mark (`_end_unbuilt`)."""
     whole = {m for base, modules in built if not base for m in modules}
     if not (unbuilt := owed_whole_by_others - whole):
         return unbuilt
-    reached = await _answers_of(answers, repo, cfg, checkout, ("", target), dirs)
-    await _mark_unbuilt(repo, cfg, checkout, dirs, reached, "", unbuilt)
+    with own_write_reads():
+        rowed = await repo.live_scip_rowed_paths(cfg.org, cfg.namespace)
+    await _mark_unbuilt(repo, cfg, checkout, dirs, rowed, "", unbuilt)
     return unbuilt
 
 
@@ -1103,9 +1105,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     await _retire(repo, cfg, target, unowned)
     owed = await _retire_owed(repo, cfg, kept, batch_commit, target)
     owing_retry = await _owe_before_move(repo, cfg, known, still_failing, owed_whole_by_others)
-    kept_whole = await _keep_owed_whole(
-        repo, cfg, checkout, dirs, answers, target, built, owed_whole_by_others
-    )
+    kept_whole = await _keep_owed_whole(repo, cfg, checkout, dirs, built, owed_whole_by_others)
     await _move_watermark(repo, cfg, target, stamp, kept, owed, past)
     for base, modules in built:
         await _end_unbuilt(repo, cfg, dirs, base, target, modules - kept_whole)
