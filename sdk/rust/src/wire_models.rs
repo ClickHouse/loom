@@ -3068,6 +3068,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("draft_id", ""),
             ("include_hidden", ""),
             ("include_turns", ""),
+            ("items", "items"),
             ("lines", ""),
             ("machine_authored", ""),
             ("reply_unit", ""),
@@ -6971,6 +6972,188 @@ pub struct Cut {
     pub next_live: Option<NextCall>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum FetchItemOutEvidence {
+    #[serde(rename = "complete")]
+    Complete,
+    #[serde(rename = "partial")]
+    Partial,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum FetchItemOutAuthority {
+    #[serde(rename = "primary")]
+    Primary,
+    #[serde(rename = "authoritative")]
+    Authoritative,
+    #[serde(rename = "corroborating")]
+    Corroborating,
+    #[serde(rename = "unrated")]
+    Unrated,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum FetchItemOutAsRecorded {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "identified")]
+    Identified,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum FetchItemOutSince {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "deleted")]
+    Deleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FetchItemOut {
+    #[serde(default = "default_fetch_item_out_namespace")]
+    pub namespace: Option<String>,
+    #[serde(default = "default_fetch_item_out_body_total")]
+    pub body_total: Option<Integer>,
+    #[serde(default = "default_fetch_item_out_line_count")]
+    pub line_count: Option<Integer>,
+    #[serde(default = "default_fetch_item_out_range")]
+    pub range: Option<TextRange>,
+    #[serde(default = "default_fetch_item_out_complete")]
+    pub complete: Option<bool>,
+    #[serde(default = "default_fetch_item_out_evidence")]
+    pub evidence: Option<FetchItemOutEvidence>,
+    #[serde(default = "default_fetch_item_out_found")]
+    pub found: Option<bool>,
+    pub source_uri: String,
+    #[serde(default = "default_fetch_item_out_title")]
+    pub title: Option<String>,
+    #[serde(default = "default_fetch_item_out_description")]
+    pub description: Option<String>,
+    #[serde(default = "default_fetch_item_out_content")]
+    pub content: Option<String>,
+    #[serde(default = "default_fetch_item_out_tags")]
+    pub tags: Option<Vec<String>>,
+    #[serde(default = "default_fetch_item_out_metadata")]
+    pub metadata: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_fetch_item_out_ingested_at")]
+    pub ingested_at: Option<String>,
+    #[serde(default = "default_fetch_item_out_superseded")]
+    pub superseded: Option<bool>,
+    #[serde(default = "default_fetch_item_out_doc_id")]
+    pub doc_id: Option<String>,
+    #[serde(default = "default_fetch_item_out_revision")]
+    pub revision: Option<Integer>,
+    #[serde(default = "default_fetch_item_out_source_class")]
+    pub source_class: Option<String>,
+    #[serde(default = "default_fetch_item_out_author_kind")]
+    pub author_kind: Option<String>,
+    #[serde(default = "default_fetch_item_out_evidence_class")]
+    pub evidence_class: Option<String>,
+    #[serde(default = "default_fetch_item_out_format")]
+    pub format: Option<String>,
+    #[serde(default = "default_fetch_item_out_parser")]
+    pub parser: Option<String>,
+    #[serde(default = "default_fetch_item_out_coverage")]
+    pub coverage: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_fetch_item_out_extraction")]
+    pub extraction: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_fetch_item_out_content_sha256")]
+    pub content_sha256: Option<String>,
+    #[serde(default = "default_fetch_item_out_source_link")]
+    pub source_link: Option<String>,
+    #[serde(default = "default_fetch_item_out_source_modified_at")]
+    pub source_modified_at: Option<String>,
+    #[serde(default = "default_fetch_item_out_created_at")]
+    pub created_at: Option<String>,
+    #[serde(default = "default_fetch_item_out_authority")]
+    pub authority: FetchItemOutAuthority,
+    #[serde(default = "default_fetch_item_out_synced_from")]
+    pub synced_from: Option<SyncedFrom>,
+    #[serde(default = "default_fetch_item_out_properties")]
+    pub properties: Option<std::collections::HashMap<String, String>>,
+    #[serde(default = "default_fetch_item_out_text_owner")]
+    pub text_owner: Option<TextOwner>,
+    #[serde(default = "default_fetch_item_out_write_note")]
+    pub write_note: Option<String>,
+    #[serde(default = "default_fetch_item_out_stale_sections")]
+    pub stale_sections: Option<Vec<MarkOut>>,
+    #[serde(default = "default_fetch_item_out_derived_from")]
+    pub derived_from: Option<Vec<DerivedFromOut>>,
+    #[serde(default = "default_fetch_item_out_replaced_by")]
+    pub replaced_by: Option<ReplacedByOut>,
+    #[serde(default = "default_fetch_item_out_replaces")]
+    pub replaces: Option<Vec<ReplacesOut>>,
+    #[serde(default = "default_fetch_item_out_rests_on")]
+    pub rests_on: Option<Vec<RestsOnOut>>,
+    #[serde(default = "default_fetch_item_out_protected")]
+    pub protected: Option<bool>,
+    #[serde(default = "default_fetch_item_out_protected_by")]
+    pub protected_by: Option<String>,
+    #[serde(default = "default_fetch_item_out_protected_at")]
+    pub protected_at: Option<String>,
+    #[serde(default = "default_fetch_item_out_protected_prefix")]
+    pub protected_prefix: Option<String>,
+    #[serde(default = "default_fetch_item_out_change_note")]
+    pub change_note: Option<String>,
+    #[serde(default = "default_fetch_item_out_published_by")]
+    pub published_by: Option<String>,
+    #[serde(default = "default_fetch_item_out_your_draft")]
+    pub your_draft: Option<DraftOut>,
+    #[serde(default = "default_fetch_item_out_draft")]
+    pub draft: Option<DraftOut>,
+    #[serde(default = "default_fetch_item_out_drafts")]
+    pub drafts: Option<Vec<DraftOut>>,
+    #[serde(default = "default_fetch_item_out_as_recorded")]
+    pub as_recorded: FetchItemOutAsRecorded,
+    #[serde(default = "default_fetch_item_out_passages")]
+    pub passages: Option<Vec<DocumentPassage>>,
+    #[serde(default = "default_fetch_item_out_doc_version")]
+    pub doc_version: Option<Integer>,
+    #[serde(default = "default_fetch_item_out_recorded_at")]
+    pub recorded_at: Option<String>,
+    #[serde(default = "default_fetch_item_out_since")]
+    pub since: Option<FetchItemOutSince>,
+    #[serde(default = "default_fetch_item_out_superseded_at")]
+    pub superseded_at: Option<String>,
+    #[serde(default = "default_fetch_item_out_restored_since")]
+    pub restored_since: Option<bool>,
+    #[serde(default = "default_fetch_item_out_history_coverage")]
+    pub history_coverage: Option<Coverage>,
+    #[serde(default = "default_fetch_item_out_hidden_omitted")]
+    pub hidden_omitted: Integer,
+    #[serde(default = "default_fetch_item_out_hidden_note")]
+    pub hidden_note: String,
+    #[serde(default = "default_fetch_item_out_hidden_passages")]
+    pub hidden_passages: Vec<HiddenPassageOut>,
+    #[serde(default = "default_fetch_item_out_bidi_controls")]
+    pub bidi_controls: Integer,
+    #[serde(default = "default_fetch_item_out_machine_omitted")]
+    pub machine_omitted: Integer,
+    #[serde(default = "default_fetch_item_out_discussion")]
+    pub discussion: Option<DiscussionDocument>,
+    #[serde(default = "default_fetch_item_out_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_fetch_item_out_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_fetch_item_out_set_changed")]
+    pub set_changed: Option<bool>,
+    #[serde(default = "default_fetch_item_out_on_hold")]
+    pub on_hold: Option<bool>,
+    #[serde(default = "default_fetch_item_out_hold_ids")]
+    pub hold_ids: Option<Vec<String>>,
+    #[serde(default = "default_fetch_item_out_deferred")]
+    pub deferred: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeGetOutput {
@@ -7104,6 +7287,8 @@ pub struct KnowledgeGetOutput {
     pub on_hold: Option<bool>,
     #[serde(default = "default_knowledge_get_output_hold_ids")]
     pub hold_ids: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_get_output_items")]
+    pub items: Option<Vec<FetchItemOut>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -7145,6 +7330,64 @@ impl CharRange {
     }
     pub fn end_null(mut self) -> Self {
         self.end = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FetchItem {
+    pub source_uri: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub namespace: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub lines: Option<Option<LineRange>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub chars: Option<Option<CharRange>>,
+}
+impl FetchItem {
+    pub fn new(source_uri: impl Into<String>) -> Self {
+        Self {
+            source_uri: source_uri.into(),
+            namespace: None,
+            lines: None,
+            chars: None,
+        }
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(Some(namespace.into()));
+        self
+    }
+    pub fn namespace_null(mut self) -> Self {
+        self.namespace = Some(None);
+        self
+    }
+    pub fn lines(mut self, lines: LineRange) -> Self {
+        self.lines = Some(Some(lines));
+        self
+    }
+    pub fn lines_null(mut self) -> Self {
+        self.lines = Some(None);
+        self
+    }
+    pub fn chars(mut self, chars: CharRange) -> Self {
+        self.chars = Some(Some(chars));
+        self
+    }
+    pub fn chars_null(mut self) -> Self {
+        self.chars = Some(None);
         self
     }
 }
@@ -7215,7 +7458,18 @@ pub struct KnowledgeGetInput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
-    pub source_uri: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source_uri: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub items: Option<Option<Vec<FetchItem>>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -7301,8 +7555,13 @@ pub struct KnowledgeGetInput {
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
+impl Default for KnowledgeGetInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl KnowledgeGetInput {
-    pub fn new(source_uri: impl Into<String>) -> Self {
+    pub fn new() -> Self {
         Self {
             reply_chars: None,
             reply_offset: None,
@@ -7310,7 +7569,8 @@ impl KnowledgeGetInput {
             reply_set: None,
             org: None,
             namespace: None,
-            source_uri: source_uri.into(),
+            source_uri: None,
+            items: None,
             include_superseded: None,
             known_as_of: None,
             revision: None,
@@ -7365,6 +7625,18 @@ impl KnowledgeGetInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn source_uri(mut self, source_uri: impl Into<String>) -> Self {
+        self.source_uri = Some(source_uri.into());
+        self
+    }
+    pub fn items(mut self, items: Vec<FetchItem>) -> Self {
+        self.items = Some(Some(items));
+        self
+    }
+    pub fn items_null(mut self) -> Self {
+        self.items = Some(None);
         self
     }
     pub fn include_superseded(mut self, include_superseded: bool) -> Self {
@@ -134003,6 +134275,207 @@ fn default_knowledge_get_output_on_hold() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_hold_ids() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_namespace() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_body_total() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_line_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_range() -> Option<TextRange> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_complete() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_evidence() -> Option<FetchItemOutEvidence> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_found() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_title() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_description() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_content() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_tags() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_metadata() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_ingested_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_superseded() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_doc_id() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_revision() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_source_class() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_author_kind() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_evidence_class() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_format() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_parser() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_coverage() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_extraction() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_content_sha256() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_source_link() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_source_modified_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_created_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_authority() -> FetchItemOutAuthority {
+    serde_json::from_str("\"unrated\"").expect("schema default")
+}
+fn default_fetch_item_out_synced_from() -> Option<SyncedFrom> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_properties() -> Option<std::collections::HashMap<String, String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_text_owner() -> Option<TextOwner> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_write_note() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_stale_sections() -> Option<Vec<MarkOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_derived_from() -> Option<Vec<DerivedFromOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_replaced_by() -> Option<ReplacedByOut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_replaces() -> Option<Vec<ReplacesOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_rests_on() -> Option<Vec<RestsOnOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_protected() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_protected_by() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_protected_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_protected_prefix() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_change_note() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_published_by() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_your_draft() -> Option<DraftOut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_draft() -> Option<DraftOut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_drafts() -> Option<Vec<DraftOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_as_recorded() -> FetchItemOutAsRecorded {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_fetch_item_out_passages() -> Option<Vec<DocumentPassage>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_doc_version() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_recorded_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_since() -> Option<FetchItemOutSince> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_superseded_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_restored_since() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_history_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_hidden_omitted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_fetch_item_out_hidden_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_fetch_item_out_hidden_passages() -> Vec<HiddenPassageOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_fetch_item_out_bidi_controls() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_fetch_item_out_machine_omitted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_fetch_item_out_discussion() -> Option<DiscussionDocument> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_fetch_item_out_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_set_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_on_hold() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_hold_ids() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_deferred() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_get_output_items() -> Option<Vec<FetchItemOut>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_search_hit_ref() -> String {

@@ -37,7 +37,7 @@ from server.knowledge.domain.catalog_card import (
     rung_text,
 )
 from server.knowledge.domain.hidden_text import Served
-from server.memory.app.read_receipts import note_card
+from server.memory.app.read_receipts import card_item, note_card
 
 CARD_FIELDS_REFUSED = (
     "catalog:// addresses a current catalogue card: include_superseded, known_as_of, "
@@ -94,6 +94,7 @@ async def get(input: KnowledgeGetInput, address: CardAddress) -> KnowledgeGetOut
         line_count=doc_lines.line_count(content),
     )
     output._served = Served(text=content, omitted=0, passages=(), stale=False)
+    output._card = card_item(card.namespace, card.type, card.name)
     return output
 
 

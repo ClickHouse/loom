@@ -267,6 +267,35 @@ def _span(
     return body
 
 
+def _join_pages(pages: list[dict[str, Any]]) -> dict[str, Any]:
+    """One answer of a document read a page at a time (`pages`, in order): the last
+    page's, its `content` every page's joined with nothing between, its `range` from the
+    first page's start to the last page's end, and the passages and controls of every
+    page, each passage at its offset in the joined `content`. The last page says whether
+    the pages cover the whole text (`complete`) and whether they read one version of it
+    (`set_changed`)."""
+    if len(pages) == 1:
+        return pages[0]
+    contents = [str(page.get("content") or "") for page in pages]
+    passages: list[dict[str, Any]] = []
+    at = 0
+    for page, content in zip(pages, contents, strict=True):
+        for p in page.get("hidden_passages") or []:
+            passages.append({**p, "start": p["start"] + at, "end": p["end"] + at})
+        at += len(content)
+    joined = {
+        **pages[-1],
+        "content": "".join(contents),
+        "hidden_passages": passages,
+        "bidi_controls": sum(int(page.get("bidi_controls") or 0) for page in pages),
+    }
+    first, last = pages[0].get("range"), pages[-1].get("range")
+    if first and last:
+        starts = {key: first[key] for key in ("char_start", "line_start") if key in first}
+        joined["range"] = {**last, **starts}
+    return joined
+
+
 def _decisions(decisions: list[str] | None) -> dict[str, list[str]]:
     """The `decisions` of a text write, sent only when it names a key, so a write without
     them carries no field a server a release behind would name in `ignored_args`: `[]`
@@ -677,9 +706,64 @@ class KnowledgeClient:
         async for page in self._follow(answer):
             yield page
 
+    async def get_many(
+        self,
+        items: list[Mapping[str, Any]],
+        *,
+        fields: list[str] | None = None,
+        reply_chars: int | None = None,
+        include_hidden: bool = False,
+        include_superseded: bool = False,
+    ) -> dict[str, Any]:
+        """Fetch several documents in one answer. Each of `items` names one:
+        `{"source_uri": ...}`, with its `namespace` (the agent's by default) and `lines`
+        or `chars` as `get` takes them, as a mapping. The answer's `items` hold every
+        document in the order named, each with `found` and the `namespace` it was read
+        in: an address that holds no document and one in a namespace you cannot read both
+        answer `found: False`, so a missing item says nothing of who may read it.
+
+        Every item is read whole, or to the end of its range: while the server defers
+        items past the reply budget, the answer's `cut.next` is posted as given, and an
+        item served a page at a time is read on by its own `cut.next` and returned as one
+        answer, its pages' `content` joined and its `range` spanning them; one whose last
+        page is not `complete` says so. `reply_chars` bounds each answer the server
+        sends; without it an answer over HTTP holds every item whole. `fields` keeps only
+        those fields of each item, as `get` does, and `include_hidden` and
+        `include_superseded` apply to every item.
+
+        The server bounds how many documents one call names (`knowledge_fetch_max_items`,
+        20 unless an admin changed it): more is refused (`ValidationError`, reason
+        `limit_exceeded`). A server a release behind refuses the call
+        (`ValidationError`), as it needs `source_uri`."""
+        payload = self._scope()
+        payload["items"] = [dict(item) for item in items]
+        if fields is not None:
+            payload["fields"] = list(fields)
+        if reply_chars is not None:
+            payload["reply_chars"] = reply_chars
+        if include_hidden:
+            payload["include_hidden"] = True
+        if include_superseded:
+            payload["include_superseded"] = True
+        first = await self._agent.transport.post("/v1/knowledge.get", payload)
+        # The deferred items first, then the pages of each item served in part.
+        answers = [first, *[answer async for answer in self._follow(first)]]
+        whole: list[dict[str, Any]] = []
+        for answer in answers:
+            for item in answer.get("items") or []:
+                if not item.get("deferred"):
+                    whole.append(_join_pages([item, *[page async for page in self._follow(item)]]))
+        return {
+            **first,
+            "found": any(item.get("found") for item in whole),
+            "items": whole,
+            "truncated": False,
+            "cut": None,
+        }
+
     async def _follow(self, answer: dict[str, Any]) -> AsyncGenerator[dict[str, Any], None]:
-        """The answers that read on from `answer`: each page's `cut.next` posted to its op
-        with the call's org, its arguments unchanged, until a page names none."""
+        """The answers that read on from `answer`: each answer's `cut.next` posted to its op
+        with the call's org, its arguments unchanged, until an answer names none."""
         while (call := (answer.get("cut") or {}).get("next")) is not None:
             body = {**self._scope(), **call["arguments"]}
             answer = await self._agent.transport.post(f"/v1/{call['op']}", body)

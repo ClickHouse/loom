@@ -1,0 +1,420 @@
+"""knowledge.get of several documents (`items`): each answered in the order named with the
+namespace it was read in; an item the caller cannot read answers byte for byte as a
+missing one, with no read of it; the count bound is a live setting its refusal names;
+items past the reply budget are deferred and read by the answer's one `cut.next`; the
+fields of a read of one document are refused beside `items`; `fields` projects each item;
+and the receipts name only the items the answer served."""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from pydantic import ValidationError as PydanticValidationError
+
+from server.auth import authz
+from server.auth.fail_closed import answered_unverified
+from server.code.domain import units
+from server.core import request_work
+from server.core.errors import LimitExceededError, ReplyBudgetTooSmallError, ValidationError
+from server.core.read_envelope import ReplyBudget, bind_budget
+from server.knowledge.api.models_knowledge import (
+    FetchItemOut,
+    KnowledgeGetInput,
+    KnowledgeGetOutput,
+)
+from server.knowledge.app import document_reads, links_read, source_access
+from server.knowledge.store import documents
+from server.memory.app import read_receipts as rr
+from server.memory.domain.read_receipts import (
+    CATALOG_CARD,
+    DOCUMENT,
+    SOURCE_COPY,
+    Item,
+    ReceiptedDocument,
+)
+from server.observability import event_args
+from server.operations.read_projection import FETCH_ALWAYS
+from server.settings import Settings, settings
+
+ORG = "acme"
+NS = "team"
+OTHER = "handbooks"
+MIRROR = "acl-" + "0" * 24
+# Short texts, and one that takes three of the budgets the paging cases set.
+TEXTS = {f"docs/{n}.md": f"Note {n}: the north gate opens at {n} o'clock.\n" for n in range(60)}
+LONG = "docs/long.md"
+TEXTS[LONG] = "".join(f"Line {n}: the rota for shift {n} starts at the gate.\n" for n in range(400))
+BUDGET = 6_000
+
+
+def _row(namespace: str, uri: str) -> documents.DocumentRow:
+    return documents.DocumentRow(
+        org=ORG,
+        namespace=namespace,
+        source_uri=uri,
+        doc_id="22222222-2222-4222-8222-222222222222",
+        content=TEXTS[uri],
+        title=uri,
+        version=10,
+        revision=3,
+        content_sha256="a" * 64,
+        ingested_at=datetime(2025, 1, 1, tzinfo=UTC),
+    )
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    """Every address of TEXTS stored in NS and OTHER; `denied` names the namespaces the
+    caller cannot read and `unverified` those whose check fails, `reads` counts each row
+    read by its (namespace, address) and `replacers` each namespace a replacer was looked
+    up in."""
+    state: dict[str, Any] = {
+        "denied": set(),
+        "unverified": set(),
+        "reads": Counter(),
+        "replacers": [],
+    }
+
+    async def get_one(org: str, namespace: str, uri: str, **_: Any) -> Any:
+        state["reads"][namespace, uri] += 1
+        return _row(namespace, uri) if namespace in (NS, OTHER) and uri in TEXTS else None
+
+    reach = authz.row_reach
+
+    async def row_reach(org: str, namespace: str, role: Any = authz.Role.VIEWER) -> bool | None:
+        if namespace in state["unverified"]:
+            return None
+        if namespace in state["denied"] or role > authz.Role.VIEWER:  # a viewer's token
+            return False
+        return await reach(org, namespace, role)  # auth off: a mirror's name still refused
+
+    replacers = links_read.replacers
+
+    async def spied(org: str, keys: Any) -> Any:
+        state["replacers"].extend(namespace for namespace, _ in keys)
+        return await replacers(org, keys)
+
+    monkeypatch.setattr(
+        source_access, "prepare", AsyncMock(return_value=SimpleNamespace(marked=False))
+    )
+    monkeypatch.setattr(documents, "get_one", AsyncMock(side_effect=get_one))
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(links_read, "replacers", spied)
+    yield state
+
+
+def _items(*addresses: str | tuple[str, str], **fields: Any) -> KnowledgeGetInput:
+    named = [
+        {"source_uri": a} if isinstance(a, str) else {"namespace": a[0], "source_uri": a[1]}
+        for a in addresses
+    ]
+    return KnowledgeGetInput.model_validate({"org": ORG, "namespace": NS, "items": named, **fields})
+
+
+async def _get(input: KnowledgeGetInput, budget: int | None = None) -> KnowledgeGetOutput:
+    with bind_budget(ReplyBudget(budget, "call" if budget else None)):
+        return await document_reads.handle_knowledge_get(input)
+
+
+def _dumped(answer: Any) -> dict[str, Any]:
+    return dict(json.loads(json.dumps(answer.model_dump(mode="json"), default=str)))
+
+
+def _addresses(out: KnowledgeGetOutput) -> list[tuple[str | None, str]]:
+    return [(item.namespace, item.source_uri) for item in out.items or []]
+
+
+async def test_items_answer_in_order_with_their_namespace(world: dict[str, Any]) -> None:
+    out = await _get(_items("docs/2.md", (OTHER, "docs/1.md"), (NS, "docs/3.md")))
+    assert _addresses(out) == [(NS, "docs/2.md"), (OTHER, "docs/1.md"), (NS, "docs/3.md")]
+    assert [item.content for item in out.items or []] == [
+        TEXTS["docs/2.md"],
+        TEXTS["docs/1.md"],
+        TEXTS["docs/3.md"],
+    ]
+    assert all(item.found and not item.deferred for item in out.items or [])
+    assert (out.found, out.source_uri, out.truncated, out.cut) == (True, "", False, None)
+
+
+async def test_the_answer_of_several_serves_its_items_and_no_document_field(
+    world: dict[str, Any],
+) -> None:
+    """Fails when a read of several documents serves a field of a read of one beside its
+    items, or a read of one serves `items`."""
+    out = _dumped(await _get(_items("docs/1.md", "docs/404.md")))
+    assert list(out) == ["found", "source_uri", "truncated", "cut", "items"]
+    assert (out["found"], out["source_uri"]) == (True, "")
+    assert [item["deferred"] for item in out["items"]] == [False, False]
+    one = _dumped(await _get(KnowledgeGetInput(org=ORG, namespace=NS, source_uri="docs/1.md")))
+    assert "items" not in one and "deferred" not in one and one["content"] == TEXTS["docs/1.md"]
+
+
+async def test_an_unreadable_item_answers_as_a_missing_one(world: dict[str, Any]) -> None:
+    """A namespace the token lacks, a mirror's name and the name of another org's
+    namespace (read in the token's org) answer as a missing address in a readable one,
+    and none of them is read or has its replacer looked up."""
+    world["denied"] |= {"restricted", "partner"}
+    out = await _get(
+        _items(
+            ("restricted", "docs/1.md"),
+            (MIRROR, "docs/1.md"),
+            ("partner", "docs/1.md"),
+            (OTHER, "docs/404.md"),
+        )
+    )
+    dumped = [_dumped(item) for item in out.items or []]
+    for item in dumped:
+        item.pop("namespace"), item.pop("source_uri")
+    assert dumped[0] == dumped[1] == dumped[2] == dumped[3]
+    assert dumped[3]["found"] is False
+    assert set(world["reads"]) == {(OTHER, "docs/404.md")}
+    assert world["replacers"] == [OTHER]
+
+
+async def test_an_unverifiable_item_check_fails_closed(world: dict[str, Any]) -> None:
+    world["unverified"].add(OTHER)
+    with request_work.bind(request_work.begin()):
+        out = await _get(_items("docs/1.md", (OTHER, "docs/2.md")))
+        marked = answered_unverified()
+    assert [item.found for item in out.items or []] == [True, False]
+    assert marked and (OTHER, "docs/2.md") not in world["reads"]
+
+
+async def test_twenty_one_items_name_the_setting(world: dict[str, Any]) -> None:
+    asked = _items(*(f"docs/{n}.md" for n in range(21)))
+    with pytest.raises(LimitExceededError) as raised:
+        await _get(asked)
+    detail = raised.value.extra
+    assert (detail["reason"], detail["setting"], detail["limit"], detail["sent"]) == (
+        "limit_exceeded",
+        "knowledge_fetch_max_items",
+        20,
+        21,
+    )
+    assert "items: 21 sent, at most 20 (setting knowledge_fetch_max_items)." in str(raised.value)
+    assert not world["reads"]
+
+
+async def test_an_admin_raises_the_limit_live(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_fetch_max_items", 50)
+    out = await _get(_items(*(f"docs/{n}.md" for n in range(50))))
+    assert len(out.items or []) == 50 and all(item.found for item in out.items or [])
+
+
+async def test_items_past_the_budget_defer_with_a_working_next(world: dict[str, Any]) -> None:
+    """Fails when the answer outgrows its budget, a deferred item carries a field besides
+    its address, the answer names a top-level `next`, `cut.next` names other items than
+    the deferred ones, or an item past the first read's batch is read."""
+    names = [f"docs/{n}.md" for n in range(12)]
+    out = await _get(_items(*names, reply_chars=BUDGET), BUDGET)
+    assert units.reply_chars(out.model_dump(mode="json")) <= BUDGET
+    items = out.items or []
+    kept = sum(not item.deferred for item in items)
+    assert 1 < kept < len(names)
+    assert all(item.found is None and item.deferred for item in items[kept:])
+    assert _dumped(items[-1]) == {
+        "found": None,
+        "source_uri": names[-1],
+        "namespace": NS,
+        "deferred": True,
+    }
+    assert "next" not in _dumped(out) and out.truncated
+    assert out.cut is not None and out.cut.next is not None
+    assert out.cut.reason == "reply_budget" and out.cut.remaining == len(names) - kept
+    arguments = out.cut.next.arguments
+    assert arguments == {
+        "namespace": NS,
+        "items": [{"source_uri": uri} for uri in names[kept:]],
+        "reply_chars": BUDGET,
+    }
+    # The reads of one batch run side by side; an item after it is read by `cut.next`.
+    assert not world["reads"][NS, names[-1]]
+    rest = await _get(KnowledgeGetInput(org=ORG, **arguments), BUDGET)
+    served = [item.content for item in rest.items or [] if not item.deferred]
+    assert served and served == [TEXTS[uri] for uri in names[kept : kept + len(served)]]
+
+
+async def test_a_chain_of_cut_next_reads_every_item(world: dict[str, Any]) -> None:
+    names = [f"docs/{n}.md" for n in range(15)]
+    answers = [await _get(_items(*names, reply_chars=BUDGET), BUDGET)]
+    while (cut := answers[-1].cut) is not None and cut.next is not None:
+        assert len(answers) < 20
+        answers.append(await _get(KnowledgeGetInput(org=ORG, **cut.next.arguments), BUDGET))
+    served = [item for out in answers for item in out.items or [] if not item.deferred]
+    assert [item.content for item in served] == [TEXTS[uri] for uri in names]
+
+
+async def test_the_first_item_is_paged_not_deferred(world: dict[str, Any]) -> None:
+    """A first document longer than the budget is served a page of it, with its own
+    `cut.next`, beside the rest deferred; the answer still fits."""
+    out = await _get(_items(LONG, "docs/1.md", reply_chars=BUDGET), BUDGET)
+    first, second = out.items or []
+    assert first.found and not first.deferred and first.truncated
+    assert first.cut is not None and first.cut.next is not None
+    assert (
+        first.cut.next.arguments["source_uri"] == LONG and "items" not in first.cut.next.arguments
+    )
+    assert (first.content or "") and TEXTS[LONG].startswith(first.content or "")
+    assert second.deferred and units.reply_chars(out.model_dump(mode="json")) <= BUDGET
+
+
+async def test_a_budget_that_serves_no_page_names_the_least_with_the_items(
+    world: dict[str, Any],
+) -> None:
+    with pytest.raises(ReplyBudgetTooSmallError) as raised:
+        await _get(_items(LONG, "docs/1.md", "docs/2.md", reply_chars=600), 600)
+    detail = raised.value.extra
+    assert "items" in detail["narrow"]
+    least = detail["min_reply_chars"]
+    out = await _get(_items(LONG, "docs/1.md", "docs/2.md", reply_chars=least), least)
+    assert (out.items or [])[0].content and units.reply_chars(out.model_dump(mode="json")) <= least
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        {"source_uri": "docs/1.md"},
+        {"lines": {"start": 1, "end": 2}},
+        {"chars": {"start": 0}},
+        {"known_as_of": "2025-01-01T00:00:00Z"},
+        {"revision": 2},
+        {"include_turns": True},
+        {"turns_cursor": "c"},
+        {"draft": "mine"},
+        {"draft_id": "11111111-1111-4111-8111-111111111111"},
+    ],
+)
+async def test_items_with_single_document_options_are_refused(
+    world: dict[str, Any], field: dict[str, Any]
+) -> None:
+    with pytest.raises(ValidationError) as raised:
+        await _get(_items("docs/1.md", **field))
+    assert raised.value.extra["reason"] == "items_with_source_uri"
+    assert raised.value.extra["fields"] == list(field)
+    assert not world["reads"]
+
+
+async def test_the_refusal_names_the_sent_fields_in_plain_words(world: dict[str, Any]) -> None:
+    asked = _items("docs/1.md", source_uri="docs/2.md", lines={"start": 1, "end": 2})
+    with pytest.raises(ValidationError) as raised:
+        await _get(asked)
+    text = str(raised.value)
+    assert "send source_uri, lines on a single-document call" in text
+    assert "[" not in text and "'" not in text
+    assert raised.value.extra["fields"] == ["source_uri", "lines"]
+
+
+async def test_an_item_range_is_refused_before_any_read(world: dict[str, Any]) -> None:
+    bad = KnowledgeGetInput.model_validate(
+        {
+            "org": ORG,
+            "namespace": NS,
+            "items": [
+                {"source_uri": "docs/1.md"},
+                {"source_uri": "docs/2.md", "chars": {"start": 0}, "lines": {"start": 1, "end": 1}},
+            ],
+        }
+    )
+    with pytest.raises(ValidationError) as raised:
+        await _get(bad)
+    assert raised.value.extra["reason"] == "chars_with_lines" and not world["reads"]
+
+
+async def test_neither_address_is_refused(world: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError) as raised:
+        await _get(KnowledgeGetInput(org=ORG, namespace=NS))
+    assert raised.value.extra["reason"] == "source_uri_required"
+    assert str(raised.value) == "source_uri or items is required"
+
+
+def test_an_item_needs_an_address_and_names_no_unknown_key() -> None:
+    with pytest.raises(PydanticValidationError):
+        _items("")
+    with pytest.raises(PydanticValidationError):
+        KnowledgeGetInput.model_validate(
+            {"org": ORG, "namespace": NS, "items": [{"source_uri": "a", "char": {"start": 0}}]}
+        )
+    with pytest.raises(PydanticValidationError):
+        KnowledgeGetInput.model_validate({"org": ORG, "namespace": NS, "items": []})
+
+
+async def test_fields_project_every_item_and_keep_the_address(world: dict[str, Any]) -> None:
+    out = _dumped(await _get(_items("docs/1.md", (OTHER, "docs/404.md"), fields=["title"])))
+    for item in out["items"]:
+        assert {"found", "deferred", "source_uri", "namespace", "title"} <= set(item)
+        assert set(item) <= FETCH_ALWAYS | {"title"}
+    assert [item["title"] for item in out["items"]] == ["docs/1.md", None]
+    world["reads"].clear()
+    with pytest.raises(ValidationError) as raised:
+        await _get(_items("docs/1.md", fields=["titel"]))
+    assert raised.value.extra["reason"] == "unknown_field" and not world["reads"]
+
+
+def test_receipts_name_only_served_items() -> None:
+    """A served document at its revision, a served copy where its mirror stores it and a
+    served card by its key; a deferred item, read or not, and a missing one, none."""
+    copy = ReceiptedDocument(MIRROR, "drive:plan#s", 4, "s")
+    own = FetchItemOut(found=True, source_uri="docs/1.md", namespace=NS, revision=3)
+    copied = FetchItemOut(found=True, source_uri="drive:plan", namespace=NS, revision=4)
+    copied._source_copy = copy
+    card = FetchItemOut(found=True, source_uri=f"catalog://{NS}/ledger", namespace=NS)
+    card._card = rr.card_item(NS, "source", "ledger")
+    deferred = FetchItemOut(source_uri="docs/2.md", namespace=NS, deferred=True)
+    missing = FetchItemOut(found=False, source_uri="docs/404.md", namespace=NS)
+    out = KnowledgeGetOutput(
+        found=True, source_uri="", items=[own, copied, card, missing, deferred]
+    )
+    assert rr.knowledge_get_items(_items("docs/1.md"), out) == [
+        Item(DOCUMENT, NS, "docs/1.md", 3),
+        Item(SOURCE_COPY, MIRROR, "drive:plan#s", 4, source_id="s"),
+        Item(CATALOG_CARD, NS, "source:ledger"),
+    ]
+
+
+async def test_a_deferred_item_read_and_noted_gets_no_receipt(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The batch read every item and noted each; the receipts follow the served ones."""
+    noted: list[tuple[str, str]] = []
+    note = rr.note_document
+
+    def spy(namespace: str, source_uri: str, **kw: Any) -> None:
+        noted.append((namespace, source_uri))
+        note(namespace, source_uri, **kw)
+
+    monkeypatch.setattr(document_reads, "note_document", spy)
+    names = [f"docs/{n}.md" for n in range(6)]
+    out = await _get(_items(*names, reply_chars=BUDGET), BUDGET)
+    served = [item.source_uri for item in out.items or [] if not item.deferred]
+    assert len(served) < len(names) and len(noted) == len(names)
+    items = rr.knowledge_get_items(_items(*names), out) or []
+    assert [item.key for item in items] == served
+
+
+def test_the_ledger_counts_the_items_and_the_deferred() -> None:
+    assert event_args.project_args({"items": [{"source_uri": "a"}] * 3})["items"] == "3"
+    answer = {"items": [{"deferred": False}, {"deferred": True}, {"deferred": True}]}
+    assert event_args.project_result(answer, op_name="knowledge.get")["out_deferred"] == "2"
+    assert "out_deferred" not in event_args.project_result({"found": True}, op_name="knowledge.get")
+
+
+def test_the_wire_bound_is_the_settings_maximum() -> None:
+    """Fails when a list the setting's highest value admits is refused at the wire, or the
+    wire admits more than any deployment serves."""
+    field = Settings.model_fields["knowledge_fetch_max_items"]
+    ceiling = next(m.le for m in field.metadata if hasattr(m, "le"))
+    lengths = [
+        m.max_length
+        for m in KnowledgeGetInput.model_fields["items"].metadata
+        if hasattr(m, "max_length")
+    ]
+    assert lengths == [ceiling] and field.default == 20

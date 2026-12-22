@@ -3154,6 +3154,9 @@ DERIVED_FROM_CEILING: Final = 1_000
 REPLACES_CEILING: Final = 100
 # The most relations a namespace may ever register: knowledge_relations_max's ceiling.
 RELATIONS_CEILING: Final = 4_096
+# The most documents one `knowledge.get` may ever name in `items`: the wire bound of the
+# field and knowledge_fetch_max_items's ceiling.
+FETCH_ITEMS_CEILING: Final = 200
 # The most typed attributes one relation may ever declare: the wire bound of `attributes`
 # and knowledge_relation_attributes_max's ceiling.
 RELATION_ATTRIBUTES_CEILING: Final = 64
@@ -3235,6 +3238,11 @@ class KnowledgeSettings(BaseModel):
     # How many passage authors, 1 to 200, a search hit's `locator.authors` lists;
     # `locator.authors_total` counts them all.
     knowledge_hit_authors_max: Annotated[int, LIVE] = Field(default=20, ge=1, le=200)
+    # The most documents, 1 to 200, one knowledge.get names in `items`; a call naming more
+    # is refused with 422 `limit_exceeded`, which names this setting.
+    knowledge_fetch_max_items: Annotated[int, LIVE] = Field(
+        default=20, ge=1, le=FETCH_ITEMS_CEILING
+    )
     # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
     # source's or namespace's hit score by; a namespace's archived_down_rank_factor
     # overrides it for its hits.

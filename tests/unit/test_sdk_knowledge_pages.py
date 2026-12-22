@@ -1,7 +1,8 @@
 """The Python SDK's character ranges and pages of `knowledge.get`: `get(chars=,
 reply_chars=)` sends each field only when given and returns one page; `get_pages` yields
 every page, posting each `cut.next` as given, and stops with `NotAppliedError` on a server
-that does not apply a continuation, as a server a release behind answers one."""
+that does not apply a continuation, as a server a release behind answers one; `get_many`
+reads several documents to their ends, deferred items and pages alike, into one answer."""
 
 from __future__ import annotations
 
@@ -126,3 +127,114 @@ def test_get_pages_raises_when_chars_is_not_applied() -> None:
     with pytest.raises(NotAppliedError) as raised:
         _run([whole], lambda a: _pages(a, chars=(1, 3)))
     assert raised.value.fields == ("chars",)
+
+
+def _item(uri: str, content: str | None, *, deferred: bool = False) -> dict[str, Any]:
+    if deferred:
+        return {"found": None, "source_uri": uri, "namespace": "n", "deferred": True}
+    found = content is not None
+    return {
+        "found": found,
+        "source_uri": uri,
+        "namespace": "n",
+        "deferred": False,
+        "content": content,
+    }
+
+
+def _items_answer(items: list[dict[str, Any]], rest: list[str] | None = None) -> dict[str, Any]:
+    """An answer of several documents; with `rest`, its `cut.next` reads those."""
+    answer: dict[str, Any] = {"found": True, "source_uri": "", "items": items, "truncated": False}
+    if rest:
+        arguments = {
+            "namespace": "n",
+            "items": [{"source_uri": u} for u in rest],
+            "reply_chars": 900,
+        }
+        answer["cut"] = {
+            "reason": "reply_budget",
+            "remaining": len(rest),
+            "next": {"op": "knowledge.get", "arguments": arguments},
+        }
+        answer["truncated"] = True
+    return answer
+
+
+def test_get_many_follows_cut_next_until_no_item_is_deferred() -> None:
+    """Fails when a deferred item is returned, an item is out of order, a continuation is
+    not posted as given with the call's org, or the returned answer still names a cut."""
+    answers = [
+        _items_answer(
+            [_item("a.md", "A"), _item("b.md", None), _item("c.md", None, deferred=True)],
+            ["c.md"],
+        ),
+        _items_answer([_item("c.md", "C")]),
+    ]
+    out, sent = _run(
+        answers,
+        lambda a: a.knowledge.get_many(
+            [
+                {"source_uri": "a.md"},
+                {"source_uri": "b.md", "namespace": "m"},
+                {"source_uri": "c.md"},
+            ],
+            reply_chars=900,
+            fields=["content"],
+        ),
+    )
+    assert [(i["source_uri"], i["found"], i.get("content")) for i in out["items"]] == [
+        ("a.md", True, "A"),
+        ("b.md", False, None),
+        ("c.md", True, "C"),
+    ]
+    assert (out["found"], out["truncated"], out["cut"]) == (True, False, None)
+    first = sent[0][1]
+    assert first["items"][1] == {"source_uri": "b.md", "namespace": "m"}
+    assert (first["reply_chars"], first["fields"]) == (900, ["content"])
+    assert "source_uri" not in first and "include_superseded" not in first
+    assert sent[1] == ("/v1/knowledge.get", {"org": "o", **answers[0]["cut"]["next"]["arguments"]})
+
+
+def test_get_many_reads_a_paged_item_to_its_end() -> None:
+    """A first item longer than the budget comes with its own `cut.next`: its pages are
+    read, each continuation posted as given, and returned as one item whose content and
+    range span them, complete and with no cut."""
+    paged = {**_page("ab", 2), "namespace": "n", "deferred": False}
+    paged["range"] = {"char_start": 0, "char_end": 2, "line_start": 1, "line_end": 1}
+    paged["hidden_passages"] = [{"start": 0, "end": 1}]
+    second = {
+        **_page("cd", 4),
+        "range": {"char_start": 2, "char_end": 4, "line_start": 1, "line_end": 2},
+    }
+    second["hidden_passages"] = [{"start": 1, "end": 2}]
+    last = {**_page("e", None), "complete": True, "truncated": False}
+    last["range"] = {"char_start": 4, "char_end": 5, "line_start": 2, "line_end": 2}
+    answers = [
+        _items_answer([paged, _item("b.md", None, deferred=True)], ["b.md"]),
+        _items_answer([_item("b.md", "B")]),
+        second,
+        last,
+    ]
+    out, sent = _run(
+        answers, lambda a: a.knowledge.get_many([{"source_uri": "a.md"}, {"source_uri": "b.md"}])
+    )
+    whole, other = out["items"]
+    assert (whole["content"], whole["complete"], whole.get("cut"), whole["truncated"]) == (
+        "abcde",
+        True,
+        None,
+        False,
+    )
+    assert whole["range"] == {"char_start": 0, "char_end": 5, "line_start": 1, "line_end": 2}
+    assert whole["hidden_passages"] == [{"start": 0, "end": 1}, {"start": 3, "end": 4}]
+    assert other["content"] == "B"
+    assert sent[2][1] == {"org": "o", **paged["cut"]["next"]["arguments"]}
+    assert sent[3][1] == {"org": "o", **second["cut"]["next"]["arguments"]}
+
+
+def test_get_keeps_one_document_or_none() -> None:
+    doc = {"found": True, "source_uri": "a.md", "content": "A"}
+    out, sent = _run([doc], lambda a: a.knowledge.get("a.md"))
+    assert out == doc and "items" not in sent[0][1]
+    out, _ = _run([{"found": False, "source_uri": "a.md"}], lambda a: a.knowledge.get("a.md"))
+    assert out is None

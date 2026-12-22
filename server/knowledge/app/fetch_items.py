@@ -1,0 +1,206 @@
+"""`knowledge.get` of several documents (`items`): each item read as a read of one document
+is, in the order the call named them, and fitted together to the reply budget.
+
+Each item's namespace is authorized alone (`authorize_items`): the transport checked the
+call's `namespace` only. An item in a namespace the caller cannot read is answered as a
+missing document is, before any read of it, so neither its row nor the document that
+replaces it is looked up. Under a reply budget the items are served in order while they
+fit beside what the rest take as deferred items; the first is always served, a page of
+it when it is long (its own `cut.next` reads on), and the rest answer `deferred: true`,
+read by the answer's `cut.next`. The handler of one read is passed in (`read_one`), so
+this module imports nothing of it."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Iterable, Sequence
+from typing import Any, Final
+
+from server.auth import authz
+from server.code.domain import units
+from server.core.errors import ReplyBudgetTooSmallError
+from server.core.read_envelope import Cut, NextCall, ReplyBudget, budget_share, current_budget
+from server.knowledge.api.models_knowledge import (
+    GET_NARROW,
+    DocumentAnswer,
+    FetchItem,
+    FetchItemOut,
+    KnowledgeGetInput,
+    KnowledgeGetOutput,
+)
+from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
+from server.operations.base import Role
+
+# not a setting: the reads, or namespace checks, one call runs side by side; the
+# ClickHouse pool bounds the total
+_ITEM_READS_AT_ONCE: Final = 8
+# The input fields a refusal of a call of several documents offers to narrow by.
+_ITEMS_NARROW: Final = (*GET_NARROW, "items")
+
+ReadOne = Callable[[KnowledgeGetInput], Awaitable[KnowledgeGetOutput]]
+
+
+def item_input(input: KnowledgeGetInput, item: FetchItem) -> KnowledgeGetInput:
+    """The read of one document `item` names: the call with the item's address, namespace
+    and range in place of its list."""
+    return input.model_copy(
+        update={
+            "items": None,
+            "source_uri": item.source_uri,
+            "namespace": item.namespace or input.namespace,
+            "lines": item.lines,
+            "chars": item.chars,
+        }
+    )
+
+
+async def authorize_items(org: str, namespaces: Iterable[str]) -> dict[str, bool]:
+    """Whether the caller reads each of `namespaces`, each checked alone as an id-addressed
+    read is (`authz.row_in_scope`): a mirror's name, one past its bound and one whose check
+    could not be verified answer False, the last marking the request unverified."""
+    names = sorted(set(namespaces))
+
+    async def check(namespace: str) -> bool:
+        return await authz.row_in_scope(org, namespace, Role.VIEWER)
+
+    return dict(zip(names, await _a_few_at_a_time(check, names), strict=True))
+
+
+async def handle_items(
+    input: KnowledgeGetInput, read_one: ReadOne, keep: frozenset[str] | None
+) -> KnowledgeGetOutput:
+    """The answer of a call that names `items` (checked and counted by the caller): each
+    item served, read by `read_one` and projected to `keep`, then each deferred, with the
+    `cut.next` that reads the deferred ones. Raises `ReplyBudgetTooSmallError` when the
+    budget serves no page of the first item beside the rest held as deferred."""
+    items = input.items or []
+    readable = await authorize_items(
+        input.org, {_namespace(input, item) for item in items} - {input.namespace}
+    )
+
+    async def one(item: FetchItem) -> FetchItemOut:
+        namespace = _namespace(input, item)
+        if namespace != input.namespace and not readable[namespace]:
+            return missing(item.source_uri, namespace, keep)
+        return as_item(await read_one(item_input(input, item)), namespace)
+
+    budget = current_budget()
+    held, room = 0, None
+    if budget.chars is not None:
+        held = _held(input, items, budget)
+        room = budget.chars - held
+    served: list[FetchItemOut] = []
+    used = 0
+    # Each item is read under what the budget leaves beside the rest held as deferred, so
+    # a page of a long first item fits.
+    with budget_share(room):
+        for start in range(0, len(items), _ITEM_READS_AT_ONCE):
+            chunk = items[start : start + _ITEM_READS_AT_ONCE]
+            for answer in await asyncio.gather(*map(one, chunk), return_exceptions=True):
+                if isinstance(answer, ReplyBudgetTooSmallError) and served:
+                    break  # a later item no page of which fits waits for its own call
+                if isinstance(answer, BaseException):
+                    raise _widened(answer, held, budget)
+                size = units.reply_chars(answer.model_dump(mode="json"))
+                if room is not None and served and used + size > room:
+                    break
+                served.append(answer)
+                used += size
+            if len(served) < start + len(chunk):
+                break  # an item did not fit: it and the rest are deferred
+    return _answer(input, served, items[len(served) :], budget)
+
+
+def missing(source_uri: str, namespace: str, keep: frozenset[str] | None) -> FetchItemOut:
+    """The item of an address that holds no document the caller may read: a missing one
+    and one in a namespace the caller cannot read answer alike."""
+    out = FetchItemOut(found=False, source_uri=source_uri, namespace=namespace)
+    out._projection = keep
+    return out
+
+
+def as_item(answer: KnowledgeGetOutput, namespace: str) -> FetchItemOut:
+    """`answer`, a read of one document, as an item read in `namespace`, with what it keeps
+    unserved: its projection and what its read receipt names."""
+    values = {name: getattr(answer, name) for name in DocumentAnswer.model_fields}
+    item = FetchItemOut.model_construct(
+        answer.model_fields_set | {"namespace"}, **{**values, "namespace": namespace}
+    )
+    item.__pydantic_private__ = dict(answer.__pydantic_private__ or {})
+    return item
+
+
+def _namespace(input: KnowledgeGetInput, item: FetchItem) -> str:
+    return item.namespace or input.namespace
+
+
+def _answer(
+    input: KnowledgeGetInput,
+    served: list[FetchItemOut],
+    rest: Sequence[FetchItem],
+    budget: ReplyBudget,
+) -> KnowledgeGetOutput:
+    """The answer of `served` then `rest` deferred, with the cut whose `next` reads `rest`."""
+    deferred = [
+        FetchItemOut(source_uri=item.source_uri, namespace=_namespace(input, item), deferred=True)
+        for item in rest
+    ]
+    cut = None
+    if rest:
+        cut = Cut(reason=budget.cut_reason, remaining=len(rest), next=_next_call(input, rest))
+    return KnowledgeGetOutput(
+        found=any(item.found for item in served),
+        source_uri="",
+        items=[*served, *deferred],
+        truncated=bool(rest),
+        cut=cut,
+    )
+
+
+def _next_call(input: KnowledgeGetInput, rest: Sequence[FetchItem]) -> NextCall:
+    """The call that reads `rest`: the same call with them as its items."""
+    arguments: dict[str, Any] = {
+        "namespace": input.namespace,
+        "items": [item.model_dump(exclude_none=True) for item in rest],
+    }
+    if input.include_superseded:
+        arguments["include_superseded"] = True
+    if input.include_hidden:
+        arguments["include_hidden"] = True
+    if input.machine_authored != "demote":
+        arguments["machine_authored"] = input.machine_authored
+    if input.reply_chars is not None:
+        arguments["reply_chars"] = input.reply_chars
+    if input.fields:
+        arguments["fields"] = list(input.fields)
+    return NextCall(op="knowledge.get", arguments=arguments)
+
+
+def _held(input: KnowledgeGetInput, items: Sequence[FetchItem], budget: ReplyBudget) -> int:
+    """What the answer takes beside the items it serves, at most: every item deferred, the
+    cut that reads them all and room for what the sent reply adds, as the reply is
+    measured."""
+    skeleton = _answer(input, [], items, budget)
+    return units.reply_chars(skeleton.model_dump(mode="json")) + PAGE_MARGIN_CHARS
+
+
+def _widened(error: BaseException, held: int, budget: ReplyBudget) -> BaseException:
+    """`error`, raised reading the first item; a budget refusal names the least budget that
+    serves a page of it beside the rest (`held`) and offers to send fewer items."""
+    if not isinstance(error, ReplyBudgetTooSmallError):
+        return error
+    assert budget.chars is not None and budget.bound_by is not None  # a refusal had a budget
+    return ReplyBudgetTooSmallError(
+        min_reply_chars=int(error.extra["min_reply_chars"]) + held,
+        bound_by=budget.bound_by,
+        chars=budget.chars,
+        narrow=_ITEMS_NARROW,
+    )
+
+
+async def _a_few_at_a_time[A, T](run: Callable[[A], Awaitable[T]], args: Sequence[A]) -> list[T]:
+    """`run` over `args` in order, `_ITEM_READS_AT_ONCE` side by side."""
+    out: list[T] = []
+    for i in range(0, len(args), _ITEM_READS_AT_ONCE):
+        out.extend(await asyncio.gather(*map(run, args[i : i + _ITEM_READS_AT_ONCE])))
+    return out

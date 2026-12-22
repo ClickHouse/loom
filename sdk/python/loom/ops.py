@@ -8438,6 +8438,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "draft_id": "",
         "include_hidden": "",
         "include_turns": "",
+        "items": "items",
         "lines": "",
         "machine_authored": "",
         "reply_unit": "",
@@ -21431,7 +21432,7 @@ class KnowledgeGap(TypedDict, total=False):
 
 
 class KnowledgeGetInput(TypedDict, total=False):
-    "Fetch a single document by source_uri, or a `catalog://` catalogue card."
+    "Fetch a single document by source_uri, or a `catalog://` catalogue card, or several"
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -21439,7 +21440,8 @@ class KnowledgeGetInput(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
-    source_uri: Required[str]
+    source_uri: NotRequired[str]
+    items: NotRequired[Optional[list["FetchItem"]]]
     include_superseded: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
     revision: NotRequired[Optional[int]]
@@ -21454,6 +21456,15 @@ class KnowledgeGetInput(TypedDict, total=False):
     draft: NotRequired[Optional[Literal["mine"]]]
     draft_id: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class FetchItem(TypedDict, total=False):
+    "One document of a `knowledge.get` that reads several."
+
+    source_uri: Required[str]
+    namespace: NotRequired[Optional[str]]
+    lines: NotRequired[Optional["LineRange"]]
+    chars: NotRequired[Optional["CharRange"]]
 
 
 class LineRange(TypedDict, total=False):
@@ -21471,7 +21482,7 @@ class CharRange(TypedDict, total=False):
 
 
 class KnowledgeGetBody(TypedDict, total=False):
-    "Fetch a single document by source_uri, or a `catalog://` catalogue card."
+    "Fetch a single document by source_uri, or a `catalog://` catalogue card, or several"
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -21479,7 +21490,8 @@ class KnowledgeGetBody(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
-    source_uri: Required[str]
+    source_uri: NotRequired[str]
+    items: NotRequired[Optional[list["FetchItem"]]]
     include_superseded: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
     revision: NotRequired[Optional[int]]
@@ -21563,6 +21575,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     set_changed: NotRequired[Optional[bool]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
+    items: NotRequired[Optional[list["FetchItemOut"]]]
 
 
 class TextRange(TypedDict, total=False):
@@ -21660,6 +21673,78 @@ class DiscussionParticipant(TypedDict, total=False):
 
     name: Required[str]
     email: NotRequired[Optional[str]]
+
+
+class FetchItemOut(TypedDict, total=False):
+    "One document of a read of several (`items`), at the place the call named it."
+
+    namespace: NotRequired[Optional[str]]
+    body_total: NotRequired[Optional[int]]
+    line_count: NotRequired[Optional[int]]
+    range: NotRequired[Optional["TextRange"]]
+    complete: NotRequired[Optional[bool]]
+    evidence: NotRequired[Optional[Literal["complete", "partial"]]]
+    found: NotRequired[Optional[bool]]
+    source_uri: Required[str]
+    title: NotRequired[Optional[str]]
+    description: NotRequired[Optional[str]]
+    content: NotRequired[Optional[str]]
+    tags: NotRequired[Optional[list[str]]]
+    metadata: NotRequired[Optional[dict[str, Any]]]
+    ingested_at: NotRequired[Optional[str]]
+    superseded: NotRequired[Optional[bool]]
+    doc_id: NotRequired[Optional[str]]
+    revision: NotRequired[Optional[int]]
+    source_class: NotRequired[Optional[str]]
+    author_kind: NotRequired[Optional[str]]
+    evidence_class: NotRequired[Optional[str]]
+    format: NotRequired[Optional[str]]
+    parser: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional[dict[str, Any]]]
+    extraction: NotRequired[Optional[dict[str, Any]]]
+    content_sha256: NotRequired[Optional[str]]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
+    created_at: NotRequired[Optional[str]]
+    authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
+    synced_from: NotRequired[Optional["SyncedFrom"]]
+    properties: NotRequired[Optional[dict[str, str]]]
+    text_owner: NotRequired[Optional["TextOwner"]]
+    write_note: NotRequired[Optional[str]]
+    stale_sections: NotRequired[Optional[list["MarkOut"]]]
+    derived_from: NotRequired[Optional[list["DerivedFromOut"]]]
+    replaced_by: NotRequired[Optional["ReplacedByOut"]]
+    replaces: NotRequired[Optional[list["ReplacesOut"]]]
+    rests_on: NotRequired[Optional[list["RestsOnOut"]]]
+    protected: NotRequired[Optional[bool]]
+    protected_by: NotRequired[Optional[str]]
+    protected_at: NotRequired[Optional[str]]
+    protected_prefix: NotRequired[Optional[str]]
+    change_note: NotRequired[Optional[str]]
+    published_by: NotRequired[Optional[str]]
+    your_draft: NotRequired[Optional["DraftOut"]]
+    draft: NotRequired[Optional["DraftOut"]]
+    drafts: NotRequired[Optional[list["DraftOut"]]]
+    as_recorded: NotRequired[Literal["", "exact", "identified"]]
+    passages: NotRequired[Optional[list["DocumentPassage"]]]
+    doc_version: NotRequired[Optional[int]]
+    recorded_at: NotRequired[Optional[str]]
+    since: NotRequired[Optional[Literal["current", "changed", "deleted"]]]
+    superseded_at: NotRequired[Optional[str]]
+    restored_since: NotRequired[Optional[bool]]
+    history_coverage: NotRequired[Optional["Coverage"]]
+    hidden_omitted: NotRequired[int]
+    hidden_note: NotRequired[str]
+    hidden_passages: NotRequired[list["HiddenPassageOut"]]
+    bidi_controls: NotRequired[int]
+    machine_omitted: NotRequired[int]
+    discussion: NotRequired[Optional["DiscussionDocument"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    set_changed: NotRequired[Optional[bool]]
+    on_hold: NotRequired[Optional[bool]]
+    hold_ids: NotRequired[Optional[list[str]]]
+    deferred: NotRequired[bool]
 
 
 class KnowledgeGrepInput(TypedDict, total=False):

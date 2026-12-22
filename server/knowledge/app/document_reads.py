@@ -31,6 +31,7 @@ from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     CursorOrderChangedError,
+    LimitExceededError,
     PastTimeUnsupportedError,
     ReplyBudgetTooSmallError,
     ValidationError,
@@ -50,6 +51,7 @@ from server.knowledge.api.models_anchors import DraftOut, MarkOut
 from server.knowledge.api.models_discussion import DiscussionDocument
 from server.knowledge.api.models_knowledge import (
     GET_NARROW,
+    DocumentAnswer,
     DocumentPassage,
     HiddenPassageOut,
     KnowledgeGetInput,
@@ -68,6 +70,7 @@ from server.knowledge.app import (
     discussion_hits,
     document_rules,
     drafts,
+    fetch_items,
     hidden_reads,
     legal_holds,
     lifecycle,
@@ -117,6 +120,7 @@ from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.read_projection import FETCH_ALWAYS
 from server.operations.read_projection import resolve as _resolve_projection
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.knowledge.app.copy_freshness import Withheld
@@ -162,6 +166,13 @@ BAD_CHARS = "chars.end must be at least chars.start"
 BAD_RESUME = (
     "knowledge.get reads on by reply_offset and reply_set alone; send the cut.next it "
     "returned, unchanged"
+)
+# The refusals of a call that names no document, or `items` beside a field that reads
+# one document.
+SOURCE_URI_REQUIRED = "source_uri or items is required"
+ITEMS_WITH_SOURCE_URI = (
+    "items reads each document as current and whole or by its own range; send {names} on "
+    "a single-document call"
 )
 Key = tuple[str, str]  # (namespace, source_uri)
 # What the continuation of a read at a past time counts on each form of its answer: the
@@ -1059,11 +1070,17 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     time when it is the passages of an earlier ingestion (`_fit_passages`). A meeting or
     chat document answers its `discussion`, with a page of turns when `include_turns`. The
     address of a catalogue card of the namespace the reader is shown answers the card
-    (`catalog_fetch`); any other is a document's."""
+    (`catalog_fetch`); any other is a document's. A call that names `items` answers each
+    as such a read (`fetch_items`)."""
     from server.knowledge.app import catalog_fetch, source_access
 
+    _check_items(input)
     # Before any read: an unknown field name is refused alike for every address.
-    keep = _resolve_projection(KnowledgeGetOutput, input.fields, always=FETCH_ALWAYS)
+    keep = _resolve_projection(DocumentAnswer, input.fields, always=FETCH_ALWAYS)
+    if input.items is not None:
+        if input.include_hidden:  # once, before any read
+            document_rules.require_person("include_hidden")
+        return await fetch_items.handle_items(input, handle_knowledge_get, keep)
     address = catalog_fetch.card_of(input)
     # The card is read before its refused fields are checked: an address that names no
     # card the reader is shown is a document's, which takes them.
@@ -1307,6 +1324,50 @@ def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
         note_budget_shape(
             discussion_hits.TURNS_SHAPE if input.include_turns else discussion_hits.DISCUSSION_SHAPE
         )
+
+
+def _check_items(input: KnowledgeGetInput) -> None:
+    """Refuse a call that names no document, one that names `items` beside a field of a
+    read of one document, one that names more than `knowledge_fetch_max_items` and an
+    item's range a read of one document refuses, before any read."""
+    if input.items is None:
+        if not input.source_uri:
+            raise ValidationError(SOURCE_URI_REQUIRED, reason="source_uri_required")
+        return
+    sent = [name for name, value in _single_document_fields(input) if value]
+    if sent:
+        raise ValidationError(
+            ITEMS_WITH_SOURCE_URI.format(names=", ".join(sent)),
+            reason="items_with_source_uri",
+            fields=sent,
+        )
+    limit = settings.knowledge_fetch_max_items
+    if len(input.items) > limit:
+        raise LimitExceededError(
+            field="items", setting="knowledge_fetch_max_items", limit=limit, sent=len(input.items)
+        )
+    for item in input.items:
+        one = fetch_items.item_input(input, item)
+        _check_lines(one)
+        _check_chars(one)
+
+
+def _single_document_fields(input: KnowledgeGetInput) -> tuple[tuple[str, bool], ...]:
+    """Whether the call sends each field that only a read of one document takes."""
+    return (
+        ("source_uri", bool(input.source_uri)),
+        ("lines", input.lines is not None),
+        ("chars", input.chars is not None),
+        ("known_as_of", input.known_as_of is not None),
+        ("revision", input.revision is not None),
+        ("include_turns", input.include_turns),
+        ("turns_cursor", input.turns_cursor is not None),
+        ("draft", input.draft is not None),
+        ("draft_id", input.draft_id is not None),
+        ("reply_offset", input.reply_offset is not None),
+        ("reply_set", input.reply_set is not None),
+        ("reply_unit", input.reply_unit is not None),
+    )
 
 
 def _check_lines(input: KnowledgeGetInput) -> None:

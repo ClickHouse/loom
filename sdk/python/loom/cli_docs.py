@@ -314,6 +314,7 @@ CLI_TEXT: Mapping[str, str] = {
         "loom docs cat: {address}: replaced by a document you cannot read"
     ),
     "cli.files.turns_alone": "loom docs cat: --turns takes no --lines or -n",
+    "cli.files.turns_one_address": "loom docs cat: --turns reads one address",
     "cli.files.pages_alone": (
         "loom docs cat: --chars and --reply-chars take no --lines, -n or --turns"
     ),

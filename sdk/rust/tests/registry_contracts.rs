@@ -4823,10 +4823,8 @@ fn knowledge_list() {
 }
 #[test]
 fn knowledge_get() {
-    let value: clickhouse_loom::KnowledgeGetInput = serde_json::from_str(
-        "{\"org\":\"sample\",\"namespace\":\"sample\",\"source_uri\":\"sample\"}",
-    )
-    .unwrap();
+    let value: clickhouse_loom::KnowledgeGetInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::KnowledgeGetOutput =
@@ -5152,6 +5150,11 @@ fn knowledge_get() {
         encoded["hold_ids"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:hold_ids"
+    );
+    assert_eq!(
+        encoded["items"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:items"
     );
 }
 #[test]

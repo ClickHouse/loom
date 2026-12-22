@@ -2,8 +2,8 @@
 
   loom docs ls [<prefix>] [--tag T ... | --all-tags T ...] [--no-tag T ...] [--since DATE]
       [--until DATE] [--order ingested|recent] [--in NS ...] [-l] [--json]
-  loom docs cat <address> [--lines A:B | --lines A: | --lines A | --turns] [-n] [--json]
-  loom docs cat <address> [--chars A:B | --chars A:] [--reply-chars N] [--json]
+  loom docs cat <address>... [--lines A:B | --lines A: | --lines A | --turns] [-n] [--json]
+  loom docs cat <address>... [--chars A:B | --chars A:] [--reply-chars N] [--json]
   loom docs grep <pattern> [<prefix> ...] [-E] [-i] [-C N] [--in NS ...] [--limit N] [--json]
 
 `ls` calls `knowledge.list`, `cat` calls `knowledge.get` and `grep` calls `knowledge.grep`;
@@ -32,6 +32,14 @@ the list of every page's answer. Neither takes --lines, -n or --turns. A read th
 short (a page cut with no `cut.next`, a document changed between two pages, a
 continuation the server ignores) prints what it read, then on standard error the
 character it stopped at, and exits 2.
+
+`cat` with several addresses reads them in one call (`knowledge.get` with `items`), each
+in its own namespace, and prints each document's text under a `==> <address> <==` line,
+as `head` does with several files; --lines, --chars and -n apply to each. It reads every
+document to its end, whatever --reply-chars the answers come in, and --json prints one
+array of the documents' answers in the order named. A document that does not exist or
+that you cannot read is named on standard error, and `cat` exits 1. --turns reads one
+address.
 
 `cat --turns` lists a meeting's or chat's turns, each as a header line (speaker, where the
 turn starts in the recording, its UTC time and link) and then its text indented by two
@@ -82,6 +90,9 @@ LIST_OP = "knowledge.list"
 LS_MAX_ENTRIES = 10_000  # entries one `ls` prints at most
 LS_PAGE = 500  # entries one listing call asks for
 CAT_PAGE_LINES = 2_000  # lines one call asks for; an older server refuses more
+# A last line past every document's, for `--lines A:` of several addresses: a range stops at
+# the document's end.
+CAT_LAST_LINE = 2**31 - 1
 GREP_MAX_LINES = 10_000  # matching lines one `grep` prints unless --limit says otherwise
 GREP_PAGE = 1_000  # matching lines one knowledge.grep call returns at most
 
@@ -131,6 +142,12 @@ def add_ls_parser(actions: Any, common: argparse.ArgumentParser) -> None:
 def add_cat_parser(actions: Any, common: argparse.ArgumentParser) -> None:
     p = _command(actions, common, "cat", "print a document, or a range of its lines or characters")
     p.add_argument("address", help="a source_uri, or knowledge:<namespace>/<source_uri>")
+    p.add_argument(
+        "more_addresses",
+        nargs="*",
+        metavar="address",
+        help="more documents, read in the same call, each printed under a ==> address <== line",
+    )
     p.add_argument(
         "--lines",
         type=_line_range,
@@ -306,6 +323,8 @@ async def run_cat(args: argparse.Namespace, agent: Agent) -> int:
     if args.turns and (args.lines is not None or args.numbered):
         warn("cli.files.turns_alone")
         return EXIT_FAILED
+    if args.more_addresses:
+        return await _cat_items(args, agent, [args.address, *args.more_addresses])
     agent.namespace, source_uri = await resolve_document(
         agent, args.address, cmd="cat", namespace=args.namespace or ""
     )
@@ -410,6 +429,77 @@ async def _cat_pages(args: argparse.Namespace, agent: Agent, source_uri: str) ->
     if why:
         return _stopped(args.address, start + served, total, why)
     return EXIT_OK if served else EXIT_NEGATIVE
+
+
+async def _cat_items(args: argparse.Namespace, agent: Agent, targets: list[str]) -> int:
+    """Several documents in one answer (`knowledge.get_many`), each read to its end: each
+    found one's text under its `==> address <==` line, each other one named on standard
+    error, in the order named, then what the answer says it is missing. --json prints the
+    array of the documents' answers. Exits 1 when a document was not found."""
+    if args.turns:
+        warn("cli.files.turns_one_address")
+        return EXIT_FAILED
+    named = [
+        await resolve_document(agent, target, cmd="cat", namespace=args.namespace or "")
+        for target in targets
+    ]
+    agent.namespace = agent.namespace or named[0][0]
+    span = _item_span(args)
+    answer = await agent.knowledge.get_many(
+        [{"source_uri": uri, "namespace": namespace, **span} for namespace, uri in named],
+        reply_chars=args.reply_chars,
+        include_hidden=args.include_hidden,
+    )
+    items = answer.get("items") or []
+    if args.json:
+        print(json.dumps(items, indent=2, default=str))
+    else:
+        printed = False
+        for target, item in zip(targets, items, strict=True):
+            if not item.get("found"):
+                sys.stdout.flush()
+                _missing(target, item, namespace=str(item.get("namespace") or agent.namespace))
+                continue
+            if printed:
+                print()
+            print(f"==> {line(target)} <==")
+            _print_item(target, item, numbered=args.numbered)
+            printed = True
+        print_notes(answer)
+    return EXIT_OK if all(item.get("found") for item in items) else EXIT_NEGATIVE
+
+
+def _item_span(args: argparse.Namespace) -> dict[str, Any]:
+    """The range --lines or --chars names, as each item of a read of several takes it."""
+    if args.chars is not None:
+        return {"chars": {"start": args.chars[0], "end": args.chars[1]}}
+    if args.lines is not None:
+        start, end = args.lines
+        return {"lines": {"start": start, "end": CAT_LAST_LINE if end is None else end}}
+    return {}
+
+
+def _print_item(target: str, item: Mapping[str, Any], *, numbered: bool) -> None:
+    """An item's text as `cat` prints one document's, or with `numbered` each of its lines
+    as `path:line:text`, numbered from the first line it holds."""
+    content = str(item.get("content") or "")
+    if not numbered:
+        if content:
+            sys.stdout.write(line(content, keep="\t\n") + ("" if content.endswith("\n") else "\n"))
+        return
+    first = int((item.get("range") or {}).get("line_start") or 1)
+    lines = content.removesuffix("\n").split("\n") if content else []
+    for k, text in enumerate(lines):
+        print(f"{line(target)}:{first + k}:{line(text)}")
+
+
+def _missing(target: str, doc: Mapping[str, Any], *, namespace: str) -> None:
+    """Name on standard error an address that holds no document you can read, or the live
+    document that replaces it."""
+    if doc.get("replaced_by"):
+        print(_replaced(target, doc["replaced_by"], namespace=namespace), file=sys.stderr)
+    else:
+        warn("cli.no_such_document", cmd="cat", address=target)
 
 
 def _cut_short(page: dict[str, Any]) -> bool:
@@ -565,16 +655,19 @@ def _not_found(
     if args.json:
         print(json.dumps(doc, indent=2, default=str))
         return EXIT_FAILED
-    target, replacer = line(args.address), doc["replaced_by"]
-    if not replacer.get("readable"):
-        text = CLI_TEXT["cli.files.replaced_unreadable"].format(address=target)
-    else:
-        ns, uri = str(replacer["namespace"]), str(replacer["source_uri"])
-        named = address(ns, uri, qualified=ns != namespace)
-        text = CLI_TEXT["cli.files.replaced"].format(address=target, replacer=line(named))
     print_note_lines([*said, *notes(doc)])
-    print(text, file=sys.stderr)
+    print(_replaced(args.address, doc["replaced_by"], namespace=namespace), file=sys.stderr)
     return EXIT_FAILED
+
+
+def _replaced(target: str, replacer: Mapping[str, Any], *, namespace: str) -> str:
+    """What `cat` says of `target`, an address `replacer` replaces: that document, as an
+    address `cat` reads, when the reader may know of it."""
+    if not replacer.get("readable"):
+        return CLI_TEXT["cli.files.replaced_unreadable"].format(address=line(target))
+    ns, uri = str(replacer["namespace"]), str(replacer["source_uri"])
+    named = address(ns, uri, qualified=ns != namespace)
+    return CLI_TEXT["cli.files.replaced"].format(address=line(target), replacer=line(named))
 
 
 async def run_grep(args: argparse.Namespace, agent: Agent) -> int:
