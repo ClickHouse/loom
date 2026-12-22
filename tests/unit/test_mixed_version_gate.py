@@ -2978,3 +2978,69 @@ def test_a_bot_quota_n_stores_binds_on_n_and_no_base_build_reads_it(
     ]
     assert admin[1][2]["daily_requests"] == 1 and admin[2][2]["clear"] is True
     assert left == {"http://head": [], "http://base": []}
+
+
+@pytest.mark.parametrize(
+    ("taken", "revoke", "failures"),
+    [
+        # Taken until N-1's revocation list reads N's revocation.
+        pytest.param([True, True, False], 200, 0, id="refused-within-the-refresh"),
+        pytest.param([True], 200, 1, id="still-taken-past-the-refresh"),
+        pytest.param([False], 200, 1, id="refused-before-the-revoke"),
+        pytest.param([True], 404, 1, id="not-revoked"),
+    ],
+)
+def test_a_consent_revoked_on_n_ends_its_tokens_on_n_1_within_the_refresh(
+    monkeypatch: pytest.MonkeyPatch, taken: list[bool], revoke: int, failures: int
+) -> None:
+    """Fails when N-1 does not take the token whose parents name the seeded consent, N
+    does not revoke the consent for the person's session, or N-1 still takes the token
+    `effective_within_s` and REVOCATION_WAIT_S after the revoke. The last of `taken`
+    repeats."""
+    import json
+
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    minted: dict[str, dict[str, object]] = {}
+
+    def mint(*_a: object, **kw: object) -> str:
+        name = "session" if kw.get("session_id") else "held"
+        minted[name] = kw
+        return name
+
+    inserted: list[str] = []
+    monkeypatch.setattr(mixed_version, "mint", mint)
+    monkeypatch.setattr(mixed_version, "sql", lambda _port, query: inserted.append(query) or "")
+    answers, sent = list(taken), {}
+
+    def get(url: str, **kw: object) -> SimpleNamespace:
+        assert (url, kw["headers"]) == ("http://n-1/v1/whoami", {"Authorization": "Bearer held"})
+        value = answers.pop(0) if len(answers) > 1 else answers[0]
+        return SimpleNamespace(status_code=200, json=lambda: {"authenticated": value})
+
+    def post(url: str, **kw: object) -> SimpleNamespace:
+        sent.update(kw, url=url)
+        body = {"revoked": True, "effective_within_s": 30} if revoke == 200 else {}
+        return SimpleNamespace(status_code=revoke, json=lambda: body)
+
+    monkeypatch.setattr(mixed_version.httpx, "get", get)
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    scenario = object.__new__(mixed_version.Scenario)
+    n = SimpleNamespace(url="http://n")
+    scenario.builds = {"N-1": SimpleNamespace(url="http://n-1"), "N": n}  # type: ignore[dict-item]
+    scenario.new = n  # type: ignore[assignment]
+    scenario.org, scenario.ch_port, scenario.failures = "org", 0, []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.consent_revoke_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    row = json.loads(inserted[0].split("\n", 1)[1])
+    assert (row["org"], row["person_id"], row["ns_roles"]) == (
+        "org",
+        "consent@example.com",
+        [["mixed", "viewer"]],
+    )
+    assert minted["held"]["parents"] == [row["consent_id"]]
+    assert sent["url"] == "http://n/v1/delegation.revoke"
+    assert sent["json"] == {"org": "org", "consent_id": row["consent_id"]}
+    assert sent["headers"] == {"Authorization": "Bearer session"}
+    assert clock.t <= 30 + mixed_version.REVOCATION_WAIT_S + 2

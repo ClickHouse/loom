@@ -2657,11 +2657,13 @@ versions.
   mutations: `memory_versions`, `entity_edge_rows` and `entity_triple_rows` carry
   projections, so the decision purge removes their rows with `ALTER TABLE ... DELETE`,
   listed in `tests/unit/test_clickhouse_mutation_inventory.py`, and never waits for them.
-  It sends a table's mutation only while none of that table runs, and
-  `decision_purge.mutations_behind` tells its caller to defer while a table holds
-  `MUTATIONS_AHEAD_PER_TABLE` (2) unfinished mutations, any writer's. The history's
-  mutation is sent only once no entity table holds a row of the key's ids: until it
-  finishes, the history is what names every id the key held. The decision purge runs its
+  It sends a table's mutation only while none of that table runs, one statement for a
+  group's rows or for those of every writer of a derived purge call (the history's bound
+  by identity and key), binding what one form field holds and leaving the rest to a later
+  call, and `decision_purge.mutations_behind` tells its caller to defer
+  while a table holds `MUTATIONS_AHEAD_PER_TABLE` (2) unfinished mutations, any writer's.
+  A row's history mutation is sent only once no entity table holds a row of its ids:
+  until it finishes, the history is what names every id the key held. The decision purge runs its
   deletes inside the rule-256 fence a forget takes (the namespace's gate and every
   stripe). Under the ClickHouse authority no write of the extractor's namespace lands
   between them. Under Postgres a delivery's send holds no stripe: the purge waits out the

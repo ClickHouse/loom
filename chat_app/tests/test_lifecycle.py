@@ -6,12 +6,12 @@ from collections.abc import Callable
 
 import pytest
 from conftest import Backend, ask
-from fake_loom import FakeLoom
-from loom_chat_app import intake
-from loom_chat_app.adapters.base import MessageRef, Target
+from fake_loom import FakeLoom, refusal
+from loom_chat_app import intake, inventory
+from loom_chat_app.adapters.base import MessageRef, Posted, Target
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.admission import Admission, Admit, Refuse
-from loom_chat_app.lifecycle import LOST_ANSWER, Runner
+from loom_chat_app.lifecycle import Runner
 from loom_chat_app.store.base import Store, Turn, turn_id
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
@@ -30,6 +30,15 @@ async def put(store: Store, platform: MemoryPlatform, key: str = "m1") -> str:
     event = ask(platform, key, text=QUESTION)
     await intake.take(event, store, platform, lambda: None)
     return turn_id(event.platform, event.workspace, event.conversation, event.key)
+
+
+async def posted_earlier(
+    platform: MemoryPlatform, tid: str, entry: str, part: str, run_id: str = ""
+) -> Posted:
+    """A post of the turn made before this attempt: the entry's example, rendered."""
+    payload = inventory.render(platform, entry, inventory.load()[entry].example)
+    metadata = {"type": "loom_answer", "run_id": run_id, "turn_id": tid, "part": part}
+    return await platform.post(Target("channel-1", "m1"), payload, metadata=metadata)
 
 
 async def both_passes(store: Store, runner: Runner) -> None:
@@ -79,7 +88,10 @@ async def test_the_admission_pass_asks_nothing_and_the_answer_pass_posts(
     assert fake_loom.requests == [tid] and fake_loom.questions == [QUESTION]
     [post] = platform.posts
     assert post.target == Target("channel-1", "m1")
-    assert post.text.startswith("Deploys freeze from Friday noon")
+    assert (post.payload.entry, post.payload.place) == ("answer", "thread")
+    assert post.payload.entry in inventory.ids()
+    assert post.payload.vars["answer"].startswith("Deploys freeze from Friday noon")
+    assert post.text == post.payload.vars["answer"]
     assert post.metadata == {
         "type": "loom_answer",
         "run_id": "run-1",
@@ -123,11 +135,7 @@ async def test_a_resumed_turn_settles_from_its_answer_post_before_any_check(
 ) -> None:
     runner = make_runner(admission=Refusing())
     tid = await put(store, platform)
-    earlier = await platform.post(
-        Target("channel-1", "m1"),
-        "the answer an earlier attempt posted",
-        metadata={"type": "loom_answer", "run_id": "run-0", "turn_id": tid, "part": "answer"},
-    )
+    earlier = await posted_earlier(platform, tid, "answer", "answer", "run-0")
     await runner.run_turn(await picked_again(store, backend, tid))
     done = await turn(store, tid)
     assert (done.state, done.outcome, done.reason) == ("posted", "ok", "found_post")
@@ -152,11 +160,7 @@ async def test_a_replayed_turn_settles_from_the_answer_its_last_attempt_posted(
     await runner.run_turn(admitting)
     # The last attempt posts the answer, and its replica stops before it settles.
     assert await store.pick("replica-gone", TTL) is not None
-    await platform.post(
-        Target("channel-1", "m1"),
-        "the answer the last attempt posted",
-        metadata={"type": "loom_answer", "run_id": "run-0", "turn_id": tid, "part": "answer"},
-    )
+    await posted_earlier(platform, tid, "answer", "answer", run_id="run-0")
     await backend.lapse_leases()
     await runner.maintain()
     assert (await turn(store, tid)).state == "dead"
@@ -179,11 +183,7 @@ async def test_a_note_is_not_taken_for_the_answer(
 ) -> None:
     runner = make_runner()
     tid = await put(store, platform)
-    await platform.post(
-        Target("channel-1", "m1"),
-        "a note",
-        metadata={"type": "loom_answer", "run_id": "", "turn_id": tid, "part": "note"},
-    )
+    await posted_earlier(platform, tid, "lost_answer", "note")
     await runner.run_turn(await picked_again(store, backend, tid))
     answering = await store.pick(runner.holder, TTL)
     assert answering is not None
@@ -205,11 +205,7 @@ async def test_a_completed_turn_key_settles_from_the_answer_post_or_posts_lost_a
     tid = await put(store, platform)
     fake_loom.complete(tid, "run-7")
     if answered:
-        await platform.post(
-            Target("channel-1", "m1"),
-            "posted by the replica that ran it",
-            metadata={"type": "loom_answer", "run_id": "run-7", "turn_id": tid, "part": "answer"},
-        )
+        await posted_earlier(platform, tid, "answer", "answer", "run-7")
     await both_passes(store, runner)
     done = await turn(store, tid)
     if answered:
@@ -224,7 +220,13 @@ async def test_a_completed_turn_key_settles_from_the_answer_post_or_posts_lost_a
     )
     [note] = platform.posts
     assert note.target == runner.answer_target(done)
-    assert note.text == LOST_ANSWER.format(request_id=done.request_id)
+    assert (note.payload.entry, note.payload.vars) == (
+        "lost_answer",
+        {"request_id": done.request_id},
+    )
+    assert note.text == (
+        f"I lost this answer while posting it; please ask again. Request {done.request_id}."
+    )
     assert note.metadata == {
         "type": "loom_answer",
         "run_id": "run-7",
@@ -242,10 +244,7 @@ async def test_a_running_turn_key_waits_for_the_other_answer(
 ) -> None:
     runner = make_runner()
     tid = await put(store, platform)
-    fake_loom.errors[QUESTION] = (
-        409,
-        {"code": "ANSWER_ALREADY_STARTED", "reason": "running", "run_id": "run-9"},
-    )
+    fake_loom.errors[QUESTION] = refusal("running", "run-9")
     await both_passes(store, runner)
     waiting = await turn(store, tid)
     assert (waiting.state, waiting.reason, waiting.attempts) == ("admitted", "loom_running", 1)

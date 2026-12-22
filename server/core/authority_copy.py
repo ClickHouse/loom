@@ -120,6 +120,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "context_offloads": "empty by design",
     "offloads_backfill": "empty by design",
     "record_schemas": "empty by design",
+    "legal_holds": "empty by design",
     "records": "empty by design",
     "record_fields": "empty by design",
     "knowledge_reports": "empty by design",

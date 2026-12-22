@@ -185,6 +185,8 @@ OpName = Literal[
     "decision.review_queue",
     "delegation.consent_link",
     "delegation.grant",
+    "delegation.list",
+    "delegation.revoke",
     "entity.decide",
     "entity.history",
     "erasure.export",
@@ -764,6 +766,8 @@ OP_NAMES: tuple[str, ...] = (
     "decision.review_queue",
     "delegation.consent_link",
     "delegation.grant",
+    "delegation.list",
+    "delegation.revoke",
     "entity.decide",
     "entity.history",
     "erasure.export",
@@ -2814,6 +2818,30 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
         replays=False,
+    ),
+    "delegation.list": OpSpec(
+        "delegation.list",
+        "DelegationListInput",
+        "DelegationListBody",
+        "DelegationListOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        True,
+    ),
+    "delegation.revoke": OpSpec(
+        "delegation.revoke",
+        "DelegationRevokeInput",
+        "DelegationRevokeBody",
+        "DelegationRevokeOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        True,
+        False,
     ),
     "entity.decide": OpSpec(
         "entity.decide",
@@ -17130,6 +17158,67 @@ class DelegationGrantOutput(TypedDict, total=False):
     consent_id: Required[str]
     expires_at: Required[str]  # date-time as ISO-8601 text
     ns_roles: Required[list[tuple[str, str]]]
+
+
+class DelegationListInput(TypedDict, total=False):
+    "List the live consents that let bots read as people, each cut to the caller's view"
+
+    org: Required[str]
+    scope: NotRequired[Literal["own", "org"]]
+    bot: NotRequired[str]
+    person: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class DelegationListBody(TypedDict, total=False):
+    "List the live consents that let bots read as people, each cut to the caller's view"
+
+    org: NotRequired[str]
+    scope: NotRequired[Literal["own", "org"]]
+    bot: NotRequired[str]
+    person: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class DelegationListOutput(TypedDict, total=False):
+    org: Required[str]
+    scope: Required[Literal["own", "org"]]
+    delegations: Required[list["DelegationRow"]]
+    next_cursor: NotRequired[str]
+    last_use_unread: NotRequired[bool]
+
+
+class DelegationRow(TypedDict, total=False):
+    consent_id: Required[str]
+    bot: Required[str]
+    person: Required[str]
+    namespaces: Required[list[str]]
+    granted_at: Required[str]  # date-time as ISO-8601 text
+    expires_at: Required[str]  # date-time as ISO-8601 text
+    last_used_at: Required[Optional[str]]
+    renewable: Required[bool]
+
+
+class DelegationRevokeInput(TypedDict, total=False):
+    "End a consent: the bot no longer reads as the person under it."
+
+    org: Required[str]
+    consent_id: Required[str]
+
+
+class DelegationRevokeBody(TypedDict, total=False):
+    "End a consent: the bot no longer reads as the person under it."
+
+    org: NotRequired[str]
+    consent_id: Required[str]
+
+
+class DelegationRevokeOutput(TypedDict, total=False):
+    consent_id: Required[str]
+    revoked: Required[bool]
+    effective_within_s: Required[int]
 
 
 class EntityDecideInput(TypedDict, total=False):

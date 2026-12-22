@@ -976,9 +976,11 @@ async def test_the_saga_steps_reach_the_copy_while_it_exists(
 
 
 def test_the_steps_run_after_every_step_that_removes_memory_content() -> None:
-    """Only the user saga's last step, or the namespace saga's steps over source
-    listings, source stats, the catalogue index, group members, mirrors and copy rules
-    (no memory content), follow it."""
+    """No step of the user saga follows it, its rewrite of the user's name on other
+    writers' documents included: a copy's rows are found by `user_id` and, for a document
+    head, by that name. Only the namespace saga's steps over source listings, source
+    stats, the catalogue index, group members, mirrors and copy rules (no memory content)
+    follow it."""
     after = {
         "user": [n for n, _ in saga_steps.USER_STEPS],
         "namespace": [n for n, _ in saga_steps.NAMESPACE_STEPS],
@@ -1046,7 +1048,11 @@ async def test_a_saga_runs_and_checkpoints_only_its_authoritys_steps(
         reopened.append((org, erasure_id))
 
     steps = tuple(step(n) for n in ("memory.refusals", "pg_memory.delete", "authority_copy.forget"))
-    monkeypatch.setattr(saga, "USER_STEPS", steps)
+    # A user saga's tuple holds its rewrite of the user's name on other writers'
+    # documents, which runs under either authority, before the copy's removal.
+    people = saga_steps.DOCUMENT_PEOPLE_STEP
+    user_steps = (*steps[:-1], step(people), steps[-1])
+    monkeypatch.setattr(saga, "USER_STEPS", user_steps)
     monkeypatch.setattr(saga, "NAMESPACE_STEPS", steps)
     monkeypatch.setattr(saga, "_step_verify_residue", verify)
     monkeypatch.setattr(erasure_backends, "all_backends", lambda: [])
@@ -1056,30 +1062,103 @@ async def test_a_saga_runs_and_checkpoints_only_its_authoritys_steps(
     monkeypatch.setattr(erasure_pg_ledger, "reopen", reopen)
 
     skipped = "authority_copy.forget" if authority == "postgres" else "pg_memory.delete"
-    expected = [n for n, _ in steps if n != skipped] + ["verify.residue"]
-    # A checkpoint per step that runs, `erasure_hold_waits.record` included.
-    checkpointed = len(expected) + 1
+    own = [n for n, _ in steps if n != skipped]
     row: Any = {"org": "o", "id": "r"}
-    # Under Postgres each in_progress checkpoint reopens the saga's ledger row.
-    reopens = [("o", "r")] * checkpointed if authority == "postgres" else []
+
+    def reopens(checkpointed: int) -> list[tuple[str, str]]:
+        # Under Postgres each in_progress checkpoint reopens the saga's ledger row.
+        return [("o", "r")] * checkpointed if authority == "postgres" else []
 
     await saga._saga_user_id("o", "u", completed=set(), row=row, verify={})
+    expected = [*(n for n, _ in user_steps if n != skipped), "verify.residue"]
+    # A checkpoint per step that runs, `erasure_hold_waits.record` included.
+    checkpointed = len(expected) + 1
     assert ran == expected
     assert len(checkpoints) == checkpointed
     assert all(skipped not in names for names in checkpoints)
-    assert reopened == reopens
+    assert reopened == reopens(checkpointed)
 
     ran.clear()
     checkpoints.clear()
     reopened.clear()
     await saga._saga_namespace("o", "ns", completed=set(), row=row, verify={}, external=False)
+    expected = [*own, "verify.residue"]
+    checkpointed = len(expected) + 1
     assert ran == expected
     assert len(checkpoints) == checkpointed
     assert all(skipped not in names for names in checkpoints)
-    assert reopened == reopens
+    assert reopened == reopens(checkpointed)
     # One read per step that runs: `erasure_hold_waits.record` and `verify.residue` enter
     # the erased scope too.
     assert len(mirror_reads) == checkpointed
+
+
+@pytest.mark.asyncio
+async def test_a_pass_between_a_user_sagas_name_rewrite_and_its_removal_copies_no_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user saga under the ClickHouse authority rewrites the user's name on other
+    writers' documents, then takes the user's namespaces out of a pre-copy. A pass that
+    copies between the two reads ClickHouse after the rewrite, so the copy holds no name
+    of the user when the census runs. Fails when the removal runs before the rewrite:
+    the pass then copies a document the rewrite has not reached."""
+    from server.core import namespace_write_marks
+    from server.erasure.app import backends as erasure_backends
+    from server.erasure.app import saga
+    from server.erasure.domain.scopes import ERASED
+    from server.erasure.store import ledger as erasure_ledger
+
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    name = "human:u"
+    # Another writer's document that names the user, and its head in the copy.
+    document = {"protected_by": name}
+    copied = dict(document)
+    people, removal = saga_steps.DOCUMENT_PEOPLE_STEP, "authority_copy.forget"
+    ran: list[str] = []
+    counted: list[dict[str, str]] = []
+
+    async def rewrite(*_: Any) -> int:
+        document["protected_by"] = ERASED
+        return 1
+
+    async def forget(*_: Any) -> int:
+        # As `forget_user`: a namespace leaves the copy only while the copy names the user.
+        named = copied.get("protected_by") == name
+        if named:
+            copied.clear()
+        return int(named)
+
+    def step(step_name: str) -> Any:
+        own = {people: rewrite, removal: forget}.get(step_name)
+
+        async def run(*args: Any) -> int:
+            if own is None:
+                return 0
+            n = await own(*args)
+            ran.append(step_name)
+            if len(ran) == 1:
+                copied.update(document)  # a pass copies the namespace between the two
+            return n
+
+        return step_name, run
+
+    async def verify(*_: Any) -> int:
+        counted.append(dict(copied))
+        return 0
+
+    async def nothing(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(saga, "USER_STEPS", tuple(step(n) for n, _ in saga_steps.USER_STEPS))
+    monkeypatch.setattr(saga, "_step_verify_residue", verify)
+    monkeypatch.setattr(erasure_backends, "all_backends", lambda: [])
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", nothing)
+    monkeypatch.setattr(namespace_write_marks, "bump", nothing)
+
+    row: Any = {"org": "o", "id": "r"}
+    await saga._saga_user_id("o", "u", completed=set(), row=row, verify={})
+    assert counted == [{"protected_by": ERASED}]
+    assert ran == [people, removal]
 
 
 def test_a_residue_in_the_copy_reopens_its_step() -> None:
@@ -1146,7 +1225,7 @@ async def test_the_residue_counts_the_copy_only_while_it_exists(
 
     async def held_addresses(org: str, scope_type: str, scope: Any, **kw: Any) -> Any:
         held_reads.append((org, scope_type, scope, kw["spellings"], kw["ch"]))
-        return ["n"], [("n", "kept.md"), ("n", "bad\x00.md")]
+        return ["n"], [("n", "kept.md"), ("n", "bad\x00.md")], []
 
     monkeypatch.setattr(census.steps_held, "held_addresses", held_addresses)
     _no_marker(monkeypatch)

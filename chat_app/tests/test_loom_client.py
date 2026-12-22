@@ -30,6 +30,7 @@ def request(key: str) -> AskRequest:
 
 async def answer(client: LoomClient, key: str) -> Final:
     [final] = [event async for event in client.answer(request(key))]
+    assert isinstance(final, Final)
     return final
 
 

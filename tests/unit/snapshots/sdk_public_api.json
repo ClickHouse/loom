@@ -882,6 +882,14 @@
             "grant": [
               "body",
               "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ],
+            "revoke": [
+              "body",
+              "options"
             ]
           }
         },
@@ -3376,6 +3384,20 @@
         ]
       }
     },
+    "delegation": {
+      "class": "DelegationClient",
+      "methods": {
+        "redeem": [
+          "code",
+          "person"
+        ],
+        "token_for": [
+          "person",
+          "client_state",
+          "refused"
+        ]
+      }
+    },
     "deployment": {
       "class": "DeploymentClient",
       "methods": {
@@ -5311,12 +5333,17 @@
     "Capabilities",
     "DEFAULT_RETRY_POLICY",
     "Datapack",
+    "DelegatedToken",
+    "DelegationClient",
+    "DelegationRequired",
     "ErrorCategory",
+    "GrantStore",
     "INVALID_RESPONSE_CODE",
     "IdempotentConflict",
     "LOOM_TOOL_SPECS",
     "Locked",
     "LoomError",
+    "MemoryGrantStore",
     "NETWORK_ERROR_CODE",
     "NotAppliedError",
     "NotFound",
