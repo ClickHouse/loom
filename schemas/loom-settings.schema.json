@@ -235,6 +235,13 @@
           "type": "integer",
           "description": "Seconds a completed answer's turn key keeps refusing a repeat of its question, at most the idempotency store's 24 h row lifetime, so its marker expires with the row."
         },
+        "assistant_wrap_up_share": {
+          "default": 0.8,
+          "maximum": 0.95,
+          "minimum": 0.5,
+          "type": "number",
+          "description": "Share of each hard answer budget (model steps, tool calls, tokens, context, cost, time) past which the answer is asked to finish from the evidence it holds; the budgets themselves still end it."
+        },
         "audit_checkpoint_grace_seconds": {
           "default": 600,
           "type": "integer",
@@ -4275,6 +4282,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Most aliases (extra email addresses an org admin enters for a person) one person holds, pending and verified together; an alias past it is refused."
+        },
+        "knowledge_identity_max_groups_per_reader": {
+          "default": 2000,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Groups of one person counted for an audience that names them; past it no group grant counts, only what the person's own grants and everyone's admit."
         },
         "knowledge_ingest_enabled": {
           "default": true,
@@ -8599,6 +8613,13 @@
           "default": 0.0,
           "type": "number",
           "description": "Fraction of searches sent to an independent LLM judge, written back as a `retrieval_relevance` score (unlike loom's own confidence scores, it shares no state with retrieval). 0.0 = off: it costs money per search; a few percent (e.g. 0.05) suits production."
+        },
+        "rolling_revocation_purge_s": {
+          "default": 3600,
+          "maximum": 86400,
+          "minimum": 1800,
+          "type": "integer",
+          "description": "Seconds from learning that a rolling source's credential was revoked until its copies are purged; the floor covers one governance interval, one pass and the purge's deletes."
         },
         "router_directory_cache_s": {
           "default": 5.0,

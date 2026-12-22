@@ -60,6 +60,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypedDict
 
 from pydantic import BaseModel
 
+from server.auth import reach
 from server.auth.context import current_auth, principal_of
 from server.auth.fanout import named_scope
 from server.code.api.models_history import (
@@ -469,14 +470,16 @@ _VALIDATED_BY: Final[Mapping[str, tuple[str, ...]]] = {
 
 def _next(op: str, input: Asked, handle: str) -> NextCall:
     """The call that reads the page `handle`: the handle, the budget, how the transport
-    shapes the hits (`fields`, a table) and what any build validates the call by (the
-    query, every field the op's input requires and the op's `_VALIDATED_BY`). The list
-    holds the first call's other arguments."""
+    shapes the hits (`fields`, a table), what any build validates the call by (the query,
+    every field the op's input requires and the op's `_VALIDATED_BY`) and the `audience`
+    the request named by its argument, header or token (`reach.sent_argument`), whose
+    reach the page is stored under. The list holds the first call's other arguments."""
     required = [name for name, field in type(input).model_fields.items() if field.is_required()]
     named = ("org", "namespace", "query", *required, *_VALIDATED_BY.get(op, ()), "reply_chars")
     sent = input.model_dump(mode="json", include=set(named))
     # A query may be empty: a search ordered by date that names a literal needs no word.
     arguments = {name: sent[name] for name in named if sent.get(name) is not None}
+    arguments.update(reach.sent_argument())
     if isinstance(input, (SearchInput, KnowledgeSearchInput)):
         arguments.update(shaping_arguments(input))
     return NextCall(op=op, arguments={"page": handle, **arguments})

@@ -80,7 +80,11 @@ takes are the ones the repository is named and keyed by. An address with a zone
 When branch is blank, Loom follows the remote's symbolic `HEAD`; there is no `master`
 assumption. The namespace is `code-<name>` for a branch named `main` or `master`,
 whether or not it is the remote's default, and `code-<name>-<branch-slug>` for any other
-branch, the default included.
+branch, the default included. `<name>` is the last segment of the repository's path, or
+the `name` the add gives in its place
+([configure the entry](../../operations/code-index-operations.md#configure-the-entry)).
+The dashboard takes that name in **Index name**, under **Advanced** in **Add
+repository**, for a remote and for a path; every branch chosen in the same add takes it.
 
 The worker clones a bare mirror under `LOOM_CODE_REPOS_ROOT` (default
 `var/code_repos/self`): one per org and Git repository, shared by the repository's
@@ -137,7 +141,11 @@ Rules:
   `/v1/admin/tenant_quota.set` (unit `code_repos`; [org quotas](../../architecture/org-quotas.md)).
   An add past it answers 409 `REPO_QUOTA`. A branch already indexed, under any
   namespace, or whose namespace holds data or grants you do not administer, is refused
-  with `REPO_EXISTS`; join an index instead. A branch of an operator-configured entry
+  with `REPO_EXISTS`; join an index instead, or, where only the namespace is taken, add
+  the repository with a `name`. An entry
+  [another Loom instance indexes](#an-index-another-loom-instance-builds) keeps the
+  namespace of the indexer's own entry, so both get the other name. A branch of an
+  operator-configured entry
   with no first index yet is refused with `REPO_NOT_INDEXED` until `loom code backfill`
   has run for it.
 - A branch takes what its entry holds when the branch is added, read at that moment: a

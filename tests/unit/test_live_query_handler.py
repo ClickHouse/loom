@@ -21,7 +21,7 @@ from server.core.errors import ValidationError
 from server.core.logging_config import request_id_var
 from server.core.read_envelope import ReplyBudget
 from server.live.api.models import LiveCallEstimate, LiveCallIn, LiveCallResult, LiveQueryInput
-from server.live.app import broker, query, registrations
+from server.live.app import broker, engines, query, registrations
 from server.live.domain import jsonrows, outcomes
 from server.live.domain.model import (
     EngineAnswer,
@@ -615,8 +615,10 @@ async def test_an_unknown_identifier_names_the_schema_card_that_lists_it(
 
 
 async def test_an_engine_this_build_does_not_run_is_registration_refused(
-    caller: ScriptedReach, store: Store
+    caller: ScriptedReach, store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # A build that predates the engine, serving beside one that registered it.
+    monkeypatch.delitem(engines.ENGINES, "postgres")
     store.held[("team", "events")] = replace(store.held[("team", "events")], engine="postgres")
     out = await query.handle_live_query(_input(_call()))
     [call] = out.calls

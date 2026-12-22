@@ -13,7 +13,8 @@ it (`config_from_items`). A `recording` source keeps its config and has no items
 `slack` source reads channel items, each stamped with the time reading started
 (`read_from`), and at most one follow item, whose patterns name the joined channels it
 reads once each one's notice is confirmed; it keeps `backfill_days` and the workspace's
-`team_id` in its config.
+`team_id` in its config. A `linear` source reads either project items, or team items
+and at most one workspace item, each with the data sets it reads (`include`).
 """
 
 from __future__ import annotations
@@ -69,9 +70,19 @@ GDRIVE_FORMATS = frozenset({"sheets", "xlsx", "md", "txt", "csv", "html"})
 # A folder id goes into the store's query string, so only its own alphabet passes.
 _FOLDER_ID_RE = re.compile(r"[A-Za-z0-9_-]{10,128}")
 MAX_FOLDERS = 20  # not a setting: the add op's wire contract (1 to 20 folders)
-# A tracker project id is a UUID; it travels as a GraphQL variable.
-_PROJECT_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# A tracker project's or team's id is a UUID, lower-cased; it travels as a GraphQL variable.
+TRACKER_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 MAX_PROJECTS = 20  # not a setting: the add op's wire contract (1 to 20 projects)
+MAX_TEAMS = 100  # not a setting: the add and update ops' wire contract
+MAX_WORKSPACES = 1  # not a setting: the add and update ops' wire contract
+# A tracker source's items of each type, at most: projects, or teams and the workspace.
+LINEAR_ITEM_BOUNDS = {"project": MAX_PROJECTS, "team": MAX_TEAMS, "workspace": MAX_WORKSPACES}
+# A tracker team's key, as its issues' identifiers carry it (ENG in ENG-12), upper-cased.
+_TEAM_KEY_RE = re.compile(r"[A-Z0-9_-]{1,16}")
+# The data sets a tracker team or workspace item reads, in the order an answer lists them,
+# and those it reads when it names none: customer requests only when named.
+LINEAR_DATA_SETS = ("issues", "projects", "project_updates", "documents", "customer_requests")
+LINEAR_DEFAULT_INCLUDE = LINEAR_DATA_SETS[:-1]
 # A page store's page and database ids, together, at most.
 MAX_PAGE_STORE_IDS = 20  # not a setting: the add op's wire contract, few enough to probe each
 
@@ -152,6 +163,16 @@ UPSTREAM_DISABLED_MIGRATION = 343
 # added or changed only once every live process runs it, since an older build would list
 # the row with a kind it does not know and drop its items on an update.
 GITHUB_SOURCE_MIGRATION = 345
+# The migration whose build first reads a tracker source's `team` and `workspace` items
+# and the data sets each one names (`include`). Such a source is added or changed only once
+# every live process runs it: an older build's turn would read it as a list of projects and
+# find none.
+LINEAR_ISSUES_MIGRATION = 346
+# The migration whose build first reads a tracker source credential that holds an app's
+# client credentials (`server.clients.linear.client_credentials`). Such a credential is
+# added or rotated in only once every live process runs it: an older build would send the
+# JSON object to the tracker as an API key.
+LINEAR_APP_CREDENTIAL_MIGRATION = 348
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -182,7 +203,11 @@ ITEM_FIELDS: dict[str, dict[str, frozenset[str]]] = {
     },
     "github": {"repository": frozenset({"id", "owner", "name", *IGNORE_LISTS})},
     "notion": {"page": frozenset({"id"}), "database": frozenset({"id"})},
-    "linear": {"project": frozenset({"id", "slug_id"})},
+    "linear": {
+        "project": frozenset({"id", "slug_id"}),
+        "team": frozenset({"id", "key", "include"}),
+        "workspace": frozenset({"include"}),
+    },
     # `read_from` is accepted as list answers it and dropped: the server stamps it.
     "slack": {
         "channel": frozenset({"id", "read_from"}),
@@ -565,7 +590,7 @@ def _linear_config(config: dict[str, Any]) -> dict[str, Any]:
         # Lower-cased: a document's project is compared with these ids as the API
         # reports them.
         value = project.strip().lower() if isinstance(project, str) else project
-        if not isinstance(value, str) or not _PROJECT_ID_RE.fullmatch(value):
+        if not isinstance(value, str) or not TRACKER_ID_RE.fullmatch(value):
             raise BadConfigError(
                 f"config.project_ids: {shown(project)} is not a project id (a UUID)"
             )
@@ -659,12 +684,70 @@ def max_items(kind: str) -> int:
     return limits.get(kind, MAX_ITEMS)
 
 
-def item_key(item: dict[str, Any]) -> str:
-    """What makes two items the same: type and id, or a filter's every field."""
+def item_bounds(kind: str) -> str:
+    """How many items a source of `kind` takes, as a refusal of none names it."""
+    if kind == "linear":
+        return (
+            f"1 to {MAX_PROJECTS} project items, 1 to {MAX_TEAMS} team items or one workspace item"
+        )
+    return f"1 to {max_items(kind)} items"
+
+
+def named_count(items: Sequence[Mapping[str, Any]]) -> int:
+    """How many things `items` (each once) name at least: a short id and an id may name
+    the same project."""
+    slugs = sum(1 for i in items if "slug_id" in i)
+    return max(len(items) - slugs, slugs)
+
+
+def check_item_counts(kind: str, items: Sequence[Mapping[str, Any]], where: str) -> None:
+    """BadConfigError naming `where` when `items` name more than a source of `kind` holds:
+    a tracker source's projects, teams and workspace each up to their own bound
+    (`LINEAR_ITEM_BOUNDS`), any other kind's items up to `max_items` in all. Before short
+    ids resolve the count is a lower bound (`named_count`)."""
+    if kind != "linear":
+        if named_count(items) > max_items(kind):
+            raise BadConfigError(f"{where}: at most {max_items(kind)} items for a {kind} source")
+        return
+    for item_type, bound in LINEAR_ITEM_BOUNDS.items():
+        if named_count([i for i in items if i.get("type") == item_type]) > bound:
+            noun = "item" if bound == 1 else "items"
+            raise BadConfigError(f"{where}: at most {bound} {item_type} {noun} for a linear source")
+
+
+def check_tracker_items(items: Sequence[Mapping[str, Any]], *, credential_mode: str) -> None:
+    """BadConfigError for tracker items no source reads together: a team or the workspace
+    on a source that does not hold its own credential, either beside projects, or the
+    workspace beside teams."""
+    types = {i.get("type") for i in items}
+    if not types & {"team", "workspace"}:
+        return
+    if credential_mode != "shared":
+        raise BadConfigError(
+            "team and workspace items need a shared source; a connected source reads projects"
+        )
+    if "project" in types:
+        raise BadConfigError(
+            "a source reads projects or teams, not both; a team or workspace source reads "
+            "project documents with include documents"
+        )
+    if {"team", "workspace"} <= types:
+        raise BadConfigError(
+            "a workspace item reads every team the credential sees; remove the team items"
+        )
+
+
+def item_key(item: Mapping[str, Any]) -> str:
+    """What makes two items the same: type and id, a tracker team's key before it is
+    resolved, the one workspace item by its type, or a filter's every field."""
     if "id" in item:
         return f"{item['type']}:{item['id']}"
     if "slug_id" in item:
         return f"{item['type']}:slug:{item['slug_id']}"
+    if item.get("type") == "team" and "key" in item:
+        return f"team:key:{item['key']}"
+    if item.get("type") == "workspace":
+        return "workspace"  # a source holds one: sent again, it replaces the held one
     return json.dumps(item, sort_keys=True)
 
 
@@ -688,6 +771,10 @@ def _item(kind: str, raw: Any, where: str, *, private: bool = False) -> dict[str
         return _follow_item(raw, where)
     if item_type == "repository":
         return _repository_item(raw, where)
+    if item_type == "team":
+        return _team_item(raw, where)
+    if item_type == "workspace":
+        return {"type": "workspace"} | _include_field(raw, where)
     item_id = raw.get("id")
     if item_type in ("page", "database"):
         normal = _page_store_id(item_id) if isinstance(item_id, str) else ""
@@ -717,9 +804,75 @@ def _project_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
         return {"type": "project", "slug_id": value}
     project = raw["id"]
     value = project.strip().lower() if isinstance(project, str) else ""
-    if not _PROJECT_ID_RE.fullmatch(value):
+    if not TRACKER_ID_RE.fullmatch(value):
         raise BadConfigError(f"{where}.id: {shown(project)} is not a project id (a UUID)")
     return {"type": "project", "id": value}
+
+
+def _team_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
+    """A tracker team by its id (a UUID, lower-cased) or its key (upper-cased), which
+    `source_probes.resolve` turns into its id before it is stored."""
+    if ("id" in raw) == ("key" in raw):
+        raise BadConfigError(f"{where}: a team's `id` (a UUID) or its `key`, not both")
+    if "key" in raw:
+        key = raw["key"]
+        value = key.strip().upper() if isinstance(key, str) else ""
+        if not _TEAM_KEY_RE.fullmatch(value):
+            raise BadConfigError(
+                f"{where}.key: {shown(key)} is not a team key (1 to 16 letters, digits, - or _)"
+            )
+        return {"type": "team", "key": value} | _include_field(raw, where)
+    team = raw["id"]
+    value = team.strip().lower() if isinstance(team, str) else ""
+    if not TRACKER_ID_RE.fullmatch(value):
+        raise BadConfigError(f"{where}.id: {shown(team)} is not a team id (a UUID)")
+    return {"type": "team", "id": value} | _include_field(raw, where)
+
+
+def parse_data_sets(raw: Any, where: str) -> list[str]:
+    """A tracker item's `include`: a non-empty list of distinct LINEAR_DATA_SETS, stored in
+    their order; BadConfigError naming `where` and the values it takes."""
+    if (
+        not isinstance(raw, list)
+        or not raw
+        or not all(isinstance(d, str) and d in LINEAR_DATA_SETS for d in raw)
+        or len(set(raw)) != len(raw)
+    ):
+        raise BadConfigError(
+            f"{where}: a list of distinct data sets, each one of " + ", ".join(LINEAR_DATA_SETS)
+        )
+    return [d for d in LINEAR_DATA_SETS if d in raw]
+
+
+def _include_field(raw: dict[str, Any], where: str) -> dict[str, Any]:
+    """A tracker item's `include` as stored: left out when it names the default data sets,
+    so an item sent with them and one sent without are the same item."""
+    if "include" not in raw:
+        return {}
+    include = parse_data_sets(raw["include"], f"{where}.include")
+    return {} if tuple(include) == LINEAR_DEFAULT_INCLUDE else {"include": include}
+
+
+def item_data_sets(item: Mapping[str, Any]) -> tuple[str, ...]:
+    """The data sets a tracker team or workspace item reads: its `include`, else the
+    default ones."""
+    include = item.get("include")
+    return tuple(include) if isinstance(include, list) else LINEAR_DEFAULT_INCLUDE
+
+
+def data_sets(src: KnowledgeSource) -> tuple[str, ...]:
+    """The data sets a tracker source's team and workspace items read between them, in
+    LINEAR_DATA_SETS order; none for a source of project items."""
+    named = {
+        d for i in src.items if i.get("type") in ("team", "workspace") for d in item_data_sets(i)
+    }
+    return tuple(d for d in LINEAR_DATA_SETS if d in named)
+
+
+def reads_issues(src: KnowledgeSource) -> bool:
+    """Whether `src` is a tracker source of team or workspace items, whose turn reads its
+    teams' issues and the other data sets they name, rather than projects' documents."""
+    return src.kind == "linear" and any(i.get("type") in ("team", "workspace") for i in src.items)
 
 
 def channel_ids(values: Iterable[str]) -> list[str]:
@@ -890,14 +1043,17 @@ def config_from_items(
 
 def fits_id_list(kind: str, items: list[dict[str, Any]]) -> bool:
     """Whether the id-list config form holds `items`: not when an item is a gdrive item
-    other than a plain folder, there are more folders than the form holds, or a project
-    is named only by its short id."""
+    other than a plain folder, there are more folders than the form holds, a project is
+    named only by its short id, or a tracker item is a team or the workspace, whose ids an
+    older build would read as projects."""
     if not items or not all(item.get("id") for item in items):
         return False
     if kind == "gdrive":
         plain = all(i["type"] == "folder" and not i.get("recursive") for i in items)
         return plain and len(items) <= MAX_FOLDERS
-    return kind in ("notion", "linear")
+    if kind == "linear":
+        return all(i["type"] == "project" for i in items)
+    return kind == "notion"
 
 
 def item_ids(items: list[dict[str, Any]], item_type: str) -> list[str]:
@@ -1818,6 +1974,11 @@ __all__ = [
     "LIMIT_GROUPS_NOT_EXPANDED",
     "LIMIT_LINK_SHARES_NOT_READ",
     "LIMIT_SELECTED_GROUPS_ONLY",
+    "LINEAR_APP_CREDENTIAL_MIGRATION",
+    "LINEAR_DATA_SETS",
+    "LINEAR_DEFAULT_INCLUDE",
+    "LINEAR_ISSUES_MIGRATION",
+    "LINEAR_ITEM_BOUNDS",
     "MAX_DEPTH",
     "MAX_DOCUMENTS_MIGRATION",
     "MAX_FOLDERS",
@@ -1828,7 +1989,9 @@ __all__ = [
     "MAX_PAGE_STORE_IDS",
     "MAX_PROJECTS",
     "MAX_SLACK_CHANNELS",
+    "MAX_TEAMS",
     "MAX_WALK_FOLDERS",
+    "MAX_WORKSPACES",
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
     "PASSED_STATUSES",
@@ -1859,6 +2022,7 @@ __all__ = [
     "SYNC_STATE_CONSUMER",
     "SYNC_STATE_COPY",
     "SYNC_WORKER_ACTOR",
+    "TRACKER_ID_RE",
     "UPSTREAM_DISABLED",
     "UPSTREAM_DISABLED_MIGRATION",
     "AccessRefused",
@@ -1869,8 +2033,11 @@ __all__ = [
     "backfill_state_at",
     "channel_ids",
     "check_filters",
+    "check_item_counts",
+    "check_tracker_items",
     "clear_disabled",
     "config_from_items",
+    "data_sets",
     "dependency_hold_of",
     "disabled_error",
     "disabled_record",
@@ -1885,6 +2052,8 @@ __all__ = [
     "include_mime_types",
     "is_assigned",
     "is_worker_source",
+    "item_bounds",
+    "item_data_sets",
     "item_ids",
     "item_key",
     "items_from_config",
@@ -1895,16 +2064,19 @@ __all__ = [
     "mirror_synced",
     "mirror_uri",
     "mirror_uri_suffix",
+    "named_count",
     "normalize_name",
     "options_in",
     "owner_only",
     "parse_config",
+    "parse_data_sets",
     "parse_include",
     "parse_items",
     "parse_reads_as",
     "private_access",
     "private_slack",
     "prompt_not_before",
+    "reads_issues",
     "repositories_shown",
     "revoked_clock_cleared",
     "revoked_purge_at",

@@ -13,9 +13,10 @@ from server.core.naming import SENTINEL
 USER, GROUP, AGENT = "user:", "group:", "agent:"
 PRINCIPAL_PREFIXES = (USER, GROUP, AGENT)
 EVERYONE = "everyone"
-# Reserved for writes: no grant is written under it, no Loom token or trusted caller's
-# assertion carries it as its subject, and no sign-up takes it as a login handle. A row an
-# older account with that handle holds is still its own grant on every read.
+# The public principal: every caller holds it, as every caller holds `everyone`, but its
+# grant opens only the shared collection it names, at most to read (server/auth/sharing.py).
+# No grant is written under it but such a public grant, no Loom token or trusted caller's
+# assertion carries it as its subject, and no sign-up takes it as a login handle.
 PUBLIC = "public"
 SERVICE_ACCOUNT = "sa:"
 # How a receipt or a ledger row names an upstream user a trusted caller reported as no Loom
@@ -86,8 +87,10 @@ def is_reserved_subject(subject: str) -> bool:
 
 
 def is_public(subject: str) -> bool:
-    """Whether `subject` spells the reserved subject `public`, in any case or padding:
-    the one test of every writer that refuses or leaves out a grant under it."""
+    """Whether `subject` spells the reserved subject `public`, the public principal, in
+    any case or padding: the one test of every writer that refuses or leaves out a grant
+    under it, and of every reader that tells the public principal's rows from a
+    person's."""
     return subject.strip().lower() == PUBLIC
 
 
@@ -118,9 +121,10 @@ def account_address_refusal(address: str) -> str | None:
     spelling of its owner, so never a string no token subject may spell
     (`subject_refusal`), nor one that is no person's spelling in any case
     (`has_aliases`: a service account's subject, `sa:`). The rule of the link, of an
-    identity provider's address and of the readers that tie a stored address. `public`
-    is reserved for writes alone: an address of that spelling an account took before
-    stays its owner's, so every reader of the directory's tie reads it as before."""
+    identity provider's address and of the readers that tie a stored address. An address
+    `public` an account took before stays its owner's for erasure, revocation and the
+    readers of the directory's tie, while a grant row under `public` is the public
+    principal's (`server/auth/sharing.py`, `grant_cache._read`)."""
     refusal = subject_refusal(address)
     if refusal == RESERVED_SUBJECT and address.lower().rpartition("/")[2] == PUBLIC:
         refusal = None

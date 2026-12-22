@@ -10,12 +10,13 @@ read but a rendered block takes (`server.operations.content.CENSUS`).
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Any, Literal
+from typing import Literal
 
-from pydantic import AliasChoices, AliasPath, BaseModel, Field, GetJsonSchemaHandler
+from pydantic import BaseModel, Field, GetJsonSchemaHandler
 from pydantic.json_schema import JsonSchemaValue
 from pydantic_core import CoreSchema
 
+from server.core.credential_fields import alias_keys
 from server.core.per_item_scope import FIELD
 from server.operations.base import MCP_HIDDEN
 
@@ -33,20 +34,6 @@ IDENTITY_KEYS: frozenset[str] = frozenset(
 )
 
 
-def _alias_names(alias: Any) -> list[str]:
-    if isinstance(alias, str):
-        return [alias]
-    if isinstance(alias, AliasChoices):
-        out: list[str] = []
-        for choice in alias.choices:
-            out.extend(_alias_names(choice))
-        return out
-    if isinstance(alias, AliasPath):
-        first = alias.path[0] if alias.path else None
-        return [first] if isinstance(first, str) else []
-    return []
-
-
 @lru_cache(maxsize=2048)
 def known_fields(
     model: type[BaseModel], *, include_forbidden: bool = False
@@ -61,8 +48,8 @@ def known_fields(
     names: set[str] = set()
     for name, info in model.model_fields.items():
         names.add(name)
-        names.update(_alias_names(info.alias))
-        names.update(_alias_names(info.validation_alias))
+        names.update(alias_keys(info.alias))
+        names.update(alias_keys(info.validation_alias))
     return frozenset(names)
 
 

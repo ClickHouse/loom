@@ -133,6 +133,9 @@ BASELINE = {
     "server/knowledge/app/contract_admin.py": 1,
     "server/knowledge/app/conversations.py": 1,
     "server/knowledge/app/document_checks.py": 2,
+    # the download gate's refusals (effective_auth, personal_namespace, check_acted_for,
+    # check_authorized): Loom-written text that quotes only what the caller sent (its
+    # namespace, the subject it acts for), as the op endpoint answers them.
     "server/knowledge/app/download_routes.py": 2,
     "server/knowledge/app/extractors.py": 3,
     # A transcription option's path and rule (`MediaOptionsInvalid`), which quote no value.

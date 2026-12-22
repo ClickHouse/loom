@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from server.core.content_tag import CONTENT
 from server.core.hashing import valid_unicode
 from server.core.input_bounds import ClosedModel
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.erasure.domain.person_hash import name_tokens, strong_tokens
 from server.erasure.domain.scopes import MAX_PREVIEW_DOCUMENTS, MAX_SPEAKER_NAMESPACES
 from server.erasure.domain.speaker_match import UPSTREAM_KINDS, DocRole, Step
@@ -133,7 +134,7 @@ def _check_upstream_ids(values: list[str]) -> None:
             )
 
 
-class ErasureSpeakerPreviewInput(ReplyChars, PerItemInput):
+class ErasureSpeakerPreviewInput(ReplyChars, PerItemInput, AudienceInput):
     """Preview one person's words and items across the sources of one or more namespaces:
     the meeting, chat and issue documents and turns that match, each upstream id
     matched with the step that found it, a repository's change-history rows by the
@@ -340,7 +341,7 @@ class SpeakerPreviewNamespace(BaseModel):
     mirrors: list[SpeakerMirrorLine] = Field(default_factory=list)
 
 
-class ErasureSpeakerPreviewOutput(BaseModel):
+class ErasureSpeakerPreviewOutput(AudienceEcho):
     namespaces: list[SpeakerPreviewNamespace]
     # The preview record's id: the erasure request names it, with only the edits of the
     # selection; a request for a record more than 89 days old answers preview_stale.
