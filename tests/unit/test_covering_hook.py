@@ -737,8 +737,15 @@ async def test_section_slice_cuts_the_postgres_head(monkeypatch: pytest.MonkeyPa
     async def read_heads(
         org: str, ns: str, uris: list[str], *, columns: tuple[str, ...] = ()
     ) -> dict[str, Head]:
-        # the head's text, state, hidden spans and shown passages alone
-        assert columns == ("content", "superseded_at", "hidden_json", "hidden_visible")
+        # the head's text, state, hidden spans, shown passages and label columns alone
+        assert columns == (
+            "content",
+            "superseded_at",
+            "hidden_json",
+            "hidden_visible",
+            "label_set_id",
+            "reach_removed",
+        )
         return {u: heads[u] for u in uris if u in heads}
 
     monkeypatch.setattr(pg, "enabled", lambda: True)

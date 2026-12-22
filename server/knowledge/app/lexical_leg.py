@@ -50,7 +50,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from server.core import request_work
+from server.core import label_scope, request_work
 from server.core.background import gather_or_cancel
 from server.core.ch import set_query_tag, stops_when_cut
 from server.core.repo_base import _default_client
@@ -658,13 +658,16 @@ def _id(ranked: dict[str, Any]) -> _Id:
     return int(ranked["version_id"]), int(ranked["chunk_idx"])
 
 
-def _narrowed(q: search.HybridSearchQuery, held: copy_freshness.Withheld) -> bool:
-    """Whether the request's WHERE over loom.chunks holds a term beside its scope's,
+async def _narrowed(q: search.HybridSearchQuery, held: copy_freshness.Withheld) -> bool:
+    """Whether the request's WHERE over loom.chunks holds a term beside its namespaces',
     `shared_only`'s and `hidden = 0`, which the postings carry: a filter of the request,
-    whichever `search._filters` renders, or the documents a read withholds (`held`): a
-    source's copies, or a native source's documents past its deletion bound."""
+    whichever `search._filters` renders, the documents a read withholds (`held`): a
+    source's copies, or a native source's documents past its deletion bound, or the rows
+    the label scope leaves out (`LabelScope.narrows`)."""
     filters, _ = search._filters(dataclasses.replace(q, shared_only=False))
-    return bool(filters) or bool(held)
+    if filters or held:
+        return True
+    return (await label_scope.scope(q.org, q.namespaces)).narrows
 
 
 def _plan(ranked: list[dict[str, Any]], top_k: int, *, full: bool) -> ranked_page.Plan:
@@ -685,7 +688,15 @@ async def _postings_reads(
     where = search._leaving_out(scope, common, held)
     params = _scored(q, common) | chunk_terms.token_params(q.tokens)
     return _Postings(
-        q, ch, where, common, params, _narrowed(q, held), pruned=pruned, held=held, scope=scope
+        q,
+        ch,
+        where,
+        common,
+        params,
+        await _narrowed(q, held),
+        pruned=pruned,
+        held=held,
+        scope=scope,
     )
 
 

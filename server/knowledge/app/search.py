@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, TypedDict
 
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.core.ch import set_query_tag, stops_when_cut
 from server.core.datetimes import parse_iso_dt
 from server.core.past_time import bound_time
@@ -461,7 +461,7 @@ async def _cut_nearest(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
 async def _cut_scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
     """The scan of `_cut_nearest`: the `q.top_k` chunks of `q.namespaces` nearest the
     query under `cut_where`."""
-    where, params = cut_where(q)
+    where, params = await cut_where(q)
     sql = f"""
         SELECT
             namespace,
@@ -479,11 +479,11 @@ async def _cut_scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
     return [cut_hit(r, float(r["distance"])) for r in rows]
 
 
-def cut_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
+async def cut_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
     """The scope of every statement of `_cut_nearest` over `q.namespaces`, those the
     request's audience cut: the request's scope and filters, whatever the state of their
     copies, since each row is counted and none served. No copy stamp is read for it."""
-    return _common_where(q)
+    return await _common_where(q)
 
 
 def cut_hit(row: dict[str, Any], distance: float) -> ChunkHit:
@@ -667,7 +667,7 @@ async def _held_where(
     also takes in the namespaces the request's audience cut (`q.audience_withheld`),
     whose every row the term leaves out, so a statement serves none of them and a counted
     one counts them in its own head."""
-    where, params = _common_where(q, other_models=other_models)
+    where, params = await _common_where(q, other_models=other_models)
     held = await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
     if other_models:
         return where, params, held
@@ -696,9 +696,13 @@ def _leaving_out(
     return [*where, term] if term else where
 
 
-def _common_where(
+async def _common_where(
     q: HybridSearchQuery, *, other_models: bool = False
 ) -> tuple[list[str], dict[str, Any]]:
+    """The scope every leg reads the request's namespaces' chunks in: the namespace
+    condition the label scope builds for them (`label_scope.where`), the model, the live
+    rows, and the request's filters. `nss` stays bound for the statements beside the
+    chunks (retirements, postings), which carry no label column."""
     params: dict[str, Any] = {
         "org": q.org,
         "nss": list(q.namespaces),
@@ -721,7 +725,7 @@ def _common_where(
         }
     where = [
         "org = {org:String}",
-        "namespace IN {nss:Array(String)}",
+        await label_scope.where(params, org=q.org, targets=q.namespaces),
         f"embedding_model {'!=' if other_models else '='} {{model:String}}",
         "embedding_dim > 0",
         live,

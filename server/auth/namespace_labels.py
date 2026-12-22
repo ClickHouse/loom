@@ -15,6 +15,12 @@ This build cannot apply a default label, so the gate refuses a namespace whose s
 carry one in the words of a name the caller's claim does not cover (`filter_reach`), on
 every request form and with auth off; org-wide scopes leave it out (`hidden_names`). Only a
 build that applies the label writes one (`label_scope.LABEL_READER_MIGRATION`).
+
+The read condition of a labelled table comes from `request_scope`, the loader boot installs
+behind `label_scope.scope` (`install`): per request and per set of targets, the removal
+entries whose rule lapsed and which the caller does not hold, from one cached read per org of
+`loom.label_removals`. A read of the removals that fails, or that meets
+`label_removals_max`, hides every row that carries a removal.
 """
 
 from __future__ import annotations
@@ -22,14 +28,19 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Coroutine, Iterable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, fields, replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
-from server.core import ch, grant_cache
+from server.core import ch, grant_cache, label_scope, pg
 from server.core.background import gather_or_cancel
+from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
+from server.core.label_scope import GrantFacts, LabelScope, Removal, RemovalRule
 from server.core.logging_config import log_value
+from server.core.principals import EVERYONE
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthorizationClaims
@@ -39,6 +50,8 @@ log = logging.getLogger(__name__)
 
 # The grant cache watermark kind a change of label state moves.
 KIND: Final = "labels"
+# The grant cache watermark kind a new removal entry moves.
+REMOVALS: Final = "label_removals"
 # The settings rows one org's read takes; an org holding more fails closed.
 # not a setting: a bound on the value each process keeps per org, not a policy
 ROWS_MAX: Final = 10_000
@@ -260,4 +273,168 @@ def _state_of(settings_rows: Sequence[Mapping[str, Any]]) -> _OrgState:
     return _OrgState(
         settings=MappingProxyType(out),
         hidden=frozenset(name for name, f in out.items() if f.default_label),
+    )
+
+
+# --- The read condition of a labelled table ---------------------------------------------
+
+# The scopes the current request built, by (org, targets): its reads of one set of targets
+# share one. Binding a principal clears it (`context.set_current_auth`).
+scope_memo: ContextVar[dict[tuple[str, tuple[str, ...] | None], LabelScope] | None] = ContextVar(
+    "loom_label_scopes", default=None
+)
+
+
+def install() -> None:
+    """Make `request_scope` the loader of `label_scope.scope` in this process."""
+    label_scope.install(request_scope)
+
+
+async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+    """The current request's scope over `targets` (sorted; None for every namespace of
+    `org`): the entries of each target whose removal lapsed and which the caller does not
+    hold. A request with no caller (a worker, auth off) has no reader to hide a row from
+    and reads the plain filter. A read of the removals that fails hides every row that
+    carries one; a grant that cannot be read raises, and the request fails."""
+    from server.auth import context
+
+    if context.current_auth() is None:
+        return LabelScope(targets=targets)
+    memo = scope_memo.get()
+    if memo is None:
+        memo = {}
+        scope_memo.set(memo)
+    found = memo.get((org, targets))
+    if found is not None:
+        return found
+    try:
+        removals = await grant_cache.org_value(REMOVALS, org, _load_removals)
+    except Exception as e:  # noqa: BLE001 — an unread summary hides every row that carries a removal
+        log.warning("label removals of org %s unread: %s", log_value(org), error_summary(e))
+        found = LabelScope(targets=targets, summary_unread=True)
+    else:
+        found = await _scope(org, targets, removals)
+    memo[(org, targets)] = found
+    log.debug(
+        "label scope: org %s, %s targets, %d with unheld entries, summary unread %s",
+        log_value(org),
+        "all" if targets is None else len(targets),
+        len(found.unheld),
+        found.summary_unread,
+    )
+    return found
+
+
+async def _scope(
+    org: str, targets: tuple[str, ...] | None, removals: tuple[Removal, ...] | None
+) -> LabelScope:
+    """The scope over `targets` under the org's `removals` (None: more than one read
+    takes). An entry whose rule lapsed is held only by a caller the gate admits to its
+    namespace now, at the incarnation the entry names; an answer the gate could not verify
+    holds nothing."""
+    from server.auth import authz
+    from server.auth.fail_closed import note_answered_unverified
+
+    if removals is None:
+        return LabelScope(targets=targets, summary_unread=True)
+    of_target: dict[str, list[Removal]] = {}
+    for r in removals:
+        if targets is None or r.target in targets:
+            of_target.setdefault(r.target, []).append(r)
+    reach: dict[str, bool] = {}
+    unheld: dict[str, tuple[str, ...]] = {}
+    for target, entries in of_target.items():
+        facts = await grant_facts(org, target, {r.namespace for r in entries})
+        gone = label_scope.lapsed(entries, facts)
+        left_out = set()
+        for r in entries:
+            if r.entry not in gone:
+                continue
+            if r.incarnation == facts.incarnations.get(r.namespace, 0):
+                if r.namespace not in reach:
+                    verdict = await authz.row_reach(org, r.namespace)
+                    if verdict is None:
+                        # A row hidden because the grant could not be read is the server's.
+                        note_answered_unverified()
+                    reach[r.namespace] = verdict is True
+                if reach[r.namespace]:
+                    continue
+            left_out.add(r.entry)
+        if left_out:
+            unheld[target] = tuple(sorted(left_out))
+    return LabelScope(targets=targets, unheld=unheld)
+
+
+async def grant_facts(org: str, target: str, names: Iterable[str]) -> GrantFacts:
+    """What holds now for `target`'s removals of `names`: its default label, the names'
+    incarnations and those of them granted to everyone in the org. Nothing reaches a
+    target as the public, and no name is granted to the public: Loom serves no public
+    reader of a labelled table. Raises `LabelStateUnavailable` when the label state cannot
+    be read, and the grant cache's error when a grant cannot."""
+    wanted = sorted(set(names))
+    known = await facts(org, [target, *wanted])
+    return GrantFacts(
+        target=target,
+        default_label=frozenset(known[target].default_label),
+        incarnations=MappingProxyType({n: known[n].incarnation for n in wanted}),
+        granted_everyone=await _everyone_granted(org, wanted),
+    )
+
+
+async def _everyone_granted(org: str, names: Sequence[str]) -> frozenset[str]:
+    """Those of `names` every member of the org reads: a collection the tree grants to
+    everyone, or org-readable code."""
+    from server.auth import authz, sharing
+
+    collections: set[str] = set()
+    if any(sharing.is_collection(n) for n in names):
+        collections = await sharing.audience_collections(org, [EVERYONE])
+    return frozenset(
+        [n for n in names if n in collections or await authz.is_org_readable_code_namespace(org, n)]
+    )
+
+
+_REMOVALS_SQL: Final = """
+SELECT namespace, removed_namespace, incarnation, rule, est_rows, cleared
+FROM loom.label_removals FINAL
+WHERE org = {org:String}
+ORDER BY namespace, removed_namespace, incarnation, rule
+LIMIT {cap:UInt64}
+"""
+_REMOVALS_PG: Final = """
+SELECT namespace, removed_namespace, incarnation, rule, est_rows, cleared
+FROM loom.label_removals
+WHERE org = $1
+ORDER BY namespace, removed_namespace, incarnation, rule
+LIMIT $2
+"""
+
+
+async def _load_removals(org: str) -> tuple[Removal, ...] | None:
+    """The org's removal entries as stored now, cleared ones included (a cleared entry
+    still names rows that carry it); None past `label_removals_max`, which hides every
+    row that carries one."""
+    cap = settings.label_removals_max + 1
+    if pg.enabled():
+        rows = await pg.fetch_rows(_REMOVALS_PG, org, cap)
+    else:
+        with ch.query_tag("labels.removals"), ch.sequential_reads(), ch.decision_reads():
+            rows = await ch.get_client().query_all(_REMOVALS_SQL, {"org": org, "cap": cap})
+    if len(rows) >= cap:
+        log.info(
+            "label removals: org %s holds more than %d; every row carrying one is hidden",
+            log_value(org),
+            settings.label_removals_max,
+        )
+        return None
+    return tuple(
+        Removal(
+            target=str(r["namespace"]),
+            namespace=str(r["removed_namespace"]),
+            incarnation=int(r["incarnation"]),
+            rule=cast("RemovalRule", str(r["rule"])),
+            est_rows=int(r.get("est_rows") or 0),
+            cleared=bool(r.get("cleared")),
+        )
+        for r in rows
     )

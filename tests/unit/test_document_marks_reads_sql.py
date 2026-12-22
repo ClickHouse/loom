@@ -164,7 +164,7 @@ async def test_the_stale_page_keeps_the_property_filter(ch: KeptCH) -> None:
             f" '{rec_sha}', map('status', '{status}'), 1)"
         )
         await _mark(ch, n, uri)
-    term = documents_repo.documents_term(
+    term = await documents_repo.documents_term(
         "acme",
         ["docs"],
         include_superseded=False,
@@ -212,7 +212,7 @@ async def test_the_stale_page_leaves_out_a_document_a_live_replaces_edge_names(
             f" 'field', 'docs', '{uri}', {target_key('acme', 'docs', uri)}, 'live', {tomb},"
             f" {version})"
         )
-    term = documents_repo.documents_term(
+    term = await documents_repo.documents_term(
         "acme",
         ["docs"],
         include_superseded=False,

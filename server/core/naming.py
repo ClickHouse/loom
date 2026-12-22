@@ -128,6 +128,8 @@ _SHADOW_FORM = ".+~derived"
 _SHADOW_NAME = re.compile(_SHADOW_FORM, re.DOTALL)
 _RESERVED_FORM = f"((acl|crs)-[0-9a-f]{{24}}|{_SHADOW_FORM})"
 _RESERVED_NAME = re.compile(_RESERVED_FORM, re.DOTALL)
+# `is_reserved_name` as one pattern over the whole name, for a statement that binds it.
+RESERVED_NAME_PATTERN = f"^{_RESERVED_FORM}$"
 STORE_REFUSED = "names of the form crs-<24 hex> are reserved for code stores"
 SHADOW_REFUSED = "names of the form <namespace>~derived are reserved for derived rows"
 RESERVED_REFUSED = (
@@ -179,7 +181,7 @@ def is_reserved_name(namespace: str) -> bool:
 
 def reserved_name_sql(column: str = "namespace") -> str:
     """`is_reserved_name` over `column`, as a ClickHouse term."""
-    return f"match({column}, '^{_RESERVED_FORM}$')"
+    return f"match({column}, '{RESERVED_NAME_PATTERN}')"
 
 
 def not_reserved_sql(column: str = "namespace") -> str:
@@ -189,7 +191,7 @@ def not_reserved_sql(column: str = "namespace") -> str:
 
 
 # `not_reserved_sql` over `namespace`, in Postgres's regex operator.
-NOT_RESERVED_PG = f"namespace !~ '^{_RESERVED_FORM}$'"
+NOT_RESERVED_PG = f"namespace !~ '{RESERVED_NAME_PATTERN}'"
 
 
 def named(value: str | None, *, wildcard: bool = False) -> str | None:

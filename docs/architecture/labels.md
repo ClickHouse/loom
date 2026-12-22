@@ -144,6 +144,45 @@ refused to every read:
 read, does not take the label step. Neither does an erasure's own check: an org admin may
 erase the namespace.
 
+## Reading labelled rows
+
+A read of a labelled or dependent table takes its whole namespace condition from
+`label_scope`: `where` (ClickHouse), `where_pg` (Postgres), or `admits` for a row a keyed
+read already fetched. An org-wide read asks `context.resolve_org_scope(labelled=True)`,
+which holds the same condition in place of its namespace term, and `key`, the filter over
+the names alone for a statement that holds no label column.
+
+The condition starts from the namespaces the gate authorized for the request. A removal
+entry lapses once its rule no longer holds (`label_scope.lapsed`): the target's default
+label left the removed namespace, the namespace is no longer granted to the public or to
+everyone in the org, the target became reachable by the public, or the namespace was
+erased since the entry was written. A caller holds a lapsed entry only when the gate
+admits it to the removed namespace now (`authz.row_reach`) at the incarnation the entry
+names. For each target with lapsed entries the caller does not hold, the condition adds
+`NOT hasAny(reach_removed, [...])`; with none, it is the plain filter (`namespace = ...`
+for one namespace, `namespace IN [...]` for several, every name but the reserved ones for
+an org-wide read), so a read in an org with no removal entry tests no label column.
+
+`namespace_labels.request_scope`, the loader boot installs, computes this once per request
+and set of namespaces from one cached read per org of `label_removals` (the grant cache
+kind `label_removals`). A read that fails, or that meets `label_removals_max` entries,
+fails closed: the condition becomes `empty(reach_removed)`, hiding every row that carries
+any entry. A request with no caller (a worker, auth off) has no reader to hide a row from
+and reads the plain filter; so does a process with no loader, such as the CLI. A serving
+replica reports not ready until the loader is installed.
+
+The condition applies after version resolution: in the `WHERE` of a `FINAL` read, at the
+outer level of an `argMax` read, or on the rows a keyed read returns. `chunks` is
+append-only and filtered on its liveness predicate, so its condition goes in the `WHERE`.
+A read that ranks from a copy without label columns (`chunk_terms` postings,
+`chunk_vectors` candidates) applies the condition to the rows it re-reads on `chunks`.
+An org-wide read never serves a shadow row; a member reads a labelled row by naming its
+namespace. Write paths read every row, so each rewrite carries the row's label columns.
+
+`tests/unit/test_label_scope_reads.py` fails for a function that reads a labelled or
+dependent table without the condition and is not listed in its `LABEL_SCOPE_EXEMPT` with a
+reason, and for a converted read that keeps a namespace term of its own.
+
 ## Erasure
 
 A namespace erasure names each namespace's shadow beside it (`saga_steps.erased_scope`),

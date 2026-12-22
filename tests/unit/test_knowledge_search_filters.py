@@ -164,7 +164,7 @@ def test_since_seconds_and_since_apply_together() -> None:
         _chunk("recent-write-new-source", source_date=_iso(SINCE + timedelta(days=1))),
     )
     assert found == {"recent-write-new-source"}
-    _where, params = _common_where(q)
+    _where, params = asyncio.run(_common_where(q))
     assert params["dated_since"] == SINCE and params["since"] != SINCE
 
 
@@ -340,13 +340,13 @@ def test_a_date_range_reads_the_created_date_of_the_kinds_dated_by_it() -> None:
 
 
 def test_a_search_without_the_filters_carries_none_of_their_terms() -> None:
-    where, params = _common_where(_q(tags=["billing"]))
+    where, params = asyncio.run(_common_where(_q(tags=["billing"])))
     assert "hasAny(tags, {tags:Array(String)})" in where
     assert not any("dated_at" in term or "hasAll" in term for term in where)
     assert not any("exclude_tags" in term for term in where)
     assert not {"dated_since", "dated_until", "exclude_tags"} & set(params)
     # An exclusion alone is its own term, and requires no tag.
-    where, params = _common_where(_q(exclude_tags=["wip"]))
+    where, params = asyncio.run(_common_where(_q(exclude_tags=["wip"])))
     assert "NOT hasAny(tags, {exclude_tags:Array(String)})" in where
     assert params["exclude_tags"] == ["wip"] and "tags" not in params
 

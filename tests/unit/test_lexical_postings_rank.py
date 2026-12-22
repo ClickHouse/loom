@@ -592,19 +592,19 @@ async def test_a_hidden_chunk_takes_no_place_of_a_default_ranking(
     assert "hidden = 0" not in ranking and not ch.text_statements()
 
 
-def test_a_filter_or_a_withheld_source_makes_the_ranking_take_a_key_set() -> None:
+async def test_a_filter_or_a_withheld_source_makes_the_ranking_take_a_key_set() -> None:
     """Fails when a request with a filter beside `shared_only`, or one over a namespace
     in which the copies of a source are withheld, ranks its postings with no key set:
     the window would hold the ids of chunks the request's scope leaves out."""
     none = copy_freshness.Withheld()
-    assert not lexical_leg._narrowed(_q(["deploy"]), none)
-    assert not lexical_leg._narrowed(_q(["deploy"], shared_only=True), none)
-    assert lexical_leg._narrowed(_q(["deploy"], tags=["team"]), none)
-    assert lexical_leg._narrowed(_q(["deploy"], uri_prefixes=["guides/"]), none)
+    assert not await lexical_leg._narrowed(_q(["deploy"]), none)
+    assert not await lexical_leg._narrowed(_q(["deploy"], shared_only=True), none)
+    assert await lexical_leg._narrowed(_q(["deploy"], tags=["team"]), none)
+    assert await lexical_leg._narrowed(_q(["deploy"], uri_prefixes=["guides/"]), none)
     held = copy_freshness.Withheld(pairs=frozenset({("n", COPY_SOURCE)}))
-    assert lexical_leg._narrowed(_q(["deploy"]), held)
+    assert await lexical_leg._narrowed(_q(["deploy"]), held)
     cut = copy_freshness.Withheld(audience=frozenset({"s"}))
-    assert not lexical_leg._narrowed(_q(["deploy"]), cut), "the ranking never reads them"
+    assert not await lexical_leg._narrowed(_q(["deploy"]), cut), "the ranking never reads them"
 
 
 async def test_a_postings_page_counts_the_withheld_copies_it_left_out(

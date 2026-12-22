@@ -211,9 +211,9 @@ async def test_a_ready_stamped_namespace_is_read_through_the_index(clock: Manual
         "max_execution_time": 1,
     }
     sql, params, _ = ch.of("keyed")
-    assert "FROM loom.chunks WHERE org = {org:String} AND namespace IN {nss:Array(String)}" in sql
+    assert "FROM loom.chunks WHERE org = {org:String} AND (namespace = {ls_t0:String})" in sql
     assert "embedding_dim > 0" in sql and "loom.chunk_supersessions" in sql
-    assert params["org"] == ORG and params["nss"] == ["docs"] and params["model"] == MODEL
+    assert params["org"] == ORG and params["ls_t0"] == "docs" and params["model"] == MODEL
     assert params["keys"] == sorted(("docs", f"doc://{d}", 0, 1) for d in "abc")
     assert "q" not in params and "top_k" not in params
     assert [(h.source_uri, h.distance) for h in hits] == [

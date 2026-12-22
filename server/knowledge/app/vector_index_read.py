@@ -252,7 +252,7 @@ async def _whole_page(
     nearest, more = nearest_unretired(candidates, limit + CANDIDATE_SPARE_KEYS)
     scoped = dataclasses.replace(q, namespaces=namespaces)
     # A read that counts and serves none takes every copy, whatever its state.
-    where, params = search.cut_where(scoped) if keys_only else await search._where(scoped, ch)
+    where, params = await (search.cut_where(scoped) if keys_only else search._where(scoped, ch))
     # The keyed read ranks nothing: it takes no query vector and no limit of the leg. The
     # rewrite leg's measures each chunk from the query.
     measured, bound = source_candidates.query_distance_column(q.measured_from)

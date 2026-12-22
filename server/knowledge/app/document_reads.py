@@ -20,7 +20,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from server.code.domain import units
-from server.core import ifc, invisible_chars
+from server.core import ifc, invisible_chars, label_scope
 from server.core.cursors import (
     decode_bound_cursor,
     decode_cursor,
@@ -954,6 +954,10 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     if not await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         with own_write_reads():
             doc = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
+    if doc is not None and not label_scope.admits(
+        doc, await label_scope.scope(input.org, [input.namespace])
+    ):
+        doc = None
     if doc is not None:
         listed, anchors, marks = await asyncio.gather(
             knowledge_repo.list_for_doc(
@@ -1693,14 +1697,20 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
 
     if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         return None
-    # A get right after an add must see it.
-    return await documents_repo.get_one(
+    # A get right after an add must see it. The keyed read is the one writes share, so
+    # the label condition is applied to the row it returns.
+    row = await documents_repo.get_one(
         input.org,
         input.namespace,
         input.source_uri,
         include_superseded=input.include_superseded,
         own_write=True,
     )
+    if row is None or not label_scope.admits(
+        row, await label_scope.scope(input.org, [input.namespace])
+    ):
+        return None
+    return row
 
 
 def _get_output(
