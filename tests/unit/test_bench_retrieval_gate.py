@@ -141,7 +141,7 @@ def test_an_arm_field_pair_differs_in_that_field_alone() -> None:
     ],
 )
 @pytest.mark.parametrize("side", ["baseline", "treatment"])
-def test_a_field_arm_one_report_names_no_value_for_is_refused(
+def test_a_report_that_names_no_value_for_the_field_arm_is_refused(
     side: str, arm: str, named: dict[str, Any], unnamed: dict[str, Any]
 ) -> None:
     """Fails when a report that left the arm's knob out, or sent it blank or null, pairs
