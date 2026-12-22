@@ -14920,17 +14920,17 @@ in ClickHouse as before.
      neither the pass nor the pinned commit: it takes the cursor at the end as done and
      writes `git_head` at the branch tip. Such an entry keeps the edges every N-1 first
      index has, and N does not run the pass after the watermark. Its files stay as at the
-     pinned commit until content reconciliation re-ingests the ones that changed since,
-     and the pinned-commit row stays until N's `loom code backfill` clears it. The owed
-     row stays, so a full `loom code backfill` of either build runs the pass. An N-1
-     `loom code backfill` reads N's position as an owed pass and runs it whole. One that declines it with
-     `--no-edges-second-pass` clears the row, also where N recorded `workers` with a
-     position. An N-1 `loom code backfill` ignores the pinned commit: it resumes N's cursor
-     on the tip's files, so files before the cursor that changed or were added since the
-     pin keep their pinned content or stay out until content reconciliation re-ingests them.
-     A cursor N-1 left with no pin counted a tree no row names: N's worker and N's
-     `loom code backfill` start that first index over at the tip rather than resume it.
-     While both builds serve, an N-1 slice beside N's pin still advances the cursor on
+     pinned commit until content reconciliation re-ingests the ones that changed since, and
+     the pinned-commit row stays until N's `loom code backfill` clears it. The owed row
+     stays, so a full `loom code backfill` of either build runs the pass. An N-1
+     `loom code backfill` reads N's position as an owed pass and runs it whole. One that
+     declines it with `--no-edges-second-pass` clears the row, also where N recorded
+     `workers` with a position. An N-1 `loom code backfill` ignores the pinned commit: it
+     resumes N's cursor on the tip's files, so files before the cursor that changed or were
+     added since the pin keep their pinned content or stay out until content reconciliation
+     re-ingests them. A cursor N-1 left with no pin counted a tree no row names: N's worker
+     and N's `loom code backfill` start that first index over at the tip rather than resume
+     it. While both builds serve, an N-1 slice beside N's pin still advances the cursor on
      the tip's files; files it leaves out of the pinned tree are re-ingested by content
      reconciliation after the watermark.
 

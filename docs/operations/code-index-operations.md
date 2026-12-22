@@ -598,28 +598,32 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   once the pass has run to its end with every write landed, so a resumed run, or a rerun
   after an interrupted pass, still runs it. A `--limit` sample never clears it: its pass
   resolved the sample's files only, so the next full run runs the whole pass. A file
-  whose parse fails in the pass is skipped and keeps its edges, as the index phase kept
-  it. Any other file that fails in the pass, or in that second resolution, is named on stderr and counted
-  in `errors`, once for each of the index phase, the pass and the rounds of the second
-  resolution it fails in. It does not keep the pass owed, whatever made it fail (its own content, or a read that timed out) and also when
-  the errors make the command exit 1. A full rerun runs the pass again, as
-  `--edges-second-pass` does on any run; a rerun with `--no-edges-second-pass` skips it.
+  whose parse ran and failed in the pass is skipped and keeps its edges, as the index
+  phase kept it. Any other file that fails in the pass, or in that second resolution, is
+  named on stderr and counted in `errors`, once for each of the index phase, the pass and
+  the rounds of the second resolution it fails in: a parse that timed out or could not
+  run, an extraction that failed, a read that timed out. It does not keep the pass owed,
+  whatever made it fail, and also when the errors make the command exit 1. A full rerun
+  runs the pass again, as `--edges-second-pass` does on any run; a rerun with
+  `--no-edges-second-pass` skips it.
   The `code_ingest` worker's first index of a self-service entry ends with the same pass,
   so both builders store the same edges for a commit, but for the confidence of a few
   inherited calls (see `--workers` above) and for the edges that bind to rows of a tree
   a force-push dropped, which stay live until content reconciliation retires them
   ([symbols and edges](../architecture/code-index-architecture.md#symbols-and-edges)).
-  It records the pass under the same key, so
-  before the watermark either builder finishes what the other left: a run without
-  `--commit` that resumes the worker's first index indexes the commit the worker pinned
-  while the branch contains it, and the commit walk indexes what landed since; after a
-  force-push it starts the first index over at the tip. A run with `--commit` starts it
-  over at that commit when its cursor counted another pinned commit. A run that starts a first
-  index pins its commit the same way, so the worker resumes its cursor there. Once the watermark is
-  written the worker does not run an owed pass; `loom code backfill` does. A first index
-  stopped after its watermark but before it cleared its pin and cursor leaves both: a run
-  at another commit drops them and indexes every file of its own. The worker tries
-  a file that fails in the pass once more, then reports it in the errors of the
+  It records the pass under the same key, so before the watermark either builder
+  finishes what the other left: a run without `--commit` that resumes the worker's first
+  index indexes the commit the worker pinned while the branch contains it, and the commit
+  walk indexes what landed since; after a force-push it starts the first index over at
+  the tip. When git cannot tell whether the branch contains the pinned commit, the run
+  prints `backfill refused: …`, indexes nothing and exits 1. A run with `--commit` starts
+  the first index over at that commit when its cursor counted another pinned commit. A
+  run that starts a first index pins its commit the same way, so the worker resumes its
+  cursor there. Once the watermark is written the worker does not run an owed pass;
+  `loom code backfill` does. A first index stopped after its watermark but before it
+  cleared its pin and cursor leaves both: the next run drops them, also with `--commit`
+  at the pinned commit, and indexes every file of its own commit. The worker tries a
+  file that fails in the pass once more, then reports it in the errors of the
   `code_ingest` pass.
   `--dialect-folder-pass` lets SQL files of undecided dialect take the dialect their
   directory agrees on.
