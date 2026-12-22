@@ -1860,6 +1860,7 @@ def test_a_branch_is_told_it_keeps_the_exclusions_of_its_index() -> None:
     )
     assert config.endswith("removing python from scip_excluded_producers selects it.")
     assert "keeps the scip_excluded_producers of the index it was added from" in row
+    assert "erases all that Loom stores in its namespace, memories and documents too" in row
 
 
 @pytest.mark.asyncio
