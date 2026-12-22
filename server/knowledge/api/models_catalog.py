@@ -22,7 +22,7 @@ from pydantic import (
 
 from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.read_envelope import Envelope, NextCall, SourceState
+from server.core.read_envelope import Envelope, NextCall
 from server.knowledge.domain.catalog_card import (
     COST_WINDOW_DAYS,
     DESCRIPTION_MAX,
@@ -35,6 +35,7 @@ from server.knowledge.domain.catalog_card import (
     TAG_CHARS_MAX,
     TAGS_MAX,
     CardExample,
+    CardState,
     CardType,
     ProbeOutcome,
     SourceAuthority,
@@ -615,8 +616,9 @@ class CatalogCard(BaseModel):
     # What kind of owner the copies have: namespace, person or worker; never who.
     owner: Literal["namespace", "person", "worker"]
     # How current the source's copy is: current, behind, not_syncing, paused or unknown,
-    # as a read's coverage names it.
-    state: SourceState
+    # as a read's coverage names it; failed for a live registration that serves while one
+    # of its operations failed its scheduled probe three times in a row.
+    state: CardState
     # The admin's description; null when none is set or a refusing lint finding holds now.
     description: Annotated[str | None, CONTENT] = None
     # The admin's tags of the source.

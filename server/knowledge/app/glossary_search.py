@@ -263,7 +263,9 @@ async def _added(
     (`KnowledgeSearchOutput._seen_copies`), nor under `collapse_documents` another
     passage of its document. At most `room`, each marked with its name, with the pass's
     coverage notes, None when it adds none. The pass ranks by the names' words and takes
-    the ordinary search's query vector for its distances, so it calls no embedder."""
+    the ordinary search's query vector for its distances, so it calls no embedder. Under
+    `snippet_chars` it cuts each passage around the literal, else the names' words, the
+    words that found it; the checks read each passage whole."""
     served = output.results
     extra = input.model_copy(
         update={
@@ -300,7 +302,9 @@ async def _added(
         key = _passage(hit, input)
         listed = not copies.isdisjoint(_refs(hit))
         copy = listed or not shared.isdisjoint(hit_copies.copy_keys(hit))
-        if key in seen or copy or (name := held_name(hit.content, prepared)) is None:
+        # The whole passage: a snippet's window, placed by the names' words or the
+        # literal, may leave the name out.
+        if key in seen or copy or (name := held_name(hit.passage_text, prepared)) is None:
             continue
         hit.glossary_name = name
         added.append(hit)

@@ -87,6 +87,14 @@ class SearchHit:
     discussion: dict[str, Any] | None = None
     # The document revision the chunk was written as; 0 when the server names none.
     revision: int = 0
+    # True when `snippet_chars` cut `content` to a part of the passage.
+    snippet_truncated: bool = False
+    # Where `content` sits in the text `get` serves of the document (`char_start`,
+    # `char_end`, `line_start`, `line_end`); None when the chunk records no place.
+    text_range: dict[str, Any] | None = None
+    # The read that opens more of the hit (`op`, `arguments`): on a cut hit, the
+    # `knowledge.get` of the whole passage; None when the server sent none.
+    next: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -152,7 +160,27 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         decision_changes=list(payload.get("decision_changes") or []),
         discussion=payload.get("discussion") or None,
         revision=int(payload.get("revision") or 0),
+        snippet_truncated=bool(payload.get("snippet_truncated")),
+        text_range=payload.get("text_range") or None,
+        next=payload.get("next") or None,
     )
+
+
+def _typed_hits_only(extra: Mapping[str, Any]) -> None:
+    """Raise ValueError, before anything is sent, when `extra` asks the server to shape
+    the hits into a form `SearchHit` cannot hold: a projection (`fields`), which leaves out
+    the fields it requires, or a table (a `format` other than `objects`), which sends no
+    `results`."""
+    shaping = {
+        "fields": bool(extra.get("fields")),
+        "format": extra.get("format") not in (None, "objects"),
+    }
+    asked = [name for name, shapes in shaping.items() if shapes]
+    if asked:
+        raise ValueError(
+            f"{' and '.join(asked)} shape the hits into a form SearchHit cannot hold; "
+            'send them with agent.call("knowledge.search", ...)'
+        )
 
 
 # The states a knowledge.ingest job ends in; any other is still running.
@@ -509,6 +537,7 @@ class KnowledgeClient:
         draft: Literal["mine"] | None = None,
         draft_id: str | None = None,
         machine_authored: MachineAuthored = "demote",
+        fields: list[str] | None = None,
     ) -> dict[str, Any] | None:
         """Fetch a single document by source_uri. Returns None when missing, unless a
         live document replaces the address (a rename) or you hold an open draft there (a
@@ -563,11 +592,23 @@ class KnowledgeClient:
         or chat's turns they wrote, or the whole text of a document one of them wrote,
         counted in `machine_omitted`; `demote` (the default) and `include` serve the whole
         text. Raises `NotAppliedError` when the server that answered does not know
-        `machine_authored`."""
+        `machine_authored`.
+
+        `fields` keeps only those answer fields, beside `found`, `source_uri`,
+        `namespace`, `source_class`, the fields that say which answer it is
+        (`replaced_by`, `your_draft`, `draft`, and with `known_as_of` or `revision`
+        `as_recorded`, `since` and `history_coverage`), so a rename or a draft is still
+        told from a miss, and the fields that say which span the answer holds and how it
+        continues (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`,
+        `set_changed`). An unknown name is refused (`ValidationError`, reason
+        `unknown_field`); without `content` the answer covers the whole span. A server a
+        release behind names `fields` in `ignored_args` and answers every field."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
         payload.update(_span(chars, lines, reply_chars))
+        if fields is not None:
+            payload["fields"] = list(fields)
         if known_as_of is not None:
             payload["known_as_of"] = (
                 known_as_of.isoformat() if isinstance(known_as_of, datetime) else known_as_of
@@ -603,6 +644,7 @@ class KnowledgeClient:
         reply_chars: int | None = None,
         include_hidden: bool = False,
         include_superseded: bool = False,
+        fields: list[str] | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
         """Every page of a read of the document, in order: the first answer as `get`
         answers it with these fields (one with `found: False` too), then the answer of
@@ -620,11 +662,14 @@ class KnowledgeClient:
         than the pages before it: neither joins to the whole span. Raises
         `NotAppliedError` when the server that answered does not know a field a page
         sent, as a server a release behind answers a continuation, so a read never serves
-        its first page again."""
+        its first page again. `fields` projects every page as `get` does, and each
+        `cut.next` carries it on."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
         payload.update(_span(chars, lines, reply_chars))
+        if fields is not None:
+            payload["fields"] = list(fields)
         if include_hidden:
             payload["include_hidden"] = True
         answer = await self._agent.transport.post("/v1/knowledge.get", payload)
@@ -1167,7 +1212,11 @@ class KnowledgeClient:
         them out; each hit carries its `author_kind`. Another value than `demote` raises
         `NotAppliedError` when the server that answered does not know it. `**extra`
         rides the body as-is: any field the server accepts is reachable without an
-        SDK release; `loom.ops.KnowledgeSearchInput` names them.
+        SDK release; `loom.ops.KnowledgeSearchInput` names them. `snippet_chars=N` cuts
+        each hit's `content` around the match (`SearchHit.snippet_truncated`, and its
+        `next` reads the whole passage). `fields` and a `format` other than `objects`
+        raise ValueError, and nothing is sent: they shape the hits into a form
+        `SearchHit` cannot hold, which `agent.call("knowledge.search", ...)` returns.
 
         Returns the stored hits only: `search_page(..., order="relevance")` with
         the same arguments returns the rest of the answer, its `coverage` among it
@@ -1230,7 +1279,9 @@ class KnowledgeClient:
         `match` or `contains`: its answer is not filtered by them. Raise
         `NotAppliedError` when it does not know `contains_whole`. `coverage` is the
         view of the answer's coverage block (`SearchPage.coverage`), the server's
-        `summary` when unset."""
+        `summary` when unset. Raise ValueError, before anything is sent, for `fields` or
+        a `format` other than `objects` in `**extra`, as `search` does."""
+        _typed_hits_only(extra)
         payload: dict[str, Any] = self._scope()
         payload.update({"query": query, "tags": tags or [], "top_k": top_k})
         if since_seconds is not None:

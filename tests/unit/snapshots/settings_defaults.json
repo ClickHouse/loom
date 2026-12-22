@@ -1504,6 +1504,7 @@
  "shutdown_ready_delay_s": 15.0,
  "smtp_timeout_seconds": 10.0,
  "source_probe_interval_seconds": 300,
+ "source_probe_timeout_s": 120.0,
  "sql_surface_pg_ca_pem": "",
  "sql_surface_pg_connections": 32,
  "sql_surface_pg_host": "",
