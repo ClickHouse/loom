@@ -32,8 +32,9 @@ _WRITE = (
     "row, so each write carries the row's label columns"
 )
 _KEYED = (
-    "the keyed head read that writes, removals, syncs and erasures share: it reads every "
-    "row, and a caller that serves a row applies `admits` to the rows it returns"
+    "a keyed head read: it reads every row, as the writes, removals, syncs and erasures "
+    "that share it need, and the function that serves a row applies the label test "
+    "(`admits`, `documents.label_hidden`) to the rows it returns"
 )
 _BUILDER = "builds its statement around the namespace condition its caller took from label_scope"
 _STATISTICS = "a corpus statistic or a namespace-wide fact a reply reports: no row is served"
@@ -857,6 +858,14 @@ async def converted(ch, org, ns):
     )
 
 
+async def names_alone(ch, org, ns):
+    params = {"org": org}
+    names = label_scope.key_sql(await label_scope.scope(org, [ns]), params)
+    return await ch.query_all(
+        f"SELECT 1 FROM loom.documents FINAL WHERE org = {{org:String}} AND {names}", params
+    )
+
+
 async def converted_keeping_its_term(ch, org, ns):
     params = {"org": org, "ns": ns}
     names = await label_scope.where(params, org=org, targets=[ns])
@@ -895,9 +904,10 @@ def not_a_read():
 
 def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
     """Fails when the check passes a read of a labelled table that takes no condition
-    (named directly or through a constant), or a converted read that keeps its own
-    namespace term; or fails one that takes the condition itself, through a condition
-    builder or through a labelled org scope."""
+    (named directly or through a constant) or filters by the names alone (`key_sql` over
+    a computed `scope`), or a converted read that keeps its own namespace term; or fails
+    one that takes the condition itself, through a condition builder or through a
+    labelled org scope."""
     module = label_reads.parse("server.fixture", "server/fixture.py", _FIXTURE)
     index = label_reads.analyse([module])
     reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
@@ -905,6 +915,7 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
         "unguarded",
         "through_constant",
         "converted",
+        "names_alone",
         "converted_keeping_its_term",
         "through_builder",
         "org_wide",
@@ -913,6 +924,7 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
     assert {name for name, fn in reads.items() if not fn.guarded} == {
         "unguarded",
         "through_constant",
+        "names_alone",
         "org_wide_unlabelled",
     }
     kept = {name for name, fn in reads.items() if fn.guarded and label_reads.own_term(fn, module)}

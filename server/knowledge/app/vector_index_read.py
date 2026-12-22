@@ -16,7 +16,8 @@ source prefix is a sort-key range, which turns ClickHouse's index off: the scan 
 before it ranks. The copies a read leaves out (`copy_freshness`) are such a filter, so a
 namespace that holds a withheld source, or whose stamps could not be read, is scanned; so
 is one whose rows the label condition leaves out for the caller (`LabelScope.leaves_out`),
-with no skip reason: a reason would tell the caller that rows it cannot read exist.
+every namespace while the org's removals are unread. Both take the reason `filtered`, so
+a reader cannot tell rows hidden from it apart from a withheld copy.
 
 **The read.** The candidate statement returns the nearest index rows of the request's
 indexed namespaces with their exact distances, each flagged when its version is
@@ -114,14 +115,10 @@ class Plan(NamedTuple):
     skipped: dict[str, str]
     # The index rows the builds counted when they vouched for the indexes read.
     rows: int = 0
-    # The namespaces whose method is `hnsw` that the scan ranks because the label
-    # condition leaves rows of theirs out for the caller, with no reason reported.
-    unreported: frozenset[str] = frozenset()
 
     def failed(self) -> Plan:
         """The plan once the read through the indexes failed: the scan ranks them."""
-        skipped = self.skipped | dict.fromkeys(self.indexed, vi.SKIP_FAILED)
-        return self._replace(indexed=(), skipped=skipped, rows=0)
+        return Plan((), self.skipped | dict.fromkeys(self.indexed, vi.SKIP_FAILED))
 
 
 # The namespaces whose index this process does not read for `INDEX_SKIP_SECONDS`.
@@ -173,9 +170,9 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient) -> Plan:
     held = await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
     label = await label_scope.scope(q.org, q.namespaces)
     narrowed = set(held.namespaces)
+    narrowed.update(namespace for namespace in q.namespaces if label.leaves_out(namespace))
     skipped: dict[str, str] = {}
     indexed: list[str] = []
-    unreported: set[str] = set()
     # The state read for the search says which namespaces have the method now.
     for namespace in dict.fromkeys(ns for ns in q.namespaces if verified.indexed(ns)):
         reason = verified.refusal(namespace, model=q.embedding_model, width=len(q.query_vec))
@@ -185,9 +182,6 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient) -> Plan:
             reason = vi.SKIP_FAILED
         if reason:
             skipped[namespace] = reason
-        elif label.leaves_out(namespace):
-            # Hidden rows read as absent: no reason says the namespace holds some.
-            unreported.add(namespace)
         else:
             indexed.append(namespace)
     # The builds recorded the estimate for their own candidate count; this read's is larger.
@@ -196,7 +190,7 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient) -> Plan:
         skipped.update(dict.fromkeys(indexed, vi.SKIP_MERGING))
         indexed = []
     rows = sum(verified.states[ns].counted_rows() for ns in indexed)
-    return Plan(tuple(indexed), skipped, rows, frozenset(unreported))
+    return Plan(tuple(indexed), skipped, rows)
 
 
 async def default_search_skip(
@@ -217,9 +211,7 @@ async def default_search_skip(
         top_k=default_vector_leg_rows(org, namespace),
     )
     found = await plan(q, ch)
-    # A namespace the label condition narrows for the caller answers as served, as its
-    # search reports it: the status tells no caller that rows it cannot read exist.
-    if namespace in found.indexed or namespace in found.unreported:
+    if namespace in found.indexed:
         return ""
     return found.skipped.get(namespace, vi.SKIP_BUILDING)
 

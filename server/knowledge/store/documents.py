@@ -510,6 +510,27 @@ def _admitted(
     }
 
 
+async def label_hidden(
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    own_write: bool = False,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """The sources among `source_uris` whose newest row, a deleted one included, the label
+    condition leaves out: each answers as missing, at every time. Empty, with no read,
+    while the condition leaves no row of the namespace out. `own_write` is as in
+    `get_many_by_uris`."""
+    if not source_uris:
+        return set()
+    scope = await label_scope.scope(org, [namespace])
+    if not scope.leaves_out(namespace):
+        return set()
+    newest = await _newest(org, namespace, source_uris, True, ch, _SOURCE_LABELS, own_write)
+    return newest.keys() - _admitted(newest, namespace, scope).keys()
+
+
 _SOURCE_METADATA = (
     "source_uri",
     "version",
@@ -1130,7 +1151,8 @@ async def revision_heads(
     ch: _CHClient | None = None,
 ) -> dict[str, RevisionHead]:
     """Each source's live document as a `RevisionHead`, read without its text; a source
-    with no live document is absent.
+    with no live document, or whose newest row the label condition leaves out
+    (`label_hidden`), is absent.
 
     Under the Postgres authority the newer of the source's head and its latest
     ClickHouse row answers, as in `get_many_by_uris`, so a commit ClickHouse does not
@@ -1164,7 +1186,9 @@ async def revision_heads(
             with sequential_reads():
                 confirmed = await _revision_rows(ch, org, namespace, headless, authority)
             _adopt(newest, headless, confirmed)
-    return {uri: head for uri, (head, deleted) in newest.items() if not deleted}
+    found = {uri: head for uri, (head, deleted) in newest.items() if not deleted}
+    hidden = await label_hidden(org, namespace, list(found), own_write=own_write, ch=ch)
+    return {uri: head for uri, head in found.items() if uri not in hidden}
 
 
 async def _revision_rows(

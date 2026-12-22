@@ -929,7 +929,9 @@ async def _none() -> None:
 
 
 async def _lives(org: str, rows: Sequence[DraftRow]) -> dict[tuple[str, str], Live]:
-    """The live head of each listed draft's document, read without its text."""
+    """The live head of each listed draft's document, read without its text. A document
+    the label condition leaves out is not live, as the effective-open reads find it
+    (`document_drafts.open_rows`)."""
     by_ns: dict[str, set[str]] = {}
     for r in rows:
         by_ns.setdefault(r.namespace, set()).add(r.source_uri)

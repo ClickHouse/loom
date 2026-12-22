@@ -471,17 +471,21 @@ async def passages_as_served(
     now, by the rules of a document read at a past time: a chunk an erasure stamped,
     a document an unfinished erasure may cover, and a copy of an assigned source nobody
     verified within the bound are not returned, and answer as passages never stored.
-    A retired ingestion is read: its text is what the run was served. The whole
-    document's text is not read: `knowledge.get(revision=...)` returns it.
+    A retired ingestion is read: its text is what the run was served. A document whose
+    head the label condition leaves out answers as one never stored, as at every time
+    (`_head`). The whole document's text is not read: `knowledge.get(revision=...)`
+    returns it.
 
     Under the Postgres authority the read starts once ClickHouse holds what the
     namespace committed, or answers 503 PROJECTION_BEHIND."""
     # served: hidden_text.served
-    uris = await copy_freshness.served(org, namespace, list(named))
-    passages = [(uri, v, idx) for uri in uris for v, idx in named[uri] if idx >= 0]
-    wholes = [(uri, v) for uri in uris for v, idx in named[uri] if idx < 0]
+    served = await copy_freshness.served(org, namespace, list(named))
     async with pg_validation.published_reads(org, [namespace]):
         with sequential_reads(), query_tag("knowledge.past_time.as_served"):
+            unseen = await documents_repo.label_hidden(org, namespace, served)
+            uris = [uri for uri in served if uri not in unseen]
+            passages = [(uri, v, idx) for uri in uris for v, idx in named[uri] if idx >= 0]
+            wholes = [(uri, v) for uri in uris for v, idx in named[uri] if idx < 0]
             rows = await store.passages_named(org, namespace, passages, wholes)
             retired = await store.retirements(
                 org, namespace, uris, sorted({v for _, v, _ in passages} | {v for _, v in wholes})
@@ -727,10 +731,10 @@ async def _kept(
     unread: bool = False,
 ) -> tuple[list[Any], dict[str, RevisionHead]]:
     """`hits` without the documents absent at the time asked (`restores`), deleted now,
-    withheld or fenced, and the live heads of the hits' documents. `model` is the
-    embedding model the search legs read. `unread` judges ingestions found under another
-    model (`_left_out`): one with chunks under `model` too is dropped, as the legs read
-    it."""
+    left out by the label condition now (as at every time, `_head`), withheld or fenced,
+    and the live heads of the hits' documents. `model` is the embedding model the search
+    legs read. `unread` judges ingestions found under another model (`_left_out`): one
+    with chunks under `model` too is dropped, as the legs read it."""
     org, ns = input.org, input.namespace
     # A source can pass the bound after the legs ranked its copies: such a hit has no
     # head here, so it leaves with the documents that have no row.

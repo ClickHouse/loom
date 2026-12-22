@@ -92,11 +92,19 @@ def as_bigint(label_set_id: int) -> int:
     return label_set_id - (1 << 64) if label_set_id >= 1 << 63 else label_set_id
 
 
+def _getter(row: object) -> Callable[[str, Any], Any]:
+    """The column reader of `row`, a mapping of column to value or an object with the
+    columns as attributes: `get(column, default)`."""
+    if isinstance(row, Mapping):
+        return row.get
+    return lambda column, default: getattr(row, column, default)
+
+
 def carried(row: object, columns: Mapping[str, Any] = HEAD_COLUMNS) -> dict[str, Any]:
     """The label `columns` of `row`, the row a write replaces or the head a dependent row is
     built from, each as it is stored: a column the row lacks takes its default. `row` is a
     mapping of column to value, or an object with the columns as attributes."""
-    get = row.get if isinstance(row, Mapping) else lambda c, d=None: getattr(row, c, d)
+    get = _getter(row)
     out: dict[str, Any] = {}
     for column, default in columns.items():
         value = get(column, None)
@@ -380,7 +388,7 @@ def admits(row: Mapping[str, Any] | Any, scope: LabelScope) -> bool:
     object with the columns as attributes): its namespace is a target (for an org-wide
     read, any name but a reserved one) or a readable shadow of one, and it carries no
     entry the request leaves out."""
-    get = row.get if isinstance(row, Mapping) else lambda c, d=None: getattr(row, c, d)
+    get = _getter(row)
     namespace = str(get("namespace", "") or "")
     target = naming.target_of(namespace)
     if scope.targets is None:

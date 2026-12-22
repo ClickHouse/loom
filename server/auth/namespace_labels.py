@@ -303,18 +303,23 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     auth = context.current_auth()
     if auth is None:
         return LabelScope(targets=targets)
-    held = scope_memo.get()
-    if held is None or held[0] is not auth:
-        held = (auth, {})
-        scope_memo.set(held)
-    memo = held[1]
+    bound = scope_memo.get()
+    if bound is None or bound[0] is not auth:
+        bound = (auth, {})
+        scope_memo.set(bound)
+    memo = bound[1]
     found = memo.get((org, targets))
     if found is not None:
         return found
     try:
         removals = await grant_cache.org_value(REMOVALS, org, _load_removals)
     except Exception as e:  # noqa: BLE001 — an unread summary hides every row that carries a removal
-        log.warning("label removals of org %s unread: %s", log_value(org), error_summary(e))
+        log.warning(
+            "label removals of org %s unread: every row carrying one is hidden, and document"
+            " search scans every vector index namespace: %s",
+            log_value(org),
+            error_summary(e),
+        )
         found = LabelScope(targets=targets, summary_unread=True)
     else:
         found = await _scope(org, targets, removals)
@@ -437,7 +442,8 @@ async def _load_removals(org: str) -> tuple[Removal, ...] | None:
             rows = await ch.get_client().query_all(_REMOVALS_SQL, {"org": org, "cap": cap})
     if len(rows) >= cap:
         log.info(
-            "label removals: org %s holds more than %d; every row carrying one is hidden",
+            "label removals: org %s holds more than %d; every row carrying one is hidden,"
+            " and document search scans every vector index namespace",
             log_value(org),
             settings.label_removals_max,
         )

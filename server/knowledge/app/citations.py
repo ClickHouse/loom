@@ -267,9 +267,11 @@ async def _identified(
     org: str, by_namespace: dict[str, list[_Pending]], answers: dict[int, CitationAnswer]
 ) -> dict[tuple[str, str], _Document]:
     """One identifier read per readable namespace, no text. Returns the documents whose
-    live row may be the cited text, with the citations that name each. The read
-    sees the caller's own acknowledged write, as `knowledge.get` does: a replica that
-    has not replicated it would answer for the revision the write replaced."""
+    live row may be the cited text, with the citations that name each; a document the
+    label condition leaves out has no live row there (`revision_heads`), so it answers
+    as missing before its revision or size is compared. The read sees the caller's own
+    acknowledged write, as `knowledge.get` does: a replica that has not replicated it
+    would answer for the revision the write replaced."""
     needed: dict[tuple[str, str], _Document] = {}
     for ns, pending in by_namespace.items():
         if not await reads_named_namespace(org, ns, op=OP, transport="citation"):

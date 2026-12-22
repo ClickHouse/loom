@@ -167,10 +167,11 @@ an org-wide read), so a read in an org with no removal entry tests no label colu
 and set of namespaces from one cached read per org of `label_removals` (the grant cache
 kind `label_removals`). A read that fails, or one that finds more than
 `label_removals_max` entries, fails closed: the condition becomes `empty(reach_removed)`,
-hiding every row that carries any entry. A request with no caller (a worker, auth off)
-has no reader to hide a row from and reads the plain filter; so does a process with no
-loader, such as the CLI. A serving replica reports not ready until the loader is
-installed.
+hiding every row that carries any entry. It also leaves rows of every namespace out, so a
+document search scans every vector index namespace of that org, for every reader, until
+the entries can be read again. A request with no caller (a worker, auth off) has no
+reader to hide a row from and reads the plain filter; so does a process with no loader,
+such as the CLI. A serving replica reports not ready until the loader is installed.
 
 The condition applies after version resolution: in the `WHERE` of a `FINAL` read, at the
 outer level of an `argMax` read, or on the rows a keyed read returns. `chunks` is
@@ -178,11 +179,14 @@ append-only and filtered on its liveness predicate, so its condition goes in the
 `chunk_terms` and `chunk_vectors` hold no label columns. When the condition leaves rows
 of the request's namespaces out, the postings ranking takes it through a key set of
 `chunks` before it ranks, and a vector index namespace whose rows it leaves out is
-scanned rather than read through its graph, with no skip reason that would tell the
-reader hidden rows exist. Every other candidate is re-read on `chunks` under the
-condition. An org-wide read never serves a shadow row; a member reads a labelled row by
-naming its namespace. Write paths read every row, so each rewrite carries the row's
-label columns.
+scanned rather than read through its graph. The search reports that namespace under the
+`filtered` reason a withheld copy takes, so a reader cannot tell hidden rows from one.
+Every other candidate is re-read on `chunks` under the condition. A keyed read of a
+document head applies `admits` to the row it returns, and a read of heads without text
+(`documents.revision_heads`, `admitted_heads`) leaves out a head the condition hides, so
+a hidden document answers as missing, at every time. An org-wide read never serves a
+shadow row; a member reads a labelled row by naming its namespace. Write paths read every
+row, so each rewrite carries the row's label columns.
 
 `tests/unit/test_label_scope_reads.py` fails for a function that reads a labelled or
 dependent table without the condition and is not listed in its `LABEL_SCOPE_EXEMPT` with a

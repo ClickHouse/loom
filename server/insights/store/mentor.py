@@ -408,7 +408,7 @@ class ProfileReads:
         params: dict[str, Any] = {}
         names = await label_scope.where(params, org=self.params["org"], targets=[self.params["ns"]])
         r = await self._one(
-            "SELECT count() AS n FROM loom.documents"
+            "SELECT count() AS n FROM loom.documents FINAL"
             f" WHERE org = {{org:String}} AND {names} AND superseded_at IS NULL",
             **params,
         )

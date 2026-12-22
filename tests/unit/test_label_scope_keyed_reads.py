@@ -6,8 +6,10 @@ served as before.
 A defect these fail on: a reader of the keyed head (the outline, a download, a citation
 check, a section of a document under the Postgres authority, a read at a past time, the
 heads without text that held values, discussions, dataset queries and report references
-read, a discussion's texts, a dataset read, the addresses a report may name) that serves
-the head without the condition, or that leaves out a head the condition keeps.
+read, a discussion's texts, a dataset read, the addresses a report may name, the
+identifiers a citation check, a search at a past time, the passages a run was served and
+the listed drafts read) that serves the head without the condition, or that leaves out a
+head the condition keeps.
 """
 
 from __future__ import annotations
@@ -22,10 +24,11 @@ from fastapi import HTTPException
 
 from server.core import label_scope
 from server.core.label_scope import LabelScope
-from server.knowledge.api.models_citations import CitationRef
+from server.knowledge.api.models_citations import MAX_DOCUMENT_BYTES, CitationRef
 from server.knowledge.app import copy_freshness, source_access
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
+from tests.unit.ch_fake import RecordingCH
 
 ORG, NS, URI = "acme", "team", "notes/plan.md"
 ENTRY = "r#0:default_label"
@@ -60,6 +63,23 @@ def _head_labels(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(documents_repo, "head_labels", head_labels)
     monkeypatch.setattr(copy_freshness, "served", served)
+
+
+def _revision_heads(
+    monkeypatch: pytest.MonkeyPatch, *, revision: int = 2, text_bytes: int = 19
+) -> RecordingCH:
+    """ClickHouse holds a live head at URI, at `revision` and `text_bytes`, carrying the
+    entry, and no source withholds it: what a read of heads without text finds."""
+    head = {"source_uri": URI, "version": 3, "revision": revision, "text_bytes": text_bytes}
+    labels = {"source_uri": URI, "version": 3, "label_set_id": 0, "reach_removed": [ENTRY]}
+    ch = RecordingCH().on("content.size AS text_bytes", [head | {"deleted": 0}])
+    ch.on("reach_removed", [labels]).install(monkeypatch)
+
+    async def served(org: str, ns: str, uris: Any, **_k: Any) -> list[str]:
+        return list(uris)
+
+    monkeypatch.setattr(copy_freshness, "served", served)
+    return ch
 
 
 def _row(**over: Any) -> DocumentRow:
@@ -252,3 +272,113 @@ async def test_a_discussion_of_a_hidden_head_holds_no_facts_and_no_text(
     texts = await discussion_reads.turn_texts(ORG, NS, [(URI, 1)])
     assert (facts == {} and texts == {}) is unheld
     assert unheld or texts == {(URI, 1): head.content}
+
+
+@pytest.mark.parametrize(
+    ("version", "text_bytes", "visible"),
+    [(1, 19, "superseded"), (2, MAX_DOCUMENT_BYTES + 1, "too_large")],
+    ids=["another version", "oversized"],
+)
+async def test_a_citation_of_a_hidden_head_is_missing_whatever_its_revision_or_size(
+    unheld: bool,
+    version: int,
+    text_bytes: int,
+    visible: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The identifier read answers before the text is read: a hidden head that the
+    citation names at another revision, or one past the size bound, answers as missing
+    too, so no answer says the document exists or how large it is. The label columns are
+    read only while the condition leaves rows of the namespace out."""
+    from server.knowledge.app import citations
+
+    async def readable(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    ch = _revision_heads(monkeypatch, text_bytes=text_bytes)
+    monkeypatch.setattr(citations, "reads_named_namespace", readable)
+    ref = CitationRef(namespace=NS, key=URI, version=version)
+    pending = citations._Pending(index=0, ref=ref, needle="quarterly", token="")
+    answers: dict[int, Any] = {}
+    needed = await citations._identified(ORG, {NS: [pending]}, answers)
+    citations._within_budget(needed, answers)
+    assert answers[0].reason == ("missing" if unheld else visible)
+    assert bool(ch.statements("reach_removed")) is unheld
+
+
+async def test_a_search_at_a_past_time_keeps_no_hit_of_a_hidden_head(
+    unheld: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ingestion live at the time asked carries no entry; today's head does, so the
+    document is missing at every time and its passage is not served."""
+    from server.knowledge.app import past_time
+
+    async def ingestions_at(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        ingested = datetime(2026, 1, 1)
+        return [
+            {"source_uri": URI, "doc_version": 2, "read_by_legs": 0, "newest": 2}
+            | {"user_id": "-", "ingested_at": ingested}
+        ]
+
+    async def not_fenced(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    _revision_heads(monkeypatch)
+    monkeypatch.setattr(past_time.store, "ingestions_at", ingestions_at)
+    monkeypatch.setattr(past_time, "_fenced", not_fenced)
+    asked = SimpleNamespace(org=ORG, namespace=NS)
+    at = SimpleNamespace(k=2, k_s=1)
+    hit = SimpleNamespace(source_uri=URI, doc_version=2)
+    kept, heads = await past_time._kept(
+        asked,  # type: ignore[arg-type]
+        at,  # type: ignore[arg-type]
+        "m",
+        [hit],
+        SimpleNamespace(absent=set()),  # type: ignore[arg-type]
+    )
+    assert (kept, set(heads)) == (([], set()) if unheld else ([hit], {URI}))
+
+
+async def test_the_passages_a_run_was_served_of_a_hidden_head_answer_as_never_stored(
+    unheld: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run's receipt names a passage of an ingestion that carries no entry; today's head
+    carries one, so neither the passage nor today's revision is returned."""
+    from server.knowledge.app import past_time
+
+    async def passages_named(org: str, ns: str, passages: Any, wholes: Any) -> list[Any]:
+        ingested = datetime(2026, 1, 1)
+        return [
+            {"source_uri": u, "doc_version": v, "chunk_idx": i, "content": "The plan."}
+            | {"named": 1, "user_id": "-", "ingested_at": ingested}
+            for u, v, i in passages
+        ]
+
+    async def retirements(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return {}
+
+    async def not_fenced(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    _revision_heads(monkeypatch)
+    monkeypatch.setattr(past_time.store, "passages_named", passages_named)
+    monkeypatch.setattr(past_time.store, "retirements", retirements)
+    monkeypatch.setattr(past_time, "_fenced", not_fenced)
+    read = await past_time.passages_as_served(ORG, NS, {URI: [(2, 0)]})
+    if unheld:
+        assert (read.text, read.stored, read.live) == ({}, frozenset(), {})
+    else:
+        assert read.text == {(URI, 2, 0): "The plan."} and read.live == {URI: (2, 3)}
+
+
+async def test_a_listed_draft_of_a_hidden_head_finds_its_document_not_live(
+    unheld: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As the effective-open reads find it: the draft lists as overtaken by a deletion,
+    with no revision of the hidden head."""
+    from server.knowledge.app import drafts
+    from server.knowledge.domain.drafts import Live
+
+    _revision_heads(monkeypatch)
+    lives = await drafts._lives(ORG, [SimpleNamespace(namespace=NS, source_uri=URI)])  # type: ignore[list-item]
+    assert lives == {(NS, URI): Live(False, 0) if unheld else Live(True, 2)}

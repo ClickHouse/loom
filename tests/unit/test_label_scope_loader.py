@@ -134,6 +134,40 @@ async def test_an_org_past_the_bound_hides_every_row_that_carries_an_entry(
     assert "FINAL" in read.sql and read.params == {"org": ORG, "cap": 101}
 
 
+@pytest.mark.label_state
+async def test_the_postgres_authority_reads_the_removals_from_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the removals are read anywhere but Postgres under its authority, with
+    anything but the org and the bound past `label_removals_max`, when a row is not mapped
+    to its `Removal`, or when a read that fills the bound is taken as the whole set."""
+    from server.core import pg
+
+    monkeypatch.setattr(settings, "label_removals_max", 100)
+    row = {
+        "namespace": "t",
+        "removed_namespace": "r",
+        "incarnation": 2,
+        "rule": "everyone",
+        "est_rows": 7,
+        "cleared": True,
+    }
+    answers = [[row], [row] * 101]
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return answers.pop(0)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    RecordingCH().install(monkeypatch)  # strict: a ClickHouse read fails the test
+    removal = Removal("t", "r", 2, "everyone", est_rows=7, cleared=True)
+    assert await namespace_labels._load_removals(ORG) == (removal,)
+    assert await namespace_labels._load_removals(ORG) is None
+    assert sent == [(namespace_labels._REMOVALS_PG, (ORG, 101))] * 2
+
+
 async def test_one_request_reads_one_scope_per_set_of_targets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

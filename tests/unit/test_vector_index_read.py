@@ -1042,8 +1042,9 @@ async def test_a_namespace_the_label_condition_narrows_is_scanned(clock: ManualC
     index: the condition would cut the graph's page short and put the namespace's index
     out of use for every reader, so the scan ranks it under the condition, and a namespace
     beside it with nothing left out keeps its index. Fails too when the search or the
-    index status gives the namespace a skip reason: hidden rows read as absent, and a
-    reason would tell the caller that the namespace holds some."""
+    index status names the namespace by anything but `filtered`, the reason a withheld
+    copy takes: a namespace ranked by brute force with no reason, or with a reason of its
+    own, would tell the caller that it holds rows the caller cannot read."""
     from server.core import label_scope
     from server.core.label_scope import LabelScope
 
@@ -1058,11 +1059,11 @@ async def test_a_namespace_the_label_condition_narrows_is_scanned(clock: ManualC
     hits, report = await _search(_q(namespaces=("docs", "wiki")), ch)
 
     assert [(h.namespace, h.source_uri) for h in hits] == [("docs", "doc://b"), ("wiki", "doc://w")]
-    assert report.vector_index_skipped() == []
+    assert report.vector_index_skipped() == [("docs", vi.SKIP_FILTERED)]
     assert report.ranked == {"docs": vi.BRUTE_FORCE, "wiki": vi.HNSW}
     assert ch.of("candidates")[1]["idx"] == ["wiki"]
     sql, params, _settings = ch.of("scan")
     assert "hasAny(reach_removed" in sql and ["r#0:default_label"] in params.values()
     assert degradations.current() == [] and len(vector_index_read._skips) == 0
     status = vector_index_read.default_search_skip
-    assert await status(ORG, "docs", model=MODEL, width=WIDTH, ch=ch) == ""  # type: ignore[arg-type]
+    assert await status(ORG, "docs", model=MODEL, width=WIDTH, ch=ch) == vi.SKIP_FILTERED  # type: ignore[arg-type]
