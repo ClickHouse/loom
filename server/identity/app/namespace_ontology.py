@@ -134,9 +134,15 @@ _TEXT = {
         "instead, or retire it first: in Structure, or with `{set}` or `{retire}`."
     ),
     "name_unreadable": (
-        "Not registered: {name} is already {held} of relation {other}, whose stored relation "
-        "fields this server cannot read; register another name, or edit {other} by sending "
-        "all seven relation fields to replace them."
+        "Not registered: {name} is already the name of relation {other}, whose stored "
+        "relation fields this server cannot read; register another name, or edit {other} "
+        "instead or retire it, by sending all seven relation fields (`status: tombstoned` "
+        "to retire)."
+    ),
+    "alias_unreadable": (
+        "Not registered: {name} is already an alias of relation {other}, whose stored "
+        "relation fields this server cannot read; register another name, or send all seven "
+        "relation fields of {other} with `aliases` leaving out {aliases}."
     ),
     "relation_unreadable": (
         "Not registered: the stored relation fields of {name} are in a form this server "
@@ -482,11 +488,18 @@ def _check_names(
         return
     theirs, other = hit
     if _unreadable(other):
-        # Its `set` and `retire` are refused `relation_unreadable`, so the message names
-        # neither, under the reason a readable holder gets.
-        reason = "name_taken" if theirs is None else "alias_taken"
-        text = _TEXT["name_unreadable"].format(name=input.name, **_held_words(theirs, other))
-        raise ValidationError(text, reason=reason, field="name", **_who(other))
+        # Its `set` and `retire` are refused `relation_unreadable`, so the message names the
+        # register of all seven relation fields that frees the name instead, under the reason
+        # a readable holder gets.
+        if theirs is None:
+            text = _TEXT["name_unreadable"].format(name=input.name, other=other["name"])
+            raise ValidationError(text, reason="name_taken", field="name", **_who(other))
+        # Every stored alias that folds as the name: one left in would refuse it again.
+        dropped = ", ".join(a for a in _row_aliases(other) if key_text(a) == key)
+        text = _TEXT["alias_unreadable"].format(
+            name=input.name, other=other["name"], aliases=dropped
+        )
+        raise ValidationError(text, reason="alias_taken", field="name", **_who(other))
     commands = _commands(other, input.namespace)
     if theirs is None:
         text = _TEXT["name_taken"].format(name=input.name, **commands, **_other(other))
