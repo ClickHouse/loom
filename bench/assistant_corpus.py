@@ -62,12 +62,11 @@ import httpx
 
 from bench._http import post_json
 from bench.ch_cost_by_op import DATABASE_RE, ch_rows
+from server.assistant.domain.corpus import CORPUS_CARDS
 
 FIXTURE: Final = Path(__file__).resolve().parent / "fixtures" / "assistant_corpus"
 RESULTS: Final = Path(__file__).resolve().parent / "results"
 SETS: Final = ("identifiers",)
-# The catalogue cards that make a namespace a document corpus for an answer.
-CORPUS_CARDS: Final = frozenset({"source", "repository_set"})
 # How long the run waits for the ledger rows of its answers to be written.
 LEDGER_WAIT_S: Final = 120.0
 # Why a line is withheld, by its answer's mode on the ledger (`corpus_modes`); any mode

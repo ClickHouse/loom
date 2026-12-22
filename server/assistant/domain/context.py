@@ -186,7 +186,7 @@ DESCRIPTIONS = {
     ),
     "grants.list": "List the live grants on this namespace: who has access, at which role.",
 }
-# The tools an answer is offered outside corpus mode (`corpus.is_corpus`), whatever its
+# The tools an answer is offered outside corpus mode (`corpus.CORPUS_CARDS`), whatever its
 # question: each described op but `search.query`, which a corpus answer searches through
 # instead (`corpus.ROSTER`). They lead the prompt prefix the provider caches, so they must
 # not depend on what is asked. Only the host's first reads (`initial`) follow the

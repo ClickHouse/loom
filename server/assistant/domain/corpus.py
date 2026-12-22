@@ -1,8 +1,8 @@
 """Corpus mode: how an answer plans, and which tools it is offered, when its namespace
 holds a document corpus, one a document source registers or a repository's document set
-targets (`is_corpus`, counted from the catalogue's cards). The plan follows the question;
-the roster never does, since the tool list leads the prompt prefix the provider caches.
-Pure: the catalogue read is the app layer's (`server.assistant.app.catalogue`)."""
+targets (a catalogue card of a `CORPUS_CARDS` type). The plan follows the question; the
+roster never does, since the tool list leads the prompt prefix the provider caches. Pure:
+the catalogue read is the app layer's (`server.assistant.app.catalogue`)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,9 @@ from typing import Final
 from server.assistant.domain import context
 from server.knowledge.domain.search_order import recent_words
 
+# The catalogue card types that make a namespace a document corpus: a source it registers,
+# in any state, and a repository's document set that targets it.
+CORPUS_CARDS: Final = frozenset({"source", "repository_set"})
 # Words that ask for a count, a trend or a chart: the plan also reads the analysis
 # catalogue a statement is written from.
 _AGGREGATE: Final = re.compile(
@@ -43,12 +46,6 @@ ROSTER: Final[frozenset[str]] = frozenset(
 )
 
 
-def is_corpus(sources: int, repository_document_sets: int) -> bool:
-    """Whether a namespace holds a document corpus: it registers a source, in any state,
-    or a repository's document set targets it."""
-    return sources > 0 or repository_document_sets > 0
-
-
 def plan(question: str) -> context.Plan:
     """The reads before the first model request of a corpus answer to `question`, the
     newest message as sent: one search of memory and documents with its words and the
@@ -68,4 +65,4 @@ def plan(question: str) -> context.Plan:
     return planned
 
 
-__all__ = ["ROSTER", "is_corpus", "plan"]
+__all__ = ["CORPUS_CARDS", "ROSTER", "plan"]

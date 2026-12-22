@@ -175,25 +175,25 @@ from its tool receipts.
 
 On a route that sends search results (`anthropic`), each document a `knowledge.search`,
 a `search.query` (its `knowledge` hits) or a `knowledge.get` read returned with text
-goes to the model as a search-result block with native citations enabled, its text
-split into blocks of about 300 to 2,000 characters that join back to it exactly, and the
-rest of the result follows as a text block with each sent document's text replaced by
-its index. A document whose citation
-would not parse back to its address and section keeps its text in that block. Each
-citation span the provider returns names a result of the request, a block range and the
-text it quotes. Loom checks the span against that result before the answer shows it: the
-address must be the result's, the range inside it, and the quoted text in those blocks
-once markup, runs of whitespace and case are folded away. The answer text carries no
-string of the provider's: where a span cites, Loom writes the result's own document
-citation, built from the read, which the receipt check verifies as any other. A span
-that holds gives that citation the read text of the blocks it cites as `snippet`, never
-the provider's quote, which only has to match once folded. One that fails marks that
-citation unverified with the reason `the cited text is not in what this answer read`,
-and one that names no result of the request adds an unverified `[doc:]` citation; either
-leaves the answer `unsupported` unless another citation verified, as an unread citation
-does. A malformed citation, one of another type, or more than 64 in one model turn fail
-the answer with `model_failed`. Spans and their quoted text live only in the answer:
-they never reach the ledger, a log or a table.
+goes to the model as a search-result block with native citations enabled, its text split
+into blocks of about 300 to 2,000 characters that join back to it exactly, and the rest
+of the result follows as a text block with each sent document's text replaced by its
+index. A document whose citation would not parse back to its address and section keeps
+its text in that block. Each citation span the provider returns names a result of the
+request, a block range and the text it quotes. Loom checks the span against that result
+before the answer shows it: the address must be the result's, the range inside it, and
+the quoted text in those blocks once markup, runs of whitespace and case are folded
+away. The answer text carries no string of the provider's: where a span cites, Loom
+writes the result's own document citation, built from the read, which the receipt check
+verifies as any other. A span that holds gives that citation the read text of the blocks
+it cites as `snippet`, never the provider's quote, which only has to match once folded.
+One that fails marks that citation unverified with the reason
+`the cited text is not in what this answer read`, and one that names no result of the
+request adds an unverified `[doc:]` citation; either leaves the answer `unsupported`
+unless another citation verified, as an unread citation does. A malformed citation, one
+of another type, or more than 64 in one model turn fail the answer with `model_failed`.
+Spans and their quoted text live only in the answer: they never reach the ledger, a log
+or a table.
 
 History is never evidence. Text that only the caller's history holds is never a verified
 citation and never counted as support: the checks read this answer's own receipts, and
@@ -312,15 +312,15 @@ server accepted, never from the answer's text:
 - `coverage`: the union of the coverage blocks the answer's `memory.search`,
   `knowledge.search`, `search.query` and `insights.query` calls returned, in the summary
   view, or null when none returned one. A leg takes the entry that falls furthest short
-  of a whole read, with its reason, the hits summed and the longest time; a skip the request
-  narrowed falls short of nothing. The namespaces a leg names are those its reason
-  concerns, so only entries of the same state and reason join theirs. A source takes its
-  worst state, its earliest sync and its largest lag bound. A source name is unique only
-  in its namespace, so a block that reads several namespaces can list one name more than
-  once: the name keeps as many entries as the block that lists it most often, each
-  block's worst joined with the worst held. Withheld and trimmed counts take each
-  reason's largest count, never the sum, as two searches can withhold the same item. The
-  counts a block's summary view keeps in place of names, `sources_current`,
+  of a whole read, with its reason, the hits summed and the longest time; a skip the
+  request narrowed falls short of nothing. The namespaces a leg names are those its
+  reason concerns, so only entries of the same state and reason join theirs. A source
+  takes its worst state, its earliest sync and its largest lag bound. A source name is
+  unique only in its namespace, so a block that reads several namespaces can list one
+  name more than once: the name keeps as many entries as the block that lists it most
+  often, each block's worst joined with the worst held. Withheld and trimmed counts take
+  each reason's largest count, never the sum, as two searches can withhold the same
+  item. The counts a block's summary view keeps in place of names, `sources_current`,
   `sources_more`, `source_notes_more` and a leg's `namespaces_more`, take the largest
   count among the blocks, as the names are gone, so `sources_current` can overstate: a
   source one block counts as current and another lists as behind is both counted and
@@ -329,16 +329,16 @@ server accepted, never from the answer's text:
 
 The answer's ledger row, the op's and the chat route's alike, carries
 `out_searched_count`, `out_coverage_complete` and `out_coverage_legs`
-(`server/assistant/app/ledger_facts.py`); the last holds each leg as `leg=state[:reason]`,
-as a search's own row does. They are counts and states: no source name or filter
-reaches the ledger. A failed answer's row counts the searches it made before it failed.
-The same row carries `out_cache_read_tokens` and `out_cache_write_tokens`, the prompt
-tokens its model turns read from the provider's cache and wrote to it, both lifetimes
-summed ([Prompt caching](#prompt-caching)), and `out_catalogue_read`, `out_corpus_mode`
-and `out_planned_ops`, whether the answer read its catalogue, whether it ran in
-[corpus mode](#corpus-mode) and the ops of its host plan. The
-row of an answer that ended carries its completion's `out_cost_status` and `out_outcome`
-too. A mirrored answer's row is marked and keeps none of them
+(`server/assistant/app/ledger_facts.py`); the last holds each leg as
+`leg=state[:reason]`, as a search's own row does. They are counts and states: no source
+name or filter reaches the ledger. A failed answer's row counts the searches it made
+before it failed. The same row carries `out_cache_read_tokens` and
+`out_cache_write_tokens`, the prompt tokens its model turns read from the provider's
+cache and wrote to it, both lifetimes summed ([Prompt caching](#prompt-caching)), and
+`out_catalogue_read`, `out_corpus_mode` and `out_planned_ops`, whether the answer read
+its catalogue, whether it ran in [corpus mode](#corpus-mode) and the ops of its host
+plan. The row of an answer that ended carries its completion's `out_cost_status` and
+`out_outcome` too. A mirrored answer's row is marked and keeps none of them
 (`event_args.marked_request_args`).
 
 ### What an abstention lists
@@ -640,31 +640,31 @@ the answer's ledger row says `out_catalogue_read` `failed`, and the answer plans
 offered tools as described above, never with a wider reach.
 
 In corpus mode the plan reads the newest question alone, the item the dashboard's line
-names first and its page left out, 500 characters in all. It runs one `search.query` with
-`top_k` 5 and `bodies: "excerpt"`, adds `insights.catalog` for a count, a trend or a
-chart, and adds `help.search` (3 hits) for a question that names Loom or a `LOOM_`
-setting. A greeting or a thanks plans nothing. The answer is offered the same tools
-whatever it asks: `search.query` as `loom_search` and `knowledge.get` as `loom_fetch`,
-the analysis catalog and SQL tool, Loom's documentation, `memory.get` and
-`memory.history`, the namespace's inventory and worklist, which the instructions name,
-and the code tools. The plane searches, `knowledge.list` and `knowledge.grep` are left
-out: one search reads memory and documents ranked together. The tool list leads the
-prompt prefix the provider caches, so it never follows the question. Outside corpus mode
-an answer is offered every described tool but `search.query`. After the instructions,
-the system block tells a corpus answer to search an identifier as `contains` with
-`contains_whole: true` and never cite a hit whose only match is a longer identifier, to
-search the latest mention with `order: "recent"`, to read a document on with the `next`
-arguments while a read returns `complete: false`, and to cite only the hits and reads of
-this answer.
+names first and its page left out, 500 characters in all. It runs one `search.query`
+with `top_k` 5 and `bodies: "excerpt"`, adds `insights.catalog` for a count, a trend or
+a chart, and adds `help.search` (3 hits) for a question that names Loom or a `LOOM_`
+setting. A greeting, a thanks or a question with no word to search for (`?`), which
+`search.query` refuses, plans nothing. The answer is offered the same tools whatever it
+asks: `search.query` as `loom_search` and `knowledge.get` as `loom_fetch`, the analysis
+catalog and SQL tool, Loom's documentation, `memory.get` and `memory.history`, the
+namespace's inventory and worklist, which the instructions name, and the code tools. The
+plane searches, `knowledge.list` and `knowledge.grep` are left out: one search reads
+memory and documents ranked together. The tool list leads the prompt prefix the provider
+caches, so it never follows the question. Outside corpus mode an answer is offered every
+described tool but `search.query`. After the instructions, the system block tells a
+corpus answer to search an identifier as `contains` with `contains_whole: true` and
+never cite a hit whose only match is a longer identifier, to search the latest mention
+with `order: "recent"`, to read a document on with the `next` arguments while a read
+returns `complete: false`, and to cite only the hits and reads of this answer.
 
 `loom_search` offers `query`, `top_k`, `contains`, `contains_whole`, `match`, `order`,
 `since`, `until`, `date`, `tags`, `page`, `sources`, `kinds`, `sections`, `exclude`,
 `collapse_documents`, `bodies`, `literal` and `uri_prefix`. `loom_fetch` offers
-`source_uri`, `chars`, `lines` and `revision`, in both modes, so an answer outside corpus
-mode also reads a long document a page at a time and the revision a citation names. An
-option the read surface lists that the op does not take is not offered. The model is
-never offered a namespace, the reply budget, a live read, `fields` or `format` (the
-citation check reads results whole), or the link and facet options, and a call that
+`source_uri`, `chars`, `lines` and `revision`, in both modes, so an answer outside
+corpus mode also reads a long document a page at a time and the revision a citation
+names. An option the read surface lists that the op does not take is not offered. The
+model is never offered a namespace, the reply budget, a live read, `fields` or `format`
+(the citation check reads results whole), or the link and facet options, and a call that
 names one is refused as outside the tool's schema. `reply_chars` is the exception: a
 reply's `cut.next` names it, and the host replaces it. The host sends `loom_search` no
 namespace; the connection forces `namespace_scope: "this"` and `explain: false`, so the
@@ -673,11 +673,11 @@ search reads the connection's default namespace alone, which for an answer's tok
 and no served row. Its tracker section reads trackers beyond that namespace: those the
 token may read, up to `LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES` and at most 8. The
 answer's later turns are judged by the trackers the search read, or as text of no single
-namespace when the call named none, as on a later page
-([model endpoint posture](security.md#model-endpoint-posture)). Every call that takes
-`reply_chars` is sent the bound on one tool result less 512 characters, the most the MCP
-transport adds after it fits a reply (`ignored_args`, a request id, a degraded note), so
-a long document comes back cut within the bound with the call that reads on.
+namespace when the call named none, as on a later page ([model endpoint
+posture](security.md#model-endpoint-posture)). Every call that takes `reply_chars` is
+sent the bound on one tool result less 512 characters, the most the MCP transport adds
+after it fits a reply (`ignored_args`, a request id, a degraded note), so a long
+document comes back cut within the bound with the call that reads on.
 
 A `search.query` hit verifies a citation from its own section only: a memory citation
 from a `memory` hit with its key and version, a document citation from a `knowledge` hit

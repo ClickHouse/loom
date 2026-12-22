@@ -13,7 +13,6 @@ from typing import Any, Final
 
 from server.assistant.app.tools import Tools
 from server.assistant.domain import corpus
-from server.core.ch import query_tag
 from server.core.error_summary import error_summary
 from server.knowledge.api.models_catalog import CATALOG_NAMESPACES_MAX
 
@@ -46,21 +45,20 @@ async def read(tools: Tools, namespaces: Sequence[str]) -> CatalogueRead:
     decides corpus mode."""
     step = 1 + CATALOG_NAMESPACES_MAX
     replies: list[dict[str, Any]] = []
-    with query_tag("assistant.catalogue.read"):
-        try:
-            for start in range(0, len(namespaces), step):
-                chunk = namespaces[start : start + step]
-                body = {
-                    "org": tools.org,
-                    "namespace": chunk[0],
-                    "namespaces": list(chunk[1:]),
-                    "include_items": False,
-                    "fields": list(_FIELDS),
-                }
-                replies.append(await tools.read_op("knowledge.catalog", body, max_bytes=_MAX_BYTES))
-        except Exception as e:  # noqa: BLE001 — an unread catalogue runs the plan outside corpus mode, never a wider one
-            log.info("assistant catalogue unread: %s", error_summary(e))
-            return CatalogueRead((), more=False, failed=True)
+    try:
+        for start in range(0, len(namespaces), step):
+            chunk = namespaces[start : start + step]
+            body = {
+                "org": tools.org,
+                "namespace": chunk[0],
+                "namespaces": list(chunk[1:]),
+                "include_items": False,
+                "fields": list(_FIELDS),
+            }
+            replies.append(await tools.read_op("knowledge.catalog", body, max_bytes=_MAX_BYTES))
+    except Exception as e:  # noqa: BLE001 — an unread catalogue runs the plan outside corpus mode, never a wider one
+        log.info("assistant catalogue unread: %s", error_summary(e))
+        return CatalogueRead((), more=False, failed=True)
     cards = tuple(
         card
         for reply in replies
@@ -74,13 +72,9 @@ async def read(tools: Tools, namespaces: Sequence[str]) -> CatalogueRead:
 
 def corpus_of(catalogue: CatalogueRead) -> bool:
     """Whether the answer runs in corpus mode: its catalogue was read and holds a source
-    card or a repository document set's."""
-    if catalogue.failed:
-        return False
-    types = [card.get("type") for card in catalogue.cards]
-    return corpus.is_corpus(
-        sources=types.count("source"),
-        repository_document_sets=types.count("repository_set"),
+    card or a repository document set's (`corpus.CORPUS_CARDS`)."""
+    return not catalogue.failed and any(
+        card.get("type") in corpus.CORPUS_CARDS for card in catalogue.cards
     )
 
 
