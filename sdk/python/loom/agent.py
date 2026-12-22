@@ -33,6 +33,7 @@ from loom.conversations import ConversationsClient
 from loom.cost import CostClient
 from loom.credentials import StoredLogin
 from loom.decision import DecisionClient
+from loom.delegation import DelegationClient
 from loom.deployment import DeploymentClient
 from loom.erasure import ErasureClient
 from loom.facts import FactsClient
@@ -219,6 +220,9 @@ class Agent:
         self.code: CodeClient = CodeClient(self)
         self.tracker: TrackerClient = TrackerClient(self)
         self.context: ContextClient = ContextClient(self)
+        # Tokens that read as a person who approved this bot: a.delegation.token_for.
+        # A bot on several replicas replaces it once with its own shared GrantStore.
+        self.delegation: DelegationClient = DelegationClient(self)
 
     @property
     def ambient_run_id(self) -> str:

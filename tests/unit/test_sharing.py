@@ -993,6 +993,62 @@ def test_a_write_of_the_same_text_keeps_its_author_and_new_text_takes_the_writer
     assert _author_for(None, "plan", alice) == alice
 
 
+def test_an_unguarded_write_of_the_same_text_keeps_the_author_and_takes_the_writes_time() -> None:
+    """A write by another user that sends the text a live document holds, with no
+    `expected_revision` and no link field, stores the text again: the row it builds
+    keeps the document's author columns and takes the write's time as `ingested_at`.
+    The `stored-again` head of
+    `test_the_replays_read_takes_the_owed_held_heads_its_erasure_covered`
+    (`tests/integration/test_restore_reconcile.py`) holds the times this row leaves."""
+    from types import SimpleNamespace
+
+    from server.knowledge.api.models_knowledge import KnowledgeAddInput
+    from server.knowledge.app import writes
+    from server.knowledge.store.documents import DocumentRow
+
+    written, stored_again = datetime(2026, 1, 1), datetime(2026, 2, 1)
+    bobs = DocumentRow(
+        org=ORG,
+        namespace="col-hr",
+        source_uri="doc/1",
+        doc_id="d",
+        content="plan",
+        version=1,
+        ingested_at=written,
+        agent="-",
+        user_id="bob",
+        actor="user:bob",
+        source_class="asserted",
+    )
+    alice = {
+        "agent": "-",
+        "user_id": "alice",
+        "session_id": "-",
+        "actor": "user:alice",
+        "source_class": "asserted",
+    }
+    body = KnowledgeAddInput(org=ORG, namespace="col-hr", source_uri="doc/1", content="plan")
+    assert writes.settle_text(body, bobs, alice) is None  # the write goes on
+    row, _ = writes._version_rows(
+        ORG,
+        "col-hr",
+        body,
+        writes._Embedded([], []),
+        prior=bobs,
+        plan=writes._plan(bobs, body, alice),
+        version=2,
+        original=("", 0, "", ""),
+        embedder=SimpleNamespace(model_name="fake", dim=3),  # type: ignore[arg-type]
+        now=stored_again,
+    )
+    stored = dict(row)
+    assert {c: stored[c] for c in writes._AUTHOR_COLUMNS} == {
+        c: getattr(bobs, c) for c in writes._AUTHOR_COLUMNS
+    }
+    assert stored["user_id"] == "bob" and stored["content"] == bobs.content
+    assert stored["ingested_at"] == stored_again != bobs.ingested_at
+
+
 @pytest.mark.parametrize("op_name", ["collection.list", "collection.create"])
 def test_a_scoped_token_may_list_and_create_collections(op_name: str) -> None:
     """Neither op names a namespace to gate; a scoped token is admitted on its

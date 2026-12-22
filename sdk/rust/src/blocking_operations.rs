@@ -1923,6 +1923,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeIngestCancelOutput>, crate::CallFailure> {
         self.call("knowledge.ingest_cancel", &request, options)
     }
+    /// Call `knowledge.ingest_retry`.
+    pub fn knowledge_ingest_retry(
+        &self,
+        request: crate::KnowledgeIngestRetryInput,
+    ) -> Result<crate::KnowledgeIngestRetryOutput, crate::Error> {
+        self.knowledge_ingest_retry_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.ingest_retry` with per-request options and metadata.
+    pub fn knowledge_ingest_retry_with_options(
+        &self,
+        request: crate::KnowledgeIngestRetryInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeIngestRetryOutput>, crate::CallFailure> {
+        self.call("knowledge.ingest_retry", &request, options)
+    }
     /// Call `knowledge.formats`.
     pub fn knowledge_formats(
         &self,
@@ -6155,6 +6172,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::OrgDomainRemoveOutput>, crate::CallFailure> {
         self.call("org.domain.remove", &request, options)
     }
+    /// Call `credentials.list`.
+    pub fn credentials_list(
+        &self,
+        request: crate::CredentialsListInput,
+    ) -> Result<crate::CredentialsListOutput, crate::Error> {
+        self.credentials_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `credentials.list` with per-request options and metadata.
+    pub fn credentials_list_with_options(
+        &self,
+        request: crate::CredentialsListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CredentialsListOutput>, crate::CallFailure> {
+        self.call("credentials.list", &request, options)
+    }
     /// Call `person.alias_add`.
     pub fn person_alias_add(
         &self,
@@ -6239,6 +6273,40 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::DelegationGrantOutput>, crate::CallFailure> {
         self.call("delegation.grant", &request, options)
+    }
+    /// Call `delegation.list`.
+    pub fn delegation_list(
+        &self,
+        request: crate::DelegationListInput,
+    ) -> Result<crate::DelegationListOutput, crate::Error> {
+        self.delegation_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `delegation.list` with per-request options and metadata.
+    pub fn delegation_list_with_options(
+        &self,
+        request: crate::DelegationListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::DelegationListOutput>, crate::CallFailure> {
+        self.call("delegation.list", &request, options)
+    }
+    /// Call `delegation.revoke`.
+    pub fn delegation_revoke(
+        &self,
+        request: crate::DelegationRevokeInput,
+    ) -> Result<crate::DelegationRevokeOutput, crate::Error> {
+        self.delegation_revoke_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `delegation.revoke` with per-request options and metadata.
+    pub fn delegation_revoke_with_options(
+        &self,
+        request: crate::DelegationRevokeInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::DelegationRevokeOutput>, crate::CallFailure> {
+        self.call("delegation.revoke", &request, options)
     }
     /// Call `facts.list`.
     pub fn facts_list(

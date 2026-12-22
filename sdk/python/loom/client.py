@@ -1193,6 +1193,25 @@ class CostOps:
         )
 
 
+class CredentialsOps:
+    """The `credentials.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def list(
+        self, body: _ops.CredentialsListBody | None = None, /, **options: Any
+    ) -> _ops.CredentialsListOutput:
+        """`credentials.list`."""
+        return cast(
+            "_ops.CredentialsListOutput",
+            await self._agent.call("credentials.list", body, **options),
+        )
+
+
 class CuratorOps:
     """The `curator.*` operations."""
 
@@ -1307,6 +1326,23 @@ class DelegationOps:
         return cast(
             "_ops.DelegationGrantOutput",
             await self._agent.call("delegation.grant", body, **options),
+        )
+
+    async def list(
+        self, body: _ops.DelegationListBody | None = None, /, **options: Any
+    ) -> _ops.DelegationListOutput:
+        """`delegation.list`."""
+        return cast(
+            "_ops.DelegationListOutput", await self._agent.call("delegation.list", body, **options)
+        )
+
+    async def revoke(
+        self, body: _ops.DelegationRevokeBody | None = None, /, **options: Any
+    ) -> _ops.DelegationRevokeOutput:
+        """`delegation.revoke`."""
+        return cast(
+            "_ops.DelegationRevokeOutput",
+            await self._agent.call("delegation.revoke", body, **options),
         )
 
 
@@ -2048,6 +2084,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeIngestCancelOutput",
             await self._agent.call("knowledge.ingest_cancel", body, **options),
+        )
+
+    async def ingest_retry(
+        self, body: _ops.KnowledgeIngestRetryBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeIngestRetryOutput:
+        """`knowledge.ingest_retry`."""
+        return cast(
+            "_ops.KnowledgeIngestRetryOutput",
+            await self._agent.call("knowledge.ingest_retry", body, **options),
         )
 
     async def ingest_status(
@@ -5391,6 +5436,7 @@ _GROUPS: dict[str, Any] = {
     "context": ContextOps,
     "conversation": ConversationOps,
     "cost": CostOps,
+    "credentials": CredentialsOps,
     "curator": CuratorOps,
     "decision": DecisionOps,
     "delegation": DelegationOps,
@@ -5453,6 +5499,7 @@ class OpsClient:
     context: ContextOps
     conversation: ConversationOps
     cost: CostOps
+    credentials: CredentialsOps
     curator: CuratorOps
     decision: DecisionOps
     delegation: DelegationOps

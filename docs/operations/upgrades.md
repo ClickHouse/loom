@@ -490,6 +490,27 @@ No migration runs. During the rollout a replica of the previous build serves the
 mirrored passages as before and names `include_per_item` in `ignored_args`. A rollback
 leaves nothing behind.
 
+## Rows derived from a decision a provider's terms remove
+
+From this release, when a document is removed because a provider's terms ended its text
+(`rolling_expired`), the decision cascade purges the rows derived from each decision mined
+from it before the decision itself: the rows of any writer at a key declared
+`derived_from` the decision since it was mined, written since then, the promoted row at
+the key included ([terms causes](../architecture/decision-lineage.md#terms-causes)). Each
+leaves every read first, is then purged with every version and copy, and cannot be
+restored. Each writes a `decision.cascade` audit subject with reason
+`derived_from:rolling_expired` and counts as `derived_deleted` in
+`loom.decision.cascade`. Every other removal cause purges the extractor's decisions only,
+as before.
+
+No migration runs and no setting gates the step: a replica of the release runs it from
+its first pass. During the rollout a replica of the previous build purges such a decision
+alone, and no later pass looks for the rows derived from a decision purged that way. A
+rollback leaves the purged rows deleted; a decision a pass left waiting for its derived
+rows is then purged alone by the previous build. A derived row a pass took out of reads
+but had not purged yet stays out of reads, and its history stays until an erasure or the
+retention window removes it.
+
 ## Outbound host enforcement
 
 Migration 274 marks the first release whose every outbound client checks the
@@ -593,12 +614,9 @@ old replica stops, wait until `code.repos` lists no branch with
 readers as soon as it is decided, without being listed `from_upgrade` first. Then review
 the `from_upgrade` list. For a branch that must keep its own readers:
 
-- added from the Repositories page, give it a join rule stricter than its trunk's, or
-  another classification, with `code.repo.set_access`; it keeps its index and lists
-  `inheritance_blocked_by: join_policy` or `classification`. Removing the branch and
-  adding it again with `code.repo.add_branch` and `inherits_trunk_access: false` also
-  works, but `code.repo.remove` retires the namespace and erases its links, sources and
-  memories, and `code.repo.add_branch` needs a platform admin;
+- added from the Repositories page, turn its Inherit trunk access switch off
+  (`code.repo.set_access` with `inherits_trunk_access: false`). An older replica refuses
+  that call; repeat it until a replica of this release answers;
 - configured in `LOOM_CODE_REPOS_JSON`, set `"inherits_trunk_access": false` on its
   entry before the upgrade. An entry on a branch other than `master` or `main` that is its
   repository's trunk takes `"trunk": true`, and so does one of a repository's entries on
@@ -608,6 +626,11 @@ A value other than true or false for either key skips the entry, logged and coun
 `loom.code.repos_config_errors`. A rollback to a build without migration 339 stops
 inheritance at each process's next registry read; the column and the decided values stay
 for the next upgrade.
+
+Change a repository's access only once every replica runs this release. A trunk change an
+older replica serves changes the trunk alone and leaves its branches as they were; the
+Repositories page then says the branches were not changed, and the change is repeated
+once the rollout completes.
 
 ## Tracker bindings per org
 
@@ -757,6 +780,38 @@ Two changes to the same flow in that release need no notice, and are listed here
 A client that builds the `speaker` request itself, and the SDK and CLI of an earlier release, send
 the old form, which that release refuses; the SDK's `speaker_request_from_preview`, the CLI and the
 dashboard of that release send the new one.
+
+## Sync concurrency
+
+Document source sync turns run side by side on every workers pod, and the document bound
+is a turn's own:
+
+- Under the Postgres authority every workers pod runs the `knowledge_source_sync` worker,
+  whether or not it leads; under ClickHouse-only the leader alone runs it. Each runs up to
+  `knowledge_source_sync_concurrency` turns at once (4 by default, 1 to 64), the sources
+  with a sync request first. A source never runs two turns at once: a turn takes its
+  source's lease without waiting, and a pod leaves a source that another pod's pass
+  turned within half the sync interval. A leader of the previous release runs its own
+  pass beside the new pods during the rollout and takes the same leases
+  ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules)).
+- The Slack token lanes are gone. A Slack source's turns share
+  `knowledge_source_sync_concurrency` with every other kind, and the upstream budget
+  paces each token. A deployment whose Slack sources turned in up to 16 lanes side by side
+  now runs 4 turns at once on each workers pod;
+  `loom settings set knowledge_source_sync_concurrency 16` restores 16 on each, and 16
+  divided by the number of workers pods gives the earlier total.
+- `knowledge_source_sync_documents_per_turn` (500 by default) replaces
+  `knowledge_source_sync_documents_per_pass` (40 by default). It bounds each turn's own
+  fetches, writes and retirements, where the old setting bounded the whole pass; the
+  pass's retirement of removed sources and its decision mining share one more budget of
+  that size, and the sync requests' turns of a process share one per sync interval. A
+  value under the old name, stored with `loom settings set` or given in the environment
+  or the settings file, is ignored, and each process logs it once. The previous release
+  reads only the old name: a deployment that changed the bound gives both names in its
+  environment or settings file until every replica runs this release, then removes the
+  old one.
+- A turn writes its listed items newest first, so a backfill's newest documents are
+  searchable first and an item edited during it is stored at its new revision.
 
 ## Upgrade procedure
 
@@ -2067,10 +2122,13 @@ build has exited, the send bound (80 s by default) has passed since the last one
 and the check above finds no insert into either table: that build's erasure has no step
 for either table
 ([knowledge gaps](../architecture/knowledge-gaps.md#rolling-upgrades), rule 48).
-Before rolling back to a build without read receipts, turn `read_receipts_enabled` off
-for the deployment (`loom settings set read_receipts_enabled false`, which every replica
-applies within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and which wins over a replica's
-environment) and run
+Before rolling back to a build without read receipts, turn `read_receipts_enabled` and
+`audit_reads_required` off for the deployment (`loom settings set read_receipts_enabled
+false` and `loom settings set audit_reads_required off`, which every replica applies
+within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and which win over a replica's
+environment: a read `audit_reads_required` covers commits its receipts whatever
+`read_receipts_enabled` says, and is refused once a replica of the older build is live)
+and run
 `TRUNCATE TABLE <LOOM_CH_DATABASE>.read_receipts SETTINGS max_table_size_to_drop = 0`
 (`loom.read_receipts` by default; without the setting ClickHouse refuses to truncate a
 table above its `max_table_size_to_drop`, 50 GB by default) and the same for
@@ -2081,7 +2139,8 @@ older build's erasure has no step for the tables, or none for the private one an
 person and audience columns
 ([read receipts](../architecture/read-receipts.md#rolling-upgrades), rules 75 and 478).
 Once the newer build serves alone again, `loom settings reset read_receipts_enabled` turns
-receipts back on.
+receipts back on, and `audit_reads_required` is set back to the value it had
+(`loom settings history audit_reads_required`).
 Before rolling back to a build without knowledge reports, delete the rows of
 `loom.knowledge_reports`
 (`TRUNCATE TABLE <LOOM_CH_DATABASE>.knowledge_reports SETTINGS max_table_size_to_drop = 0`),

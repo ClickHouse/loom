@@ -104,6 +104,12 @@ OUTBOUND_HOSTS_ALLOWLIST_SETTING = "outbound_hosts_allowlist"
 # above what an older build reads waits for the fleet (`server.insights.app.setting_gates`).
 KEEP_OUT_MAX_SETTING = "erasure_keep_out_max_entries"
 
+# Which reads commit their receipts before the reply: a value other than "off" waits for the
+# fleet (`server.insights.app.setting_gates`), and Deployment settings, `loom settings set`
+# and `loom doctor` warn of it on a two-replica ClickHouse
+# (`server.insights.app.setting_notices`).
+AUDIT_READS_REQUIRED_SETTING = "audit_reads_required"
+
 # The cap on a mirrored source's permission bound, which the refusal of a larger bound and
 # `loom doctor`'s count of the sources read at the cap name.
 PERMISSION_LAG_CAP_SETTING = "knowledge_source_permission_lag_max_seconds"
@@ -532,6 +538,7 @@ def log_unknown_env_keys() -> None:
 
 __all__ = [
     "ALIAS_MAX_SETTING",
+    "AUDIT_READS_REQUIRED_SETTING",
     "BUILTIN_COHERE",
     "BUILTIN_LOCAL",
     "COPY_MAX_AGE_SETTING",

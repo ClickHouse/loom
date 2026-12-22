@@ -845,6 +845,17 @@ def _record_schemas(ch: Any, unfinished: Unfinished) -> Step:
     return record_schemas_boot.mode_step(ch, org_deletions.past_batches)
 
 
+def _legal_holds(ch: Any, unfinished: Unfinished) -> Step:
+    """The step ignores `unfinished`: a namespace erasure's `legal_holds.release_erased`
+    writes a hold's ClickHouse row and then its record, and the record keeps the newer
+    version whichever of the two writes first. It leaves out the orgs whose deletion has
+    passed its Postgres batches."""
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import legal_holds_boot
+
+    return legal_holds_boot.mode_step(ch, org_deletions.past_batches)
+
+
 def _shared_copy(ch: Any, unfinished: Unfinished) -> Step:
     from server.erasure.store import scope_reads
     from server.memory.app import shared_boot
@@ -1073,6 +1084,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "heads_copied:knowledge_source_exclusions": _knowledge_source_exclusions,
     # Each record schema name's newest row with its fields; the ClickHouse rows stay.
     "heads_copied:record_schemas": _record_schemas,
+    # Each legal hold's newest row, recorded; the ClickHouse rows stay and serve every read.
+    "heads_copied:legal_holds": _legal_holds,
     # The active keyed records, then their field rows: the field rows' copy keeps those of
     # a record a head holds. The ClickHouse rows stay, the projection the heads publish to.
     "heads_copied:records": _records,
@@ -1725,8 +1738,9 @@ def start_mirror_loops() -> list[asyncio.Task[None]]:
 
 
 def start_sharded_workers() -> bool:
-    """On a workers pod that does not lead (`leader.runs_shards`), start the code passes
-    over the entries it owns and return True; False elsewhere."""
+    """On a workers pod that does not lead (`leader.runs_shards`), start the sharded
+    workers (the code passes over the entries it owns and the source sync) and return
+    True; False elsewhere."""
     from server.workers import leader as _leader
     from server.workers.supervisor import get_supervisor
 
@@ -1761,7 +1775,8 @@ def start_lease_loop(lease: Any, supervisor: Any, ch: Any) -> asyncio.Task[None]
     async def _on_lost() -> None:
         drain_s = _leader.drain_timeout_s()
         if _leader.runs_shards():
-            # A workers pod (in-process workers) keeps the code passes over its own entries.
+            # A workers pod (in-process workers) keeps the sharded workers: the code passes
+            # over its own entries and the source sync.
             await supervisor.stop_all(drain_timeout_s=drain_s, keep_sharded=True)
         else:
             await supervisor.stop_all(drain_timeout_s=drain_s)

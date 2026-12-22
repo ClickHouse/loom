@@ -274,7 +274,9 @@ be reversed within the grace window when no refusal exists. Explicit deletion al
 permanent refusal; its historical rows remain until physical erasure.
 
 **Toolset** — the MCP listing a client asks for (`core`, `coding`, `atomic`, `tasks`,
-`tracker`, `readonly`, `all`); it changes what is listed, not what the token may call.
+`tracker`, `readonly`, `context`, `all`); it changes what is listed, not what the token
+may call. On `readonly` and `context`, `loom_op` routes reads only, and `context` refuses a
+write called by its tool name too.
 
 **Tracker** — the plane that reads an issue tracker's records (issues, PRs, CI runs)
 from a configured source for duplicate checks, bisect and test history.

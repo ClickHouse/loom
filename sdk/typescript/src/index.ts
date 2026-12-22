@@ -38,11 +38,14 @@ export type {
 export { LoomClient, readEnv } from "./client.js";
 export type { CredentialOptions, LoginOptions, WhoAmI } from "./credentials.js";
 export { accessToken, defaultProfile, login, logout, StoredLogin, sameServer, whoami } from "./credentials.js";
+export type { DelegationOptions, GrantStore, TokenForOptions } from "./delegation.js";
+export { DelegatedToken, Delegation, MemoryGrantStore } from "./delegation.js";
 export type { ErrorCategory, LoomErrorDetail, LoomErrorOptions } from "./errors.js";
 export {
   AnswerAlreadyStarted,
   AuthError,
   BackendUnavailable,
+  DelegationRequired,
   errorFromResponse,
   IdempotentConflict,
   IdempotentInProgress,

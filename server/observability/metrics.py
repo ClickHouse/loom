@@ -105,6 +105,7 @@ _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
 _source_qualification: Any = None
 _source_clock_lag: Any = None
+_mode_advice: Any = None
 _source_fields_dropped: Any = None
 _source_redactions: Any = None
 _source_profile_refused: Any = None
@@ -163,6 +164,7 @@ _live_handle_refusals: Any = None
 _live_registrations_unsafe: Any = None
 _live_owner_notices: Any = None
 _live_verifies: Any = None
+_fetch_fresh: Any = None
 _live_cancels: Any = None
 _upstream_draws: Any = None
 _upstream_throttles: Any = None
@@ -269,6 +271,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_task_instruments(meter)
         _init_read_batch_instruments(meter)
         _init_rerank_instruments(meter)
+        _init_read_receipt_instruments(meter)
         _init_live_instruments(meter)
         _init_upstream_budget_instruments(meter)
         from server.observability import pg_pipeline
@@ -598,8 +601,10 @@ def _init_access_instruments(meter: Any) -> None:
 
 
 def _init_catalog_instruments(meter: Any) -> None:
-    """The instruments of the source card lint, the catalogue's reads and its clocks."""
+    """The instruments of the source card lint, the catalogue's reads, its clocks and its
+    mode advice."""
     global _catalog_lint_findings, _catalog_requests, _source_clock_lag, _source_qualification
+    global _mode_advice
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
@@ -623,6 +628,11 @@ def _init_catalog_instruments(meter: Any) -> None:
         "by clock (content, deletion)",
         unit="s",
         explicit_bucket_boundaries_advisory=_CLOCK_LAG_BOUNDS,
+    )
+    _mode_advice = meter.create_counter(
+        name="loom.mode_advice",
+        description="Moves of the catalogue's mode advice, by event (issued, applied or dismissed)",
+        unit="1",
     )
 
 
@@ -1068,8 +1078,9 @@ def _init_auth_instruments(meter: Any) -> None:
         name="loom.auth.delegation",
         description=(
             "Steps of delegation, by outcome: link_issued (a bot got a consent link),"
-            " approved, denied, hint_mismatch (the link was opened by another account than"
-            " the one it was made for), issued (a code redemption or an exchange minted a"
+            " approved, renewed (a renewal link extended a consent), denied, hint_mismatch"
+            " (the link was opened by another account than the one it was made for),"
+            " issued (a code redemption or an exchange minted a"
             " token), refused (the consent, code or grant does not hold), inactive"
             " (delegation off, or the bot or the person not active) or unavailable (what"
             " decides it could not be read)"
@@ -1192,7 +1203,7 @@ def _init_live_instruments(meter: Any) -> None:
     work, such as a connected source's search, is not counted (`public_only`)."""
     global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
     global _live_check_failures, _live_registrations_unsafe, _live_owner_notices
-    global _live_verifies, _live_cancels, _live_handle_refusals
+    global _live_verifies, _live_cancels, _live_handle_refusals, _fetch_fresh
     _live_legs = meter.create_counter(
         name="loom.live.legs",
         description="Live legs the broker ran, by kind, final state and reason",
@@ -1239,7 +1250,8 @@ def _init_live_instruments(meter: Any) -> None:
     )
     _live_owner_notices = meter.create_counter(
         name="loom.live.owner_notices",
-        description="Notices to a live source's owners, by kind: a source its checklist refused",
+        description="Notices to a live source's owners, by kind: a source its checklist refused "
+        "(refused), or operations whose golden-parameter probe turned failing (probe_failing)",
         unit="1",
     )
     # Every `fresh.verify` outside private work. A rising share of `unavailable` or
@@ -1250,6 +1262,17 @@ def _init_live_instruments(meter: Any) -> None:
         description=(
             "Fresh reads of one cited item, by its source kind and outcome: the item's state"
             " upstream, or why none was read"
+        ),
+        unit="1",
+    )
+    # Each document a knowledge.get with `fresh` served, by what its source said now.
+    # Beside `loom.live.verifies`, which counts the reads, it says how often an agent's
+    # stored copy had changed, and counts the documents no read was made for.
+    _fetch_fresh = meter.create_counter(
+        name="loom.fetch.fresh_total",
+        description=(
+            "Documents a knowledge.get with fresh served, by outcome: changed or unchanged,"
+            " the state of one no longer present upstream, or why the source was not read"
         ),
         unit="1",
     )
@@ -1517,8 +1540,8 @@ def record_agent_provisioned(*, outcome: str) -> None:
 
 @public_only
 def record_delegation(*, outcome: str) -> None:
-    """One tick of `loom.auth.delegation`; `outcome` is link_issued, approved, denied,
-    hint_mismatch, issued, refused, inactive or unavailable. Never raises."""
+    """One tick of `loom.auth.delegation`; `outcome` is link_issued, approved, renewed,
+    denied, hint_mismatch, issued, refused, inactive or unavailable. Never raises."""
     if _delegation is None:
         return
     try:
@@ -2253,6 +2276,20 @@ def record_live_verify(*, kind: str, outcome: str) -> None:
         pass
 
 
+@public_only
+def record_fetch_fresh(*, outcome: str) -> None:
+    """One tick of `loom.fetch.fresh_total` for a document a `knowledge.get` with `fresh`
+    served: `changed` or `unchanged` against its copy while present upstream, else its
+    state (`gone`, `moved`, `no_access`, `unknown`), or a `FreshUnavailableReason`. A
+    mirrored copy is private work, and is not counted. Never raises."""
+    if _fetch_fresh is None:
+        return
+    try:
+        _fetch_fresh.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_live_handle_refusal(*, reason: str) -> None:
     """One tick of `loom.live.handle_refusals`: `org_bytes` or `fleet`. Never raises."""
     if _live_handle_refusals is None:
@@ -2517,6 +2554,19 @@ def record_source_qualification(stage: str, word: str, outcome: str) -> None:
             _source_qualification.add(
                 1, attributes={"stage": stage, "kind": word, "outcome": outcome}
             )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_mode_advice(event: str, n: int = 1) -> None:
+    """Add `n` moves of the catalogue's mode advice. `event`: issued (a daily run gave a
+    move the last one did not), applied (an admin set the move's rung) or dismissed (a
+    move left the advice otherwise). No org, source or rung; a move whose advice was
+    written inside a private scope is not counted. Never raises."""
+    try:
+        if _mode_advice is not None and n > 0:
+            _mode_advice.add(n, attributes={"event": event})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3086,6 +3136,59 @@ def record_rerank(endpoint: str, *, called: bool, skipped: str | None, ms: int) 
             _rerank_duration.record(ms, attributes={"endpoint": endpoint})
         if skipped is not None:
             _rerank_skips.add(1, attributes={"endpoint": endpoint, "reason": skipped})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+_receipt_commit_wait: Any = None
+_receipt_commit_refused: Any = None
+# The receipt tables, so the refusal counter starts each one's series at zero when it is
+# created after them.
+_receipt_tables: set[str] = set()
+
+
+def _init_read_receipt_instruments(meter: Any) -> None:
+    """The receipts a read commits before its reply under `audit_reads_required`, by
+    table: how long each commit waited, and the reads refused because theirs were not
+    committed."""
+    global _receipt_commit_wait, _receipt_commit_refused
+    _receipt_commit_wait = meter.create_histogram(
+        name="loom.read_receipts.commit_wait",
+        description="Wait of a read's receipt commit before its reply, by table",
+        unit="ms",
+    )
+    _receipt_commit_refused = meter.create_counter(
+        name="loom.read_receipts.commit_refused",
+        description="Reads refused because their receipts could not be committed, by table",
+        unit="1",
+    )
+    # A zero per table, so the first refusal after a start moves increase().
+    for table in sorted(_receipt_tables):
+        _receipt_commit_refused.add(0, attributes={"table": table})
+
+
+def start_receipt_commit_series(*tables: str) -> None:
+    """Start each of `tables`' series of the refusal counter at zero, now or when the
+    counter is created, so the first refusal after a start moves increase()."""
+    _receipt_tables.update(tables)
+    if _receipt_commit_refused is not None:
+        try:
+            for table in tables:
+                _receipt_commit_refused.add(0, attributes={"table": table})
+        except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+            pass
+
+
+# Not `public_only`: a wait and a count by table say nothing of what was read, and a
+# private read's refusal is part of the outage the alert reports.
+def record_receipt_commit(table: str, wait_ms: float | None, *, refused: bool) -> None:
+    """Record one commit of a read's receipts into `table`: its wait when an insert ran
+    (`wait_ms`), and a refusal when the read was refused. Never raises."""
+    try:
+        if wait_ms is not None and _receipt_commit_wait is not None:
+            _receipt_commit_wait.record(wait_ms, attributes={"table": table})
+        if refused and _receipt_commit_refused is not None:
+            _receipt_commit_refused.add(1, attributes={"table": table})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

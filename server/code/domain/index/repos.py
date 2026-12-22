@@ -611,6 +611,9 @@ class EntryIndex:
     # `several_trunks` (`_repository_trunk` found more than one, so it has none) or
     # `newer_trunk` (`registered_before`).
     kept_own: Mapping[tuple[str, str], Blocked]
+    # Each repository's trunk (`_repository_trunk`), with branches or none: another entry
+    # on `master` or `main` is neither its trunk nor a branch of it.
+    trunks: frozenset[tuple[str, str]]
 
 
 # The last index built, with what it was built from (`entry_index`).
@@ -649,8 +652,11 @@ def _indexed(entries: Sequence[RepoConfig]) -> EntryIndex:
     pairs: dict[tuple[str, str], tuple[RepoConfig, RepoConfig | None]] = {}
     branches: dict[tuple[str, str], list[RepoConfig]] = {}
     kept_own: dict[tuple[str, str], Blocked] = {}
+    trunks: set[tuple[str, str]] = set()
     for members in repositories.values():
         trunk, several = _repository_trunk(members)
+        if trunk is not None:
+            trunks.add((trunk.org, trunk.namespace))
         for c in members:
             key = (c.org, c.namespace)
             of = None if trunk is None or is_trunk(c) else trunk
@@ -662,7 +668,9 @@ def _indexed(entries: Sequence[RepoConfig]) -> EntryIndex:
             pairs.setdefault(key, (c, of))
             if of is not None:
                 branches.setdefault((of.org, of.namespace), []).append(c)
-    return EntryIndex(pairs, {key: tuple(found) for key, found in branches.items()}, kept_own)
+    return EntryIndex(
+        pairs, {key: tuple(found) for key, found in branches.items()}, kept_own, frozenset(trunks)
+    )
 
 
 def _repository_trunk(members: Sequence[RepoConfig]) -> tuple[RepoConfig | None, bool]:
@@ -716,6 +724,23 @@ def repository_trunk(cfg: RepoConfig, entries: Iterable[RepoConfig]) -> RepoConf
     )[0]
 
 
+def under_access(entry: RepoConfig, access: RepoConfig) -> RepoConfig:
+    """Operator entry `entry` under its maintainer's access row: the row's classification
+    and join rule win, and the entry keeps every other field, its token included."""
+    restricted = access.classification == "restricted"
+    return replace(
+        entry,
+        classification=access.classification,
+        public=access.public and not restricted,
+        org_readable=entry.org_readable and not restricted,
+        access_source="registry",
+        # A maintainer's decided value wins; an undecided row leaves the entry's own.
+        inherits_trunk_access=entry.inherits_trunk_access
+        if access.inherits_trunk_access is None
+        else access.inherits_trunk_access,
+    )
+
+
 def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
     """The operator's entries first, then the registry's. An entry whose namespace a
     member added from the page, even one removed since, is skipped: that member's
@@ -752,23 +777,7 @@ def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
         if unread:
             c = dataclasses.replace(c, org_readable=False)
         access = rows.get((c.org, c.namespace))
-        if access is None:
-            out.append(c)
-            continue
-        restricted = access.classification == "restricted"
-        out.append(
-            dataclasses.replace(
-                c,
-                classification=access.classification,
-                public=access.public and not restricted,
-                org_readable=c.org_readable and not restricted,
-                access_source="registry",
-                # A maintainer's decided value wins; an undecided row leaves the entry's own.
-                inherits_trunk_access=c.inherits_trunk_access
-                if access.inherits_trunk_access is None
-                else access.inherits_trunk_access,
-            )
-        )
+        out.append(c if access is None else under_access(c, access))
     seen = {(c.org, c.namespace) for c in out}
     extra = [c for c in entries if (c.org, c.namespace) not in seen and c.row_kind != "access"]
     return out + extra

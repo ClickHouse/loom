@@ -168,7 +168,10 @@
           "namespace",
           "answer_chars",
           "turn_key",
-          "read_timeout_s"
+          "read_timeout_s",
+          "request_id",
+          "on_behalf_of",
+          "extra_headers"
         ],
         "stream": [
           "question",
@@ -176,7 +179,11 @@
           "namespace",
           "answer_chars",
           "turn_key",
-          "read_timeout_s"
+          "read_timeout_s",
+          "request_id",
+          "on_behalf_of",
+          "extra_headers",
+          "progress"
         ]
       }
     },
@@ -830,6 +837,15 @@
             ]
           }
         },
+        "credentials": {
+          "class": "CredentialsOps",
+          "methods": {
+            "list": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "curator": {
           "class": "CuratorOps",
           "methods": {
@@ -880,6 +896,14 @@
               "options"
             ],
             "grant": [
+              "body",
+              "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ],
+            "revoke": [
               "body",
               "options"
             ]
@@ -1236,6 +1260,10 @@
               "options"
             ],
             "ingest_cancel": [
+              "body",
+              "options"
+            ],
+            "ingest_retry": [
               "body",
               "options"
             ],
@@ -3376,6 +3404,20 @@
         ]
       }
     },
+    "delegation": {
+      "class": "DelegationClient",
+      "methods": {
+        "redeem": [
+          "code",
+          "person"
+        ],
+        "token_for": [
+          "person",
+          "client_state",
+          "refused"
+        ]
+      }
+    },
     "deployment": {
       "class": "DeploymentClient",
       "methods": {
@@ -3792,7 +3834,17 @@
           "turns_cursor",
           "draft",
           "draft_id",
-          "machine_authored"
+          "machine_authored",
+          "fields",
+          "fresh"
+        ],
+        "get_many": [
+          "items",
+          "fields",
+          "reply_chars",
+          "include_hidden",
+          "include_superseded",
+          "fresh"
         ],
         "get_pages": [
           "source_uri",
@@ -3800,7 +3852,9 @@
           "lines",
           "reply_chars",
           "include_hidden",
-          "include_superseded"
+          "include_superseded",
+          "fields",
+          "fresh"
         ],
         "grep": [
           "pattern",
@@ -5301,8 +5355,10 @@
     "AssistantAnswer",
     "AssistantCitation",
     "AssistantCompletion",
+    "AssistantProgress",
     "AssistantStep",
     "AssistantText",
+    "AssistantTextRetry",
     "AssistantUsage",
     "AuthInsufficient",
     "AuthInvalid",
@@ -5311,12 +5367,17 @@
     "Capabilities",
     "DEFAULT_RETRY_POLICY",
     "Datapack",
+    "DelegatedToken",
+    "DelegationClient",
+    "DelegationRequired",
     "ErrorCategory",
+    "GrantStore",
     "INVALID_RESPONSE_CODE",
     "IdempotentConflict",
     "LOOM_TOOL_SPECS",
     "Locked",
     "LoomError",
+    "MemoryGrantStore",
     "NETWORK_ERROR_CODE",
     "NotAppliedError",
     "NotFound",

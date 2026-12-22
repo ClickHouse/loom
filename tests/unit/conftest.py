@@ -64,6 +64,7 @@ from tests._per_item_scope import handlers_run_as_a_read  # noqa: E402, F401 —
 
 if TYPE_CHECKING:
     from server.clients.upstream_draw import DrawScope
+    from tests.unit.claims_fake import FakeLockTable
     from tests.unit.clock_fake import ManualClock
     from tests.unit.upstream_budget_fake import FakeBudgets
 
@@ -453,6 +454,39 @@ def census_guard(strict_guard: None, monkeypatch: pytest.MonkeyPatch) -> Callabl
             return await send(sql, *args, **kw)
 
         monkeypatch.setattr(client, "execute", execute)
+
+    return observed
+
+
+@pytest.fixture
+def pooled_guard(
+    census_guard: Callable[[Any], None], monkeypatch: pytest.MonkeyPatch
+) -> Callable[[Any], Any]:
+    """The helper it returns makes a stand-in for pooled Postgres hand each statement to
+    the governance guard first, as the pool's query logger does, and answers the stand-in:
+    a function that takes the statement first, or an object, whose `fetch`, `fetchrow`,
+    `fetchval` and `execute` it wraps. A stand-in for a dedicated connection takes no
+    helper: the guard is not shown that connection's statements. It takes the strict guard
+    over the census with it: without the census the guard checks no delete from a Postgres
+    content table."""
+    import inspect
+
+    from server.core import governance_journal
+
+    def shown(send: Callable[..., Any]) -> Callable[..., Any]:
+        async def statement(sql: str, *args: Any, **kw: Any) -> Any:
+            governance_journal.observe_pg(sql)
+            return await send(sql, *args, **kw)
+
+        return statement
+
+    def observed(stand_in: Any) -> Any:
+        if inspect.isroutine(stand_in):
+            return shown(stand_in)
+        for name in ("fetch", "fetchrow", "fetchval", "execute"):
+            if hasattr(stand_in, name):
+                monkeypatch.setattr(stand_in, name, shown(getattr(stand_in, name)))
+        return stand_in
 
     return observed
 
@@ -1239,6 +1273,19 @@ async def pg_clock(
             task.cancel()
         await asyncio.gather(*leaked, return_exceptions=True)
     assert not leaked, f"the test left tasks on its loop: {leaked}"
+
+
+@pytest.fixture
+def lease_table(monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock) -> FakeLockTable:
+    """The lock table, `leases` and the send deadlines of `rmt_carry` on the clock the
+    test's loop runs on (`pg_clock`), which moves only while every task waits: a claim's
+    bound is no race with a loaded host."""
+    from server.core import leases, rmt_carry
+    from tests.unit.claims_fake import FakeLockTable
+
+    for module in (leases, rmt_carry):
+        monkeypatch.setattr(module, "time", types.SimpleNamespace(monotonic=pg_clock.monotonic))
+    return FakeLockTable(pg_clock.monotonic)
 
 
 @pytest.fixture(autouse=True)
@@ -2499,13 +2546,16 @@ def _model_call_holds_left_empty() -> Iterator[None]:
     A job that met a held identity (`server.workers.holds`) leaves that work out of
     its next selections, and the gateway holds an identity's job calls
     (`server.llm.gateway`): either, kept, would make a later test's selection or call
-    depend on what an earlier test refused.
+    depend on what an earlier test refused. A dependency outage a pass confirmed
+    (`dependency_holds`) would hold a later test's pass, and its backoff would double.
     """
     yield
+    from server.knowledge.app import dependency_holds
     from server.llm import gateway
     from server.workers import holds
 
     holds._reset_for_tests()
+    dependency_holds._reset_for_tests()
     gateway._held.clear()
     from server.llm import customer
 

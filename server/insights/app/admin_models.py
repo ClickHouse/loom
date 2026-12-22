@@ -494,6 +494,8 @@ class SettingsListOutput(BaseModel):
     settings: list[SettingRow]
     # The ClickHouse version this deployment runs against Loom's floor.
     clickhouse: ClickHouseFloor | None = None
+    # What holds while a setting's value is in force, each beside its setting.
+    notices: list[SettingWarning] = []
 
 
 class CellSettingRow(SettingRow):
@@ -549,14 +551,28 @@ class SettingWarningSource(BaseModel):
 
 
 class SettingWarning(BaseModel):
-    """What a stored change means for sources already there. `bound_shorter_than_turns`:
-    a copy bound is now shorter than the time between the turns of `sources` and of
-    `more` others, so their copies are withheld or deleted between turns.
-    `interval_reaches_bound`: the full sync interval is now at or above a copy bound.
-    `advice_unavailable`: the change is stored and the sources could not be checked."""
+    """What a stored change means, or what holds while a value is in force.
+    `bound_shorter_than_turns`: a copy bound is now shorter than the time between the
+    turns of `sources` and of `more` others, so their copies are withheld or deleted
+    between turns. `interval_reaches_bound`: the full sync interval is now at or above a
+    copy bound. `receipts_refused_while_replica_down`: `audit_reads_required` covers reads
+    on a two-replica self-hosted ClickHouse, which refuses every covered read while one
+    replica is down. `fleet_not_ready`: `audit_reads_required` other than `off` is in
+    force before every live process is known to run the release that applies it.
+    `advice_unavailable`: what the change, or the value in force, means could not be
+    checked; a change is stored all the same."""
 
-    code: Literal["bound_shorter_than_turns", "interval_reaches_bound", "advice_unavailable"]
+    code: Literal[
+        "bound_shorter_than_turns",
+        "interval_reaches_bound",
+        "receipts_refused_while_replica_down",
+        "fleet_not_ready",
+        "advice_unavailable",
+    ]
     setting: str
+    # The notice in full, for a code whose sentence the server writes; "" where the client
+    # words the code itself.
+    text: str = ""
     # The value before the change and where it came from: undo by setting it back when
     # `previous_source` is `override`, by a reset when it is another source.
     previous: Any = None

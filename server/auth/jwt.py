@@ -236,6 +236,10 @@ class AuthorizationClaims:
     creator: str = ""
     # Explicit personal-agent or answer token; delegation never inherits this claim.
     reads_as_creator: bool = False
+    # The answer token of a bot's own token: its tool calls read mirrored lists through the
+    # labels the bot's row declares, as that token does (`reader_identity.bot_name`).
+    # Delegation never inherits this claim.
+    reads_as_bot: bool = False
     # `ceiling_bound` claim: the token's own roles bound every read of its creator's, a
     # code repository's included, which a delegated token otherwise reads through its
     # creator's grant alone (`authz._check_delegated`). Set for a strict bot acting for a
@@ -410,6 +414,7 @@ def mint_token(
     parent_iats: list[int] | None = None,
     creator: str | None = None,
     reads_as_creator: bool = False,
+    reads_as_bot: bool = False,
     session_protection: bool = False,
     answer_mirrors: bool = False,
     saves_to: str | None = None,
@@ -420,6 +425,7 @@ def mint_token(
     act: str | None = None,
     delegation_id: str | None = None,
     cnf_jkt: str = "",
+    consent_exp: int | None = None,
 ) -> str:
     """Mint a JWT for service accounts, user onboarding, and tests.
 
@@ -448,8 +454,9 @@ def mint_token(
     `ceiling_bound`: the token's roles bound every read of its creator's
     (`AuthorizationClaims.ceiling_bound`). `act` and `delegation_id`: the bot a delegation
     token reads as the person for, as RFC 8693's `act` object, and the consent it reads
-    under (`consent.exchange`). `cnf_jkt`: the thumbprint of the proof key the token is
-    bound to (`server.auth.dpop`), as RFC 9449's `cnf` object.
+    under (`consent.exchange`); `consent_exp`, when that consent expires (unix seconds),
+    which `/v1/whoami` answers with no read. `cnf_jkt`: the thumbprint of the proof key the
+    token is bound to (`server.auth.dpop`), as RFC 9449's `cnf` object.
     """
     refused = subject_refusal(subject)
     if refused:
@@ -497,6 +504,7 @@ def mint_token(
     if reads_as_creator:
         payload["reads_as_creator"] = True
     for name, value in (
+        ("reads_as_bot", reads_as_bot),
         ("session_protection", session_protection),
         ("answer_mirrors", answer_mirrors),
         ("ceiling_bound", ceiling_bound),
@@ -509,10 +517,7 @@ def mint_token(
         payload["bot_flags"] = dict(bot_flags)
     if sign_in_client:
         payload[SIGN_IN_CLIENT_CLAIM] = sign_in_client
-    if act:
-        payload["act"] = {"sub": act}
-    if delegation_id:
-        payload["delegation_id"] = delegation_id
+    payload.update(_delegation_token_claims(act, delegation_id, consent_exp))
     if cnf_jkt:
         payload["cnf"] = {"jkt": cnf_jkt}
     if ttl_seconds is not None:
@@ -642,6 +647,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         parent_iats=tuple(_parent_iats(decoded)),
         creator=_creator_claim(decoded),
         reads_as_creator=_bool_claim(decoded, "reads_as_creator"),
+        reads_as_bot=_bool_claim(decoded, "reads_as_bot"),
         session_protection=_bool_claim(decoded, "session_protection"),
         answer_mirrors=_bool_claim(decoded, "answer_mirrors"),
         ceiling_bound=_bool_claim(decoded, "ceiling_bound"),
@@ -680,11 +686,12 @@ def sign_artifact(
     return jwt.encode(payload, key.secret, algorithm=key.algorithm, headers={"kid": key.kid})
 
 
-def open_artifact(token: str, *, audience: str) -> dict[str, Any]:
+def open_artifact(token: str, *, audience: str, allow_expired: bool = False) -> dict[str, Any]:
     """The claims of an artifact `sign_artifact` signed for `audience`. TokenError for one
     that is malformed, signed by no key of this deployment, for another audience or by
-    another issuer, and with reason `expired` past its `exp`; KeyringUnavailable while the
-    keyring cannot tell a retired key."""
+    another issuer, and with reason `expired` past its `exp` unless `allow_expired`, which
+    returns it and leaves the caller to compare `exp` with its clock; KeyringUnavailable
+    while the keyring cannot tell a retired key."""
     from server.auth import keyring
 
     if not keyring.loaded() or keyring.stale():
@@ -700,7 +707,9 @@ def open_artifact(token: str, *, audience: str) -> dict[str, Any]:
     if not keys:
         raise TokenError(f"kid {kid!r} has no {algorithm} key")
     try:
-        decoded, _ = _decode(token, keys, algorithm, audience=audience)
+        decoded, _ = _decode(
+            token, keys, algorithm, audience=audience, verify_exp=not allow_expired
+        )
     except jwt.ExpiredSignatureError as e:
         raise TokenError(f"expired: {e}", reason="expired") from e
     except jwt.PyJWTError as e:
@@ -840,6 +849,7 @@ async def _read_ahead(token: str) -> tuple[OrgIssuer, Any] | None:
 # Claims an end-user token may not carry: its identity is the user, nothing more.
 _NOT_FOR_END_USERS = (
     "answer_mirrors",
+    "reads_as_bot",
     "namespaces",
     "ns_write",
     "ns_roles",
@@ -1014,12 +1024,17 @@ def _check_required_claims(
 
 
 def _decode(
-    token: str, keys: list[Any], algorithm: str, *, audience: str | list[str] | None = None
+    token: str,
+    keys: list[Any],
+    algorithm: str,
+    *,
+    audience: str | list[str] | None = None,
+    verify_exp: bool = True,
 ) -> tuple[dict[str, Any], str]:
     """The claims under the first of `keys` the signature matches, for one of `audience`
     (by default `jwt_audience`). `issuer=` is checked by the caller (PyJWT takes one
     string, not a set); `exp` is not required (indefinite tokens) but enforced when
-    present."""
+    present, unless `verify_exp` is off."""
     error = jwt.InvalidSignatureError("no key")
     for key in keys:
         try:
@@ -1028,7 +1043,7 @@ def _decode(
                 key,
                 algorithms=[algorithm],
                 audience=audience or settings.jwt_audience,
-                options={"require": ["iat", "sub", "iss", "aud"]},
+                options={"require": ["iat", "sub", "iss", "aud"], "verify_exp": verify_exp},
                 leeway=settings.jwt_leeway_seconds,  # clock-skew tolerance
             )
             return decoded, _key_fingerprint(key)
@@ -1279,6 +1294,21 @@ def _consumer_claim(raw: Any) -> str:
 
 
 CAPTURE_ORIGINS = frozenset({"claude-code", "codex"})
+
+
+def _delegation_token_claims(
+    act: str | None, delegation_id: str | None, consent_exp: int | None
+) -> dict[str, Any]:
+    """A delegation token's claims (`mint_token`): the bot as RFC 8693's `act` object, the
+    consent it reads under, and when that consent expires; none that is not given."""
+    claims: dict[str, Any] = {}
+    if act:
+        claims["act"] = {"sub": act}
+    if delegation_id:
+        claims["delegation_id"] = delegation_id
+    if consent_exp is not None:
+        claims["consent_exp"] = consent_exp
+    return claims
 
 
 def _label_claims(

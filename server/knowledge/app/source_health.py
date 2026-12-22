@@ -10,22 +10,22 @@ row of a namespace the caller administers also shows its upstream budget, as its
 coverage and the card do not read; a connected source's budget, its owner's account
 connection's, shows on no row. A live page is the org's `broker.leg_states`, the
 registrations with a leg in the last day or a breaker change in the last week, kept to the
-scope and the active namespaces, one row per name, and paged in memory: live registrations
-are bounded per org. A budget read that fails reads null, with a degraded note when a row
-of the page would have shown a rate; a live read that fails reads empty with a degraded
-note. Neither fails the page; a failed state read fails it, since no state can be shown
-without it.
+registrations that stand (`registrations.rows`), the scope and the active namespaces, and
+paged in memory: live registrations are bounded per org. A budget read that fails reads
+null, with a degraded note when a row of the page would have shown a rate; a live read
+that fails reads empty with a degraded note. Neither fails the page; a failed state read
+fails it, since no state can be shown without it.
 
 The cursor is bound to (op, org, rows) under the server's MAC, and the scope filter runs
-on every page, so a cursor shows nothing the caller's scope does not.
+on every page, so a cursor shows nothing the caller's scope does not. Each page also
+names the sync turns each pod that runs them runs at once (`sync_concurrency`), as the
+answering replica reads the setting.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from collections import Counter
-from collections.abc import Iterable
 from typing import cast
 
 from server.auth import authz, context
@@ -45,10 +45,11 @@ from server.knowledge.api.models_source_health import (
 from server.knowledge.app import sync_health
 from server.knowledge.domain import sources as domain
 from server.knowledge.store import sources as store
-from server.live.app import broker
+from server.live.app import broker, registrations
 from server.live.app.broker import LiveLegState
 from server.observability import degradations
 from server.operations.base import Role
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -64,8 +65,6 @@ _PageReads = tuple[
     dict[str, sync_health.RateState] | Exception,
     *tuple[bool, ...],
 ]
-# Breaker states, worst first: a merged live row keeps the worst one.
-_BREAKER_ORDER = ("open", "half_open", "closed")
 
 
 async def handle_knowledge_source_list_org(input: SourceListOrgInput) -> SourceListOrgOutput:
@@ -89,6 +88,8 @@ async def handle_knowledge_source_list_org(input: SourceListOrgInput) -> SourceL
         after = (str(namespace), str(name))
     page = _live_page if input.rows == "live" else _synced_page
     out, last = await page(input.org, scope, after, input.page_size)
+    # The value in force on this replica, which adopts an override within a refresh.
+    out.sync_concurrency = int(settings.knowledge_source_sync_concurrency)
     if last is not None:
         cursor = encode_bound_key(bound, json.dumps(list(last)))
         out.next = NextCall(
@@ -135,7 +136,7 @@ async def _synced_page(
     out = SourceListOrgOutput()
     for s in rows:
         h = health[s.source_id]
-        detail = states.get((s.namespace, s.name), {}).get("detail", "")
+        sync = domain.sync_shown(s, states.get((s.namespace, s.name), {}).get("detail", ""))
         out.sources.append(
             OrgSourceRow(
                 namespace=s.namespace,
@@ -146,11 +147,15 @@ async def _synced_page(
                 lag_bound_s=h.lag_bound_s,
                 # What the namespace's readers are shown: no error of a source they are
                 # not shown the details of (a mirrored, connected or worker one).
-                detail=str(domain.sync_shown(s, detail).get("error", "")),
+                detail=str(sync.get("error", "")),
                 rate=sync_health.rate_view(budgets.get(s.source_id), now=now)
                 if s.source_id in shown
                 else None,
                 can_retry=admin[s.namespace],
+                failed_counts=sync.get("failed_counts"),
+                status=str(sync.get("status", "")),
+                disabled=sync.get("disabled"),
+                dependency_hold=sync.get("dependency_hold"),
             )
         )
     more = len(found) > size
@@ -174,52 +179,60 @@ async def _live_page(
     try:
         legs = await broker.leg_states(org, None)
     except Exception as e:  # noqa: BLE001 — the live table must not fail the call; it reads empty
-        log.info("%s: live legs unread: %s", _OP, error_summary(e))
-        degradations.partial(_OP, "live_unread", type(e).__name__)
-        return SourceListOrgOutput(), None
+        return _live_unread(e)
     names = sorted({leg.namespace for leg in legs})
-    kept, inactive = cast(
-        tuple[list[str], set[tuple[str, str]]],
+    if not names:
+        return SourceListOrgOutput(), None
+    kept, inactive, standing = cast(
+        tuple[list[str], set[tuple[str, str]], set[str] | Exception],
         await gather_or_cancel(
             context.admitted(scope, names),
             store.inactive_namespaces([(org, ns) for ns in names]),
+            _standing(org, names),
         ),
     )
+    if isinstance(standing, Exception):
+        return _live_unread(standing)
     shown = set(kept) - {ns for _, ns in inactive}
-    rows = [
-        row
-        for row in _merged(leg for leg in legs if leg.namespace in shown)
-        if (row.namespace, row.name) > after
-    ]
+    rows = sorted(
+        (
+            _live_row(leg)
+            for leg in legs
+            if leg.source_id in standing
+            and leg.namespace in shown
+            and (leg.namespace, leg.source_name) > after
+        ),
+        key=lambda r: (r.namespace, r.name),
+    )
     out = SourceListOrgOutput(live=rows[:size])
     last = out.live[-1] if len(rows) > size else None
     return out, ((last.namespace, last.name) if last is not None else None)
 
 
-def _merged(legs: Iterable[LiveLegState]) -> list[OrgLiveRow]:
-    """One row per (namespace, name), in that order. A registration removed and added again
-    under its name has a leg state for each source id: its row sums their outcomes and shows
-    the breaker the worse of them shows, with the earliest opening."""
-    rows: dict[tuple[str, str], OrgLiveRow] = {}
-    for leg in legs:
-        row = OrgLiveRow(
-            namespace=leg.namespace,
-            name=leg.source_name,
-            engine=leg.engine,
-            breaker=leg.breaker,
-            opened_at=leg.opened_at,
-            outcomes_24h=dict(leg.outcomes_24h),
-            org_cap=leg.org_cap,
-        )
-        seen = rows.setdefault((row.namespace, row.name), row)
-        if seen is row:
-            continue
-        worse = min(seen, row, key=lambda r: _BREAKER_ORDER.index(r.breaker))
-        opened = [r.opened_at for r in (seen, row) if r.opened_at is not None]
-        rows[(row.namespace, row.name)] = worse.model_copy(
-            update={
-                "opened_at": min(opened, default=None),
-                "outcomes_24h": dict(Counter(seen.outcomes_24h) + Counter(row.outcomes_24h)),
-            }
-        )
-    return [rows[key] for key in sorted(rows)]
+async def _standing(org: str, namespaces: list[str]) -> set[str] | Exception:
+    """The source ids of the live registrations of `namespaces` that stand, or the error the
+    read raised. A source removed, or removed and added again under its name, keeps its old
+    id's legs in the audit: a row shows only the legs of the registration that stands, as
+    its namespace's `live.source.list` shows them and the broker keys its breaker."""
+    try:
+        return {r.source_id for r in await registrations.rows(org, namespaces)}
+    except Exception as e:  # noqa: BLE001 — the live table must not fail the call; it reads empty
+        return e
+
+
+def _live_unread(e: Exception) -> _Page:
+    log.info("%s: live sources unread: %s", _OP, error_summary(e))
+    degradations.partial(_OP, "live_unread", type(e).__name__)
+    return SourceListOrgOutput(), None
+
+
+def _live_row(leg: LiveLegState) -> OrgLiveRow:
+    return OrgLiveRow(
+        namespace=leg.namespace,
+        name=leg.source_name,
+        engine=leg.engine,
+        breaker=leg.breaker,
+        opened_at=leg.opened_at,
+        outcomes_24h=dict(leg.outcomes_24h),
+        org_cap=leg.org_cap,
+    )

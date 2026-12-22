@@ -49,6 +49,7 @@ from server.cli.code_scip import (
     _scip_full,
     _scip_retry,
 )
+from server.cli.code_ship import register_ship_cli
 from server.cli.ops import _positive_int
 from server.code.domain.index.tier_health import COMPILER_TIERS, TIERS
 
@@ -605,6 +606,7 @@ def register_code_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) 
 
     _add_export_matrix_parser(csub)
     _add_lint_instructions_parser(csub)
+    register_ship_cli(csub)
 
 
 def _register_backfill_prs(csub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:

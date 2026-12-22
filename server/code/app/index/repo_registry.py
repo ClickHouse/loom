@@ -41,6 +41,7 @@ from server.code.domain.index.repos import (
     replace_registry_orgs,
     set_operator_routes,
     set_registry_repos,
+    under_access,
 )
 from server.code.domain.index.repos import reset_for_tests as reset_snapshot_for_tests
 from server.core import governance_journal, pg, readiness
@@ -639,12 +640,14 @@ async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:
     active row. NOT_A_REPO for a branch added from the page whose row is gone or
     inactive, and for an operator entry whose namespace holds a page row: a member's
     branch, or the entry's own retirement. A decision statement: the answer refuses the
-    access change or is the row its write replaces."""
+    access change or is the row its write replaces, and refuses a branch add or is the
+    row its entry and token are built from."""
     from server.code.store.index import CodeRepo
     from server.core.ch import decision_reads, sequential_reads
     from server.core.errors import ValidationError
 
-    # Sequential: a lagging read must not replace a row with a new one.
+    # Sequential: a lagging read must not replace a row with a new one, nor hand a
+    # branch an access rule or a token the entry no longer stores.
     with sequential_reads(), decision_reads():
         current = await CodeRepo(ch).code_repo_row(cfg.org, cfg.namespace)
     if cfg.source == "config" and (current or {}).get("row_kind") == "page":
@@ -660,6 +663,37 @@ async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:
     return None
 
 
+async def branch_base(cfg: Any) -> Any:
+    """The entry a branch of `cfg` is added from, built from its row read now (`live_row`:
+    sequential, NOT_A_REPO for an entry removed or retired since) and not from this
+    process's snapshot, which may lag a removal, a name added again or an access change.
+    A registry entry is its row, as a registry read builds it: its remote, proxy identity,
+    access rule, path rules and token are one row's. An operator entry is its
+    configuration, token included, under its maintainer's access row when it has one.
+    CREDENTIAL_REFUSED where the row stores a token no secret of this process opens: the
+    branch would be asked for and registered without one."""
+    from server.core.errors import ValidationError
+
+    row = await live_row(cfg)
+    if row is None:
+        return cfg
+    entry = row_to_config(row)
+    if cfg.source == "config":
+        return under_access(cfg, entry)
+    if row.get("github_token_enc") and not entry.github_token:
+        raise ValidationError(
+            f"the access token stored for {quoted_name(cfg.namespace)} opens with neither "
+            "this deployment's root secret nor its previous one, so its branch would be "
+            "registered without one; ask the operator to set LOOM_JWT_SECRET_PREVIOUS to the "
+            "secret that sealed it and run `loom secrets reseal`, or add the branch with "
+            "code.repo.add, giving the token and this entry's classification, join_policy "
+            "and path filters, none of which that operation inherits (for a closed entry: "
+            "approval, then code.repo.set_access)",
+            code="CREDENTIAL_REFUSED",
+        )
+    return entry
+
+
 async def upsert_access(
     cfg: Any,
     *,
@@ -667,21 +701,30 @@ async def upsert_access(
     join_policy: str,
     created_by: str,
     current: dict[str, Any] | None,
+    inherits_trunk_access: int | None = None,
     ch: Any | None = None,
 ) -> None:
     """A maintainer's access row for `cfg`'s namespace: a new version of the registry
-    row carrying the chosen classification and join policy. `current` is the row
-    `live_row` read under the caller's account claim. It is copied whole (every column,
-    including ones added by later migrations) with only those two fields, `created_by`
-    and the stamps changed, so a member's add stays one. An operator entry with no
-    active row gets an access row built from the repository as configured, which
-    `_with_registry` lets win over the entry. Under the Postgres authority a current row is
-    changed in place, so a column written since `live_row` read it (a resealed token) stays."""
+    row carrying the chosen classification and join policy, and `inherits_trunk_access`
+    where given (None keeps the row's). `current` is the row `live_row` read under the
+    caller's account claim. It is copied whole (every column, including ones added by
+    later migrations) with only those fields, `created_by` and the stamps changed, so a
+    member's add stays one. An operator entry with no active row gets an access row built
+    from the repository as configured, which `_with_registry` lets win over the entry.
+    Under the Postgres authority a current row is changed in place, so a column written
+    since `live_row` read it (a resealed token) stays."""
     from datetime import UTC, datetime
 
     from server.code.store.index import CodeRepo
     from server.core import pg_code_repos
 
+    access: dict[str, Any] = {
+        "classification": classification,
+        "join_policy": join_policy,
+        "created_by": created_by,
+    }
+    if inherits_trunk_access is not None:
+        access["inherits_trunk_access"] = inherits_trunk_access
     if current and pg.enabled():
         # Before governed_write records a narrowing that never commits.
         pg_code_repos.refuse_access(
@@ -694,18 +737,8 @@ async def upsert_access(
         changed = await governance_journal.governed_write(
             "loom.code_repos",
             [current],
-            lambda: pg_code_repos.change_access(
-                cfg.org,
-                cfg.namespace,
-                classification=classification,
-                join_policy=join_policy,
-                created_by=created_by,
-            ),
-            sets={
-                "classification": classification,
-                "join_policy": join_policy,
-                "created_by": created_by,
-            },
+            lambda: pg_code_repos.change_access(cfg.org, cfg.namespace, **access),
+            sets=access,
         )
         if changed:
             return
@@ -727,16 +760,7 @@ async def upsert_access(
             "created_at": now,
             "row_kind": "access",
         }
-    row.update(
-        {
-            "classification": classification,
-            "join_policy": join_policy,
-            "created_by": created_by,
-            "active": True,
-            "updated_at": now,
-            "version": time.time_ns(),
-        }
-    )
+    row.update({**access, "active": True, "updated_at": now, "version": time.time_ns()})
     await repo.insert_code_repo_row(row)
 
 
@@ -781,18 +805,21 @@ def parse_ls_remote(text: str) -> dict[str, Any]:
     return {"default_branch": default, "branches": branches}
 
 
-def _path_unread(repo: str, remote: str, returncode: int, said: str) -> ValueError:
+def _path_unread(repo: str, remote: str, returncode: int, said: str, by_path: bool) -> ValueError:
     """A failed read of the repository at a path on this host. git's words name the path,
-    which the operator configured and the caller did not name, so they go to the server
-    log, the operator's, and the sentence says whom to ask. No token and no proxy
-    password reaches the read of a path, so the words hold neither."""
+    so they go to the server log. The sentence says whom to ask, the operator who
+    configured the entry, unless the read is of an entry added by path (`by_path`): the
+    one user of a single-user server named that path and reads that log, so the
+    sentence sends the reader to no one. No token and no proxy password reaches the
+    read of a path, so the words hold neither."""
     logger.warning(
         "git ls-remote of %s at %s exited %s: %s", repo, remote, returncode, said.strip()[-600:]
     )
-    return ValueError(
+    unread = (
         f"could not read the repository {quoted_name(repo)} at its path (the server log "
-        "has git's reason); ask the operator who configured it"
+        "has git's reason)"
     )
+    return ValueError(unread if by_path else f"{unread}; ask the operator who configured it")
 
 
 async def _ls_remote(
@@ -801,6 +828,7 @@ async def _ls_remote(
     flag: str,
     *refs: str,
     timeout_s: float,
+    by_path: bool,
     git_remote: str = "",
     proxy_identity: str = "",
 ) -> str:
@@ -808,15 +836,21 @@ async def _ls_remote(
     stdout, or ValueError with a sentence a person can act on. Authenticates through the
     environment (the token never reaches argv); the child never outlives the call.
     `proxy_identity` names the repository to an operator's git proxy: no row holds it yet.
-    A remote that is a path on this host (an operator entry's, or the copy of it a
-    branch's row holds) is named as the clone and the fetch name it (`job_remote`,
-    `upload_pack_args`), so the three read one repository."""
+    A remote that is a path on this host (an operator entry's, the copy of it a
+    branch's row holds, or the stored path of an entry added by path) is named as the
+    clone and the fetch name it (`job_remote`, `upload_pack_args`), so the three read
+    one repository. `by_path` says the read is of an entry added by path, as the
+    caller's own rule found it (`gitrepo.is_path_entry`, or the route `code.repo.add`
+    took for a path): it mounts a listed directory or does not start
+    (`gitrepo.remote_access`)."""
     from server.code.app.index.git_proxy import GitProxyRefused, refused_by_proxy
     from server.code.app.index.gitrepo import (
+        PATH_NOT_MOUNTED,
+        PathNotMounted,
         auth_env,
         is_local_remote,
+        job_access,
         job_remote,
-        remote_access,
         upload_pack_args,
     )
     from server.code.app.index.sandbox import run_job
@@ -825,9 +859,9 @@ async def _ls_remote(
     local = is_local_remote(remote)
     # A path has no provider to name. Any other remote is parsed here for the provider
     # the sentences below name. `code.repo.add_branch` asked this parse of the same text
-    # before it called. `code.repo.add` and `code.repo.remote_branches` pass the URL
-    # their own parse built, which this one reads as the same entry: an IPv6 address
-    # keeps its brackets in the built URL.
+    # before it called. `code.repo.add` and `code.repo.remote_branches` pass the path
+    # they admitted, or the URL their own parse built, which this one reads as the same
+    # entry: an IPv6 address keeps its brackets in the built URL.
     provider = "git" if local else parse_remote(remote).provider
     try:
         done = await run_job(
@@ -835,17 +869,19 @@ async def _ls_remote(
             env=auth_env(token, remote),
             timeout_s=timeout_s,
             keep_stdout=True,
-            **remote_access(remote, proxy_identity),
+            **await job_access(remote, proxy_identity, by_path=by_path),
         )
     except TimeoutError:
         raise ValueError(f"{provider} remote did not answer in time; try again") from None
+    except PathNotMounted:
+        raise ValueError(PATH_NOT_MOUNTED) from None
     except GitProxyRefused as e:
         raise ValueError(e.reason) from None
     out, err = done.stdout, done.stderr
     if done.returncode != 0:
         said = err.decode(errors="replace")
         if local:
-            raise _path_unread(repo, remote, done.returncode, said)
+            raise _path_unread(repo, remote, done.returncode, said, by_path)
         # An add's first contact with the remote: the operator's git proxy is named when
         # it is what refused.
         if refused := refused_by_proxy(said):
@@ -865,13 +901,14 @@ async def remote_branches(
     repo: str,
     token: str,
     *,
+    by_path: bool,
     git_remote: str = "",
     proxy_identity: str = "",
     timeout_s: float = 25.0,
 ) -> dict[str, Any]:
     """Every branch of the remote with its head sha, and the default branch (chosen at
     add time). Raises ValueError with a sentence a person can act on; the token never
-    reaches argv."""
+    reaches argv. `by_path`: the read is of an entry added by path (`_ls_remote`)."""
     out = await _ls_remote(
         repo,
         token,
@@ -881,6 +918,7 @@ async def remote_branches(
         timeout_s=timeout_s,
         git_remote=git_remote,
         proxy_identity=proxy_identity,
+        by_path=by_path,
     )
     parsed = parse_ls_remote(out)
     if not parsed["branches"]:
@@ -893,12 +931,14 @@ async def remote_has_branch(
     branch: str,
     token: str,
     *,
+    by_path: bool,
     git_remote: str = "",
     proxy_identity: str = "",
     timeout_s: float = 25.0,
 ) -> str:
     """Return the branch's remote sha, or raise ValueError with a sentence a person can
-    act on. Authenticates through the environment: the token never reaches argv."""
+    act on. Authenticates through the environment: the token never reaches argv.
+    `by_path`: the read is of an entry added by path (`_ls_remote`)."""
     out = await _ls_remote(
         repo,
         token,
@@ -907,6 +947,7 @@ async def remote_has_branch(
         timeout_s=timeout_s,
         git_remote=git_remote,
         proxy_identity=proxy_identity,
+        by_path=by_path,
     )
     line = out.strip().splitlines()
     if not line:

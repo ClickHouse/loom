@@ -19,7 +19,13 @@ from server.core.errors import (
     ValidationError,
 )
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
-from server.knowledge.app import discussion_hits, document_reads, source_access
+from server.knowledge.app import (
+    discussion_hits,
+    document_reads,
+    fetch_items,
+    fresh_reads,
+    source_access,
+)
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.knowledge.store import documents
 from server.knowledge.store.documents import DocumentRow
@@ -212,7 +218,8 @@ async def test_a_discussion_read_is_priced_as_its_own_shape(
     stored: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     shapes = (discussion_hits.DISCUSSION_SHAPE, discussion_hits.TURNS_SHAPE)
-    assert set(OP_SHAPE_BUDGETS_P99_MS["knowledge.get"]) == set(shapes)
+    priced = {*shapes, fetch_items.ITEMS_SHAPE, fresh_reads.FRESH_SHAPE}
+    assert set(OP_SHAPE_BUDGETS_P99_MS["knowledge.get"]) == priced
     plan = SimpleNamespace(marked=False)
     monkeypatch.setattr(source_access, "prepare", AsyncMock(return_value=plan))
     plain = _row(metadata="{}")

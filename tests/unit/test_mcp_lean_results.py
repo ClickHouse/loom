@@ -1016,6 +1016,58 @@ def test_a_top_k_past_the_setting_is_clamped_over_mcp_and_named(
     assert result.applied == [capped[0], held]
 
 
+@pytest.mark.parametrize("sent", [{}, {"bodies": None}, {"bodies": ""}, {"bodies": "bogus"}])
+def test_an_unset_or_unknown_bodies_is_left_unset_over_mcp(sent: dict[str, Any]) -> None:
+    """Over MCP an unset or unknown `bodies` sends none, so each section serves its stored
+    unit: fails when MCP pins a body tier of its own."""
+    from server.transport.mcp_defaults import coerce_search_arguments
+
+    arguments = {"query": "q", **sent}
+    coerce_search_arguments(arguments)
+    assert "bodies" not in arguments
+
+
+@pytest.mark.parametrize("bodies", ["full", "excerpt", "none", "unit"])
+def test_a_named_bodies_is_kept_over_mcp(bodies: str) -> None:
+    from server.transport.mcp_defaults import coerce_search_arguments
+
+    arguments = {"query": "q", "bodies": bodies}
+    coerce_search_arguments(arguments)
+    assert arguments["bodies"] == bodies
+
+
+@pytest.mark.parametrize(
+    ("sent", "served", "named"),
+    [
+        (50, 200, True),
+        (8000, 8000, False),
+        ("8000", 8000, False),
+        (8000.0, 8000, False),
+        (99_999, 32_000, True),
+        (99_999.0, 32_000, True),
+        ("x", None, False),
+        (-5, None, False),
+        (8000.5, None, False),
+    ],
+)
+def test_a_body_budget_is_clamped_into_its_bounds_over_mcp(
+    sent: Any, served: Any, named: bool
+) -> None:
+    """Over MCP a `body_budget_tokens` past its bounds reads the nearer bound, named as the
+    reply's `applied` entry, a whole number sent as a float or a string reads as one, and
+    one that is no whole number is dropped, where HTTP would refuse both; `top_k` still
+    clamps."""
+    from server.core.read_envelope import Applied
+    from server.transport.mcp_defaults import coerce_search_arguments
+
+    arguments: dict[str, Any] = {"query": "q", "body_budget_tokens": sent, "top_k": 500}
+    clamps = coerce_search_arguments(arguments)
+    assert arguments.get("body_budget_tokens") == served
+    assert arguments["top_k"] == 100
+    clamp = [Applied(field="body_budget_tokens", requested=sent, served=served)]
+    assert [c for c in clamps if c.field == "body_budget_tokens"] == (clamp if named else [])
+
+
 def test_stage_kept_only_when_undecided() -> None:
     decided = {"memory_key": "a", "said_by": "user", "stage": "decided", "value": "x"}
     undecided = {"memory_key": "b", "said_by": "assistant", "stage": "undecided", "value": "y"}
@@ -1172,6 +1224,57 @@ def test_a_catalogue_hit_read_by_its_address_drops_the_default_read() -> None:
     [lean_hit] = kept["catalog"]["results"]
     assert lean_hit["next"] == read and "namespace" not in lean_hit
     assert mcp_tools._catalog_hit_line(hit).endswith(f"[source: alice/chat] (slack, current) {uri}")
+
+
+def test_an_operation_hits_text_line_names_its_address_once() -> None:
+    """Fails when an operation hit's text line repeats its namespace before its address,
+    which already holds it, prints the address again, or ends with its live source's card
+    address, which `live.query` does not run; or when the header leaves out how an
+    operation is run while one is printed. A lean answer keeps the hit's `next`."""
+    call = {
+        "op": "live.query",
+        "arguments": {"calls": [{"op": "alice/events/recent", "params": {"limit": 5}}]},
+    }
+    hit = {
+        "type": "operation",
+        "name": "alice/events/recent",
+        "namespace": "alice",
+        "kind": "query",
+        "description": "Recent events.",
+        "mode": "live",
+        "state": "current",
+        "source_uri": "catalog://alice/registration/events",
+        "ref": "card:" + "b" * 24,
+        "matched_by": ["meaning"],
+        "probe_state": "ok",
+        "evidence": "discovery",
+        "next": call,
+    }
+    payload = {**copy.deepcopy(PAYLOAD), "catalog": {"results": [hit]}}
+    [lean_hit] = lean_search_result(payload, {}, "alice")["catalog"]["results"]
+    assert lean_hit["next"] == call
+    assert mcp_tools._catalog_hit_line(lean_hit) == (
+        "  - [operation: alice/events/recent] (query, live, current) Recent events."
+    )
+    header, line = mcp_tools._catalog_lines({"catalog": {"results": [lean_hit]}}, 5)
+    assert mcp_tools.OPERATIONS_RUN in header and line.count("alice/events/recent") == 1
+
+
+def test_a_catalogue_answer_with_no_operation_hit_says_nothing_of_operations() -> None:
+    """Fails when the catalogue header says how an operation is run in an answer that
+    prints no operation hit, one held past `top_k` included."""
+    card = {
+        "type": "source",
+        "name": "chat",
+        "namespace": "alice",
+        "kind": "slack",
+        "state": "current",
+        "source_uri": "catalog://alice/chat",
+    }
+    operation = {**card, "type": "operation", "name": "alice/events/recent"}
+    header, line = mcp_tools._catalog_lines({"catalog": {"results": [card, operation]}}, 1)
+    assert header == "\n" + mcp_tools.CATALOG_HEADER.format(operations="")
+    assert "operation" not in header and line.endswith("catalog://alice/chat")
 
 
 def test_a_search_records_how_many_catalogue_hits_it_served() -> None:

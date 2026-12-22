@@ -10,13 +10,15 @@ export const SYNCED_COLUMNS = ["Namespace", "Name", "Kind", "State", "Last synce
 /** The live sources' columns, in order. No in-flight count: each process holds its own. */
 export const LIVE_COLUMNS = ["Namespace", "Name", "Engine", "Breaker", "Outcomes (24 h)"] as const;
 
-/** How current a source's copies are, as a read's coverage and the catalogue card judge it. */
+/** How current a source's copies are, as a read's coverage and the catalogue card judge it;
+ *  `failed` only on a live registration's card. */
 export const STATE_WORDS: Readonly<Record<string, string>> = {
   current: "Current",
   behind: "Behind",
   not_syncing: "Not syncing",
   paused: "Paused",
   unknown: "Unknown",
+  failed: "Failed",
 };
 
 /** Characters of a last error shown before "Show all". */
@@ -92,4 +94,9 @@ export function breakerCell(row: {
     return { words: reason ? `Open: ${reason}` : "Open", since: row.opened_at };
   }
   return { words: own(BREAKER_WORDS, row.breaker) ?? row.breaker, since: null };
+}
+
+/** How many live legs the org may run at once, the cap every live source shares. */
+export function orgCapLine(cap: number): string {
+  return `This org may run ${cap} live legs at once across the deployment.`;
 }

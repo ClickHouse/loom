@@ -1,10 +1,11 @@
 """A fake Loom chat route with the server's turn-key rules, served on a free port.
 
 A turn key whose answer completed is answered 409 `completed`, one an open stream holds
-409 `running`; any other key is held while the contract's `ok` stream replays. The stream
-waits after its text until the key's gate or the global gate opens. A disconnect
-releases the key, and the stream's end marks it completed. A bot signs in at the fake's
-token endpoint, which issues a token to any client assertion and records it.
+409 `running`, each as the contract's `duplicate` refusal with that reason; any other key
+is held while the contract's `ok` stream replays. The stream waits after its text until
+the key's gate or the global gate opens. A disconnect, or a stream that stops before its
+end, releases the key, and the stream's end marks it completed. A bot signs in at the
+fake's token endpoint, which issues a token to any client assertion and records it.
 """
 
 from __future__ import annotations
@@ -27,10 +28,18 @@ from starlette.routing import Route
 
 STREAMS = Path(__file__).parent / "fixtures" / "streams"
 _POLL_S = 0.05
+_DUPLICATE: dict[str, Any] = json.loads((STREAMS / "duplicate.jsonl").read_text(encoding="utf-8"))
 _MESSAGES = {
     "running": "an answer with this turn key is running",
     "completed": "an answer with this turn key completed",
 }
+
+
+def refusal(reason: str, run_id: str) -> tuple[int, dict[str, Any]]:
+    """The contract's `duplicate` refusal with this reason and run id, as the status and
+    detail `FakeLoom.errors` holds."""
+    changed = {"message": _MESSAGES[reason], "reason": reason, "run_id": run_id}
+    return _DUPLICATE["status"], {**_DUPLICATE["detail"], **changed}
 
 
 def _replaced(value: Any, old: str, new: str) -> Any:
@@ -54,6 +63,12 @@ class FakeLoom:
         self.bearers: list[str] = []  # the Authorization header of each request, in order
         self.token_forms: list[dict[str, str]] = []  # each token request's form
         self.questions: list[str] = []
+        self.headers: list[dict[str, str]] = []  # the request id and person of each request
+        # question -> an error event sent once the stream started
+        self.stream_errors: dict[str, dict[str, Any]] = {}
+        # "loom:first" and "loom:[DONE]" as each stream sends them; a test may add its
+        # own calls to the same list to order them against the stream.
+        self.trace: list[str] = []
         self.completions: Counter[str] = Counter()
         self.disconnects: Counter[str] = Counter()
         self.refused: Counter[str] = Counter()  # 409s by reason
@@ -107,10 +122,14 @@ class FakeLoom:
         key = str((body.get("loom") or {}).get("turn_key") or "")
         question = str(body["messages"][-1]["content"])
         request_id = request.headers.get("X-Request-Id", "")
+        sent = {
+            name: request.headers.get(name, "") for name in ("X-Request-Id", "X-Loom-On-Behalf-Of")
+        }
         with self._lock:
             self.requests.append(key)
             self.bearers.append(request.headers.get("Authorization", ""))
             self.questions.append(question)
+            self.headers.append(sent)
         if question in self.errors:
             status, detail = self.errors[question]
             return JSONResponse({"detail": detail}, status, {"X-Request-Id": request_id})
@@ -118,18 +137,11 @@ class FakeLoom:
         if reason:
             with self._lock:
                 self.refused[reason] += 1
-            detail = {
-                "category": "input",
-                "code": "ANSWER_ALREADY_STARTED",
-                "message": _MESSAGES[reason],
-                "next_step": "This question is already being answered; use that answer.",
-                "outcome": "duplicate",
-                "reason": reason,
-                "retryable": False,
-                "run_id": run_id,
-            }
-            return JSONResponse({"detail": detail}, 409, {"X-Request-Id": request_id})
+            status, detail = refusal(reason, run_id)
+            return JSONResponse({"detail": detail}, status, {"X-Request-Id": request_id})
         events = _replaced(self.events, "<run_id>", run_id)
+        if question in self.stream_errors:
+            events = [events[0], {"error": self.stream_errors[question]}]
         answer = self.answers.get(question)
         return StreamingResponse(
             self._stream(request, key, events, answer, request_id, cut=question in self.cut),
@@ -150,10 +162,12 @@ class FakeLoom:
         completed = False
         gate = self.key_gate(key)
         try:
+            self.trace.append("loom:first")
             for event in events:
                 if event == "[DONE]":
                     if cut:
                         return
+                    self.trace.append("loom:[DONE]")
                     yield "data: [DONE]\n\n"
                     continue
                 if event.get("object") == "loom.text_done":
@@ -168,7 +182,8 @@ class FakeLoom:
                         if (choice.get("delta") or {}).get("content"):
                             choice["delta"]["content"] = answer
                 yield f"data: {json.dumps(event)}\n\n"
-            completed = True
+            # A stream cut before its end left the answer unfinished.
+            completed = "[DONE]" in events
         finally:
             self._end(key, completed=completed)
 

@@ -534,7 +534,8 @@
      "",
      "ok",
      "provider_removed",
-     "upstream_budget_unavailable"
+     "upstream_budget_unavailable",
+     "dependency_hold"
     ],
     "prefix": "knowledge_source:",
     "start": 18
@@ -581,6 +582,22 @@
      "knowledge_source:chat"
     ],
     "ns": "team",
+    "org": "acme"
+   }
+  ]
+ ],
+ "read_removal_marks": [
+  [
+   "query_all",
+   "SELECT namespace, state_key, JSONExtractRaw(detail, 'removal') AS mark FROM loom.code_index_state FINAL WHERE org = {org:String} AND (namespace, state_key) IN {keys:Array(Tuple(String, String))}",
+   "",
+   {
+    "keys": [
+     [
+      "team",
+      "knowledge_source:docs"
+     ]
+    ],
     "org": "acme"
    }
   ]

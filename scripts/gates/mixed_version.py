@@ -77,6 +77,9 @@ Then it writes from each build and reads from the other, and checks:
   author kind and no class, N-1 reads both and writes over them, and N reads N-1's
   text with neither; once N-1 stops, N stores its writer's kind and the class, and N-1,
   started again, reads that text (skipped where N-1 carries the provenance migration);
+- while N-1 serves, N refuses `audit_reads_required=bots` with a 409 `fleet_not_ready`
+  and stores nothing, and stores it once N-1 stops (skipped where N-1 carries the receipt
+  commit's gate migration);
 - N reports `bot_flags: pending`; N-1 registers a bot on N's schema (a refusal fails the
   gate), N lists it with every flag at its default and an empty label, the token each
   build issues it is served by the other, and N replaces it, as N refuses a replace only
@@ -101,6 +104,15 @@ Then it writes from each build and reads from the other, and checks:
   `/oauth/token` with a 503 `temporarily_unavailable` and a 30-second retry before it
   reads the bot's key proof, and once N-1 stops answers both `unauthorized_client`, as
   delegation is off by default (skipped where N-1 carries the delegation gate migration);
+- N answers a signed-in person's `delegation.list` with their consents, none here, and N-1
+  answers it as an op it does not serve (skipped where N-1 declares the op);
+- a consent the person revokes on N stops N-1 taking a token whose parents name it within
+  the `effective_within_s` the revoke answers;
+- N registers a bot that declares an identity label, and N-1 serves its own token, never
+  503; a `reads_as` mapping N stores on a mirrored source reads back on N and N-1 lists
+  the source; N-1 names `reads_as` in `ignored_args` beside a discovery switch it sets,
+  and its rewrite of the row drops the mapping, which narrows what a bot reads (skipped
+  where N-1 maps labels on sources);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -116,6 +128,10 @@ Then it writes from each build and reads from the other, and checks:
   declares none, and the list's `names` is named in `ignored_args`; while N-1 serves, N
   refuses each of the four with a 503, a 30-second retry and reason
   `rollout_incomplete` (skipped where N-1 declares the fields);
+- a branch's `inherits_trunk_access` sent alone to `code.repo.set_access` on N-1 is
+  refused with a 422 and changes nothing; sent with a classification and a join policy,
+  N-1 names it in `ignored_args` and keeps the stored value, and N sets it alone
+  (skipped where N-1 declares the field);
 - a search's `lifecycle` option sent to a base build that does not know it is named in
   `ignored_args`, as a source's `archived_on` and `preferred_sources` are on a card write
   that build stores, and a base build without the card table refuses that write, which
@@ -181,6 +197,13 @@ Then it writes from each build and reads from the other, and checks:
   `loom_knowledge_get`, and answers a call to `loom_knowledge_get` as it answers
   `loom_fetch`; a base build serves `loom_knowledge_get`, and answers
   `loom_fetch` as an unknown tool unless it lists it;
+- N answers a `knowledge.get` whose `items` name two documents with both, in the
+  order named; a base build without `items` refuses it with 422 for want of
+  `source_uri` (a base build with `items` answers as N does);
+- N answers a `knowledge.get` with `fresh` of a document an agent added with its stored
+  text and `fresh_unavailable: no_binding`, over HTTP and as the MCP fetch tool; a base
+  build without `fresh` serves the same text and names `fresh` in `ignored_args` on
+  both;
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is
   not live are stored by neither on N, which answers `outcome: conflict` with
   `current` and the entry `conflict` in `outcomes`; a base build that does not know
@@ -359,6 +382,9 @@ LINK_WAIT_S = 30.0
 # default `instance_heartbeat_seconds` is 10); the live window (three beats) bounds it
 # when that last beat is lost.
 REOPEN_WAIT_S = 60.0
+# How long past the refresh the revoke answers a build may take to read a revocation:
+# one refresh's own time.
+REVOCATION_WAIT_S = 10.0
 # How long a process may take to adopt an override of a setting: the default of
 # `runtime_overrides_refresh_seconds`, which no build of the gate changes, and one
 # refresh's own time.
@@ -701,9 +727,13 @@ def mint(
     subject: str = "sa:mixed-version",
     person: bool = False,
     bot_flags: dict[str, Any] | None = None,
+    session_id: str | None = None,
+    parents: list[str] | None = None,
 ) -> str:
     """A token every build verifies; `person`: a person's, which the admin routes that
-    make lasting credentials require; `bot_flags`: the flags a bot's row gives its token."""
+    make lasting credentials require; `bot_flags`: the flags a bot's row gives its token;
+    `session_id`: the sign-in session it comes from, which a person's own ops require;
+    `parents`: the ids whose revocation ends it."""
     os.environ.setdefault("LOOM_JWT_SECRET", JWT_SECRET)
     import jwt
 
@@ -718,6 +748,8 @@ def mint(
         secret=JWT_SECRET,
         is_service_account=not person,
         bot_flags=bot_flags,
+        session_id=session_id,
+        parents=parents,
     )
     # Signed as kid `default` (the root secret), which every build verifies.
     claims = jwt.decode(raw, JWT_SECRET, algorithms=["HS256"], options={"verify_aud": False})
@@ -812,16 +844,21 @@ class Scenario:
         self.egress_implicit_off_waits_for_the_fleet()
         self.document_bound_waits_for_the_fleet()
         self.provenance_waits_for_the_fleet()
+        self.required_receipts_wait_for_the_fleet()
         self.access_lists_wait_for_the_fleet()
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
         self.person_sources_wait_for_the_fleet()
         self.bot_quota_across()
         self.delegation_waits_for_the_fleet()
+        self.delegation_list_across()
+        self.consent_revoke_across()
         self.branch_inheritance_waits_for_the_fleet()
+        self.reads_as_across()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
+        self.branch_access_across()
         self.lifecycle_across()
         self.check_evidence_across()
         self.review_without_revision_across()
@@ -838,6 +875,8 @@ class Scenario:
         self.catalog_cursor_across()
         self.continuation_across()
         self.fetch_tool_rename_across()
+        self.fetch_items_across()
+        self.fetch_fresh_across()
         self.catalog_section_across()
         self.guarded_writes_across()
         self.publication_across()
@@ -1933,41 +1972,56 @@ class Scenario:
             time.sleep(2)
         self.check(pending(), "N says egress_pending on Health and egress: pending beside N-1")
 
-    def document_bound_waits_for_the_fleet(self) -> None:
-        """N refuses `knowledge_source_max_documents` above 200,000 at save (409
-        `fleet_not_ready`) while N-1, which holds its sources to its own bound, serves, and
-        stores nothing. Once N-1 stops, N stores it; the override is then cleared and N-1
-        starts again for the cases after this one. A base build that carries the gate
+    def required_receipts_wait_for_the_fleet(self) -> None:
+        """N refuses `audit_reads_required=bots` while N-1, which ignores the setting and
+        serves a bot's read with no receipt committed before its reply, serves, and stores
+        it once N-1 stops (`fleet_gated_setting`). A base build that carries the gate
         migration is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_receipt_commit_gate.sql")):
+            print("  skip  audit_reads_required: N-1 commits required receipts")
+            return
+        self.fleet_gated_setting("audit_reads_required", "bots")
+
+    def document_bound_waits_for_the_fleet(self) -> None:
+        """N refuses `knowledge_source_max_documents` above 200,000 while N-1, which holds
+        its sources to its own bound, serves, and stores it once N-1 stops
+        (`fleet_gated_setting`). A base build that carries the gate migration is no such
+        replica."""
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
         if any(migrations.glob("*_source_max_documents_gate.sql")):
             print("  skip  knowledge_source_max_documents: N-1 reads a bound above 200,000")
             return
+        self.fleet_gated_setting("knowledge_source_max_documents", 1_000_000)
+
+    def fleet_gated_setting(self, name: str, value: Any) -> None:
+        """N refuses `name`=`value` at save (409 `fleet_not_ready`) while N-1 serves, and
+        stores nothing. Once N-1 stops, N stores it; the override is then cleared and N-1
+        starts again for the cases after this one."""
         operator = mint(self.org, "*", role="platform_admin")
-        name, bound = "knowledge_source_max_documents", 1_000_000
 
         def stored() -> bool:
             listed = self.call("N", "admin/settings.list", {"prefix": name}, operator)
             [row] = [s for s in listed["settings"] if s["name"] == name]
-            return (row["source"], row["value"]) == ("override", bound)
+            return (row["source"], row["value"]) == ("override", value)
 
-        status, reason = self.setting_saved(operator, name, bound)
+        status, reason = self.setting_saved(operator, name, value)
         self.check(
             (status, reason) == (409, "fleet_not_ready"),
-            f"N refuses {name}={bound} while N-1 serves ({status} {reason})",
+            f"N refuses {name}={value} while N-1 serves ({status} {reason})",
         )
         self.check(not stored(), f"N stores no {name} after the refused save")
         base = self.builds["N-1"]
         base.stop()
         try:
             deadline = time.monotonic() + REOPEN_WAIT_S
-            status, reason = self.setting_saved(operator, name, bound)
+            status, reason = self.setting_saved(operator, name, value)
             while status == 409 and time.monotonic() < deadline:
                 time.sleep(2)  # until N-1's stop row lands, or its last beat leaves the live window
-                status, reason = self.setting_saved(operator, name, bound)
+                status, reason = self.setting_saved(operator, name, value)
             self.check(
                 status == 200 and stored(),
-                f"N stores {name}={bound} once N-1 has stopped ({status} {reason})",
+                f"N stores {name}={value} once N-1 has stopped ({status} {reason})",
             )
         finally:
             self.call("N", "admin/settings.set", {"name": name, "clear": True}, operator)
@@ -2343,6 +2397,105 @@ class Scenario:
         finally:
             base.start()
 
+    def delegation_list_across(self) -> None:
+        """N lists a signed-in person's consents, none here. N-1, which declares no
+        `delegation.list`, answers it 404 as an op it does not serve; the consents
+        themselves are a table both builds read."""
+        ops = self.builds["N-1"].tree / "server" / "identity" / "api" / "ops_delegation.py"
+        base_serves = ops.is_file() and '"delegation.list"' in ops.read_text()
+        token = mint(
+            self.org,
+            self.ident["namespace"],
+            "viewer",
+            "gate@example.com",
+            person=True,
+            session_id="gate-session",
+        )
+
+        def listed(build: str) -> tuple[int, Any]:
+            r = httpx.post(
+                f"{self.builds[build].url}/v1/delegation.list",
+                json={"org": self.org},
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            rows: Any = None
+            with contextlib.suppress(ValueError, AttributeError):
+                rows = r.json().get("delegations")
+            return r.status_code, rows
+
+        got = listed("N")
+        self.check(got == (200, []), f"N lists a signed-in person's consents {got}")
+        if base_serves:
+            print("  skip  delegation.list on N-1: N-1 declares the op")
+            return
+        status = listed("N-1")[0]
+        self.check(
+            status == 404, f"N-1 answers delegation.list as an op it does not serve {status}"
+        )
+
+    def consent_revoke_across(self) -> None:
+        """A consent N revokes stops N-1 taking a token whose parents name it, as a
+        delegation token's do, within the `effective_within_s` the revoke answers: N writes
+        the revocation before the tombstone, and every build's revocation list reads it.
+        N-1's whoami runs the verifier every op runs. The token carries no `act`, since
+        delegation is off here; the parents check refuses a delegation token before any
+        check of its own."""
+        from server.auth import consent
+
+        ns, person, consent_id = self.ident["namespace"], "consent@example.com", uuid.uuid4().hex
+        stamp = "%Y-%m-%d %H:%M:%S"
+        now = datetime.now(UTC)
+        row = {
+            "org": self.org,
+            "bot_id": "gate-bot",
+            "person_id": person,
+            "consent_id": consent_id,
+            "ns_roles": [[ns, "viewer"]],
+            "granted_at": now.strftime(stamp),
+            "expires_at": (now + timedelta(days=1)).strftime(stamp),
+            "version": 1,  # N's tombstone is written past it, on ClickHouse's clock
+        }
+        sql(self.ch_port, f"INSERT INTO {consent.TABLE} FORMAT JSONEachRow\n{json.dumps(row)}")
+        held = mint(self.org, ns, "viewer", person, person=True, parents=[consent_id])
+
+        def taken() -> object:
+            r = httpx.get(
+                f"{self.builds['N-1'].url}/v1/whoami",
+                headers={"Authorization": f"Bearer {held}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            with contextlib.suppress(ValueError, AttributeError):
+                return r.json().get("authenticated")
+            return r.status_code
+
+        got = taken()
+        self.check(got is True, f"N-1 takes a token whose parents name a live consent {got}")
+        session = mint(self.org, ns, "viewer", person, person=True, session_id="gate-consent")
+        r = httpx.post(
+            f"{self.new.url}/v1/delegation.revoke",
+            json={"org": self.org, "consent_id": consent_id},
+            headers={"Authorization": f"Bearer {session}"},
+            timeout=CALL_TIMEOUT_S,
+        )
+        answer: dict[str, Any] = {}
+        with contextlib.suppress(ValueError, AttributeError):
+            answer = dict(r.json())
+        revoked = r.status_code == 200 and answer.get("revoked") is True
+        self.check(revoked, f"N revokes the person's consent {r.status_code} {answer}")
+        if not revoked:
+            return
+        within = float(answer.get("effective_within_s") or 0)
+        deadline = time.monotonic() + within + REVOCATION_WAIT_S
+        got = taken()
+        while got is True and time.monotonic() < deadline:
+            time.sleep(2)  # until N-1's revocation list reads N's revocation
+            got = taken()
+        self.check(
+            got is False,
+            f"N-1 refuses the consent's token within {within:g} s of N's revoke {got}",
+        )
+
     def branch_inheritance_waits_for_the_fleet(self) -> None:
         """No build serves a repository branch to its trunk's reader while N-1 serves: N-1
         knows no branch inheritance, and N applies it only once `machines.fleet_at` says
@@ -2443,6 +2596,104 @@ class Scenario:
             self.check(got == 200, f"N serves the reader the branch once N-1 stops ({got})")
         finally:
             base.start()
+
+    def reads_as_across(self) -> None:
+        """A bot's identity labels and a source's `reads_as` mapping on a mixed fleet, which
+        needs no gate: every build either applies a mapping or applies none. N registers a
+        bot that declares a label, and N-1 serves the bot's own token, never 503: a label
+        grants nothing N-1 would have to enforce. A mapping N stores on a mirrored source
+        reads back on N, and N-1 lists the source. Sent to N-1 beside a change it knows
+        (`discover_org_wide`), `reads_as` is named in `ignored_args`, and N-1's rewrite of
+        the row drops the mapping, which narrows what a bot reads. The source is retired
+        after the check. Skipped where N-1 maps labels on sources; the bot part is noted,
+        not judged, where N registers no such bot, and the rewrite where N-1 has no
+        discovery switch."""
+        from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, retired
+        from server.knowledge.store import sources as sources_store
+
+        rules = self.builds["N-1"].tree / "server" / "knowledge" / "domain" / "sources.py"
+        known = rules.read_text() if rules.exists() else ""
+        if 'READS_AS = "reads_as"' in known:
+            print("  skip  reads_as: N-1 maps bot labels on sources")
+            return
+        ns = self.ident["namespace"]
+        scope = {"org": self.org, "namespace": ns}
+
+        def post(build: str, op: str, body: dict[str, Any], token: str) -> tuple[int, Any]:
+            r = httpx.post(
+                f"{self.builds[build].url}/v1/{op}",
+                json=body,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            with contextlib.suppress(ValueError):
+                return r.status_code, r.json()
+            return r.status_code, {}
+
+        operator = mint(self.org, "*", role="platform_admin", subject="gate-operator", person=True)
+        name = f"gate-desk-{uuid.uuid4().hex[:6]}"
+        bot = {
+            "name": name,
+            "org": self.org,
+            "namespace_roles": [f"{ns}=viewer"],
+            "generate_key": True,
+            "reads_as": ["gate"],
+        }
+        status, _ = post("N", "admin/bots.create", bot, operator)
+        if status != 200:
+            print(f"  note  N registers no labelled bot beside this N-1 ({status})")
+        else:
+            token = mint(self.org, ns, role="viewer", subject=f"sa:{name}")
+            served, _ = post("N-1", "knowledge.search", {**scope, "query": "gate"}, token)
+            self.check(served == 200, f"N-1 serves a labelled bot's own token ({served})")
+            post("N", "admin/bots.disable", {"name": name}, operator)
+
+        mapping = {"gate": ("user:desk@example.com",)}
+        source = KnowledgeSource(
+            **scope,
+            name="gate-mapped",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            items=[{"type": "folder", "id": "gate-folder"}],
+            access=MIRRORED_ACCESS,
+            reads_as=mapping,
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            active=True,
+        )
+        rows = StoreRows(self.ch_port)
+        asyncio.run(sources_store.insert_source(source, ch=rows))
+        named = {**scope, "name": source.name}
+        try:
+            _, shown = post("N", "knowledge.source.inspect", named, self.token)
+            self.check(
+                shown.get("reads_as") == {"gate": ["user:desk@example.com"]},
+                "N shows the mapping it stored to the namespace admin",
+            )
+            status, listed = post("N-1", "knowledge.source.list", scope, self.token)
+            self.check(
+                status == 200 and source.name in {s.get("name") for s in listed["sources"]},
+                f"N-1 lists the mapped source ({status})",
+            )
+            if "DISCOVER_ORG_WIDE" not in known:
+                print("  note  N-1 has no discovery switch to rewrite the mapped source with")
+                return
+            sent = {
+                **named,
+                "discover_org_wide": True,
+                "reads_as": {"gate": ["user:x@example.com"]},
+            }
+            status, wrote = post("N-1", "knowledge.source.update", sent, self.token)
+            self.check(
+                status == 200 and "reads_as" in (wrote.get("ignored_args") or []),
+                f"N-1 names reads_as it does not know in ignored_args ({status})",
+            )
+            _, shown = post("N", "knowledge.source.inspect", named, self.token)
+            self.check(
+                shown.get("discover_org_wide") is True and shown.get("reads_as") is None,
+                "N-1's rewrite of the source drops the mapping",
+            )
+        finally:
+            asyncio.run(sources_store.insert_source(retired(source, False), ch=rows))
 
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its
@@ -2694,6 +2945,82 @@ class Scenario:
         self.check(
             self.refusal("N", "namespace.register_ontology", plain)[0] == 200,
             "N registers an entry with no relation field while N-1 serves",
+        )
+
+    def branch_access_across(self) -> None:
+        """A branch's `inherits_trunk_access` sent to `code.repo.set_access`, on a standard
+        repository whose trunk and branch rows the gate writes, the branch set not to take
+        the trunk's readers. N-1 does not know the field: sent alone, it refuses the call
+        with a 422, as it needs a classification and a join policy, and writes nothing;
+        sent with them, it names the field in `ignored_args` and writes the access over a
+        copy of the row, so the stored value stays. N sets the field alone. Skipped where
+        N-1's set_access declares the field: it then stores it as N does."""
+        models = self.builds["N-1"].tree / "server" / "code" / "api" / "models_repos.py"
+        text = models.read_text() if models.is_file() else ""
+        accepted = text.partition("class CodeRepoSetAccessInput")[2].partition("\nclass ")[0]
+        if "inherits_trunk_access" in accepted:
+            print("  skip  a branch's trunk readers on N-1: N-1 declares the field")
+            return
+        tag = uuid.uuid4().hex[:8]
+        org, repo = f"mixed-repos-{tag}", f"acme/gate-{tag}"
+        trunk, branch = f"code-gate-{tag}", f"code-gate-{tag}-1-0"
+        now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
+        access = {"classification": "standard", "join_policy": "approval"}
+        stamps = {"created_at": now, "updated_at": now}
+        # The trunk undecided (2), the branch set not to take its readers (0).
+        for namespace, ref, value in ((trunk, "main", 2), (branch, "release/1.0", 0)):
+            directory = {
+                **access,
+                **stamps,
+                "org": org,
+                "namespace": namespace,
+                "owner_email": "",
+                "description": f"{repo} @ {ref}",
+                "tags": ["code"],
+                "kind": "code",
+            }
+            entry = {
+                **access,
+                **stamps,
+                "org": org,
+                "namespace": namespace,
+                "repo": repo,
+                "git_remote": f"https://example.com/{repo}.git",
+                "git_branch": ref,
+                "row_kind": "page",
+                "inherits_trunk_access": value,
+                "created_by": "mixed-version",
+                "active": True,
+                "version": time.time_ns(),
+            }
+            for table, row in (("loom.namespaces", directory), ("loom.code_repos", entry)):
+                sql(self.ch_port, f"INSERT INTO {table} FORMAT JSONEachRow\n{json.dumps(row)}")
+
+        def stored() -> str:
+            return sql(
+                self.ch_port,
+                "SELECT inherits_trunk_access FROM loom.code_repos FINAL "
+                "WHERE org = {org:String} AND namespace = {ns:String}",
+                {"org": org, "ns": branch},
+            )
+
+        token, scope = mint(org, branch), {"org": org, "namespace": branch}
+        alone = {**scope, "inherits_trunk_access": True}
+        status, _ = self.answer("N-1", "code.repo.set_access", alone, token)
+        self.check(
+            (status, stored()) == (422, "0"),
+            f"N-1 refuses a branch's trunk readers sent alone with a 422 ({status})",
+        )
+        old = self.call("N-1", "code.repo.set_access", {**alone, **access}, token)
+        self.check(
+            "inherits_trunk_access" in (old.get("ignored_args") or []),
+            "N-1 names a branch's trunk readers in ignored_args",
+        )
+        self.check(stored() == "0", "N-1 keeps the branch's stored trunk readers")
+        new = self.call("N", "code.repo.set_access", alone, token)
+        self.check(
+            (new.get("inherits_trunk_access"), stored()) == (True, "1"),
+            "N sets a branch's trunk readers alone",
         )
 
     def vocabulary_fields_across(self) -> None:
@@ -3436,6 +3763,104 @@ class Scenario:
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "each build answers tools/list and tools/call over MCP")
+
+    def fetch_items_across(self) -> None:
+        """`knowledge.get` with `items` naming two documents N added. N answers both, in
+        the order named. A base build without `items` needs `source_uri`, so it refuses
+        the call with 422 and never answers part of it; a base build that has `items`
+        answers as N does."""
+        tree = self.builds["N-1"].tree
+        base_knows = (tree / "server" / "knowledge" / "app" / "fetch_items.py").exists()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        texts = {
+            "gate://fetch-items/a": "The east gate opens at seven.",
+            "gate://fetch-items/b": "The west gate closes at nine.",
+        }
+        try:
+            for uri, text in texts.items():
+                self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text})
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N answers knowledge.add")
+            return
+        body = {**scope, "items": [{"source_uri": uri} for uri in texts]}
+        for label in self.builds:
+            if label == "N-1" and not base_knows:
+                status, _ = self.answer(label, "knowledge.get", body)
+                self.check(status == 422, f"N-1 refuses knowledge.get with items alone ({status})")
+                continue
+            try:
+                out = self.call(label, "knowledge.get", body)
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, f"{label} answers knowledge.get with items")
+                continue
+            items = out.get("items") or []
+            self.check(
+                [str(i.get("content") or "") for i in items] == list(texts.values()),
+                f"{label} answers knowledge.get with both items, in the order named",
+            )
+
+    def fetch_fresh_across(self) -> None:
+        """`knowledge.get` with `fresh` of a document N added, which no source sync wrote,
+        over HTTP and as the MCP fetch tool (by the name the build lists). N serves its
+        text with `fresh_unavailable: no_binding`; a base build without `fresh` serves the
+        text alone and names the field in `ignored_args`, which the SDKs raise as not
+        applied."""
+        tree = self.builds["N-1"].tree
+        base_knows = (tree / "server" / "knowledge" / "app" / "fresh_reads.py").exists()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        uri, text = "gate://fetch-fresh/a", "The north gate opens at eight."
+        try:
+            self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text})
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N answers knowledge.add")
+            return
+        for label in self.builds:
+            try:
+                out = self.call(label, "knowledge.get", {**scope, "source_uri": uri, "fresh": True})
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, f"{label} answers knowledge.get with fresh")
+                continue
+            self.check(out.get("content") == text, f"{label} serves the stored text with fresh")
+            if label == "N-1" and not base_knows:
+                self.check(
+                    "fresh" in (out.get("ignored_args") or []),
+                    "N-1 names fresh in ignored_args",
+                )
+                continue
+            self.check(
+                out.get("fresh_unavailable") == "no_binding",
+                f"{label} answers fresh_unavailable: no_binding for an added document",
+            )
+        arguments = {"namespace": scope["namespace"], "source_uri": uri, "fresh": True}
+        for label, build in self.builds.items():
+            try:
+                listed = build.mcp(self.token, "tools/list", {}).get("tools") or []
+                names = {str(tool.get("name")) for tool in listed}
+                name = "loom_fetch" if "loom_fetch" in names else "loom_knowledge_get"
+                out = build.mcp(self.token, "tools/call", {"name": name, "arguments": arguments})
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, f"{label} answers the MCP fetch tool with fresh")
+                continue
+            body = out.get("structuredContent") or {}
+            self.check(
+                out.get("isError") is False and text in str(body.get("content") or ""),
+                f"{label} serves the stored text over MCP with fresh",
+            )
+            if label == "N-1" and not base_knows:
+                self.check(
+                    "fresh" in (body.get("ignored_args") or []),
+                    "N-1 names fresh in ignored_args over MCP",
+                )
+                continue
+            self.check(
+                body.get("fresh_unavailable") == "no_binding",
+                f"{label} answers fresh_unavailable: no_binding over MCP",
+            )
 
     def catalog_section_across(self) -> None:
         """`search.query` over the gate's namespace, and `knowledge.get` of the

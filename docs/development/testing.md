@@ -167,7 +167,10 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   repository (`code.repos`), each case and `make write-shapes` fail with one message and
   write no file: `memory.search` reads a hit's code links only where a repository is
   configured. CI's servers have one through `LOOM_CODE_ORG`, `LOOM_CODE_NAMESPACE` and
-  `LOOM_CODE_REPO` (`.github/workflows/ci.yml`); start the server with the same three.
+  `LOOM_CODE_REPO` (`.github/workflows/ci.yml`); start the server with the same three,
+  and with `LOOM_CH_READER_USER=loom_reader`, as CI does: a caller-shaped read such as
+  `memory.record.query`'s runs as that user, whose profile sets the `readonly=2` its line
+  holds, and without it that case fails with one message and writes no file.
   Under the Postgres authority, start it with `LOOM_CH_LOG_COMMENT_SEQ_SITE=true` too:
   the test then checks each KeeperMap statement, FINAL read and sequential read against
   the entries of `tests/mode_shapes.py`, and a change that takes one off a request path
@@ -257,6 +260,16 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `destructive` stops merges, runs `OPTIMIZE` or deletes whole scopes, `provider` needs a
   real embedder or LLM and skips on the fakes, `recovery` drives a failure and the path
   back from it.
+- **Replicated ClickHouse.** A case marked `replicated_ch` runs against two or three
+  ClickHouse replicas with three Keeper nodes, which CI does not start, so it skips there.
+  Start a stack with `docker compose -f dev/docker-compose.ch-replicas-2.yml up -d --wait`
+  (or `dev/docker-compose.ch-replicas-3.yml`); the `two_replica_shape` and
+  `three_replica_shape` fixtures in `tests/integration/_replica_shapes.py` create the
+  replicated databases and start a server on the first replica, whose boot migrates them,
+  and a case may stop and start a replica. `two_replica_shape_pg` starts its server under
+  the Postgres authority, in databases of its own and a Postgres database it creates on
+  `LOOM_PG_DSN`'s server, and skips without `LOOM_PG_DSN`.
+  `docker compose -f <file> down -v` removes the stack.
 - **The oldest release.** The parts run on the release `latest` names. The
   `integration-oldest` job starts the newest patch release of the oldest minor Loom runs
   on, which is at or above that minor's floor patch

@@ -210,7 +210,7 @@ async def test_the_registry_batch_marks_the_org_changed_when_it_deleted_rows() -
     await org_scope.delete_pg_batch(deleted, "acme", registry, None, 100)
     (_, (lock, _), (change, args)) = deleted.sent
     assert lock == pg_code_repos._CHANGE_LOCK
-    assert change.startswith("INSERT INTO loom.code_repos_changes") and args == ("acme",)
+    assert change.startswith("INSERT INTO loom.code_repos_changes") and args == (["acme"],)
     for conn, batch in ((Conn(0), registry), (Conn(2), org_scope.PG_ORG_BATCHES[0])):
         await org_scope.delete_pg_batch(conn, "acme", batch, None, 100)
         assert len(conn.sent) == 1, batch.table

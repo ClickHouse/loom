@@ -89,6 +89,19 @@ async def naming(org: str, namespace: str, *, active_only: bool) -> list[str]:
     return [str(r["name"]) for r in rows]
 
 
+async def declared_labels(org: str) -> set[str]:
+    """The identity labels (`reads_as`) the active bots of `org` declare."""
+    await mode_steps.ready(STEP)
+    if pg.unstorable(org):
+        return set()
+    rows = await pg.fetch(
+        "SELECT DISTINCT unnest(reads_as) AS label FROM loom.machine_identities "
+        "WHERE org = $1 AND active",
+        org,
+    )
+    return {str(r["label"]) for r in rows}
+
+
 async def listed() -> list[dict[str, Any]]:
     """Every bot, active or disabled, by name, as `loom bot list` shows them."""
     await mode_steps.ready(STEP)

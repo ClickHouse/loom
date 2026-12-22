@@ -43,6 +43,8 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.crawl_delegation": (_UNDER, "crawl_sources' and the turn's scope"),
     "server.knowledge.app.crawl_expansion": (_UNDER, "crawl_sources' and the turn's scope"),
     "server.knowledge.app.crawl_sources": (_OPENS, "add; check, rotate, update: sources' scope"),
+    "server.knowledge.app.dependency_checks": (_UNDER, "the upstream probe: the sync turn's"),
+    "server.knowledge.app.ingest_run": (_NONE, "dependency_checks.down with no source to probe"),
     "server.knowledge.app.live_provider_search": (_UNDER, "the live broker's budget_scope"),
     "server.knowledge.app.live_search": (_OPENS, "_renew: budget_scope; legs: the broker's"),
     "server.knowledge.app.person_directory": (
@@ -51,6 +53,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
     ),
     "server.knowledge.app.read_item_native": (_UNDER, "a fresh read's verify leg: the broker's"),
     "server.knowledge.app.recording_discovery": (_UNDER, "source_sync._sync_turn; probe's scope"),
+    "server.knowledge.app.scheduled_probes": (_OPENS, "_run_probe: sync_scope per source"),
     "server.knowledge.app.slack_sources": (_UNDER, "sources' op scopes, the sync turn's"),
     "server.knowledge.app.source_access": (_NONE, "crawl_authority's scope and approval only"),
     "server.knowledge.app.source_draw": (

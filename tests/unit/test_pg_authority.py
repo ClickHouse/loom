@@ -966,7 +966,7 @@ def test_the_decision_purge_covers_the_record_heads_and_the_record_jobs() -> Non
     tables = decision_purge.DECISION_PURGE_TABLES
     assert "pg:loom.records" in tables and "pg:loom.record_fields" in tables
     assert "record.publish" in tables["pg:loom.jobs"]
-    source = inspect.getsource(pg_records.purge_decision_heads)
+    source = inspect.getsource(pg_records.purge_writer_heads)
     assert "DELETE FROM loom.records" in source and "jobs.scrub_memories" in source
 
 

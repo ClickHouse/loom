@@ -1,6 +1,8 @@
 """The probe of a document source: an authenticated check and listing with the
-credential, before anything is stored (add, update, rotate) or on request (check),
-bounded as a whole by LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S.
+credential, before anything is stored (add, update, rotate), on request (check), or on
+the probe schedule for a failing source (`scheduled_probes`). A request's probe is
+bounded as a whole by LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S, a scheduled one by
+LOOM_SOURCE_PROBE_TIMEOUT_S.
 
 Each kind has one probe function, over the items its caller checks (`sample` picks
 them). It answers a `Probe` or raises `SourceUnreachable` / `CredentialRefused`; the
@@ -21,7 +23,7 @@ from typing import Any, Literal
 from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
 from server.core.errors import BadConfigError
-from server.knowledge.domain import recording_scope
+from server.knowledge.domain import failures, recording_scope
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.sources import (
     SAMPLE_ITEMS,
@@ -87,7 +89,12 @@ class Probe:
 
 class SourceUnreachable(Exception):
     def __init__(
-        self, message: str, item_id: str = "", detail: dict[str, Any] | None = None
+        self,
+        message: str,
+        item_id: str = "",
+        detail: dict[str, Any] | None = None,
+        *,
+        unanswered: bool = False,
     ) -> None:
         super().__init__(message)
         # The id the refusal names, when it is about one: an item's, or a filter's `in`
@@ -95,6 +102,21 @@ class SourceUnreachable(Exception):
         self.item_id = item_id
         # What the refusal carries besides its message (`reason`, `retry_after_s`).
         self.detail = detail or {}
+        # Whether the upstream did not answer (`_no_answer`), set by `probe`'s kinds where
+        # they catch the failure; the outage check reads it (`dependency_checks.down`).
+        # `resolve` never sets it: nothing reads its refusals' flag.
+        self.unanswered = unanswered
+
+
+def _no_answer(failure: Exception) -> bool:
+    """Whether a client's `failure`, which a probe answers with its refusal, says the
+    upstream did not answer: a 5xx, or no answer at all, which the clients raise for a
+    timeout or a failed connection too (`failures.dependency_of`)."""
+    return failures.dependency_of(failure) == "upstream"
+
+
+class SourceTimedOut(SourceUnreachable):
+    """The probe ran past its time bound."""
 
 
 class CredentialRefused(Exception):
@@ -185,7 +207,7 @@ async def _probe_gdrive(
     except gdrive.NotFound as e:
         raise SourceUnreachable(f"{e}; share it with the service account") from None
     except gdrive.VendorError as e:
-        raise SourceUnreachable(str(e)) from None
+        raise SourceUnreachable(str(e), unanswered=_no_answer(e)) from None
     found.sort(key=lambda f: str(f.get("modifiedTime") or ""), reverse=True)
     titles = [str(f.get("name") or "") for f in found[:SAMPLE_TITLES]]
     # A trashed file, or one of a kind the source does not read, lists nothing: add and
@@ -265,7 +287,7 @@ async def _probe_linear(
         if isinstance(e, linear.NotFound):
             raise SourceUnreachable(f"{e}; the key's account must see the project") from None
         if isinstance(e, linear.LinearError):
-            raise SourceUnreachable(str(e)) from None
+            raise SourceUnreachable(str(e), unanswered=_no_answer(e)) from None
         raise e from None
     found = [node for page in pages for node in page.result()[0]]
     found.sort(key=lambda node: str(node.get("updatedAt") or ""), reverse=True)
@@ -315,7 +337,7 @@ async def _probe_notion(
     except notion.NotFound as e:
         raise SourceUnreachable(f"{e}; share it with the integration") from None
     except notion.VendorError as e:
-        raise SourceUnreachable(str(e)) from None
+        raise SourceUnreachable(str(e), unanswered=_no_answer(e)) from None
     # A listed page may also be a listed database's.
     found = list({str(p.get("id")): p for p in found}.values())
     found.sort(key=lambda p: str(p.get("last_edited_time") or ""), reverse=True)
@@ -345,7 +367,7 @@ async def _probe_recording(
     except recording.CredentialRefused as e:
         raise CredentialRefused(str(e)) from None
     except recording.VendorError as e:
-        raise SourceUnreachable(str(e)) from None
+        raise SourceUnreachable(str(e), unanswered=_no_answer(e)) from None
     if lost:
         raise SourceUnreachable(f"{lost[0]}; check the id and that the account can see it")
     found.sort(key=lambda r: r["modifiedTime"], reverse=True)
@@ -409,9 +431,10 @@ async def _probe_users(
 def unknown_user_refusal(found: Probe) -> BadConfigError | None:
     """The refusal of a probe that found a person the store does not know, naming their
     index in `config.users`, never their value; None when it found none. An add and an
-    update refuse with it, and a check answers it as unreachable. A rotation goes on: the
-    walk counts such a person (`users_gone`), who must not hold back the credential that
-    replaces a revoked one."""
+    update refuse with it, a check answers it as unreachable, and a scheduled probe
+    records it as failed (`unknown_user`). A rotation goes on: the walk counts such a
+    person (`users_gone`), who must not hold back the credential that replaces a revoked
+    one."""
     if found.unknown_user is None:
         return None
     return BadConfigError(
@@ -435,7 +458,7 @@ def _slack_refusal(e: Exception) -> Exception:
     if isinstance(e, slack.CredentialRefused):
         return CredentialRefused(str(e), detail={"reason": "refused"})
     if isinstance(e, slack.VendorError):
-        return SourceUnreachable(str(e))
+        return SourceUnreachable(str(e), unanswered=_no_answer(e))
     return e
 
 
@@ -536,14 +559,16 @@ async def probe(
     *,
     items: list[dict[str, Any]],
     private: bool = False,
+    limit_s: float | None = None,
 ) -> Probe:
     """The kind's probe of `items`, with the options `config` holds (`include`, a
-    recording's provider and ids), bounded by LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S as a
-    whole, its waits for the upstream budget included. `private`: a slack source of
-    private channels (`_probe_slack`); no other kind takes it."""
+    recording's provider and ids), bounded as a whole, its waits for the upstream budget
+    included, by `limit_s`, else LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S. SourceTimedOut
+    past it. `private`: a slack source of private channels (`_probe_slack`); no other kind
+    takes it."""
     if private and kind != "slack":
         raise ValueError(f"a {kind} source has no private channels to probe")
-    limit = float(settings.knowledge_source_probe_timeout_s)
+    limit = float(settings.knowledge_source_probe_timeout_s if limit_s is None else limit_s)
     try:
         async with asyncio.timeout(limit):
             with upstream_draw.step(deadline=time.monotonic() + limit):
@@ -551,7 +576,9 @@ async def probe(
                     return await _probe_slack(items, config, credential, private=True)
                 return await PROBES[kind](items, config, credential)
     except TimeoutError:
-        raise SourceUnreachable(f"the source did not answer within {limit:g} s") from None
+        raise SourceTimedOut(
+            f"the source did not answer within {limit:g} s", unanswered=True
+        ) from None
 
 
 async def resolve(
@@ -588,6 +615,7 @@ __all__ = [
     "PROBES",
     "CredentialRefused",
     "Probe",
+    "SourceTimedOut",
     "SourceUnreachable",
     "probe",
     "resolve",

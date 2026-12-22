@@ -27,7 +27,7 @@ from server.identity.api.models_org_sso import (
     OrgSsoSetInput,
     OrgSsoSetOutput,
 )
-from server.identity.app.org_admin import one_org, own_authority
+from server.identity.app.org_admin import answer_after_write, one_org, own_authority
 from server.settings import settings
 
 
@@ -121,7 +121,7 @@ async def handle_set(input: OrgSsoSetInput) -> OrgSsoSetOutput:
         ) from None
     if written is None:
         raise NotFoundError(f"the org has no connection {input.connection_id!r}")
-    out = await _output(org)
+    out = await answer_after_write(_output(org))
     return OrgSsoSetOutput(**dict(out), connection_id=written.connection_id)
 
 

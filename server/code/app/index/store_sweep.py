@@ -162,7 +162,7 @@ async def free_store(org: str, store: str, *, ch: Any | None = None) -> int:
         lambda: _dropped(ch, org, store),
         fence=True,
     ) as grant:
-        with governance_journal.not_journalled("code.reindex"), sequential_reads():
+        with governance_journal.not_journalled("code.store_sweep"), sequential_reads():
             freed = await _free(ch, org, store, grant.values)
     return freed
 

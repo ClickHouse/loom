@@ -54,8 +54,11 @@ always empty in a whoami answer. A SCIM route answers it in SCIM's error form, a
 only what that subject may read, within the caller's roles) or `attribution`. `ceiling`, for
 a bot's token or one acting strictly that carries namespace roles, lists those roles, which
 bound every call (`[{"namespace", "role"}]`). A delegation token also gets `act`, the bot
-that holds it and reads as the person in `subject` (`sa:<bot>`), and `delegation_id`, the
-consent it reads under ([bots that read as a person](../architecture/delegation.md)).
+that holds it and reads as the person in `subject` (`sa:<bot>`), `delegation_id`, the
+consent it reads under, and `consent_expires_at`, when that consent ends (null for a token
+minted without it). From `auth_delegation_renew_notice_days` before that end it also gets
+`renewal_link`, a page where the person extends the consent
+([bots that read as a person](../architecture/delegation.md#renewal)).
 `sender_constrained` is true for a token bound to a proof key (its `cnf.jkt` claim), which
 is served only with `Authorization: DPoP` and a proof of that key
 ([tokens bound to the bot's key](../operations/sso.md#tokens-bound-to-the-bots-key-dpop)).
@@ -154,7 +157,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/audit.summary` | `platform_admin` | Aggregate audit_log by event_type in a window, over the orgs the caller may read; a namespace the body names is counted only where the caller may read it. |
 | `POST /v1/admin/bots.create` | `platform_admin` | Register a bot. |
 | `POST /v1/admin/bots.disable` | `platform_admin` | Disable a bot: its proofs are refused, and the tokens it holds and every consent people gave it in its org revoked, whether or not it delegates now. |
-| `POST /v1/admin/bots.list` | `platform_admin` | The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`) and redirect URIs. |
+| `POST /v1/admin/bots.list` | `platform_admin` | The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), redirect URIs and identity labels (`reads_as`). |
 | `POST /v1/admin/bots.provision_agent` | `platform_admin` | Make the namespace of a trust's agent before its first exchange, as that exchange would, so grants can name the agent first. |
 | `POST /v1/admin/budget.set` | `platform_admin` | Install or clear a per-operation latency-budget override. |
 | `POST /v1/admin/budget.violations` | `platform_admin` | Aggregate recent `budget.violated` events (loom.events): a sampled per-namespace drill-down of the requests over their latency budget, in the orgs and namespaces the caller may read. |
@@ -188,7 +191,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/revoke_subject` | `platform_admin` | Revoke every token and sign-in session of a subject, in every org and for good, and list the tokens it made revoked (see `loom revoke-token --subject`). |
 | `GET /v1/admin/schema.status` | `platform_admin` | Report the gap between what migrations expect and what's in CH. |
 | `POST /v1/admin/settings.history` | `platform_admin` | The recorded changes of one setting, or of every setting, newest first: who made each, the value before and after. |
-| `POST /v1/admin/settings.list` | `platform_admin` | Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; and the oldest ClickHouse replica's version against Loom's floor. |
+| `POST /v1/admin/settings.list` | `platform_admin` | Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; the oldest ClickHouse replica's version against Loom's floor; and the notices that hold while a value is in force. |
 | `POST /v1/admin/settings.set` | `platform_admin` | Install a deployment-wide override of a live setting ({name, value}) or remove it ({name, clear: true}); with `expected`, only while that is the value in force. |
 | `POST /v1/admin/sso.adopt` | `platform_admin` | The password accounts at a domain and why any is skipped; with `apply`, links the rest (see `loom sso adopt`). |
 | `POST /v1/admin/sso.link` | `platform_admin` | Point one password account at the address its owner signs in with (see `loom sso link`). |
@@ -746,6 +749,14 @@ however often it is sent with its key:
   handler was admitted on more than 32 such namespaces stores no answer, so its retry
   runs: a retry of `code.repo.remove_all` past the bound answers `NOT_A_REPO` once the
   named branch is retired, and a client reads that as done.
+- These admissions record nothing, and a retry is served the stored answer without
+  them: an org-wide or platform role a handler reads from the token, a role map or a
+  write claim the handler reads from the token itself, the join rule of `namespace.join`,
+  and the right of the owner a first write named to complete that namespace's
+  registration. A retry of a completion that handed the namespace to another owner is
+  therefore served the first call's answer. The
+  [row-scoped operations](../architecture/security.md#row-scoped-operations) section
+  holds the full list, and the admissions a handler decides itself and records.
 - The stored answer of a call addressed by a row's id (`memory.update_by_id`,
   `memory.apply_everywhere`, `memory.verify`, `memory.redact`, `blacklist.remove`,
   `decision.review`) records the namespace that held the row. A retry gets it once
@@ -757,7 +768,9 @@ however often it is sent with its key:
 - A `read` op and an op of kind `idempotent, no replay` or `write, no replay` store no
   answer: a call repeated with one key runs again, and a reused key is never a
   conflict. `GET /v1/operations` and `ops.capabilities` name each op's `replays`: false
-  for these ops.
+  for these ops. A `write, no replay` op is not made safe to resend by a key: its
+  handler answers a repeat, as `grants.accept_invite` answers its accepter the role they
+  hold now.
 
 The TypeScript SDK sends a fresh key with every call of an idempotent op that is
 not read-only. The Python SDK sends one with every op call, except a call of a

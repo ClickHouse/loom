@@ -63,7 +63,7 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
             # try cut short copied, and a commit may have deleted a chunk since. They go
             # before the copy. A claim or lease lost from here on stops the pin: nothing is
             # written or published after it.
-            with governance_journal.not_journalled("code.reindex"):
+            with governance_journal.not_journalled("code.repo.pin"):
                 for table in content_store.chunk_tables():
                     check_held()
                     await content_store.drop_chunk_rows(repo, org, ns, table)

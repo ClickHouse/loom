@@ -1391,7 +1391,8 @@ groups by the set of the two revisions each label was served.
   is why the answers of half a second share one. Measured in one process against a local
   ClickHouse with two items an answer, receipts cost 0.5 ms of process CPU a read at 18
   reads a second and 0.2 ms at 200 reads a second.
-- **A slow or failing store loses receipts, not reads.** The queue holds at most 10,000
+- **A slow or failing store loses receipts, not reads**, except a read that must commit
+  its receipts first ([required receipts](#required-receipts)). The queue holds at most 10,000
   receipts; past that an answer's rows are dropped. The client sends an insert again once
   when its connection drops; an insert that fails after that, or times out, loses its
   batch, which is not queued again: a store that is down gets no backlog, and a batch
@@ -1419,6 +1420,108 @@ groups by the set of the two revisions each label was served.
 | ------------------------------ | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `read_receipts_enabled`        | on      | Off stops new rows: at once in the process that took the change, within one refresh of the overrides in the others. Stored rows expire by the retention window. |
 | `retention_read_receipts_days` | 190     | Days both stores keep a receipt, 90 to 3,650, while the retention pass runs ([retention](#retention)).                                                          |
+
+## Required receipts
+
+`audit_reads_required` makes a read commit its receipts before its reply. At `bots` it
+covers a bot's read: a call with a bot behind it, by the bot's own token, by a delegation
+token the bot exchanged to read as a person, or by a trusted caller acting for a person on
+the bot's behalf (`agents.bot_of`). At `all` it covers every read with a caller's token,
+over HTTP and MCP alike. A read without a verified token is never covered: a worker's, the
+command line's, or a read on a deployment with authentication off that presents no
+bearer. Such a deployment still verifies a bearer it is sent, and covers that read as any
+deployment does. At `off`, the default, every
+read queues its receipts after the answer as [cost](#cost) describes.
+
+A covered read builds its rows as any read does, then sends them as one waited async
+insert under a majority quorum (`receipt_commit.commit_receipts`,
+`store.insert_committed`): `async_insert = 1` with `wait_for_async_insert = 1`, the
+buffer written `audit_receipt_commit_ms` after its first read joined it
+(`async_insert_use_adaptive_busy_timeout = 0`), `insert_quorum = 'auto'`,
+`insert_quorum_parallel = 1` and a 5-second `insert_quorum_timeout`. The async-insert
+buffer on each ClickHouse server is the group commit. ClickHouse keys a buffer by the
+insert's settings, leaving out its `log_comment`, query id and deduplication token, so
+the commit sends no setting that differs between callers: no quota key. Every process's
+covered reads into the table then share one buffer, and by design the table takes at
+most `1000 / audit_receipt_commit_ms` parts a second per server (20 at the default
+50 ms), whatever the read rate or the number of Loom processes. The wait is fixed
+because ClickHouse's adaptive one writes a part for each insert while they arrive
+further apart than its shortest wait. Inserts with other settings go to another buffer,
+so the read batch's rows never share a covered read's part. The commit is a statement
+of the request: it carries the op's query tag and counts in the request's ledger row.
+Under a reply budget the commit runs when the transport has fitted the reply, before it
+sends it (`flush_deferred`), so a read cut to its budget commits the rows of the items
+it kept and is refused as a direct read is. The ledger row's `latency_ms` counts the
+commit's wait on both paths, served or refused.
+
+What acknowledges the commit depends on where the receipt tables live:
+
+| ClickHouse               | A commit returns once                                                          |
+| ------------------------ | ------------------------------------------------------------------------------ |
+| One server               | the server has written the part: the loss of its disk loses the receipts on it |
+| Two self-hosted replicas | both replicas hold the part: while one is down, every covered read is refused  |
+| Three or more replicas   | a majority holds the part: one replica down refuses nothing                    |
+| Shared storage           | the engine has acknowledged the part, which is its durability                  |
+
+A covered read whose receipts are not committed answers 503 `BACKEND_UNAVAILABLE` with
+reason `read_receipts_unavailable` and `retry_after_s` 5, and serves no part of its
+answer: no quorum confirmed the insert within its wait, the store refused it, its rows
+would bring those of the process waiting on such inserts into the table past 10,000, the
+rows could not be built, or not every live replica is known to be able to erase them
+yet: one is older, or the process has no recent read of the replica list ([rolling
+upgrades](#rolling-upgrades)). The refused read's rows never join the read batch, and
+nothing sends them again: a resent read is a new request with receipts of its own. While
+fewer replicas are active than the quorum needs, as on two replicas with one stopped,
+ClickHouse refuses the insert at once (`TOO_FEW_LIVE_REPLICAS`) and writes nothing. A
+replica lost without a clean stop counts as active until its Keeper session lapses, so
+the insert waits out its quorum timeout (`UNKNOWN_STATUS_OF_INSERT`). That insert has
+already written its part on the replica that took it, and the part replicates later, so
+a refused read can still leave receipts for items it never served. Such receipts share their `request_id` with the
+request's ledger row, whose `error_code` is `BACKEND_UNAVAILABLE`: read the receipt
+tables beside the ledger (`insights.query`) by request id to tell them apart. A
+cancelled request cancels its insert; rows already in the server's buffer are still
+written, and name a request whose ledger row is an error too.
+
+`read_receipts_enabled = false` does not turn a covered read's receipts off: the read
+still commits them, or is refused. Each covered read waits up to
+`audit_receipt_commit_ms` in the buffer, plus the part's write and the replicas'
+acknowledgement. At the default 50 ms, on replicas that are up, the commit adds at most
+100 ms to a covered read's p95 against the same read at `off`.
+`tests/integration/test_read_receipts_commit_rate.py` checks this bound and the part
+rate's on three replicas: two Loom processes on one of them serve covered reads twice as
+fast as the window writes parts, for ten minutes, and the replica writes no more parts a
+second than the bound, keeps the table's active parts in a partition below a tenth of
+`parts_to_delay_insert`, refuses no read, and stays within the 100 ms.
+`loom.read_receipts.commit_wait` (by table) measures the wait, and
+`loom.read_receipts.commit_refused` counts refused reads, which the
+`LoomReadReceiptsRefused` alert reads
+([alerts](../operations/alerts.md#loomreadreceiptsrefused)). A failed commit is logged
+at most once a minute for each table (`read receipts not committed to <table>`).
+
+A value other than `off` is refused at save with 409 `PRECONDITION_FAILED`, reason
+`fleet_not_ready`, until every live process runs the release that commits receipts
+(`RECEIPT_COMMIT_MIGRATION`, `340_receipt_commit_gate.sql`; [rolling
+upgrades](rolling-upgrades.md#the-rules), rule 639): an older build ignores the setting
+and serves the reads it covers with their receipts queued after the answer, and cannot
+be made to commit them. A value set in a process's environment, or a rollback to
+an older build, escapes that check, so Deployment settings and `loom doctor`
+(`settings_notices`) name a value other than `off` in force while the fleet is not known
+to run that release. On two self-hosted replicas, a change to `bots` or `all` answers a
+warning, and Deployment settings and `loom doctor` show it while the value holds
+(`setting_notices`), each naming how many of the receipt table's replicas are active when
+it was read: add a third replica in a third zone, or use shared storage, to keep serving
+through one replica's loss. A layout that cannot be read, or notices Deployment settings
+cannot read within `readiness_check_timeout_s`, give a notice that says so
+(`advice_unavailable`), never none.
+
+```bash
+loom settings set audit_reads_required bots
+```
+
+| Setting                   | Default | Effect                                                                                                                         |
+| ------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `audit_reads_required`    | off     | `bots` or `all`: the reads covered commit their receipts before the reply, and are refused when they cannot.                   |
+| `audit_receipt_commit_ms` | 50      | Milliseconds, 10 to 500, a covered read's receipts wait in ClickHouse's async-insert buffer before the shared part is written. |
 
 ## Retention
 
@@ -1457,8 +1560,8 @@ When reads answer and this returns nothing, the server log says why:
 
 | Log line                                                              | Meaning                                                                                                                                                                                                                                             |
 | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `read receipts not written: a live replica is older than migration …` | A replica of an older build still serves. The line carries the answers not recorded since the process started.                                                                                                                                      |
-| `read receipts not written: no recent read of the replica list`       | The process's heartbeat has no recent read of the list of live replicas. The line carries the answers not recorded since the process started.                                                                                                       |
+| `read receipts not written: a live replica is older than migration …` | A replica of an older build still serves. The line carries the answers not recorded since the process started, or says the read was refused for a read `audit_reads_required` covers.                                                               |
+| `read receipts not written: no recent read of the replica list`       | The process's heartbeat has no recent read of the list of live replicas. The line carries the answers not recorded since the process started, or says the read was refused for a read `audit_reads_required` covers.                                |
 | `loom.read_receipts rows dropped past the queue bound`                | The store is slower than the reads. The line carries the rows dropped since the process started. `loom.read_receipts_private` has a line of its own.                                                                                                |
 | `loom.read_receipts insert failed`                                    | An insert failed. The line carries the inserts failed since the process started, the rows this insert lost and the error. `loom.read_receipts_private` has a line of its own.                                                                       |
 | `read-receipt note failed`                                            | A note raised. The read answered, and that revision was not noted.                                                                                                                                                                                  |
@@ -1703,8 +1806,12 @@ retention pass of this build's lease holder puts the window on both tables.
 An older build's pass manages neither: while it holds the workers lease the ordinary
 table may have no TTL, and after a rollback the last TTL this build set stays.
 
-Before a rollback to an older build, the operator turns `read_receipts_enabled` off for
-the deployment (`loom settings set read_receipts_enabled false`) and runs
+Before a rollback to an older build, the operator turns `read_receipts_enabled` and
+`audit_reads_required` off for the deployment (`loom settings set read_receipts_enabled
+false`, `loom settings set audit_reads_required off`): a read `audit_reads_required`
+covers commits its receipts whatever `read_receipts_enabled` says, and once a replica
+of the older build is live, this build refuses every covered read, since that replica
+cannot erase them. The operator then runs
 `TRUNCATE TABLE loom.read_receipts SETTINGS max_table_size_to_drop = 0` and the same for
 `loom.read_receipts_private`, and runs both again for what this build wrote in
 between: a process leaves the list of live replicas
@@ -1717,8 +1824,9 @@ not settle it: the operator also confirms that on every ClickHouse replica neith
 `system.processes` nor `system.asynchronous_inserts` shows an insert into the table.
 Without the setting, ClickHouse refuses to truncate a table above its
 `max_table_size_to_drop`, 50 GB by default. Once this build serves alone again,
-`loom settings reset read_receipts_enabled` turns receipts back on
-([upgrades](../operations/upgrades.md#rollback)).
+`loom settings reset read_receipts_enabled` turns receipts back on, and
+`audit_reads_required` is set back to the value it had (`loom settings history
+audit_reads_required` lists it) ([upgrades](../operations/upgrades.md#rollback)).
 
 The run a row names differs by build too
 ([rolling upgrades](rolling-upgrades.md#the-rules), rule 76). Over MCP, an older build
@@ -1829,14 +1937,19 @@ and the rows an older build wrote stay as they are.
   and is refused to a token narrowed to a user or a session.
 - A receipt never fails the read it describes, and receipts hold one connection of the
   process and send at most two inserts a second, so they do not take connections from
-  reads. A catch-up position is the one row a request inserts itself, and only when the
-  call asks.
+  reads. A catch-up position is a row a request inserts itself, and only when the call
+  asks. The one exception is a read `audit_reads_required` covers: it inserts its own
+  rows before the reply and is refused, serving nothing, when they are not committed.
 
 ## Source entry points
 
 - `server/memory/app/read_receipts.py` (`records_receipts`, the `note_*` helpers, the
   per-op item extractors, `document_item`) and `server/memory/app/read_batch.py` (the
   queue and the sender)
+- `server/memory/app/receipt_commit.py` (`receipt_required`, `commit_receipts`,
+  `ReceiptsUnavailable`), `store.insert_committed` and `quorum_async_insert_settings` in
+  `server/core/ch_writes.py`: the required receipts; `server/core/replica_shape.py` and
+  `server/insights/app/setting_notices.py`: the notices of the replica layout
 - `server/memory/app/context_pack.py` (`_put_knowledge`, `_put_memory_stack`),
   `server/memory/app/stack.py` (`_render`) and `server/memory/app/ask/context_blocks.py`
   (`knowledge_block`, `AskBlock`): where a packed answer names the passages it shows

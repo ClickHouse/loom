@@ -8,12 +8,14 @@ on:
       - chat_app/**
       - sdk/python/**
       - pyproject.toml
+      - tests/unit/snapshots/assistant_contract.json
   pull_request:
     paths:
       - .github/workflows/chat-app.yml
       - chat_app/**
       - sdk/python/**
       - pyproject.toml
+      - tests/unit/snapshots/assistant_contract.json
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
@@ -43,11 +45,13 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           # The app depends on the Python SDK by path; the root pyproject carries the
-          # lint, type-check and test configuration.
+          # lint, type-check and test configuration; the stream fixtures are checked
+          # against the assistant contract snapshot.
           sparse-checkout: |
             /chat_app/
             /sdk/python/
             /pyproject.toml
+            /tests/unit/snapshots/assistant_contract.json
           sparse-checkout-cone-mode: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:

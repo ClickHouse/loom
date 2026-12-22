@@ -285,7 +285,7 @@ The MCP listing depends on the toolset (`?toolset=` or `LOOM_MCP_TOOLSET`, defau
 `core`); for some toolsets, code tools also depend on `LOOM_MCP_CODE_TOOLS`. Under
 `all`, an op that neither the core nor the atomic roster lists and that is marked
 `experimental` is left out. Every op is still callable by name through `loom_op` (reads
-only on `readonly`), over HTTP and from the SDKs. See [MCP
+only on `readonly` and `context`), over HTTP and from the SDKs. See [MCP
 toolsets](reference/mcp.md#toolsets).
 
 ### How good is the retrieval, and how do you know?

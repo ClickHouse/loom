@@ -1,9 +1,9 @@
 """`loom sources catalog` over a scripted server: the cards it prints and the lists it
-sends; an admin's spend and budget lines and a failing probe's line; with --lint the
-findings, a refusing one exiting 1 and lint the server ignored said once; every page read
-on, a continued card printed once, and --json one array, with one source its items; a
-refusal, with --json its detail, and the server that lacks the op; and the wire names it
-reads, held to the generated ops."""
+sends; an admin's spend and budget lines, a failing probe's line and a mode move's line;
+with --lint the findings, a refusing one exiting 1 and lint the server ignored said once;
+every page read on, a continued card printed once, and --json one array, with one source
+its items; a refusal, with --json its detail, and the server that lacks the op; and the
+wire names it reads, held to the generated ops."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from tests.unit.docs_cli import ScriptedServer, Wire, wiring
 OP = "knowledge.catalog"
 # The card parts every request asks for, with no items but for --json naming one source;
 # with --lint, the findings too.
-PRINTED = ["items", "mode", "probe", "rate", "cost_30d"]
+PRINTED = ["items", "mode", "probe", "rate", "cost_30d", "mode_advice"]
 PARTS = {"fields": PRINTED, "include_items": False}
 LINTED = {"fields": [*PRINTED, "card_lint"], "include_items": False, "lint": True}
 REFUSE = {
@@ -279,6 +279,24 @@ def test_a_failing_probe_prints_its_counts_and_missing_fields_and_a_passing_one_
     # it runs again.
     stale = _card("tracker", probe={**_probe("ok"), "failing": True}, missing_fields=[])
     assert cli_catalog.card_lines(stale, lint=False)[2:] == []
+
+
+# Fails when a card's mode move prints no line, prints a rung in another form than the
+# server's, or a card with no advice prints one.
+def test_each_mode_move_prints_one_line_and_a_card_without_advice_none() -> None:
+    move = {
+        "data_set": "issues",
+        "current": {"name": "live", "days": None, "ttl_s": None},
+        "to": {"name": "rolling", "days": 28, "ttl_s": None},
+        "reasons": ["reads_high", "latency_over_share"],
+        "signals": None,
+        "applicable": False,
+    }
+    advice = {"computed_at": "2026-12-01T09:30:00Z", "window_days": 30, "moves": [move]}
+    assert cli_catalog.card_lines(_card("tracker", mode_advice=advice), lint=False)[2:] == [
+        "  advice: issues live -> rolling(28): reads_high, latency_over_share",
+    ]
+    assert cli_catalog.card_lines(_card("tracker", mode_advice=None), lint=False)[2:] == []
 
 
 def test_a_long_first_sentence_is_cut_and_a_line_break_shown_escaped() -> None:
