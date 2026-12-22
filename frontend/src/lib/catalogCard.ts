@@ -2,7 +2,16 @@
 // Edit card dialog show it. Pure: no request, no view. Every value is the one the server
 // sent: an admin's spend, rate and lint show only when the answer carries them, so what a
 // viewer sees is what the API answers them.
-import type { CatalogCard, ClockView, ClocksView, CostView, KnowledgeCatalogOutput, PushedSet } from "../api/catalog";
+import type {
+  CardExample,
+  CatalogCard,
+  ClockView,
+  ClocksView,
+  CostView,
+  KnowledgeCatalogOutput,
+  ProbeView,
+  PushedSet,
+} from "../api/catalog";
 import { fmtDuration } from "./duration";
 import { kindLabel } from "./knowledgeSources";
 import { stateWords } from "./sourceHealthWords";
@@ -237,23 +246,53 @@ export function costLine(cost: CostView): string {
   return `Last ${cost.window_days} days: ${usd(cost.embedding_usd)} embedding, ${usd(cost.extraction_usd)} extraction`;
 }
 
-/** The warning of a card whose examples found nothing or whose fields are gone; "" when
- *  neither. An admin (the answer carries `card_lint`) reads each failing example and
- *  missing field; anyone else the counts alone. */
-export function probeLine(card: Pick<CatalogCard, "probe" | "missing_fields">, admin: boolean): string {
+// The reason of an example whose read was refused, before the refusal's code.
+const CALL_REFUSED = "call_refused:";
+
+/** Why an example failed, in words: its reason as the probe recorded it, with the hits its
+ *  expected property asks for. A reason a later server adds shows as itself. */
+export function failureWords(reason: string, example?: CardExample): string {
+  const wanted = example?.expected_property?.min_hits ?? 1;
+  if (reason === "" || (reason === "min_hits" && wanted === 1)) return "found nothing";
+  if (reason === "min_hits") return `found fewer than ${wanted} hits`;
+  if (reason === "from_source") return "no hit from this source";
+  if (reason === "contains") return "no hit contains the text";
+  if (reason.startsWith(CALL_REFUSED)) return `the call was refused: ${reason.slice(CALL_REFUSED.length)}`;
+  return reason;
+}
+
+/** The warnings of a card whose examples failed or whose fields are gone; none when
+ *  neither. An admin (the answer carries `card_lint`) reads each failing example, its
+ *  question and why, and each missing field; anyone else the counts alone. */
+export function probeLines(card: Pick<CatalogCard, "probe" | "missing_fields" | "examples">, admin: boolean): string[] {
   const failed = (card.probe?.failing ? card.probe.examples : []).filter((e) => e.outcome === "no_hit");
   const missing = card.missing_fields;
-  if (!failed.length && !missing.length) return "";
   if (admin)
     return [
-      ...failed.map((e) => `Example ${e.example + 1} found nothing (${e.reason || e.outcome})`),
+      ...failed.map((e) => {
+        const example = card.examples[e.example];
+        const asked = example ? ` “${example.query}”` : "";
+        return `Example ${e.example + 1}${asked}: ${failureWords(e.reason, example)}`;
+      }),
       ...missing.map((f) => `field ${f} is no longer provided`),
-    ].join("; ");
-  const parts = failed.length ? [`${failed.length} of ${card.probe?.examples.length ?? 0} examples found nothing`] : [];
+    ];
+  const lines = failed.length ? [`${failed.length} of ${card.probe?.examples.length ?? 0} examples failed`] : [];
   if (missing.length)
-    parts.push(missing.length === 1 ? "1 field no longer provided" : `${missing.length} fields no longer provided`);
-  return parts.join("; ");
+    lines.push(missing.length === 1 ? "1 field no longer provided" : `${missing.length} fields no longer provided`);
+  return lines;
 }
+
+/** "Hit@1 3 of 5": of the examples the probe ranked the card for, how many ranked it first
+ *  among the catalogue hits for their question; "" when it ranked it for none. An example
+ *  of an earlier server's probe, which has no `card_rank`, is not ranked. */
+export function hitAt1Line(probe: ProbeView | null): string {
+  const ranked = (probe?.examples ?? []).filter((e) => typeof e.card_rank === "number");
+  if (!ranked.length) return "";
+  return `Hit@1 ${ranked.filter((e) => e.card_rank === 1).length} of ${ranked.length}`;
+}
+
+/** What the Hit@1 line counts, its title. */
+export const HIT_AT_1_TITLE = "How many of the card's example questions find this card first among the catalogue hits.";
 
 /** The rest of each `summary` line that names this card: "follows 500 channels". */
 export function summaryFor(card: Pick<CatalogCard, "namespace" | "name">, summary: readonly string[]): string[] {

@@ -902,7 +902,7 @@ async def test_every_refusal_asks_the_one_rule(
 # Each function that decides whether a refusal says why a held platform_admin does not
 # count, or calls a helper that does, and the NOTE_SITES entries that reach it.
 NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
-    "server/auth/authz.py:_check_authorized_claims": ("gate, a role no namespace binds",),
+    "server/auth/authz.py:_check_branch_claims": ("gate, a role no namespace binds",),
     "server/auth/authz.py:_check_provisioning": ("gate, another org",),
     "server/auth/authz.py:_check_restricted.refused": ("restricted gate",),
     "server/auth/authz.py:_claims_refusal": ("gate, a namespace", "gate, a repository"),

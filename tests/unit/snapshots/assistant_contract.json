@@ -140,6 +140,22 @@
           "minLength": 1,
           "title": "Question",
           "type": "string"
+        },
+        "turn_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A client key (1-128 of A-Z, a-z, 0-9, '.', '_', ':', '-') under which a repeat while this answer runs, or within the turn-key window after it completes, is refused with its run id; none by default.",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+          "title": "Turn Key"
         }
       },
       "required": [
@@ -403,6 +419,19 @@
               "minimum": 0,
               "title": "Tool Calls",
               "type": "integer"
+            },
+            "turn_key_checked": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Whether the request's turn key was checked against the answers running and completed under it: false when the check could not run and the answer ran anyway; null when the request sent no key.",
+              "title": "Turn Key Checked"
             },
             "usage": {
               "$ref": "#/$defs/AssistantUsage"
@@ -1274,7 +1303,7 @@
           "type": "object"
         },
         "RerankLeg": {
-          "description": "The second-stage reranker a leg's head went through, or why it did not.",
+          "description": "The second-stage reranker a leg's head went through, or why it did not.\n\nBuilt by `rerank_leg`.",
           "properties": {
             "endpoint": {
               "title": "Endpoint",
@@ -1299,6 +1328,18 @@
               ],
               "title": "State",
               "type": "string"
+            },
+            "words": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Words"
             }
           },
           "required": [
@@ -1893,6 +1934,22 @@
     }
   ],
   "streams": {
+    "duplicate": {
+      "detail": {
+        "category": "input",
+        "code": "ANSWER_ALREADY_STARTED",
+        "message": "an answer with this turn key is running",
+        "next_step": "This question is already being answered; use that answer.",
+        "outcome": "duplicate",
+        "reason": "running",
+        "retryable": false,
+        "run_id": "<run_id>"
+      },
+      "headers": {
+        "X-Request-Id": "<request_id>"
+      },
+      "status": 409
+    },
     "error": [
       {
         "error": {
@@ -2132,6 +2189,7 @@
           "run_id": "<run_id>",
           "steps": 1,
           "tool_calls": 2,
+          "turn_key_checked": null,
           "usage": {
             "cache_read": 0,
             "cache_write": 0,
@@ -2445,6 +2503,7 @@
           "run_id": "<run_id>",
           "steps": 2,
           "tool_calls": 3,
+          "turn_key_checked": null,
           "usage": {
             "cache_read": 0,
             "cache_write": 0,

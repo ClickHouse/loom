@@ -3,15 +3,16 @@
 authn → early rate charge (`charge_call`) and one of the org's in-flight slots
 (`tenant_slot`; a call whose token names no org takes its slot once authorized)
 → authz target → authz → the namespace `*` refusal (`wildcard_refusal`) → traffic
-class → namespace rate tier → what an admitted call leaves (`admitted`) → read scope →
-per-item scope → history policy → dispatch. HTTP and MCP
-each verify the token and render refusals in their own protocol (a status +
+class → namespace rate tier → a bot's daily cost (`bot_cost`) → what an admitted call
+leaves (`admitted`) → read scope → per-item scope → history policy → dispatch. HTTP
+and MCP each verify the token and render refusals in their own protocol (a status +
 detail, an `isError` tool result); the decisions in between are made here, once:
 
-- `charge_call`: the org and credential buckets, drawn from the verified token
-  before any gate reads or writes, so a caller over its rate costs nothing but
-  the token check and the parse. A call refused before its handler gets its org
-  token back (`server.core.ratelimit.CallerCharge`).
+- `charge_call`: the org and credential buckets, and a bot's own rate and daily request
+  buckets (`server.core.bot_quota`), drawn from the verified token before any gate reads
+  or writes, so a caller over its rate costs nothing but the token check and the parse.
+  A call refused before its handler gets its org token back
+  (`server.core.ratelimit.CallerCharge`).
 
 - `authz_target`: the (org, namespace) a call is authorized against, which
   is also what its handler reads. An empty or "-" field is absent. The org is
@@ -73,17 +74,22 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 - `scope_completes`: whether the request's read scope would pass `read_scope` on
   another op, which the transports hand the mentor so that a narrowed call is pointed
   only at an op it is served. It binds nothing.
-- `traffic_class` and `rate_limit`: availability controls. Both FAIL OPEN on
-  their own errors — an unclassifiable call is `interactive`, a limiter that
-  raises admits the call — and each failure is counted and logged once per
-  interval, so a broken limiter is visible without logging every request.
+- `traffic_class` and `rate_limit`: availability controls. Classification FAILS OPEN
+  on its own errors: an unclassifiable call is `interactive`, counted and logged once
+  per interval. A limiter that raises meets `ratelimit_on_error`
+  (`server.core.limiter_errors`): by default the call is refused with 503
+  BACKEND_UNAVAILABLE, reason `rate_limiter_unavailable`; each error is counted at the
+  gate that meets it, and logged and listed in `ops.incidents` once per gate per window.
+- `bot_cost`: after the namespace tier, the daily cost bound of the bot behind the call
+  (`server.observability.budget.admit_bot`): 429 RATE_LIMITED at or past it, 503 when
+  its spend cannot be read.
 - `handler_refusal`: after the dispatch, a code handler's own refusal of a call that
   names no namespace is told the code namespaces its caller reads, as the gate's is, and
   a provider's refused key or unknown model answers PROVIDER_REFUSED.
 - `code_names_rate_limit`: the budget of that lookup, for both refusals. A call that
   names no namespace draws no bucket, so the lookup draws code.repos' from a slot of
   the caller's own. Past it, or when the limiter fails, nothing is read and the refusal
-  names none.
+  names none; the limiter's failure is logged as the others are (`limiter_errors.note`).
 """
 
 from __future__ import annotations
@@ -93,6 +99,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -109,7 +116,7 @@ from server.code.app.common import (
     plane_namespace_for,
     plane_org_for,
 )
-from server.core import fail_open, per_item_scope, request_work
+from server.core import fail_open, limiter_errors, per_item_scope, request_work
 from server.core.errors import (
     BackendUnavailableError,
     IdentityIncompleteError,
@@ -977,11 +984,12 @@ def _trust_group(auth: AuthInfo | None) -> str:
 
 def charge_call(op_name: str, auth: AuthInfo | None, args: Any) -> CallerCharge:
     """The early charge of a call to `op_name` (`server.core.ratelimit.charge_caller`):
-    the token's org bucket, its credential's and, for an agent's worker call, its trust
-    domain's share, in the class known without a read (the token claim, the cached
-    registry class, the request's hint or bench prefix), so a bench sweep draws the
-    bench bucket. A wildcard-org token draws only its credential's here; its org bucket
-    is drawn with the namespace tier, against the target org."""
+    the token's org bucket, its credential's, for an agent's worker call its trust
+    domain's share and, for a call a bot is behind, the bot's own rate and daily request
+    buckets, in the class known without a read (the token claim, the cached registry
+    class, the request's hint or bench prefix), so a bench sweep draws the bench bucket.
+    A wildcard-org token draws only its credential's here; its org bucket is drawn with
+    the namespace tier, against the target org."""
     from server.core.ratelimit import caller_credential, caller_org, charge_caller
     from server.identity.app.traffic_class_registry import classify_cached
 
@@ -1001,6 +1009,8 @@ def charge_call(op_name: str, auth: AuthInfo | None, args: Any) -> CallerCharge:
         credential=caller_credential(auth),
         traffic_class=cls,
         group=_trust_group(auth),
+        bot=agents.bot_of(auth),
+        person_read=partial(agents.person_read, op_name, auth, cls),
     )
 
 
@@ -1009,7 +1019,8 @@ def rate_limit(
 ) -> CheckResult | None:
     """The namespace tier's answer for this call (and the org tier's with the calling
     agent's trust-domain share, when the early charge did not draw them), or None when
-    it does not apply or the limiter itself failed (FAILS OPEN). The namespace and actor
+    it does not apply or the limiter itself failed and `ratelimit_on_error` admitted the
+    call; under its default the failure raises 503 BACKEND_UNAVAILABLE. The namespace and actor
     buckets are drawn only for a namespace the gate authorized: a call that names no
     namespace, or names one the gate does not check, draws only the org tier here, and
     only where the early charge could not draw it: for a wildcard-org token, and for a
@@ -1036,9 +1047,22 @@ def rate_limit(
             org_tier=not org_charged(),
             group=_trust_group(auth),
         )
-    except Exception as e:  # noqa: BLE001 — FAILS OPEN: a limiter error admits the call
-        fail_open.note("rate_limit", op.name, e)
+    except Exception as e:  # noqa: BLE001 — the limiter failed: ratelimit_on_error decides
+        limiter_errors.on_limiter_error(
+            "namespace", op.name, e, person_read=partial(agents.person_read, op.name, auth, traffic)
+        )
         return None
+
+
+async def bot_cost(auth: AuthInfo | None, target: Target) -> None:
+    """The daily cost bound of the bot behind the call, in the org it acts in (the
+    verified token's, else the target's), once the namespace tier admitted it
+    (`server.observability.budget.admit_bot`): 429 RATE_LIMITED at or past it, 503
+    BACKEND_UNAVAILABLE when its spend cannot be read. Nothing with auth off, nor for a
+    call no bot is behind."""
+    from server.observability.budget import admit_bot_of
+
+    await admit_bot_of(auth, _rate_limit_org(auth, target) or "")
 
 
 def session_end_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | None:
@@ -1046,7 +1070,8 @@ def session_end_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | Non
     draws run.complete's buckets from a slot of the caller's own (its token's org and
     subject; one slot for the callers with no token), so no other caller's calls and
     no namespace's name can use it up; every DELETE still counts against the org's
-    shared bucket. FAILS OPEN, as `rate_limit` does."""
+    shared bucket. A limiter that fails meets `ratelimit_on_error` as a call that is no
+    person's read: a session end is no read, and an unclosed session expires."""
     from server.core.ratelimit import caller_slot, get_limiter
 
     try:
@@ -1055,8 +1080,8 @@ def session_end_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | Non
             "run.complete",
             org=org or None,
         )
-    except Exception as e:  # noqa: BLE001 — FAILS OPEN: a limiter error admits the DELETE
-        fail_open.note("rate_limit", "run.complete", e)
+    except Exception as e:  # noqa: BLE001 — the limiter failed: ratelimit_on_error decides
+        limiter_errors.on_limiter_error("session_end", "run.complete", e)
         return None
 
 
@@ -1068,22 +1093,30 @@ def initialize_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | None
     still counts against that org's shared bucket. Both are the buckets of the token's
     traffic class, as `charge_call` reads it, so a bench token's handshakes draw the
     bench buckets. None with no verified token, the limiter not asked: that handshake
-    reads no profile and files no row, and the callers with no token share no slot.
-    FAILS OPEN, as `rate_limit` does."""
+    reads no profile and files no row, and the callers with no token share no slot. A
+    limiter that fails meets `ratelimit_on_error` as a call to context.pack does: a
+    person's own handshake is a read."""
     if auth is None:
         return None
     from server.core.ratelimit import caller_slot, get_limiter
     from server.identity.app.traffic_class_registry import classify_cached
 
     try:
+        cls = classify_cached(auth, org, None, None)[0]
+    except Exception as e:  # noqa: BLE001 — FAILS OPEN: classification never refuses a call
+        fail_open.note("traffic_class", "mcp.initialize", e)
+        cls = ""
+    try:
         return get_limiter().check(
-            caller_slot("mcp-initialize", auth),
-            "context.pack",
-            org=org or None,
-            traffic_class=classify_cached(auth, org, None, None)[0],
+            caller_slot("mcp-initialize", auth), "context.pack", org=org or None, traffic_class=cls
         )
-    except Exception as e:  # noqa: BLE001 — FAILS OPEN: an error here admits the handshake
-        fail_open.note("rate_limit", "mcp.initialize", e)
+    except Exception as e:  # noqa: BLE001 — the limiter failed: ratelimit_on_error decides
+        limiter_errors.on_limiter_error(
+            "initialize",
+            "context.pack",
+            e,
+            person_read=partial(agents.person_read, "context.pack", auth, cls),
+        )
         return None
 
 
@@ -1094,15 +1127,15 @@ def code_names_rate_limit(auth: AuthInfo | None, org: str) -> bool:
     slot of the caller's own (its token's org and subject; one slot for the callers
     with no token), so no other caller's calls and no namespace's name can use it up,
     and each lookup still counts against the org's shared bucket. A limiter that fails
-    is noted as `rate_limit`'s other failures are and leaves the names unread: the
-    refusal needs none."""
+    leaves the names unread, since the refusal needs none, and is logged and listed as
+    the limiter's other failures are (`limiter_errors.note`)."""
     from server.core.ratelimit import caller_slot, get_limiter
 
     try:
         slot = caller_slot("code-namespace-hint", auth)
         return get_limiter().check(slot, "code.repos", org=org).allowed
     except Exception as e:  # noqa: BLE001 — a limiter error leaves the names unread
-        fail_open.note("rate_limit", "code.repos", e)
+        limiter_errors.note("hint", "code.repos", e)
         return False
 
 

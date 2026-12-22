@@ -18,7 +18,9 @@ from server.core.errors import ValidationError
 from server.knowledge.api.models_catalog import (
     CatalogCard,
     CatalogItem,
+    ExampleResult,
     ModeView,
+    ProbeView,
     RungView,
 )
 from server.knowledge.api.models_knowledge import (
@@ -30,7 +32,13 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.app import catalog, catalog_fetch, document_reads, source_access
 from server.knowledge.app import writes as kh
-from server.knowledge.domain.catalog_card import card_uri, parse_card_uri
+from server.knowledge.domain.catalog_card import (
+    CardExample,
+    ExpectedCall,
+    ExpectedProperty,
+    card_uri,
+    parse_card_uri,
+)
 from server.knowledge.store import documents
 from tests.unit.test_knowledge_write_claims import _Claimed
 
@@ -125,6 +133,47 @@ async def test_the_card_of_an_address_is_served_as_markdown(cards: list[Any]) ->
     assert "- `folder:`" in content and "- `author:`" in content
     assert "- Refunds (`folder:1`): How." in content
     assert cards == [(ORG, NS, "handbook")]
+
+
+def test_the_card_text_names_each_examples_read_its_expectation_and_the_cards_place() -> None:
+    """Fails when an agent reading the card misses the read an example expects, what its
+    answer must show, where the catalogue ranked the card for it, or the Hit@1 line, which
+    counts the ranked examples alone."""
+    examples = [
+        CardExample(
+            query="Where is the refund policy?",
+            expected_call=ExpectedCall(op="knowledge.search", arguments={"top_k": 3}),
+            expected_property=ExpectedProperty(min_hits=2, contains="annual"),
+        ),
+        CardExample(query="Who is on call?", expected_property=ExpectedProperty(from_source=False)),
+        CardExample(query="open incidents"),
+    ]
+    probe = ProbeView(
+        ran_at=datetime(2026, 3, 2, 12, 0, tzinfo=UTC),
+        failing=True,
+        examples=[
+            ExampleResult(example=0, outcome="ok", card_rank=1),
+            ExampleResult(example=1, outcome="no_hit", reason="from_source", card_rank=0),
+            ExampleResult(example=2, outcome="unknown", reason="BACKEND_UNAVAILABLE"),
+        ],
+        hit_at_1=0.5,
+    )
+    text = catalog_fetch.render_card(_card(examples=examples, probe=probe))
+    assert text.split("## Examples\n")[1].split("\n\n")[0].splitlines() == [
+        "- Where is the refund policy?",
+        '  - Call: `knowledge.search` with {"top_k":3}',
+        '  - Expects: at least 2 hits from this source holding "annual"',
+        "- Who is on call?",
+        "  - Expects: at least 1 hit",
+        "- open incidents",
+    ]
+    assert text.split("## Probe\n")[1].splitlines() == [
+        "- Last run 2026-03-02T12:00:00+00:00: failing",
+        "- Example 1: ok, card ranked 1",
+        "- Example 2: no_hit (from_source), card not in the first 10 catalogue hits",
+        "- Example 3: unknown (BACKEND_UNAVAILABLE)",
+        "- Hit@1 on the examples: 1 of 2",
+    ]
 
 
 def _stored(monkeypatch: pytest.MonkeyPatch, uri: str) -> documents.DocumentRow:

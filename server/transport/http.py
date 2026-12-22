@@ -51,6 +51,7 @@ from server.core import (
 )
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     IdentityIncompleteError,
     LoomServerError,
     RateLimitedError,
@@ -554,32 +555,40 @@ def _budget_headers(rl: ratelimit.CheckResult) -> dict[str, str]:
     }
 
 
+def _refuse_error(
+    op: Operation, call: _HttpCall, e: LoomServerError, headers: dict[str, str] | None = None
+) -> HTTPException:
+    """`_refuse` for a gate's LoomServerError: its status, code, detail and retry hint."""
+    return _refuse(
+        op,
+        call,
+        e.status_code,
+        error_code=e.code,
+        e=e,
+        detail=e.to_detail(),
+        headers={**(e.headers() or {}), **(headers or {})},
+    )
+
+
 def _charge(
     op: Operation, response: Response, call: _HttpCall, body: Any
 ) -> ratelimit.CallerCharge:
     """The early rate charge (`gates.charge_call`), from the token and the parsed body
-    alone: a 429 when the org's or the credential's bucket is empty, ledgered with an
-    empty body before session protection or any other gate reads a store."""
-    charge = gates.charge_call(op.name, call.auth, body)
+    alone: a 429 when the org's, the credential's or the bot's own bucket is empty, or a
+    503 when the limiter failed and `ratelimit_on_error` refuses, ledgered with an empty
+    body before session protection or any other gate reads a store."""
+    try:
+        charge = gates.charge_call(op.name, call.auth, body)
+    except BackendUnavailableError as e:  # the limiter failed and its setting refuses
+        raise _refuse_error(op, call, e) from e
     call.early = rl = charge.result
     if rl is None:
         return charge
     headers = _budget_headers(rl)
     response.headers.update(headers)
     if charge.refused:
-        wait = charge.retry_after_s
-        raise _refuse(
-            op,
-            call,
-            429,
-            error_code="RATE_LIMITED",
-            detail={
-                "message": f"{op.name} rate limit exceeded",
-                "retry_after_s": wait,
-                "tier": charge.tier,
-            },
-            headers={"Retry-After": str(wait), **headers},
-        )
+        refused = charge.refusal(f"{op.name} rate limit exceeded")
+        raise _refuse_error(op, call, refused, headers)
     return charge
 
 
@@ -660,8 +669,11 @@ def _rate_limit(op: Operation, response: Response, call: _HttpCall, target: gate
     """The per-namespace and actor buckets (and the org's, when the early charge did not
     draw it), after authorization and before anything an admitted call leaves — a 429
     when one is empty. A request that names no namespace skips this tier; a limiter that
-    fails admits the call (gates.rate_limit)."""
-    rl = gates.rate_limit(op, call.auth, target, current_traffic_class())
+    fails answers 503 when `ratelimit_on_error` refuses the call (gates.rate_limit)."""
+    try:
+        rl = gates.rate_limit(op, call.auth, target, current_traffic_class())
+    except BackendUnavailableError as e:  # the limiter failed and its setting refuses
+        raise _refuse_error(op, call, e) from e
     if rl is None:
         return
     # The headers show the bucket with the least room left: this tier's, or the early one's.
@@ -689,6 +701,15 @@ def _rate_limit(op: Operation, response: Response, call: _HttpCall, target: gate
 
 def _fill(rl: ratelimit.CheckResult) -> float:
     return rl.remaining / max(rl.limit, 1)
+
+
+async def _bot_cost(op: Operation, call: _HttpCall, target: gates.Target) -> None:
+    """The daily cost of the bot behind the call (`gates.bot_cost`), after the namespace
+    tier: a 429 at or past its bound, a 503 when its spend cannot be read."""
+    try:
+        await gates.bot_cost(call.auth, target)
+    except (RateLimitedError, BackendUnavailableError) as e:
+        raise _refuse_error(op, call, e) from e
 
 
 async def _bind_context_and_policy(
@@ -1099,6 +1120,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             tenant_slots.hold_long_poll(op, payload)  # once the org's slot is held
             payload = gates.with_target(op, payload, target)
             _rate_limit(op, response, call, target)
+            await _bot_cost(op, call, target)
             try:
                 await gates.admitted(op, auth, target, transport="http")
             except NewNameRefused as e:  # a first write into a new name of another alphabet

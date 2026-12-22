@@ -1,0 +1,90 @@
+name: Chat app
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/chat-app.yml
+      - chat_app/**
+      - sdk/python/**
+      - pyproject.toml
+  pull_request:
+    paths:
+      - .github/workflows/chat-app.yml
+      - chat_app/**
+      - sdk/python/**
+      - pyproject.toml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: Installed chat app (Python ${{ matrix.python }}, Postgres ${{ matrix.postgres }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.12"
+            postgres: "16"
+          - python: "3.14"
+            postgres: "18"
+    env:
+      LOOM_CHAT_APP_TEST_DSN: postgresql://postgres:chatapp@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          # The app depends on the Python SDK by path; the root pyproject carries the
+          # lint, type-check and test configuration.
+          sparse-checkout: |
+            /chat_app/
+            /sdk/python/
+            /pyproject.toml
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.19"
+          enable-cache: false
+      - name: Start Postgres
+        env:
+          POSTGRES_MAJOR: ${{ matrix.postgres }}
+        run: |
+          docker run -d --name chat-app-pg -e POSTGRES_PASSWORD=chatapp -p 127.0.0.1:5432:5432 \
+            "postgres:$POSTGRES_MAJOR"
+          for _ in $(seq 60); do
+            docker exec chat-app-pg pg_isready -U postgres -h 127.0.0.1 && exit 0
+            sleep 1
+          done
+          docker logs chat-app-pg
+          exit 1
+      - name: Build and install the app wheel
+        # The tests run against exactly the lock's dependency set. The export names the
+        # SDK by its path from chat_app/, so it is installed from there.
+        working-directory: chat_app
+        run: |
+          uv build --wheel . --out-dir "$RUNNER_TEMP/chat-app-wheel"
+          uv venv "$RUNNER_TEMP/chat-app"
+          uv export --frozen --no-emit-project --group test -o "$RUNNER_TEMP/chat-app-locked.txt"
+          uv pip install --python "$RUNNER_TEMP/chat-app/bin/python" \
+            -r "$RUNNER_TEMP/chat-app-locked.txt"
+          uv pip install --python "$RUNNER_TEMP/chat-app/bin/python" --no-deps \
+            "$RUNNER_TEMP/chat-app-wheel"/*.whl
+      - name: Lint and type-check the app
+        run: |
+          "$RUNNER_TEMP/chat-app/bin/ruff" check chat_app
+          "$RUNNER_TEMP/chat-app/bin/ruff" format --check chat_app
+          "$RUNNER_TEMP/chat-app/bin/mypy" --strict chat_app/loom_chat_app
+      - name: Test the installed app against Postgres and the embedded store
+        run: |
+          "$RUNNER_TEMP/chat-app/bin/python" -m pytest -q chat_app/tests

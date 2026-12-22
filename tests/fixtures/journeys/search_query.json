@@ -1,0 +1,30 @@
+{
+  "op": "search.query",
+  "answer": {
+    "memory": {
+      "results": []
+    },
+    "knowledge": {
+      "results": [
+        {
+          "source_uri": "handbook/deploys.md",
+          "chunk_idx": 2,
+          "namespace": "acme-handbook",
+          "title": "Deploy handbook",
+          "section": "Deploys > Freeze",
+          "content": "Deploys freeze from Friday noon until Monday morning.",
+          "source_link": "https://wiki.example.com/handbook/deploys",
+          "created_at": "2025-11-20T14:00:00+00:00",
+          "source_modified_at": "2026-03-02T09:30:00+00:00",
+          "synced_from": {
+            "name": "team-wiki",
+            "kind": "wiki",
+            "synced_at": "2026-03-04T06:00:00+00:00"
+          }
+        }
+      ]
+    },
+    "profile": {},
+    "conversations": {}
+  }
+}

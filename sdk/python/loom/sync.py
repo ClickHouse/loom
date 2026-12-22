@@ -33,6 +33,8 @@ from types import TracebackType
 from typing import Any, Concatenate, ParamSpec, TypeVar
 
 from loom.agent import Agent
+from loom.credentials import StoredLogin
+from loom.machine import MachineLogin
 from loom.retry import RetryPolicy
 from loom.run import _ACTIVE_RUN, RunClient, RunScope
 from loom.session_protection import SessionProtection
@@ -277,6 +279,7 @@ class SyncAgent:
         profile: str | None = None,
         session_protection: SessionProtection | None = None,
         declare_session_protection: bool = False,
+        auth: StoredLogin | MachineLogin | None = None,
     ) -> None:
         self._closed = False
         self._close_lock = threading.Lock()
@@ -308,6 +311,7 @@ class SyncAgent:
                     profile=profile,
                     session_protection=session_protection,
                     declare_session_protection=declare_session_protection,
+                    auth=auth,
                 )
 
             self._agent: Agent = self._submit(_build()).result(_CLOSE_TIMEOUT_S)

@@ -488,9 +488,16 @@ class Credential(NamedTuple):
 
 
 def resolve_credential(
-    base_url: str | None, api_key: str | None, profile: str | None
+    base_url: str | None,
+    api_key: str | None,
+    profile: str | None,
+    *,
+    auth: StoredLogin | MachineLogin | None = None,
 ) -> Credential:
-    """The server and credential a call uses. A `profile` named here is the `loom login`
+    """The server and credential a call uses. A login passed as `auth` is the only
+    credential, sent to `base_url`, else LOOM_BASE_URL, else localhost: no other key, bot
+    or session is looked up, and `auth` beside `api_key` or `profile`, or a login for
+    another server, raises `ValueError`. A `profile` named here is the `loom login`
     session to use, on the server it signed in to: a session stored under an address no
     request goes to is refused with the sign-in to run (`check_stored_address`), and a
     `base_url` given with a profile that holds a session is judged as the transport
@@ -502,6 +509,8 @@ def resolve_credential(
     `loom mint-token --save` writes); an `api_key=` or a LOOM_API_KEY that is empty or
     only whitespace counts as not given. Inside `credentials.command_order` a `loom`
     command's order applies."""
+    if auth is not None:
+        return _given_login(auth, base_url, api_key, profile)
     if profile:
         server = signed_in_server(profile)
         if server is None:
@@ -539,6 +548,21 @@ def resolve_credential(
         return Credential(base_url, key, None, config_source())
     key = None if named else token_from_file()
     return Credential(base_url, key, None, "~/.loom/token" if key else "")
+
+
+def _given_login(
+    auth: StoredLogin | MachineLogin, base_url: str | None, api_key: str | None, profile: str | None
+) -> Credential:
+    """The login a caller built, refused before any request when it is not the one
+    credential or is bound to another server, so its token never goes elsewhere."""
+    if first_key(api_key) or profile:
+        raise ValueError("auth is the credential: pass api_key, profile or auth, not two")
+    server = checked_base_url(base_url or os.environ.get("LOOM_BASE_URL") or DEFAULT_SERVER)
+    if not same_server(server, auth.server):
+        raise ValueError(
+            f"auth is a login for {server_shown(auth.server)}, not {server_shown(server)}"
+        )
+    return Credential(server, None, auth, f"login:{auth.profile}")
 
 
 def named_file_token(named: str) -> str | None:
