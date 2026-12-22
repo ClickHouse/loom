@@ -8,7 +8,8 @@ the `live.query` call that returns exactly the live hits it left out, in their o
 handle answers as an unknown one to another caller of the org and to a caller of another
 org, and after the erasure of its source's namespace or of its caller. No parked list
 holds a document's text, a mirrored copy's or anything of a live hit, and a handle the
-org's byte bound refuses leaves the cut's counts with no `next_live`."""
+org's byte bound refuses leaves the cut's counts with no `next_live`, which its
+`degraded` names."""
 
 from __future__ import annotations
 
@@ -208,6 +209,7 @@ async def test_a_search_cut_continues_its_live_hits_through_one_handle_of_its_ca
             "url": hit.url,
             "provider": hit.provider,
             "content": hit.content,
+            "source_class": "external",
             "source_namespace": ns,
             "source_name": SOURCE,
         }
@@ -374,3 +376,4 @@ async def test_a_handle_past_the_orgs_bound_leaves_the_counts(
     left_out = _left_out(reply, upstream)
     assert reply["cut"]["dropped"] == len(left_out) > 0
     assert "next_live" not in reply["cut"] and "next" not in reply["cut"]
+    assert "search.query: live_handle_unstored" in reply["degraded"]

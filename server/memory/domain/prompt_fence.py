@@ -239,16 +239,26 @@ def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, in
 
 
 def _table_columns(value: Mapping[Any, Any]) -> list[str] | None:
-    """The `columns` of `value` when it is a table of items (`_TABLE_CELLS`): a list of
-    names beside `rows`, a list of arrays. None for any other mapping."""
+    """The names of the cells of each row of `value` when it is a table of items
+    (`_TABLE_CELLS`): beside `rows`, a list of arrays, `columns` lists their names, or, as
+    a `live.query` call writes a table, each column as a [name, type] pair, the columns
+    `constants` holds among them. None for any other mapping."""
     columns, rows = value.get("columns"), value.get("rows")
-    if (
+    if not (
         isinstance(columns, list)
         and isinstance(rows, list)
-        and all(isinstance(name, str) for name in columns)
         and all(isinstance(row, list | tuple) for row in rows)
     ):
+        return None
+    if all(isinstance(name, str) for name in columns):
         return columns
+    if all(
+        isinstance(pair, list | tuple) and len(pair) == 2 and isinstance(pair[0], str)
+        for pair in columns
+    ):
+        held = value.get("constants")
+        lifted = held if isinstance(held, Mapping) else {}
+        return [name for name, _ in columns if name not in lifted]
     return None
 
 

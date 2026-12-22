@@ -598,9 +598,10 @@ async def test_live_hits_a_cut_left_out_are_stored_as_one_handle_of_the_callers(
     stored_handles: list[dict[str, Any]],
 ) -> None:
     """Each left-out live hit is a row filed under its source's namespace, ranked by its
-    place in the answer's live list, in a handle only the caller's principal set pages;
-    the call that pages it is `live.query` over that handle, within the search's budget
-    and as a table when the search asked for one."""
+    place in the answer's live list and of the `external` class its page is fenced by, in
+    a handle only the caller's principal set pages; the call that pages it is `live.query`
+    over that handle, within the search's budget and as a table when the search asked for
+    one."""
     from server.settings import settings
 
     hits = [
@@ -630,12 +631,12 @@ async def test_live_hits_a_cut_left_out_are_stored_as_one_handle_of_the_callers(
     [held] = stored["results"]
     assert held.columns == parked.LIVE_HIT_COLUMNS
     by_ns = {
-        ns: [(r["rank"], r["id"], r["source_name"]) for r in rows]
+        ns: [(r["rank"], r["id"], r["source_class"], r["source_name"]) for r in rows]
         for ns, rows in held.rows_by_namespace.items()
     }
     assert by_ns == {
-        NS: [(2, "file-2", "team-drive"), (4, "file-4", "team-drive")],
-        "research": [(3, "file-3", "team-drive")],
+        NS: [(2, "file-2", "external", "team-drive"), (4, "file-4", "external", "team-drive")],
+        "research": [(3, "file-3", "external", "team-drive")],
     }
     # A search that sent no budget names none.
     unbounded = SearchInput(org=ORG, namespace=NS, query="q")

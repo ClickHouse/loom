@@ -130,7 +130,9 @@ PAGE_TAG: Final = "search.page"
 # a live handle (`park_live`).
 PARKABLE: Final = ("memory", "knowledge", "conversations", "tracker", "catalog")
 # The columns of a live handle's row of one live hit a cut left out: its place in the
-# answer's live list, the hit as served and the source it came from.
+# answer's live list, the hit as served, its `source_class`, by which a page read fences
+# the hit's title and text as the search reply did (`prompt_fence.fence_untrusted`), and
+# the source it came from.
 LIVE_HIT_COLUMNS: Final = (
     ("rank", "UInt64"),
     "id",
@@ -138,6 +140,7 @@ LIVE_HIT_COLUMNS: Final = (
     "url",
     "provider",
     "content",
+    "source_class",
     "source_namespace",
     "source_name",
 )
@@ -664,19 +667,15 @@ async def park_live(
                     "url": hit.url,
                     "provider": hit.provider,
                     "content": hit.content,
+                    "source_class": hit.source_class,
                     "source_namespace": source.namespace,
                     "source_name": source.name,
                 }
             )
     if not rows:
         return None
-    # `knowledge.search` takes no agent, and neither search takes a user or a session.
-    owner = handles.owner_of(
-        reach,
-        agent=str(getattr(input, "agent", "") or "-"),
-        user_id=str(getattr(input, "user_id", "") or "-"),
-        session_id=str(getattr(input, "session_id", "") or "-"),
-    )
+    # `knowledge.search` takes no agent.
+    owner = handles.owner_of(reach, agent=str(getattr(input, "agent", "") or "-"))
     held = handles.HandleRows(rows_by_namespace=rows, columns=LIVE_HIT_COLUMNS)
     try:
         [ref] = await handles.store(org, [held], owner=owner, ttl_s=settings.live_handle_ttl_s)

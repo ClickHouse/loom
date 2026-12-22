@@ -241,7 +241,7 @@ def test_a_live_handle_left_unstored_is_named_in_both_blocks(
     note = f"search.query: {reply_budget.LIVE_HANDLE_UNSTORED}"
     assert structured["cut"]["dropped"] > 0 and "next_live" not in structured["cut"]
     assert note in structured["degraded"] and f"Degraded: {note}." in text
-    assert "loom_query" not in text
+    assert "the live results left out" not in text
     assert len(text) <= budget and reply_chars(structured) <= budget
 
 
