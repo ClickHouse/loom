@@ -468,9 +468,10 @@ _CARRIED_BY_APPLY = (
     "{keys:Array(Tuple(String, String, String, String, String, String, String))} "
     "GROUP BY event_type, namespace, agent, user_id, session_id, memory_key, pattern_id"
 )
-# Of the keys the copy holds no row of, those with a live search row, by the oldest's
+# Of the keys the copy holds no live row of, those with a live search row, by the oldest's
 # version, and those whose memory.set chunks hold a live row, by its user: a backup that
-# copied loom.memory before a key was written holds them (`_headless`). The columns of
+# copied loom.memory before a key was written, or the derived tables before its delete and
+# loom.memory after, holds them (`_headless`, `_unheaded`). The columns of
 # each row's versions alike go in PREWHERE, before FINAL: the search rows' sort-key
 # columns, and a chunk's parent key, which its session (`memory.set:<key>`, a sort-key
 # column) names; `tombstoned_at` after it.
@@ -2778,8 +2779,9 @@ def _newest_deletes(path: Path) -> dict[tuple[str, ...], tuple[int, int | None]]
 
 def _deletes_of_keys(path: Path) -> dict[tuple[str, ...], tuple[datetime, frozenset[str]]]:
     """The time of the record's last delete of each key it proves, as naive UTC, and the
-    types of the rows its deletes removed: what a delete of a key the copy holds no row of
-    retires is bounded by them (`_headless`)."""
+    types of the rows its deletes removed: what a delete of a key the copy holds no live
+    row of retires is bounded by them (`_headless`), and the chunks a carried delete
+    retires of a value the copy lacks by the time (`_carried`)."""
     from server.memory.store.rows import identity_key
 
     deleted: dict[tuple[str, ...], tuple[datetime, frozenset[str]]] = {}

@@ -847,8 +847,9 @@ async def _record_failed(run: _Run, error: Exception) -> ErasureRequestOutput:
     # a step (a checkpoint's insert) is its `caller_text` alone. The text is in the log.
     reason = str(error) if isinstance(error, ErasureStepError) else caller_text(error)
     census = _census(run.verify)
+    bucket = await _bucket_reach(run, census)
     completed_at = datetime.now(UTC).replace(tzinfo=None)
-    reach = await _reach(run, census, completed_at)
+    reach = _reach(run, census, completed_at, bucket)
     row["detail"] = receipts.with_reach(row.get("detail", ""), reach, completed_at)
     # a wait on another's work or a pass that progressed, not a failure to count
     if _gives_back_attempt(error):
@@ -913,7 +914,7 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     # lands within the receipt's insert and its own (`restore_carry.margin`).
     bucket = await _bucket_reach(run, census)
     completed_at = datetime.now(UTC).replace(tzinfo=None)
-    reach = await _reach(run, census, completed_at, bucket)
+    reach = _reach(run, census, completed_at, bucket)
     verified = run.verify.get("verified_at")
     # The ledger drops a saga's rows with its TTL, a session saga's 7 days after its
     # request, and then the receipt is its only record (`loom restore-carry export` reads
@@ -964,21 +965,19 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     )
 
 
-async def _reach(
+def _reach(
     run: _Run,
     census: dict[str, int] | None,
     completed_at: datetime,
-    bucket: receipts.BucketReach | None = None,
+    bucket: receipts.BucketReach | None,
 ) -> tuple[receipts.CopyReached, ...] | None:
     """The stores the run reached (`receipts.copies_reached`), from its census and steps;
     None with no complete census. What the document bucket does with an erased original
-    is `bucket`, or `_bucket_reach`'s when none is given. A person's census counts only
-    what is left, so every table it counts is named, with 0 when none is."""
+    is `bucket`, as `_bucket_reach` read it. A person's census counts only what is left,
+    so every table it counts is named, with 0 when none is."""
     if census is None:
         return None
     scope = census_scope_type(run.input.scope_type)
-    if bucket is None:
-        bucket = await _bucket_reach(run, census)
     if scope == "speaker":
         census = dict.fromkeys(erasure_census.census_tables(scope), 0) | census
     return receipts.copies_reached(

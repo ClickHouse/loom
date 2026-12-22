@@ -1366,8 +1366,9 @@ the rows the deletes removed, and its `memory.set` chunks that no live head of t
 writes and a procedure's runs, made by the last of them, to its second, a later write's in
 that second too; the dry run counts them), retires with a `memory.delete_version` it
 carries over a head older than the version it checked the key's `memory.set` chunks no
-live head of the copy writes, made by the delete, which a backup that copied
-`loom.memory` before that version was written and the chunks after holds, and scrubs again a version the copy holds unredacted, or holds scrubbed by a
+live head of the copy writes, made by the delete, which a backup that copied `loom.memory`
+before that version was written and the chunks after holds, and scrubs again a version the
+copy holds unredacted, or holds scrubbed by a
 redaction that may not have reached its derived rows and no apply has ended since, in
 place when it is the copy's head (the write that replaced it was lost with the restore),
 read by the head's own mark when the copy lacks its history row, which a backup that

@@ -199,6 +199,11 @@ def _run(verify: dict[str, Any], scope_type: str = "namespace") -> Any:
     )
 
 
+def _reached(run: Any, census: dict[str, int] | None, at: datetime) -> Any:
+    """`saga._reach` with what the document bucket does as `_bucket_reach` reads it."""
+    return saga._reach(run, census, at, asyncio.run(saga._bucket_reach(run, census)))
+
+
 def test_a_rule_passes_the_census_and_the_receipt_bounds_the_versions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -206,7 +211,7 @@ def test_a_rule_passes_the_census_and_the_receipt_bounds_the_versions(
     holder: dict[str, Any] = {}
     assert asyncio.run(saga_steps._step_verify_residue("o", "namespace", "a", holder)) == 0
     at = datetime(2026, 3, 4, 10, 0, 0)
-    reach = asyncio.run(saga._reach(_run(holder), dict(holder["per_table"]), at))
+    reach = _reached(_run(holder), dict(holder["per_table"]), at)
     assert reach is not None
     [versions] = [r for r in reach if r.store == NONCURRENT_RESIDUE]
     assert (versions.residue, versions.note) == (0, "noncurrent_days:1")
@@ -225,11 +230,11 @@ def test_a_user_erasure_reads_the_bucket_rules_and_a_failed_read_is_only_noted(
 
     monkeypatch.setattr(object_store, "bucket_rules_async", refused)
     at = datetime(2026, 3, 4, 10, 0, 0)
-    reach = asyncio.run(saga._reach(_run({}, "user_id"), {"loom.memory": 0}, at))
+    reach = _reached(_run({}, "user_id"), {"loom.memory": 0}, at)
     assert reach is not None
     [versions] = [r for r in reach if r.store == NONCURRENT_RESIDUE]
     assert (versions.residue, versions.note) == (None, "lifecycle_unreadable")
-    assert asyncio.run(saga._reach(_run({}, "user_id"), None, at)) is None
+    assert _reached(_run({}, "user_id"), None, at) is None
 
 
 @pytest.mark.parametrize("scope_type", ["session", "speaker"])
@@ -243,7 +248,7 @@ def test_a_scope_whose_steps_delete_no_original_reads_no_bucket_rule(
 
     monkeypatch.setattr(object_store, "bucket_rules_async", unread)
     at = datetime(2026, 3, 4, 10, 0, 0)
-    reach = asyncio.run(saga._reach(_run({}, scope_type), {}, at))
+    reach = _reached(_run({}, scope_type), {}, at)
     assert reach is not None and NONCURRENT_RESIDUE not in [r.store for r in reach]
 
 
@@ -253,7 +258,7 @@ def test_a_person_erasure_names_every_table_its_census_counts(
     """The person census adds only what is left; each table it counts is named, with 0."""
     at = datetime(2026, 3, 4, 10, 0, 0)
     census = {"loom.discussion_turns": 2, "provider_rebuild_copies": 0}
-    reach = asyncio.run(saga._reach(_run({}, "speaker"), census, at))
+    reach = _reached(_run({}, "speaker"), census, at)
     assert reach is not None
     by_store = {r.store: r for r in reach}
     tables = erasure_census.census_tables("speaker")
