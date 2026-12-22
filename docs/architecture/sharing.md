@@ -284,16 +284,15 @@ refuses whatever it names, reads for no audience on either transport: its audien
 not looked up, so no `audience_unresolved` tells it whether a group has a member or a
 person exists, and over MCP the audience does not address the call. The gate refuses it
 on the namespace it names or the one filled in, in the words of a namespace that does
-not exist (`AUTH_INSUFFICIENT`), never as having nothing to search. A token pinned to
-one user's rows, an end-user token among them, reads under no audience that narrows it,
-on any content read and on the download: an audience other than the caller, named by
-the spelling the token carries, is refused `audience_user_rows` before it is looked up,
-so the refusal is the same whether whom it names exists. Another spelling of the same
-person, which only the directory could tell, is refused as well. A token bound to an
-audience gets its `initialize`
-and `server/discover` instructions without the caller's profile, and the primer's other
-surfaces (the `loom` prompt, `resources/read` and the `loom_activate` tool) refuse it
-with `audience_unsupported`: the primer is the caller's own.
+not exist (`AUTH_INSUFFICIENT`), never as having nothing to search. For a token pinned
+to one user's rows, an end-user token among them, any audience but
+`user:<the subject as the token carries it>` is refused `audience_user_rows` on any
+content read and on the download, before it is looked up, so the refusal is the same
+whether whom it names exists. Another spelling of the same person, which only the
+directory could tell, is refused as well. A token bound to an audience gets its
+`initialize` and `server/discover` instructions without the caller's profile, and the
+primer's other surfaces (the `loom` prompt, `resources/read` and the `loom_activate`
+tool) refuse it with `audience_unsupported`: the primer is the caller's own.
 
 | Refusal                              | When                                                                                                                                                                                   |
 | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -72,7 +72,8 @@ async def knowledge_download(
     document, and a served download echoes the audience in `X-Loom-Audience`. A
     document's end user records who wrote it, as on `knowledge.get`, and cuts nothing. A
     token pinned to one user's rows, an end user's among them, is refused 403
-    `audience_user_rows` under an audience that narrows it, as on `knowledge.get`.
+    `audience_user_rows` under any audience but the caller as the token spells it, as on
+    `knowledge.get`.
     """
     # The HTTP transport's rule: a present bearer is verified whether or not
     # the deployment requires one; a missing one is a 401 only when auth is on.
@@ -170,9 +171,9 @@ def _gate_refusals() -> Iterator[None]:
 
 async def _reach(request: Request, auth: AuthInfo | None, org: str) -> reach.Reach:
     """The download's reach: the audience the `X-Loom-Audience` header or the token's
-    claim names. A token pinned to one user's rows (an end user's) reads under no
-    audience that narrows it, as on every content read, so one is refused
-    `audience_user_rows` before it is looked up (`reach.resolve`). An `audience_bound`
+    claim names. A token pinned to one user's rows (an end user's) is refused
+    `audience_user_rows` under any audience but the caller as the token spells it, before
+    the audience is looked up, as on every content read (`reach.resolve`). An `audience_bound`
     refusal is counted in `loom.auth.refusals`, as the op endpoint counts it."""
     header = request.headers.get(reach.AUDIENCE_HEADER)
     try:

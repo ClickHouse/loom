@@ -571,7 +571,8 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     A content read answers it with `reason: audience_bound` when the request names
     another audience than the one its token is bound to (`aud_principal`), and with
     `reason: audience_user_rows` when it names an audience and a user's rows (a `user_id`,
-    a token pinned to a user, `read_scope` `own_session`); an op that cannot keep its
+    `read_scope` `own_session`), and for a token pinned to a user under any audience but
+    the person it reads as, spelled as the token carries it; an op that cannot keep its
     answer to an audience, and a route outside the op endpoint called with an
     audience-bound token or `X-Loom-Audience` (an MCP request with the header among
     them), answer `reason: audience_unsupported`: send it without an audience, or read

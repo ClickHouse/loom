@@ -23,10 +23,11 @@ The token reads as the person and is pinned to no user: the person's own session
 bot's delegation token that reads as them by their consent
 ([letting a bot read as a person](tokens-and-grants.md#letting-a-bot-read-as-a-person)).
 A token pinned to one user's rows (`read_user_id`), an end-user token among them, is
-refused 403 `audience_user_rows` under an audience that narrows the read. An end-user
-token's subject is no person of the org, so every audience narrows it. A trusted caller
-acting for a person (`X-Loom-On-Behalf-Of`) by attribution reads under its own token's
-roles, not as that person, so every audience narrows it too, `user:<the person>`
+refused 403 `audience_user_rows` under any audience but `user:<the person it reads as>`,
+spelled as the token carries it, before the audience is looked up. An end-user token's
+subject is no person of the org, so every audience narrows it and is refused. A trusted
+caller acting for a person (`X-Loom-On-Behalf-Of`) by attribution reads under its own
+token's roles, not as that person, so every audience narrows it too, `user:<the person>`
 included. One registered `acting_for: strict` reads only what that person may read, so
 `user:<the person>` narrows nothing, as for a delegation token.
 

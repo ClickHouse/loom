@@ -1384,7 +1384,8 @@ async def _call_reach(
     A connection that sends the header was refused before any call
     (`mcp_auth._audience_header_refused`), so no argument conflicts with one. Returns the
     reach, or the refusal as a tool result: VALIDATION_FAILED (`audience_unresolved`) or
-    AUTH_INSUFFICIENT (`audience_bound`)."""
+    AUTH_INSUFFICIENT (`audience_bound`, or `audience_user_rows` for a token pinned to one
+    user's rows)."""
     try:
         return await gates.audience(op, auth, input_obj, None, transport="mcp")
     except LoomServerError as e:

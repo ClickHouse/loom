@@ -283,7 +283,9 @@ def _resolve(
     field: str | None = None, header: str | None = None, *, content: bool = True, **token: Any
 ) -> reach.Reach:
     auth = principal("viewer", **token)
-    return asyncio.run(reach.resolve(auth, ORG, field=field, header=header, content=content))
+    return asyncio.run(
+        reach.resolve(auth, ORG, field=field, header=header, content=content, pinned=False)
+    )
 
 
 def test_a_field_and_a_header_naming_two_audiences_conflict(members: dict[str, Any]) -> None:

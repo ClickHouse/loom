@@ -190,7 +190,9 @@ def test_a_ledger_row_names_the_bot_its_quota_reads(
     captured: list[events.AgentEvent] = []
     monkeypatch.setattr(ledger, "get_emitter", lambda: SimpleNamespace(emit=captured.append))
     for auth in auth_shapes("b1").values():
-        bound = asyncio.run(reach.resolve(auth, ORG, field=None, header=None, content=False))
+        bound = asyncio.run(
+            reach.resolve(auth, ORG, field=None, header=None, content=False, pinned=False)
+        )
         with reach.bound(bound):
             ledger.emit_agent_event(
                 op_name="memory.search",

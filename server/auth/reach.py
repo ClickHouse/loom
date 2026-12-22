@@ -90,10 +90,11 @@ _QUERY_TAG: Final = "auth.audience"
 _UNRESOLVED = "audience must be group:<id>, everyone, public or user:<person>"
 _NO_GROUP = "no group of this org with that name has members"
 _NO_PERSON = "no person of this org with that name"
-# A pinned token's refusal under an audience that narrows its read, whomever it names.
+# A pinned token's refusal under any audience but the caller as the token spells it.
 _PINNED_REFUSED = (
     "an audience-scoped read serves shared rows only, and this token reads one user's rows: "
-    "send it without an audience"
+    "send it without an audience, or with user:<the person this token reads as>, spelled as "
+    "the token carries it"
 )
 
 
@@ -253,7 +254,7 @@ async def resolve(
     field: str | None,
     header: str | None,
     content: bool,
-    pinned: bool = False,
+    pinned: bool,
 ) -> Reach:
     """The request's reach. `content`: whether the request reads for an audience: a call
     of an op that answers content which the gate does not refuse whatever it names
